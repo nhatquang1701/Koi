@@ -887,12 +887,14 @@ struct SearchContext {
                 bool* selective_bound_path = nullptr,
                 bool* root_authoritative_path = nullptr,
                 bool* lower_bound_path = nullptr,
-                int singular_extensions_remaining = kMaximumSingularExtensionsPerPath);
+                int singular_extensions_remaining = kMaximumSingularExtensionsPerPath,
+                bool expected_cut = false);
 
     int run_null_verification(
         GameState& state, int null_depth, int beta, int ply, SearchFrame& frame,
         PrincipalVariation& verification_pv, std::optional<Move> previous_move,
-        int child_check_extensions_remaining, bool& path_repetition_sensitive);
+        int child_check_extensions_remaining, bool& path_repetition_sensitive,
+        bool expected_cut = false);
 
     bool run_probcut(
         GameState& state, int ply, int beta, int probcut_beta, int probcut_depth,
@@ -902,7 +904,8 @@ struct SearchContext {
         std::optional<Move> tt_move, const SearchHistoryContext& history,
         PrincipalVariation& probcut_pv, MoveMetadataList& probcut_moves,
         int child_check_extensions_remaining, bool& path_repetition_sensitive,
-        bool& path_selective_bound, bool& path_lower_bound, int& cutoff_score);
+        bool& path_selective_bound, bool& path_lower_bound, int& cutoff_score,
+        bool child_expected_cut = false);
 
     std::optional<Move> run_true_iid(
         GameState& state, int probe_depth, int alpha, int ply, SearchFrame& frame,
@@ -915,7 +918,7 @@ struct SearchContext {
         SearchFrame& frame, PrincipalVariation& singular_pv,
         std::optional<Move> previous_move, int child_check_extensions_remaining,
         Move excluded_move, bool& excluded_repetition_sensitive,
-        bool& excluded_selective_bound);
+        bool& excluded_selective_bound, bool expected_cut = false);
 };
 
 } // namespace koi::detail

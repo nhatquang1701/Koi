@@ -270,7 +270,7 @@ KOI_CTX_NOINLINE int SearchContext::run_null_verification(
     GameState& state, const int null_depth, const int beta, const int ply,
     SearchFrame& frame, PrincipalVariation& verification_pv,
     const std::optional<Move> previous_move, const int child_check_extensions_remaining,
-    bool& path_repetition_sensitive) {
+    bool& path_repetition_sensitive, const bool expected_cut) {
     ++stats.null_verifications;
     verification_pv.clear();
     const bool saved_table_state = table_access.enabled();
@@ -289,7 +289,8 @@ KOI_CTX_NOINLINE int SearchContext::run_null_verification(
             state, null_depth, beta - 1, beta, ply, verification_pv,
             previous_move, false, child_check_extensions_remaining,
             Move::no_move(), &verification_repetition_sensitive,
-            &verification_selective_bound);
+            &verification_selective_bound, nullptr, nullptr,
+            kMaximumSingularExtensionsPerPath, expected_cut);
         path_repetition_sensitive = path_repetition_sensitive ||
             verification_repetition_sensitive;
     } catch (...) {
@@ -321,7 +322,7 @@ KOI_CTX_NOINLINE bool SearchContext::run_probcut(
     const SearchHistoryContext& history, PrincipalVariation& probcut_pv,
     MoveMetadataList& probcut_moves, const int child_check_extensions_remaining,
     bool& path_repetition_sensitive, bool& path_selective_bound,
-    bool& path_lower_bound, int& cutoff_score) {
+    bool& path_lower_bound, int& cutoff_score, const bool child_expected_cut) {
     if (existing_moves != nullptr) {
         probcut_moves.clear();
         for (const MoveMetadata& candidate : *existing_moves) {
@@ -378,7 +379,8 @@ KOI_CTX_NOINLINE bool SearchContext::run_probcut(
                 state, probcut_depth, -probcut_beta, -probcut_beta + 1,
                 ply + 1, probcut_pv, candidate.move, false,
                 child_check_extensions_remaining, Move::no_move(),
-                &probcut_search_repetition_sensitive, nullptr);
+                &probcut_search_repetition_sensitive, nullptr, nullptr, nullptr,
+                kMaximumSingularExtensionsPerPath, child_expected_cut);
             path_repetition_sensitive = path_repetition_sensitive ||
                 probcut_search_repetition_sensitive;
         }
@@ -441,7 +443,7 @@ KOI_CTX_NOINLINE int SearchContext::run_singular_search(
     SearchFrame& frame, PrincipalVariation& singular_pv,
     const std::optional<Move> previous_move, const int child_check_extensions_remaining,
     const Move excluded_move, bool& excluded_repetition_sensitive,
-    bool& excluded_selective_bound) {
+    bool& excluded_selective_bound, const bool expected_cut) {
     singular_pv.clear();
     const SearchFrame saved_frame = frame;
     const bool has_probe_child_frame =
@@ -454,7 +456,8 @@ KOI_CTX_NOINLINE int SearchContext::run_singular_search(
             state, singular_depth, singular_beta - 1, singular_beta, ply,
             singular_pv, previous_move, false,
             child_check_extensions_remaining, excluded_move,
-            &excluded_repetition_sensitive, &excluded_selective_bound);
+            &excluded_repetition_sensitive, &excluded_selective_bound,
+            nullptr, nullptr, kMaximumSingularExtensionsPerPath, expected_cut);
     } catch (...) {
         frame = saved_frame;
         if (has_probe_child_frame) {
@@ -1093,7 +1096,8 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                            bool* selective_bound_path,
                            bool* root_authoritative_path,
                            bool* lower_bound_path,
-                           int singular_extensions_remaining) {
+                           int singular_extensions_remaining,
+                           const bool expected_cut) {
         bool path_repetition_sensitive = false;
         const PathFlagGuard repetition_path_guard{
             repetition_sensitive_path, &path_repetition_sensitive};
@@ -1361,7 +1365,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
         // original window is captured first so a TT floor cannot change how
         // this node's bound is classified at the store site.
         const bool pv_node = beta - alpha > 1;
-        const bool cut_node = !pv_node;
+        const bool cut_node = !pv_node && expected_cut;
         const int original_alpha = alpha;
         const int original_beta = beta;
         NoInitArray<SearchHistoryContext, 1> history_storage;
@@ -1594,7 +1598,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
         // unchanged, but enforce the node-type boundary at its live call site.
         const bool null_move_shape_allowed = allow_null_pruning && !claimable_draw &&
             !excluded_search && ply >= null_verification_min_ply &&
-            ply > 0 && cut_node;
+            ply > 0 && !pv_node;
         const bool null_move_allowed = null_move_shape_allowed && !repetition_sensitive;
         if (repetition_sensitive &&
             SearchPolicy::null_move(
@@ -1618,7 +1622,9 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                     state, null_depth, -beta, -beta + 1, ply + 1, null_pv,
                     std::optional<Move>{Move::no_move()}, false,
                     child_check_extensions_remaining, Move::no_move(),
-                    &null_repetition_sensitive, &null_selective_bound);
+                    &null_repetition_sensitive, &null_selective_bound,
+                    nullptr, nullptr, kMaximumSingularExtensionsPerPath,
+                    !cut_node);
                 path_repetition_sensitive = path_repetition_sensitive ||
                     null_repetition_sensitive;
                 unmake_null_observed(state, ply + 1);
@@ -1642,7 +1648,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                         verified_score = run_null_verification(
                             state, null_depth, beta, ply, frame, lease.slot().child_pv,
                             previous_move, child_check_extensions_remaining,
-                            path_repetition_sensitive);
+                            path_repetition_sensitive, cut_node);
                         if (aborted) {
                             return 0;
                         }
@@ -1736,7 +1742,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
         const ProbCutDecision probcut = SearchPolicy::prob_cut(
             depth, beta, static_eval, checked, improving,
             excluded_search, repetition_sensitive);
-        if (!claimable_draw && probcut.eligible && cut_node && !repetition_sensitive &&
+        if (!claimable_draw && probcut.eligible && !pv_node && !repetition_sensitive &&
             !pawn_endgame &&
             !(tt_entry.has_value() && tt_entry->depth >= probcut.depth &&
               tt_entry->score < probcut.beta)) {
@@ -1750,7 +1756,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                             excluded_move, tt_move, ensure_history(), lease.slot().child_pv,
                             *lease.slot().aux_moves, child_check_extensions_remaining,
                             path_repetition_sensitive, path_selective_bound,
-                            path_lower_bound, cutoff_score)) {
+                            path_lower_bound, cutoff_score, !cut_node)) {
                 return cutoff_score;
             }
         }
@@ -2030,7 +2036,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                     state, singular_depth, singular_beta, ply, frame,
                     lease.slot().child_pv, previous_move,
                     child_check_extensions_remaining, move,
-                    excluded_repetition_sensitive, excluded_selective_bound);
+                    excluded_repetition_sensitive, excluded_selective_bound, cut_node);
                 if (aborted) {
                     return 0;
                 }
@@ -2333,7 +2339,8 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                     state, child_depth, -beta, -alpha, ply + 1, child_pv,
                     move, allow_null_pruning, child_extension_budget,
                     Move::no_move(), &child_repetition_sensitive,
-                    &child_selective_bound, nullptr, &child_lower_bound, child_singular_extensions_remaining);
+                    &child_selective_bound, nullptr, &child_lower_bound,
+                    child_singular_extensions_remaining, !(pv_node || cut_node));
                 exact_root_score = (ply != 0 || (score > alpha && score < beta)) &&
                     !child_selective_bound;
             } else if (root_forcing_move) {
@@ -2341,7 +2348,8 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                     state, child_depth, -kInfinity, kInfinity, ply + 1, child_pv,
                     move, allow_null_pruning, child_extension_budget,
                     Move::no_move(), &child_repetition_sensitive,
-                    &child_selective_bound, nullptr, &child_lower_bound, child_singular_extensions_remaining);
+                    &child_selective_bound, nullptr, &child_lower_bound,
+                    child_singular_extensions_remaining, false);
                 exact_root_score = !child_selective_bound;
             } else {
                 ++stats.pvs_searches;
@@ -2350,7 +2358,8 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                     state, child_depth, -alpha - 1, -alpha, ply + 1, child_pv,
                     move, allow_null_pruning, child_extension_budget,
                     Move::no_move(), &child_repetition_sensitive,
-                    &scout_selective_bound, nullptr, &child_lower_bound, child_singular_extensions_remaining);
+                    &scout_selective_bound, nullptr, &child_lower_bound,
+                    child_singular_extensions_remaining, true);
                 path_repetition_sensitive = path_repetition_sensitive ||
                     child_repetition_sensitive;
                 child_selective_bound = scout_selective_bound;
@@ -2363,7 +2372,8 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                         state, authoritative_child_depth, -beta, -alpha, ply + 1, child_pv,
                         move, allow_null_pruning, child_extension_budget,
                         Move::no_move(), &verification_repetition_sensitive,
-                        &verification_selective_bound, nullptr, &child_lower_bound, child_singular_extensions_remaining);
+                        &verification_selective_bound, nullptr, &child_lower_bound,
+                        child_singular_extensions_remaining, !(pv_node || cut_node));
                     path_repetition_sensitive = path_repetition_sensitive ||
                         verification_repetition_sensitive;
                     child_selective_bound = verification_selective_bound;
@@ -2379,7 +2389,8 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                         state, authoritative_child_depth, -beta, -alpha, ply + 1, child_pv,
                         move, allow_null_pruning, child_extension_budget,
                         Move::no_move(), &verification_repetition_sensitive,
-                        &verification_selective_bound, nullptr, &child_lower_bound, child_singular_extensions_remaining);
+                        &verification_selective_bound, nullptr, &child_lower_bound,
+                        child_singular_extensions_remaining, false);
                     path_repetition_sensitive = path_repetition_sensitive ||
                         verification_repetition_sensitive;
                     child_selective_bound = verification_selective_bound;
