@@ -104,11 +104,12 @@ inline constexpr int kTablebaseInteriorLossScore = -90'000;
 // Interior probing starts at or below this remaining depth when enabled.
 inline constexpr int kMinimumSyzygyInteriorDepth = 1;
 
-// History scores are read raw (not zero-centred), so keep the historical
-// exclusion threshold that was tuned against these priors.
+// History scores are read raw (not zero-centred) on the fixed 16,384 scale.
+inline constexpr int kHighHistoryLmrExclusionThreshold = 4'096;
+
 [[nodiscard]] constexpr bool high_history_move_excluded_from_lmr(
     const int history_score) noexcept {
-    return history_score >= 128;
+    return history_score >= kHighHistoryLmrExclusionThreshold;
 }
 
 } // namespace koi::detail

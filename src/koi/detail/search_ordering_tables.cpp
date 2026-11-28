@@ -66,6 +66,11 @@ void update_gravity_entry(Entry& score, const int delta, const int maximum) noex
     score = static_cast<Entry>(clamp_history(updated, maximum));
 }
 
+int stat_bonus(const int depth) noexcept {
+    const int d = std::clamp(depth, 1, 64);
+    return std::min(140 * d - 80, 1'600);
+}
+
 } // namespace
 
 SearchOrderingTables::SearchOrderingTables()
@@ -370,7 +375,8 @@ void SearchOrderingTables::record_quiet_cutoff(
     }
 
     const int depth_bonus = std::clamp(depth, 1, kMaximumPly);
-    const int bonus = depth_bonus * depth_bonus;
+    const int counter_bonus = depth_bonus * depth_bonus;
+    const int bonus = stat_bonus(depth);
     std::int16_t& history = history_[static_cast<std::size_t>(color_index(side))][move_index(move)];
     update_history(history, bonus, kMaximumHistoryScore);
     if (previous_move.has_value() && !previous_move->is_no_move()) {
@@ -382,9 +388,9 @@ void SearchOrderingTables::record_quiet_cutoff(
             counter_move = move;
             counter_confidence = 0;
         }
-        update_history(counter_confidence, bonus, kMaximumHistoryScore);
+        update_history(counter_confidence, counter_bonus, kMaximumHistoryScore);
         update_history(continuation_history_[continuation_index(*previous_move, move)],
-                       bonus * 2, kHistoryTableMaximum);
+                       std::min(bonus * 2, 2'400), kHistoryTableMaximum);
     }
 }
 
@@ -401,8 +407,7 @@ void SearchOrderingTables::record_quiet_cutoff(
                                             std::nullopt);
     const std::size_t move_idx = move_index(metadata.move);
     const std::size_t scaled_move = move_idx * 17U;
-    const int depth_bonus = std::clamp(depth, 1, kMaximumPly);
-    const int bonus = depth_bonus * depth_bonus;
+    const int bonus = stat_bonus(depth);
     update_history(piece_to_history_[piece_to_index(metadata.moving_piece, metadata.move.to())],
                    bonus, kHistoryTableMaximum);
     if (context.ply < static_cast<int>(kLowPlyHistoryPlies)) {
@@ -470,7 +475,7 @@ void SearchOrderingTables::record_quiet_best(
     }
     const std::size_t move_idx = move_index(metadata.move);
     const std::size_t scaled_move = move_idx * 17U;
-    const int bonus = std::max(1, std::clamp(depth, 1, kMaximumPly));
+    const int bonus = std::max(1, stat_bonus(depth) / 8);
     std::int16_t& history = history_[static_cast<std::size_t>(color_index(side))][move_idx];
     update_history(history, bonus, kMaximumHistoryScore);
     update_history(piece_to_history_[piece_to_index(metadata.moving_piece, metadata.move.to())],
@@ -499,8 +504,7 @@ void SearchOrderingTables::record_quiet_fail(
         return;
     }
     const std::size_t move_idx = move_index(move);
-    const int depth_bonus = std::clamp(depth, 1, kMaximumPly);
-    const int malus = -(depth_bonus * depth_bonus);
+    const int malus = -stat_bonus(depth);
     update_history(history_[static_cast<std::size_t>(color_index(side))][move_idx],
                    malus, kMaximumHistoryScore);
     if (previous_move.has_value() && !previous_move->is_no_move()) {
@@ -526,8 +530,7 @@ void SearchOrderingTables::record_quiet_fail(
                                           std::nullopt);
     const std::size_t move_idx = move_index(metadata.move);
     const std::size_t scaled_move = move_idx * 17U;
-    const int depth_bonus = std::clamp(depth, 1, kMaximumPly);
-    const int malus = -(depth_bonus * depth_bonus);
+    const int malus = -stat_bonus(depth);
     update_history(piece_to_history_[piece_to_index(metadata.moving_piece, metadata.move.to())],
                    malus, kHistoryTableMaximum);
     if (context.ply < static_cast<int>(kLowPlyHistoryPlies)) {
@@ -556,8 +559,9 @@ void SearchOrderingTables::record_capture_cutoff(
         return;
     }
     const std::size_t scaled_move = move_index(metadata.move) * 17U;
-    const int depth_bonus = std::clamp(depth, 1, kMaximumPly);
-    update_history(capture_history_[capture_index(metadata)], depth_bonus * depth_bonus,
+    const int bonus = stat_bonus(depth);
+    const int cont_bonus = std::max(1, bonus / 4);
+    update_history(capture_history_[capture_index(metadata)], bonus,
                    kCaptureHistoryMaximum);
     // Captures also provide useful continuation information, but keep this
     // update weaker than the quiet history updates so tactical noise cannot
@@ -565,10 +569,10 @@ void SearchOrderingTables::record_capture_cutoff(
     if (context.count > 0) {
         if (const std::size_t pair0 = continuation_slot(context, 0U, scaled_move);
             pair0 < kContinuationHistorySize) {
-            update_history(continuation_history_[pair0], depth_bonus, kHistoryTableMaximum);
+            update_history(continuation_history_[pair0], cont_bonus, kHistoryTableMaximum);
         }
     }
-    record_scaled_multi_ply_continuation(scaled_move, context, depth_bonus);
+    record_scaled_multi_ply_continuation(scaled_move, context, cont_bonus);
 }
 
 void SearchOrderingTables::record_capture_best(
@@ -578,7 +582,7 @@ void SearchOrderingTables::record_capture_best(
         return;
     }
     update_history(capture_history_[capture_index(metadata)],
-                   std::max(1, std::clamp(depth, 1, kMaximumPly)),
+                   std::max(1, stat_bonus(depth) / 8),
                    kCaptureHistoryMaximum);
 }
 
@@ -588,8 +592,7 @@ void SearchOrderingTables::record_capture_fail(
     if (!metadata.is_capture()) {
         return;
     }
-    const int depth_bonus = std::clamp(depth, 1, kMaximumPly);
-    update_history(capture_history_[capture_index(metadata)], -(depth_bonus * depth_bonus),
+    update_history(capture_history_[capture_index(metadata)], -stat_bonus(depth),
                    kCaptureHistoryMaximum);
 }
 
@@ -638,20 +641,18 @@ void SearchOrderingTables::update_parent_histories(
 void SearchOrderingTables::record_parent_fail_low(
     const Color side, const Move move, const PieceType piece, const int parent_ply,
     const SearchHistoryContext& context, const int depth) noexcept {
-    const int depth_bonus = std::clamp(depth, 1, kMaximumPly);
     // Indirect evidence, so half the weight of a direct cutoff at this depth.
     update_parent_histories(side, move, piece, parent_ply, context,
-                            std::max(1, depth_bonus * depth_bonus / 2), false);
+                            std::max(1, stat_bonus(depth) / 2), false);
 }
 
 void SearchOrderingTables::record_parent_refuted(
     const Color side, const Move move, const PieceType piece, const int parent_ply,
     const SearchHistoryContext& context, const int depth) noexcept {
-    const int depth_bonus = std::clamp(depth, 1, kMaximumPly);
     // Stockfish penalizes only the continuation histories of a refuted early
     // quiet move; the move's own failure malus is recorded at its parent node.
     update_parent_histories(side, move, piece, parent_ply, context,
-                            -std::max(1, depth_bonus * depth_bonus / 2), true);
+                            -std::max(1, stat_bonus(depth) / 2), true);
 }
 
 } // namespace koi::detail
