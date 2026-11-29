@@ -1298,4 +1298,41 @@ std::string build_command_batch_script(const std::vector<std::string>& commands)
     return script;
 }
 
+bool requires_baseline_process_launcher(const CliOptions& options) noexcept {
+    if (options.elo_engine.has_value()) {
+        return true;
+    }
+    const auto contains_ascii_ci = [](const std::string_view haystack,
+                                      const std::string_view needle) noexcept -> bool {
+        if (needle.empty() || haystack.size() < needle.size()) {
+            return false;
+        }
+        const auto fold = [](const char ch) noexcept -> char {
+            return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
+        };
+        for (std::size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
+            bool match = true;
+            for (std::size_t j = 0; j < needle.size(); ++j) {
+                if (fold(haystack[i + j]) != fold(needle[j])) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) {
+                return true;
+            }
+        }
+        return false;
+    };
+    for (const std::string& command : options.commands) {
+        if (contains_ascii_ci(command, "analysisengine")) {
+            return true;
+        }
+        if (contains_ascii_ci(command, "elo") && contains_ascii_ci(command, "engine")) {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace koi::cli

@@ -94,9 +94,16 @@ int main(int argc, char* argv[]) {
     // value is a child exit code. A child that crashed on Windows returns a
     // negative int (0xC0000005 in DWORD form), which must still stop this
     // process instead of booting a second engine session.
-    const int selector_exit = koi::run_cpu_selector();
-    if (selector_exit != -1) {
-        return selector_exit;
+    //
+    // External AnalysisEngine delegation (`koi elo --engine ...` or `-c` scripts
+    // specifying `AnalysisEngine` / `elo ... engine ...`) intentionally stays in
+    // the baseline `koi` process because the SIMD siblings exclude OS subprocess
+    // creation imports.
+    if (!koi::cli::requires_baseline_process_launcher(cli_options)) {
+        const int selector_exit = koi::run_cpu_selector();
+        if (selector_exit != -1) {
+            return selector_exit;
+        }
     }
 #endif
     koi::cli::clear_cli_forwarding_environment();

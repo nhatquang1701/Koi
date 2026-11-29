@@ -331,7 +331,6 @@ set(KOI_CORE_SOURCES
     src/koi/detail/compatibility_mirror.cpp
     src/koi/detail/consistency.cpp
     src/koi/detail/debug_log.cpp
-    src/koi/detail/external_uci_engine.cpp
     src/koi/detail/fen_validation.cpp
     src/koi/detail/nnue_io.cpp
     src/koi/detail/pgn_reader.cpp
@@ -541,6 +540,7 @@ koi_add_core_target(koi_core_generic "")
 add_library(koi_material_evaluator_test_support STATIC
     tests/support/uci_controller_test_constructor.cpp
     tests/support/nnue_synthetic.cpp
+    src/koi/detail/external_uci_engine.cpp
 )
 target_link_libraries(koi_material_evaluator_test_support PUBLIC koi_core)
 
@@ -628,6 +628,7 @@ koi_add_unit_test(uci_controller_tests tests/unit/runtime/uci_controller_tests.c
 add_executable(cli_support_tests
     tests/unit/runtime/cli_support_tests.cpp
     src/cli_support.cpp
+    src/koi/detail/external_uci_engine.cpp
 )
 target_include_directories(cli_support_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(cli_support_tests PRIVATE koi_core koi_test_support)
@@ -760,6 +761,7 @@ add_executable(koi
     src/main.cpp
     src/cli_support.cpp
     src/koi/cpu_variant_selector.cpp
+    src/koi/detail/external_uci_engine.cpp
 )
 
 target_link_libraries(koi PRIVATE koi_core_generic)
@@ -771,6 +773,7 @@ if(KOI_TARGET_X86_64)
     add_executable(koi_avx2
         src/main.cpp
         src/cli_support.cpp
+        src/koi/detail/external_uci_engine_disabled.cpp
     )
 
     target_link_libraries(koi_avx2 PRIVATE koi_core)
@@ -786,6 +789,7 @@ if(KOI_TARGET_X86_64)
     add_executable(koi_avx512
         src/main.cpp
         src/cli_support.cpp
+        src/koi/detail/external_uci_engine_disabled.cpp
     )
 
     target_link_libraries(koi_avx512 PRIVATE koi_core_avx512)

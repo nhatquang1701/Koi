@@ -21,6 +21,7 @@
 #include <csignal>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -304,7 +305,13 @@ void ExternalUciEngine::close() noexcept {
 #else
     if (raw->stdin_write >= 0) {
         static constexpr char kQuitCmd[] = "quit\n";
-        const ssize_t ignored = ::write(raw->stdin_write, kQuitCmd, sizeof(kQuitCmd) - 1);
+#if defined(MSG_NOSIGNAL)
+        const int send_flags = MSG_NOSIGNAL;
+#else
+        const int send_flags = 0;
+#endif
+        const ssize_t ignored =
+            ::send(raw->stdin_write, kQuitCmd, sizeof(kQuitCmd) - 1, send_flags);
         (void)ignored;
         ::close(raw->stdin_write);
         raw->stdin_write = -1;
@@ -375,9 +382,14 @@ std::expected<void, std::string> ExternalUciEngine::write_command(const std::str
         return std::unexpected("external engine stdin pipe is closed");
     }
     std::size_t offset = 0;
+#if defined(MSG_NOSIGNAL)
+    const int send_flags = MSG_NOSIGNAL;
+#else
+    const int send_flags = 0;
+#endif
     while (offset < payload.size()) {
-        const ssize_t written = ::write(
-            handle_->stdin_write, payload.data() + offset, payload.size() - offset);
+        const ssize_t written = ::send(
+            handle_->stdin_write, payload.data() + offset, payload.size() - offset, send_flags);
         if (written < 0) {
             if (errno == EINTR) {
                 continue;
@@ -625,45 +637,58 @@ std::expected<ExternalUciEngine, std::string> ExternalUciEngine::launch(
     handle->stdout_read = stdout_read;
     handle->stderr_nul = stderr_nul;
 #else
-    int in_pipe[2]{-1, -1};
-    int out_pipe[2]{-1, -1};
-    if (::pipe(in_pipe) != 0) {
+    int in_sv[2]{-1, -1};
+    int out_sv[2]{-1, -1};
+    int exec_err_pipe[2]{-1, -1};
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, in_sv) != 0) {
         delete handle;
-        return std::unexpected("failed creating stdin pipe for external engine");
+        return std::unexpected("failed creating stdin socket for external engine");
     }
-    if (::pipe(out_pipe) != 0) {
-        ::close(in_pipe[0]);
-        ::close(in_pipe[1]);
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, out_sv) != 0) {
+        ::close(in_sv[0]);
+        ::close(in_sv[1]);
         delete handle;
-        return std::unexpected("failed creating stdout pipe for external engine");
+        return std::unexpected("failed creating stdout socket for external engine");
     }
+    if (::pipe(exec_err_pipe) != 0) {
+        ::close(in_sv[0]);
+        ::close(in_sv[1]);
+        ::close(out_sv[0]);
+        ::close(out_sv[1]);
+        delete handle;
+        return std::unexpected("failed creating exec status pipe for external engine");
+    }
+    (void)::fcntl(exec_err_pipe[1], F_SETFD, FD_CLOEXEC);
 
     const std::string exe_str = executable.string();
     const pid_t pid = ::fork();
     if (pid < 0) {
-        ::close(in_pipe[0]);
-        ::close(in_pipe[1]);
-        ::close(out_pipe[0]);
-        ::close(out_pipe[1]);
+        ::close(in_sv[0]);
+        ::close(in_sv[1]);
+        ::close(out_sv[0]);
+        ::close(out_sv[1]);
+        ::close(exec_err_pipe[0]);
+        ::close(exec_err_pipe[1]);
         delete handle;
         return std::unexpected("failed to fork external UCI engine process");
     }
 
     if (pid == 0) {
-        ::close(in_pipe[1]);
-        ::close(out_pipe[0]);
-        (void)::dup2(in_pipe[0], STDIN_FILENO);
-        (void)::dup2(out_pipe[1], STDOUT_FILENO);
+        ::close(in_sv[1]);
+        ::close(out_sv[0]);
+        ::close(exec_err_pipe[0]);
+        (void)::dup2(in_sv[0], STDIN_FILENO);
+        (void)::dup2(out_sv[1], STDOUT_FILENO);
         const int devnull = ::open("/dev/null", O_WRONLY);
         if (devnull >= 0) {
             (void)::dup2(devnull, STDERR_FILENO);
             ::close(devnull);
         }
-        if (in_pipe[0] > STDERR_FILENO) {
-            ::close(in_pipe[0]);
+        if (in_sv[0] > STDERR_FILENO) {
+            ::close(in_sv[0]);
         }
-        if (out_pipe[1] > STDERR_FILENO) {
-            ::close(out_pipe[1]);
+        if (out_sv[1] > STDERR_FILENO) {
+            ::close(out_sv[1]);
         }
 
         // Prevent parent Koi CLI/bench env vars from altering a nested Koi subprocess.
@@ -682,17 +707,56 @@ std::expected<ExternalUciEngine, std::string> ExternalUciEngine::launch(
 
         char* const argv[] = {const_cast<char*>(exe_str.c_str()), nullptr};
         ::execvp(exe_str.c_str(), argv);
+        const int err = errno;
+        const ssize_t ignored = ::write(exec_err_pipe[1], &err, sizeof(err));
+        (void)ignored;
+        ::close(exec_err_pipe[1]);
         ::_exit(127);
     }
 
-    ::close(in_pipe[0]);
-    ::close(out_pipe[1]);
-#if defined(F_SETNOSIGPIPE)
-    (void)::fcntl(in_pipe[1], F_SETNOSIGPIPE, 1);
+    ::close(in_sv[0]);
+    ::close(out_sv[1]);
+    ::close(exec_err_pipe[1]);
+
+    int child_errno = 0;
+    std::size_t err_read = 0;
+    while (err_read < sizeof(child_errno)) {
+        const ssize_t n = ::read(
+            exec_err_pipe[0],
+            reinterpret_cast<char*>(&child_errno) + err_read,
+            sizeof(child_errno) - err_read);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        if (n == 0) {
+            break;
+        }
+        err_read += static_cast<std::size_t>(n);
+    }
+    ::close(exec_err_pipe[0]);
+
+    if (err_read == sizeof(child_errno)) {
+        ::close(in_sv[1]);
+        ::close(out_sv[0]);
+        int status = 0;
+        while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+        }
+        delete handle;
+        return std::unexpected(
+            "failed to launch external UCI engine '" + executable.string() +
+            "' (errno " + std::to_string(child_errno) + ")");
+    }
+
+#if defined(SO_NOSIGPIPE)
+    const int one = 1;
+    (void)::setsockopt(in_sv[1], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
     handle->pid = pid;
-    handle->stdin_write = in_pipe[1];
-    handle->stdout_read = out_pipe[0];
+    handle->stdin_write = in_sv[1];
+    handle->stdout_read = out_sv[0];
 #endif
 
     ExternalUciEngine engine;

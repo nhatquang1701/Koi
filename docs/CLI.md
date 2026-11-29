@@ -48,6 +48,8 @@ koi --eval [fen]
 koi options                     # or --options
 
 # Pure-analysis White & Black Elo estimation (Koi or external UCI engine like Stockfish 19)
+# One-shot `--engine` and `-c` `AnalysisEngine` commands stay in the baseline `koi` launcher;
+# interactive stdin `AnalysisEngine` sessions on x86-64 require `KOI_CPU_VARIANT=generic`.
 koi elo --pgn game.pgn [--depth 10 | --movetime 100 | --nodes 50000]
 koi elo --engine /path/to/stockfish-19 --pgn game.pgn --depth 12
 koi elo --depth 8 moves e2e4 e7e5 g1f3 b8c6
@@ -183,7 +185,7 @@ Inside a live `koi` stdin session, standard UCI commands (`uci`, `isready`, `uci
 | `undo` | `[plies]` | Step back `N` plies (default `1`) in the current position's move history |
 | `history` | — | Print the position origin (`startpos` or FEN), ply count, UCI moves, FIDE SAN movetext (`SAN :`), and full `position ...` command |
 | `pgn` | — | Export the current position and move history as FIDE PGN (Seven Tag Roster, `[SetUp]`/`[FEN]` when custom, SAN movetext, and result) |
-| `elo` | `[limits] [engine <path>]` | Estimate pure-analysis White and Black Elo (without ratings/game result) using Koi or an external UCI engine via `AnalysisEngine` or inline `engine <path>` |
+| `elo` | `[limits] [engine <path>]` | Estimate pure-analysis White and Black Elo (without ratings/game result) using Koi or an external UCI engine via `AnalysisEngine` or inline `engine <path>` (`KOI_CPU_VARIANT=generic` on x86-64 for interactive external delegation because `koi-avx2` and `koi-avx512` exclude subprocess creation imports) |
 | `annotate` | `<move\|game> [limits]` | Classify a UCI/SAN move or current game history with win-probability accuracy, centipawn loss, and NAG glyphs |
 | `see` | `<move>` | Compute bitboard Static Exchange Evaluation (SEE) gain for a legal UCI or SAN move in centipawns |
 | `perft` | `<depth\|suite>` | Run an interruptible perft divide (`1..10`) with elapsed time and NPS from the current position, or run the 6-position CPW verification suite (`suite` / `--suite`) |

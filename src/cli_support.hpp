@@ -79,5 +79,6 @@ struct BootNnueResolution {
 
 [[nodiscard]] std::string build_command_batch_script(const std::vector<std::string>& commands);
 void clear_cli_forwarding_environment() noexcept;
+[[nodiscard]] bool requires_baseline_process_launcher(const CliOptions& options) noexcept;
 
 } // namespace koi::cli
