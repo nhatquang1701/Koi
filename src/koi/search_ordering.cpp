@@ -22,7 +22,7 @@ constexpr int kSeeOrderingWeight = 12;
 // stage, while allowing repeatedly failing quiets to move behind bad captures.
 constexpr int kGoodQuietPriorityThreshold = -4'096;
 constexpr int kBadCapturePenalty = 210'000;
-constexpr int kCaptureHistoryWeight = 2;
+constexpr int kCaptureHistoryDivisor = 2;
 
 int piece_value(const PieceType type) noexcept {
     // Shared material table. A king can appear here as the *attacker* of a
@@ -86,7 +86,7 @@ static_assert(((64U * 64U + 64U) * 5U + 4U) < (1ULL << 23U),
         kBadCapturePenalty : 0;
     return kCapturePriority - bad_capture_penalty + (victim_value * 16) - attacker_value +
         promotion_value(metadata.move.promotion()) + see * kSeeOrderingWeight +
-        capture_history * kCaptureHistoryWeight;
+        capture_history / kCaptureHistoryDivisor;
 }
 
 [[nodiscard]] int capture_priority_no_tt(
@@ -495,11 +495,10 @@ bool SearchMovePicker::is_good_capture(const MoveMetadata& metadata) const noexc
     if (!metadata.is_capture()) {
         return false;
     }
-    // Stockfish 19 scales the SEE threshold with capture history and victim
-    // value (its `-cur->value / 18` gate). A fixed threshold over-searches
-    // poorly ordered pawn captures while delaying high-value tactical
-    // recaptures, so retain that calibrated relationship in centipawn units.
-    const int capture_score = ordering_.capture_history_score(metadata) +
+    // Scale capture_history (+/-16,384) into Koi's 100-cp-per-pawn SEE units
+    // so history nudges the threshold by at most ~2.3 pawns without deferring
+    // winning piece captures or promoting queen-for-pawn blunders.
+    const int capture_score = ordering_.capture_history_score(metadata) / 4 +
         7 * piece_value(metadata.captured_piece);
     const int threshold = std::clamp(-(capture_score / 18), -1024, 1024);
     return metadata.gives_check || metadata.see_score >= threshold;

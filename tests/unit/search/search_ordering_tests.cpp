@@ -776,6 +776,61 @@ void test_quiet_history_gravity_keeps_the_lmr_scale() {
             "quiet history gravity must age repeated bonuses instead of accumulating");
 }
 
+void test_saturated_capture_history_preserves_mvv_and_good_capture_staging() {
+    {
+        const koi::GameState state = require_state("4k3/8/8/3qp3/2P5/8/4Q3/4K3 w - - 0 1");
+        const koi::Move pawn_takes_queen = require_move("c4d5");
+        const koi::Move queen_takes_pawn = require_move("e2e5");
+        koi::MoveMetadataList moves;
+        state.legal_moves_with_metadata(moves, true, false);
+        const auto qxp_it = std::find_if(moves.begin(), moves.end(),
+            [&queen_takes_pawn](const koi::MoveMetadata& metadata) {
+                return metadata.move == queen_takes_pawn;
+            });
+        require(qxp_it != moves.end(), "MVV saturation fixture must retain QxP capture");
+
+        koi::detail::SearchMoveOrdering ordering;
+        const koi::detail::SearchHistoryContext context = zeroed_history_context();
+        for (int count = 0; count < 100; ++count) {
+            ordering.record_capture_cutoff(*qxp_it, 16, context);
+        }
+
+        std::vector<koi::Move> ordered = state.legal_moves();
+        ordering.order(state, ordered, std::nullopt, 0);
+        const auto pxq_pos = std::find(ordered.begin(), ordered.end(), pawn_takes_queen);
+        const auto qxp_pos = std::find(ordered.begin(), ordered.end(), queen_takes_pawn);
+        require(pxq_pos != ordered.end() && qxp_pos != ordered.end(),
+                "MVV saturation fixture must retain both captures");
+        require(pxq_pos < qxp_pos,
+                "saturated capture history on QxP must not outrank MVV-LVA PxQ");
+    }
+
+    {
+        const koi::GameState state = require_state("4k3/8/8/3n4/4P3/8/8/4K3 w - - 0 1");
+        const koi::Move pawn_takes_knight = require_move("e4d5");
+        koi::MoveMetadataList moves;
+        state.legal_moves_with_metadata(moves, true, false);
+        const auto pxn_it = std::find_if(moves.begin(), moves.end(),
+            [&pawn_takes_knight](const koi::MoveMetadata& metadata) {
+                return metadata.move == pawn_takes_knight;
+            });
+        require(pxn_it != moves.end(), "good-capture staging fixture must retain PxN capture");
+
+        koi::detail::SearchMoveOrdering ordering;
+        const koi::detail::SearchHistoryContext context = zeroed_history_context();
+        for (int count = 0; count < 100; ++count) {
+            ordering.record_capture_fail(*pxn_it, 16, context);
+        }
+
+        koi::detail::SearchMovePicker picker(
+            ordering, state, moves, std::nullopt, &context,
+            koi::detail::SearchMovePicker::Mode::main);
+        const koi::MoveMetadata* first = picker.next();
+        require(first != nullptr && first->move == pawn_takes_knight,
+                "penalized winning PxN capture must remain in good_captures ahead of quiet moves");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -803,6 +858,8 @@ int main(int argc, char** argv) {
         {"continuation correction history tracks and resets",
          test_continuation_correction_history_tracks_and_resets},
         {"quiet history gravity scale", test_quiet_history_gravity_keeps_the_lmr_scale},
+        {"saturated capture history ordering and staging",
+         test_saturated_capture_history_preserves_mvv_and_good_capture_staging},
     };
 
     return koi::test::run_tests(tests, argc, argv);

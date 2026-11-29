@@ -1962,13 +1962,12 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             const bool root_pawn_move = ply == 0 && metadata.moving_piece == PieceType::pawn;
             // Both history reads feed only gates that require depth >= 3,
             // move_number >= 2, and a non-TT, non-killer, non-checking,
-            // non-promoting candidate (plus capture_history > -8192 for captures).
+            // non-promoting candidate.
             const bool need_lmr_history = depth >= 3 && next_move_number >= 2 &&
                 !excluded_search && !claimable_draw && !root_pawn_move &&
                 !checked && !metadata.gives_check &&
                 move.promotion() == Promotion::none &&
-                !is_tt_move && !is_killer_move &&
-                (!metadata.is_capture() || capture_history > -8'192);
+                !is_tt_move && !is_killer_move;
             int history_score = 0;
             int continuation_score = 0;
             if (need_lmr_history) {
@@ -2085,9 +2084,9 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                 const bool capture_futility = pre_lmr_depth < 8 &&
                     static_eval + 234 + 247 * pre_lmr_depth +
                         piece_value(metadata.captured_piece) +
-                        134 * capture_history_score / 1024 <= alpha;
+                        capture_history_score / 32 <= alpha;
                 const int see_margin = std::max(0, 177 * depth +
-                                                    34 * capture_history_score / 1024);
+                                                    capture_history_score / 128);
                 const bool capture_see = alpha >= 0 && metadata.see_score < -see_margin;
                 if (capture_futility || capture_see) {
                     if (pre_lmr.reduced) {

@@ -132,10 +132,15 @@ void test_late_move_policy_owns_gating_history_and_reduction() {
                 8, 4, 0, 0, false, false, true, false, false, false, false)
                  .candidate,
             "checking moves must not be LMR candidates");
-    require(!koi::detail::SearchPolicy::late_move_gate(
-                8, 4, 0, -9'000, false, false, false, true, false, false, false)
-                 .candidate,
-            "captures with deeply negative capture history must not be LMR candidates");
+    const auto poor_capture_gate = koi::detail::SearchPolicy::late_move_gate(
+        8, 4, 0, -9'000, false, false, false, true, false, false, false);
+    require(poor_capture_gate.candidate && !poor_capture_gate.high_history_exclusion,
+            "captures with deeply negative capture history must remain LMR candidates");
+    const auto poor_capture = koi::detail::SearchPolicy::dynamic_late_move(
+        8, 4, 7, 0, 0, -9'000, false, false, false, true, false, false, false,
+        true, false, false, false, true, false, 0, true, false);
+    require(poor_capture.reduced && poor_capture.reduction >= 1,
+            "captures with deeply negative capture history must receive LMR reduction");
     require(koi::detail::SearchPolicy::late_move_gate(
                 8, 4, 0, 0, false, false, false, true, false, false, false)
                 .candidate,

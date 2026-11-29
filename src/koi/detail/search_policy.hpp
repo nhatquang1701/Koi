@@ -127,8 +127,7 @@ public:
         // well as quiet moves. Captures start one step more conservatively,
         // while their capture history still controls the final reduction.
         const bool candidate = !root_pawn_move && move_number >= 2 && depth >= 3 &&
-            !checked && !gives_check && !promotion && !tt_move && !killer &&
-            (!capture || capture_history_score > -8'192);
+            !checked && !gives_check && !promotion && !tt_move && !killer;
         const bool high_history_exclusion = candidate &&
             high_history_move_excluded_from_lmr(history_score);
         return LateMoveGate{candidate, high_history_exclusion};
