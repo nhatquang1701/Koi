@@ -14,7 +14,7 @@
 
 namespace {
 
-constexpr std::array<const char*, 38> kCliEnvVars = {
+constexpr std::array<const char*, 45> kCliEnvVars = {
     "KOI_PROTOCOL",
     "KOI_CLI_HASH",
     "KOI_CLI_THREADS",
@@ -46,6 +46,13 @@ constexpr std::array<const char*, 38> kCliEnvVars = {
     "KOI_CLI_PERFT",
     "KOI_CLI_PERFT_SUITE",
     "KOI_CLI_PERFT_FEN",
+    "KOI_CLI_ELO",
+    "KOI_CLI_ELO_ENGINE",
+    "KOI_CLI_ELO_PGN",
+    "KOI_CLI_ELO_POSITION",
+    "KOI_CLI_ELO_DEPTH",
+    "KOI_CLI_ELO_MOVETIME",
+    "KOI_CLI_ELO_NODES",
     "KOI_BENCH_DEPTH",
     "KOI_BENCH_HASH",
     "KOI_BENCH_THREADS",
@@ -712,6 +719,65 @@ void test_boot_nnue_path_resolution() {
                        "discoverable koi.nnue must resolve with autodiscovered=true");
 }
 
+void test_elo_subcommand_parsing_and_env_roundtrip() {
+    ScopedCliEnvGuard env;
+
+    koi::cli::CliOptions pgn_opts;
+    koi::test::require(!invoke_parse({"--threads", "2", "elo", "--pgn", "match.pgn",
+                                      "--engine", "/usr/bin/sf19", "--depth", "12"},
+                                     pgn_opts)
+                            .has_value(),
+                       "valid koi elo --pgn invocation must parse cleanly");
+    koi::test::require(pgn_opts.elo && pgn_opts.elo_pgn == std::optional<std::string>("match.pgn") &&
+                           pgn_opts.elo_engine == std::optional<std::string>("/usr/bin/sf19") &&
+                           pgn_opts.elo_depth == std::optional<int>(12) &&
+                           pgn_opts.initial_threads == std::optional<std::size_t>(2U),
+                       "elo options mismatch after parsing");
+
+    koi::cli::CliOptions reexec_opts;
+    koi::test::require(!invoke_parse({}, reexec_opts).has_value() && reexec_opts.elo &&
+                           reexec_opts.elo_pgn == std::optional<std::string>("match.pgn") &&
+                           reexec_opts.elo_engine == std::optional<std::string>("/usr/bin/sf19") &&
+                           reexec_opts.elo_depth == std::optional<int>(12),
+                       "KOI_CLI_ELO* variables must roundtrip across empty argv selector re-exec");
+
+    koi::cli::clear_cli_forwarding_environment();
+    koi::cli::CliOptions cleared_opts;
+    koi::test::require(!invoke_parse({}, cleared_opts).has_value() && !cleared_opts.elo &&
+                           !cleared_opts.elo_pgn.has_value() && !cleared_opts.elo_engine.has_value(),
+                       "clear_cli_forwarding_environment must clear KOI_CLI_ELO* vars");
+
+    env.clear_all();
+    koi::cli::CliOptions pos_opts;
+    koi::test::require(!invoke_parse({"elo", "--movetime=40", "--nodes", "5000",
+                                      "moves", "e2e4", "e7e5", "g1f3"},
+                                     pos_opts)
+                            .has_value(),
+                       "elo positional moves sequence must parse cleanly");
+    koi::test::require(pos_opts.elo &&
+                           pos_opts.elo_movetime_ms == std::optional<std::int64_t>(40) &&
+                           pos_opts.elo_nodes == std::optional<std::uint64_t>(5000ULL) &&
+                           pos_opts.elo_position == std::optional<std::string>("moves e2e4 e7e5 g1f3"),
+                       "elo movetime/nodes/position options mismatch");
+
+    for (const std::vector<std::string>& bad : std::vector<std::vector<std::string>>{
+             {"elo"},
+             {"--depth", "5"},
+             {"elo", "--pgn", "g.pgn", "moves", "e2e4"},
+             {"elo", "--depth", "0"},
+             {"elo", "--depth", "65"},
+             {"elo", "--nodes", "0"},
+             {"elo", "--engine"},
+             {"elo", "-c", "uci"},
+         }) {
+        env.clear_all();
+        ScopedStreamCapture err(std::cerr);
+        koi::cli::CliOptions bad_opts;
+        koi::test::require(invoke_parse(bad, bad_opts) == std::optional<int>(2) && !err.str().empty(),
+                           "invalid elo CLI arguments must fail with exit code 2");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -722,6 +788,8 @@ int main(int argc, char** argv) {
         {"Unquoted FEN and inspection subcommands", test_unquoted_fen_and_inspection_subcommands},
         {"Bench and protocol bounds", test_bench_and_protocol_bounds},
         {"Boot NNUE path resolution", test_boot_nnue_path_resolution},
+        {"Elo subcommand parsing and env roundtrip",
+         test_elo_subcommand_parsing_and_env_roundtrip},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

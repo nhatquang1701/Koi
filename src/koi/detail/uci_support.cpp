@@ -873,6 +873,7 @@ std::string format_interactive_help() {
         "  undo [plies]                        Step back N plies (default 1) in position history\n"
         "  history                             Show position origin, move history, and UCI command\n"
         "  pgn                                 Export current position and move history as FIDE PGN\n"
+        "  elo [limits] [engine <path>]        Estimate pure-analysis Elo for White & Black\n"
         "  annotate <move|game> [limits]       Classify a UCI/SAN move or game history with accuracy & CPL\n"
         "  see <move>                          Show static exchange evaluation for a legal UCI/SAN move\n"
         "  perft <depth|suite>                 Run interruptible perft divide (1..10) or 6-position CPW suite\n"
@@ -893,6 +894,8 @@ std::string format_options_summary(const LiveOptionsSnapshot& snapshot) {
            << "Evaluator       : " << snapshot.evaluator_name << '\n'
            << "EvalFile        : "
            << (snapshot.eval_file.empty() ? "<autodiscovery>" : snapshot.eval_file) << '\n'
+           << "AnalysisEngine  : "
+           << (snapshot.analysis_engine.empty() ? "<built-in>" : snapshot.analysis_engine) << '\n'
            << "Hash            : " << snapshot.hash_mb << " MB\n"
            << "Threads         : " << snapshot.threads << '\n'
            << "MultiPV         : " << snapshot.multi_pv << '\n'
@@ -1239,6 +1242,222 @@ std::string format_annotate_summary_line(const char* side_name,
          << " miss " << summary.miss
          << " blunder " << summary.blunder;
     return line.str();
+}
+
+namespace {
+
+struct EloArgToken {
+    std::string text;
+    bool quoted = false;
+};
+
+[[nodiscard]] bool tokenize_elo_args(const std::string_view raw,
+                                     std::vector<EloArgToken>& out,
+                                     std::string& error) {
+    out.clear();
+    std::size_t pos = 0;
+    while (pos < raw.size()) {
+        while (pos < raw.size() && is_ascii_space(raw[pos])) {
+            ++pos;
+        }
+        if (pos >= raw.size()) {
+            break;
+        }
+        const char first = raw[pos];
+        if (first == '"' || first == '\'') {
+            const char quote = first;
+            ++pos;
+            std::string value;
+            bool closed = false;
+            while (pos < raw.size()) {
+                const char ch = raw[pos++];
+                if (ch == quote) {
+                    closed = true;
+                    break;
+                }
+                if (ch == '\\' && quote == '"' && pos < raw.size() && raw[pos] == '"') {
+                    value.push_back('"');
+                    ++pos;
+                    continue;
+                }
+                value.push_back(ch);
+            }
+            if (!closed) {
+                error = "unterminated quoted string in elo arguments";
+                return false;
+            }
+            out.push_back(EloArgToken{std::move(value), true});
+            continue;
+        }
+        const std::size_t start = pos;
+        while (pos < raw.size() && !is_ascii_space(raw[pos])) {
+            ++pos;
+        }
+        out.push_back(EloArgToken{std::string(raw.substr(start, pos - start)), false});
+    }
+    return true;
+}
+
+[[nodiscard]] bool is_elo_limit_keyword(const std::string_view token) noexcept {
+    return equals_ignore_case(token, "depth") ||
+           equals_ignore_case(token, "movetime") ||
+           equals_ignore_case(token, "nodes");
+}
+
+} // namespace
+
+bool parse_elo_command_args(const std::string_view raw_args, ParsedEloArgs& out,
+                            std::string& error) {
+    out = ParsedEloArgs{};
+    std::vector<EloArgToken> tokens;
+    if (!tokenize_elo_args(raw_args, tokens, error)) {
+        return false;
+    }
+
+    for (std::size_t index = 0; index < tokens.size(); ++index) {
+        const EloArgToken& tok = tokens[index];
+        if (!tok.quoted && is_elo_limit_keyword(tok.text)) {
+            if (index + 1 >= tokens.size()) {
+                error = "missing value for elo " + tok.text;
+                return false;
+            }
+            std::uint64_t parsed = 0;
+            if (!parse_uint64(tokens[index + 1].text, parsed) || parsed == 0) {
+                error = "elo " + tok.text + " must be positive";
+                return false;
+            }
+            if (equals_ignore_case(tok.text, "depth")) {
+                if (parsed > 64) {
+                    error = "elo depth must be 1..64";
+                    return false;
+                }
+                out.limits.depth = static_cast<int>(parsed);
+            } else if (equals_ignore_case(tok.text, "movetime")) {
+                if (parsed > 600'000ULL) {
+                    error = "elo movetime must be 1..600000 ms";
+                    return false;
+                }
+                out.limits.movetime = std::chrono::milliseconds{static_cast<std::int64_t>(parsed)};
+            } else {
+                if (parsed > 1'000'000'000ULL) {
+                    error = "elo nodes must be 1..1000000000";
+                    return false;
+                }
+                out.limits.nodes = parsed;
+            }
+            ++index;
+            continue;
+        }
+        if (!tok.quoted && equals_ignore_case(tok.text, "engine")) {
+            if (out.engine_path.has_value()) {
+                error = "duplicate engine argument in elo command";
+                return false;
+            }
+            if (index + 1 >= tokens.size()) {
+                error = "missing path after elo engine";
+                return false;
+            }
+            const EloArgToken& next = tokens[++index];
+            if (next.quoted) {
+                if (trim_ascii(next.text).empty()) {
+                    error = "empty path after elo engine";
+                    return false;
+                }
+                out.engine_path = next.text;
+            } else {
+                std::string joined = next.text;
+                while (index + 1 < tokens.size() &&
+                       (tokens[index + 1].quoted || !is_elo_limit_keyword(tokens[index + 1].text))) {
+                    joined.push_back(' ');
+                    joined.append(tokens[++index].text);
+                }
+                if (trim_ascii(joined).empty()) {
+                    error = "empty path after elo engine";
+                    return false;
+                }
+                out.engine_path = std::move(joined);
+            }
+            continue;
+        }
+        error = "unknown elo argument '" + tok.text + "'";
+        return false;
+    }
+    return true;
+}
+
+std::string format_elo_header_line(const std::string_view engine_name,
+                                   const GameEloEstimate& estimate) {
+    std::ostringstream line;
+    const std::string_view clean_name = trim_ascii(engine_name);
+    line << std::fixed
+         << "elo engine " << (clean_name.empty() ? std::string_view("Koi") : clean_name)
+         << " plies " << estimate.total_plies
+         << " avg_depth " << std::setprecision(1) << estimate.average_depth;
+    return line.str();
+}
+
+std::string format_elo_player_line(const char* side_name, const PlayerEloEstimate& est) {
+    std::ostringstream line;
+    line << std::fixed
+         << "elo " << side_name
+         << ' ' << est.elo
+         << " range " << est.elo_low << ".." << est.elo_high
+         << " uncertainty " << est.uncertainty
+         << " accuracy " << std::setprecision(1) << est.weighted_accuracy
+         << " raw_accuracy " << std::setprecision(1) << est.raw_accuracy
+         << " acpl " << std::setprecision(1) << est.trimmed_acpl
+         << " moves " << est.total_moves
+         << " analyzed " << est.analyzed_moves
+         << " best " << std::setprecision(1) << est.best_move_rate
+         << " blunders " << est.blunders
+         << " mistakes " << est.mistakes
+         << " inaccuracies " << est.inaccuracies;
+    return line.str();
+}
+
+std::string format_elo_cli_report(const std::string_view engine_name,
+                                  const GameEloEstimate& estimate,
+                                  const std::optional<std::size_t> game_index,
+                                  const std::string_view white_label,
+                                  const std::string_view black_label) {
+    std::ostringstream out;
+    const std::string_view clean_name = trim_ascii(engine_name);
+    if (game_index.has_value()) {
+        out << "Game           : #" << *game_index << '\n';
+    }
+    out << "Engine         : " << (clean_name.empty() ? std::string_view("Koi") : clean_name)
+        << " (plies: " << estimate.total_plies
+        << ", avg depth: " << std::fixed << std::setprecision(1) << estimate.average_depth << ")\n";
+
+    const auto format_side = [&out](const char* title, const std::string_view player_name,
+                                    const PlayerEloEstimate& est) {
+        out << title;
+        if (!player_name.empty()) {
+            out << " (" << player_name << ")";
+        }
+        out << '\n'
+            << "  Estimated Elo : " << est.elo
+            << " (" << est.elo_low << ".." << est.elo_high
+            << ", +/-" << est.uncertainty << ")\n"
+            << "  Accuracy      : " << std::fixed << std::setprecision(1) << est.weighted_accuracy
+            << "% weighted (" << est.raw_accuracy << "% raw)"
+            << " | Trimmed ACPL: " << est.trimmed_acpl << '\n'
+            << "  Moves         : " << est.analyzed_moves << '/' << est.total_moves
+            << " analyzed | Best: " << est.best_move_rate << '%'
+            << " | Inacc: " << est.inaccuracies
+            << " Mist: " << est.mistakes
+            << " Blund: " << est.blunders << '\n'
+            << "  Phases        : Opening " << est.opening.weighted_accuracy << "% ("
+            << est.opening.analyzed_moves << "m)"
+            << ", Middlegame " << est.middlegame.weighted_accuracy << "% ("
+            << est.middlegame.analyzed_moves << "m)"
+            << ", Endgame " << est.endgame.weighted_accuracy << "% ("
+            << est.endgame.analyzed_moves << "m)\n";
+    };
+
+    format_side("White", white_label, estimate.white);
+    format_side("Black", black_label, estimate.black);
+    return out.str();
 }
 
 std::optional<std::string> flip_position_fen(const std::string_view fen) {

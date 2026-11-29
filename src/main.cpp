@@ -99,6 +99,7 @@ int main(int argc, char* argv[]) {
         return selector_exit;
     }
 #endif
+    koi::cli::clear_cli_forwarding_environment();
     if (const std::optional<int> zero_net_exit = koi::cli::run_zero_network_cli_command(
             cli_options, argc, argv, KOI_ENGINE_BUILD_VERSION, KOI_ENGINE_BUILD_COMMIT);
         zero_net_exit.has_value()) {
@@ -183,6 +184,16 @@ int main(int argc, char* argv[]) {
     }
     if (cli_options.options) {
         return controller.run_options();
+    }
+    if (cli_options.elo) {
+        koi::SearchLimits limits;
+        limits.depth = cli_options.elo_depth;
+        if (cli_options.elo_movetime_ms.has_value()) {
+            limits.movetime = std::chrono::milliseconds{*cli_options.elo_movetime_ms};
+        }
+        limits.nodes = cli_options.elo_nodes;
+        return controller.run_elo(cli_options.elo_pgn, cli_options.elo_position,
+                                  cli_options.elo_engine, limits);
     }
     return controller.run();
 }

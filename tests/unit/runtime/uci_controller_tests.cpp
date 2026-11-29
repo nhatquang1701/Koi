@@ -2277,7 +2277,7 @@ void test_handshake_option_table_is_unique_and_well_formed() {
             "a handshake-only transcript must stay clean");
     const std::vector<std::string> options =
         lines_starting_with(output_lines(handshake.output), "option name ");
-    require(options.size() == 27, "the handshake must advertise exactly 27 options");
+    require(options.size() == 28, "the handshake must advertise exactly 28 options");
 
     const std::string prefix = "option name ";
     std::vector<std::string> names;
@@ -4051,6 +4051,74 @@ void test_uci_support_helpers_direct() {
     }
 }
 
+void test_uci_elo_command_and_analysis_engine_option() {
+    const std::string transcript =
+        "uci\n"
+        "isready\n"
+        "elo\n"
+        "elo nodes 0\n"
+        "position startpos moves f2f3 e7e5 g2g4 d8h4\n"
+        "elo depth 2\n"
+        "annotate game depth 2\n"
+        "setoption name AnalysisEngine value /nonexistent/path/stockfish-19\n"
+        "elo depth 1\n"
+        "setoption name AnalysisEngine value \n"
+        "elo depth 1\n"
+        "quit\n";
+
+    const ControllerResult result = run_controller(transcript);
+    require(result.exit_code == 0, "elo UCI transcript must exit cleanly with status 0");
+    require(result.diagnostics.empty(),
+            "elo errors must report via UCI info strings, not stderr");
+
+    const std::vector<std::string> lines = output_lines(result.output);
+    const std::vector<std::string> bestmoves = lines_starting_with(lines, "bestmove ");
+    require(bestmoves.empty(), "elo command must never emit bestmove lines");
+
+    const std::vector<std::string> elo_lines = lines_starting_with(lines, "info string elo ");
+    require(elo_lines.size() >= 11,
+            "expected 2 initial errors + 3 built-in elo + 2 annotate elo + 1 bad-engine error + 3 restored elo");
+    require(elo_lines[0].find("elo error: no moves in current position") != std::string::npos,
+            "elo without moves must emit info string error");
+    require(elo_lines[1].find("elo error: elo nodes must be positive") != std::string::npos,
+            "elo nodes 0 must emit info string error");
+    require(elo_lines[2].find("elo engine Koi ") != std::string::npos,
+            "elo header line must identify active engine");
+    require(elo_lines[3].find("elo white ") != std::string::npos &&
+                elo_lines[3].find(" range ") != std::string::npos &&
+                elo_lines[3].find(" blunders 1 ") != std::string::npos,
+            "elo white line must carry rating, range, and blunder count on Fool's Mate");
+    require(elo_lines[4].find("elo black ") != std::string::npos,
+            "elo black line must be emitted");
+
+    const auto parse_elo_value = [](const std::string& line, const char* side) -> int {
+        const std::string prefix = std::string("info string elo ") + side + " ";
+        const std::size_t start = line.find(prefix);
+        require(start != std::string::npos, "missing elo side prefix");
+        return std::stoi(line.substr(start + prefix.size()));
+    };
+    const int white_elo = parse_elo_value(elo_lines[3], "white");
+    const int black_elo = parse_elo_value(elo_lines[4], "black");
+    require(black_elo > white_elo,
+            "winner in Fool's Mate must receive higher pure-analysis Elo than blunderer");
+
+    bool saw_external_launch_error = false;
+    bool saw_restored_header = false;
+    for (const std::string& line : elo_lines) {
+        if (line.find("elo error:") != std::string::npos &&
+            line.find("external") != std::string::npos) {
+            saw_external_launch_error = true;
+        }
+        if (saw_external_launch_error && line.find("elo engine Koi ") != std::string::npos) {
+            saw_restored_header = true;
+        }
+    }
+    require(saw_external_launch_error,
+            "invalid AnalysisEngine path must emit an info string elo launch error");
+    require(saw_restored_header,
+            "clearing AnalysisEngine must restore built-in Koi analysis");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -4128,6 +4196,7 @@ int main(int argc, char** argv) {
         {"ponder move without the option", test_bestmove_reports_the_ponder_move_without_the_option},
         {"network overhead estimator", test_network_overhead_estimator_tracks_gui_latency},
         {"uci annotate commands", test_uci_annotate_move_and_game_commands},
+        {"uci elo and AnalysisEngine option", test_uci_elo_command_and_analysis_engine_option},
         {"Protocol presets and handshakes", test_protocol_option_and_handshake_modes},
         {"USI and UCCI compatibility commands", test_usi_and_ucci_commands_in_standard_chess},
         {"XBoard CECP v2 protocol commands", test_xboard_cecp_protocol_gameplay_and_controls},

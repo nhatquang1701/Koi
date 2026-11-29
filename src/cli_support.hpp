@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -45,6 +46,13 @@ struct CliOptions {
     std::optional<int> perft_depth;
     bool perft_suite = false;
     std::optional<std::string> perft_fen;
+    bool elo = false;
+    std::optional<std::string> elo_engine;
+    std::optional<std::string> elo_pgn;
+    std::optional<std::string> elo_position;
+    std::optional<int> elo_depth;
+    std::optional<std::int64_t> elo_movetime_ms;
+    std::optional<std::uint64_t> elo_nodes;
 };
 
 struct BootNnueResolution {
@@ -70,5 +78,6 @@ struct BootNnueResolution {
     std::string_view commit);
 
 [[nodiscard]] std::string build_command_batch_script(const std::vector<std::string>& commands);
+void clear_cli_forwarding_environment() noexcept;
 
 } // namespace koi::cli

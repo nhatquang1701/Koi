@@ -7,6 +7,7 @@
 #include <mutex>
 #include <utility>
 
+#include "koi/detail/annotation_backend.hpp"
 #include "koi/game_state.hpp"
 #include "koi/opening_book.hpp"
 #include "koi/piece_values.hpp"
@@ -344,6 +345,123 @@ void finalize_player_summary(PlayerAnnotationSummary& summary,
     summary.average_cpl = cpl_sum / count;
 }
 
+struct KoiServiceRootContext {
+    SearchService* service = nullptr;
+};
+
+[[nodiscard]] std::expected<detail::RootAnalysisOutput, std::string> koi_analyze_root(
+    void* context, const GameState& root, const Move played_move,
+    const SearchLimits& base_limits, const std::size_t legal_count,
+    const MoveAnnotationOptions& options) {
+    auto* service = static_cast<KoiServiceRootContext*>(context)->service;
+    CapturedMultiPv root_capture;
+    SearchEventSink sink;
+    sink.on_info = [&root_capture](const SearchInfo& info) {
+        if (!info.currmove.is_no_move()) {
+            return;
+        }
+        std::lock_guard lock(root_capture.mutex);
+        if (info.multipv == 1 &&
+            (!root_capture.primary || info.depth >= root_capture.primary->depth)) {
+            root_capture.primary = info;
+        } else if (info.multipv == 2 &&
+                   (!root_capture.secondary || info.depth >= root_capture.secondary->depth)) {
+            root_capture.secondary = info;
+        }
+        if (!info.pv.empty()) {
+            const Move root_move = info.pv.front();
+            auto existing = std::find_if(
+                root_capture.by_root_move.begin(), root_capture.by_root_move.end(),
+                [root_move](const SearchInfo& entry) {
+                    return !entry.pv.empty() && entry.pv.front() == root_move;
+                });
+            if (existing == root_capture.by_root_move.end()) {
+                root_capture.by_root_move.push_back(info);
+            } else if (info.depth >= existing->depth) {
+                *existing = info;
+            }
+        }
+    };
+    sink.on_complete = [&root_capture](const SearchResult& result) {
+        std::lock_guard lock(root_capture.mutex);
+        root_capture.result = result;
+        root_capture.has_result = true;
+    };
+
+    const std::size_t requested_multipv = std::min<std::size_t>(2, legal_count);
+    SearchHandle handle = service->start(
+        root, base_limits, std::move(sink), build_search_options(options, requested_multipv));
+    handle.wait();
+
+    if (root_capture.result.failed && !root_capture.result.best_move.has_value()) {
+        return std::unexpected("search failed while annotating position");
+    }
+
+    detail::RootAnalysisOutput out;
+    out.best_move = root_capture.result.best_move.value_or(
+        root_capture.primary && !root_capture.primary->pv.empty()
+            ? root_capture.primary->pv.front()
+            : played_move);
+    out.best_eval = MoveScoreEval{root_capture.result.score_cp, root_capture.result.mate};
+    out.completed_depth = root_capture.result.completed_depth > 0
+        ? root_capture.result.completed_depth
+        : (root_capture.primary ? root_capture.primary->depth : 0);
+    out.best_pv = std::move(root_capture.result.pv);
+
+    if (legal_count >= 2 && root_capture.secondary.has_value() &&
+        !root_capture.secondary->pv.empty() &&
+        root_capture.secondary->depth >= out.completed_depth &&
+        root_capture.secondary->pv.front() != out.best_move) {
+        out.second_best_move = root_capture.secondary->pv.front();
+        out.second_best_eval = MoveScoreEval{
+            root_capture.secondary->score_cp,
+            root_capture.secondary->mate,
+        };
+        out.second_pv = std::move(root_capture.secondary->pv);
+    } else if (legal_count >= 2) {
+        const SearchInfo* runner_up = nullptr;
+        int runner_up_cp = std::numeric_limits<int>::min();
+        for (const SearchInfo& candidate : root_capture.by_root_move) {
+            if (candidate.pv.empty() || candidate.pv.front() == out.best_move ||
+                candidate.depth + 1 < out.completed_depth) {
+                continue;
+            }
+            const int candidate_cp =
+                effective_cp(MoveScoreEval{candidate.score_cp, candidate.mate});
+            if (runner_up == nullptr ||
+                candidate.depth > runner_up->depth ||
+                (candidate.depth == runner_up->depth && candidate_cp > runner_up_cp)) {
+                runner_up = &candidate;
+                runner_up_cp = candidate_cp;
+            }
+        }
+        if (runner_up != nullptr) {
+            out.second_best_move = runner_up->pv.front();
+            out.second_best_eval = MoveScoreEval{runner_up->score_cp, runner_up->mate};
+            out.second_pv = runner_up->pv;
+        }
+    }
+    return out;
+}
+
+[[nodiscard]] std::expected<detail::PlayedMoveAnalysisOutput, std::string> koi_analyze_played(
+    void* context, const GameState& root, const Move played_move,
+    const SearchLimits& base_limits, const MoveAnnotationOptions& options) {
+    auto* service = static_cast<KoiServiceRootContext*>(context)->service;
+    SearchLimits restricted_limits = base_limits;
+    restricted_limits.search_moves_specified = true;
+    restricted_limits.search_moves = {played_move};
+    const SearchResult played_result = run_single_line_search(
+        *service, root, std::move(restricted_limits), build_search_options(options, 1));
+    if (played_result.failed && !played_result.best_move.has_value()) {
+        return std::unexpected("search failed while evaluating played move");
+    }
+    detail::PlayedMoveAnalysisOutput out;
+    out.eval = MoveScoreEval{played_result.score_cp, played_result.mate};
+    out.pv = played_result.pv;
+    return out;
+}
+
 } // namespace
 
 std::string_view move_annotation_name(const MoveAnnotation annotation) noexcept {
@@ -499,132 +617,39 @@ MoveAnnotation classify_move_annotation(const MoveClassificationInput& input) no
     return MoveAnnotation::good;
 }
 
-std::expected<MoveAnnotationResult, std::string> analyze_and_annotate_move(
-    SearchService& service, const GameState& root, const Move played_move,
-    const MoveAnnotationOptions& options) {
+namespace detail {
+
+std::expected<MoveAnnotationResult, std::string> analyze_move_with_backend(
+    void* context, AnalyzeRootFn root_fn, AnalyzePlayedMoveFn played_fn,
+    const GameState& root, const Move played_move,
+    const SearchLimits& base_limits, const MoveAnnotationOptions& options) {
     if (played_move.is_no_move() || !root.is_legal(played_move)) {
         return std::unexpected("move is illegal in the current position");
     }
 
-    const auto limits_expected = build_base_limits(options);
-    if (!limits_expected) {
-        return std::unexpected(limits_expected.error());
-    }
-    const SearchLimits base_limits = *limits_expected;
-
     const std::size_t legal_count = root.legal_moves_into({});
-
-    CapturedMultiPv root_capture;
-    SearchEventSink sink;
-    sink.on_info = [&root_capture](const SearchInfo& info) {
-        if (!info.currmove.is_no_move()) {
-            return;
-        }
-        std::lock_guard lock(root_capture.mutex);
-        if (info.multipv == 1 &&
-            (!root_capture.primary || info.depth >= root_capture.primary->depth)) {
-            root_capture.primary = info;
-        } else if (info.multipv == 2 &&
-                   (!root_capture.secondary || info.depth >= root_capture.secondary->depth)) {
-            root_capture.secondary = info;
-        }
-        if (!info.pv.empty()) {
-            const Move root_move = info.pv.front();
-            auto existing = std::find_if(
-                root_capture.by_root_move.begin(), root_capture.by_root_move.end(),
-                [root_move](const SearchInfo& entry) {
-                    return !entry.pv.empty() && entry.pv.front() == root_move;
-                });
-            if (existing == root_capture.by_root_move.end()) {
-                root_capture.by_root_move.push_back(info);
-            } else if (info.depth >= existing->depth) {
-                *existing = info;
-            }
-        }
-    };
-    sink.on_complete = [&root_capture](const SearchResult& result) {
-        std::lock_guard lock(root_capture.mutex);
-        root_capture.result = result;
-        root_capture.has_result = true;
-    };
-
-    const std::size_t requested_multipv = std::min<std::size_t>(2, legal_count);
-    SearchHandle handle = service.start(
-        root, base_limits, std::move(sink), build_search_options(options, requested_multipv));
-    handle.wait();
-
-    if (root_capture.result.failed && !root_capture.result.best_move.has_value()) {
-        return std::unexpected("search failed while annotating position");
+    auto root_expected = root_fn(context, root, played_move, base_limits, legal_count, options);
+    if (!root_expected) {
+        return std::unexpected(root_expected.error());
     }
 
-    const Move best_move =
-        root_capture.result.best_move.value_or(
-            root_capture.primary && !root_capture.primary->pv.empty()
-                ? root_capture.primary->pv.front()
-                : played_move);
-    const MoveScoreEval best_eval{root_capture.result.score_cp, root_capture.result.mate};
-    const int completed_depth =
-        root_capture.result.completed_depth > 0
-            ? root_capture.result.completed_depth
-            : (root_capture.primary ? root_capture.primary->depth : 0);
-
-    std::optional<Move> second_best_move;
-    std::optional<MoveScoreEval> second_best_eval;
-    std::vector<Move> second_pv;
-    if (legal_count >= 2 && root_capture.secondary.has_value() &&
-        !root_capture.secondary->pv.empty() &&
-        root_capture.secondary->depth >= completed_depth &&
-        root_capture.secondary->pv.front() != best_move) {
-        second_best_move = root_capture.secondary->pv.front();
-        second_best_eval = MoveScoreEval{
-            root_capture.secondary->score_cp,
-            root_capture.secondary->mate,
-        };
-        second_pv = root_capture.secondary->pv;
-    } else if (legal_count >= 2) {
-        const SearchInfo* runner_up = nullptr;
-        int runner_up_cp = std::numeric_limits<int>::min();
-        for (const SearchInfo& candidate : root_capture.by_root_move) {
-            if (candidate.pv.empty() || candidate.pv.front() == best_move ||
-                candidate.depth + 1 < completed_depth) {
-                continue;
-            }
-            const int candidate_cp =
-                effective_cp(MoveScoreEval{candidate.score_cp, candidate.mate});
-            if (runner_up == nullptr ||
-                candidate.depth > runner_up->depth ||
-                (candidate.depth == runner_up->depth && candidate_cp > runner_up_cp)) {
-                runner_up = &candidate;
-                runner_up_cp = candidate_cp;
-            }
-        }
-        if (runner_up != nullptr) {
-            second_best_move = runner_up->pv.front();
-            second_best_eval = MoveScoreEval{runner_up->score_cp, runner_up->mate};
-            second_pv = runner_up->pv;
-        }
-    }
-
-    MoveScoreEval played_eval = best_eval;
-    std::vector<Move> played_pv = root_capture.result.pv;
-    if (played_move == best_move) {
-        played_eval = best_eval;
-        played_pv = root_capture.result.pv;
-    } else if (second_best_move.has_value() && *second_best_move == played_move &&
-               second_best_eval.has_value()) {
-        played_eval = *second_best_eval;
-        played_pv = second_pv;
+    MoveScoreEval played_eval = root_expected->best_eval;
+    std::vector<Move> played_pv = root_expected->best_pv;
+    if (played_move == root_expected->best_move) {
+        played_eval = root_expected->best_eval;
+        played_pv = root_expected->best_pv;
+    } else if (root_expected->second_best_move.has_value() &&
+               *root_expected->second_best_move == played_move &&
+               root_expected->second_best_eval.has_value()) {
+        played_eval = *root_expected->second_best_eval;
+        played_pv = std::move(root_expected->second_pv);
     } else {
-        SearchLimits restricted_limits = base_limits;
-        restricted_limits.search_moves_specified = true;
-        restricted_limits.search_moves = {played_move};
-        const SearchResult played_result = run_single_line_search(
-            service, root, std::move(restricted_limits), build_search_options(options, 1));
-        if (played_result.failed && !played_result.best_move.has_value()) {
-            return std::unexpected("search failed while evaluating played move");
+        auto played_expected = played_fn(context, root, played_move, base_limits, options);
+        if (!played_expected) {
+            return std::unexpected(played_expected.error());
         }
-        played_eval = MoveScoreEval{played_result.score_cp, played_result.mate};
-        played_pv = played_result.pv;
+        played_eval = played_expected->eval;
+        played_pv = std::move(played_expected->pv);
     }
 
     const std::uint32_t root_ply = compute_root_ply(root);
@@ -644,10 +669,10 @@ std::expected<MoveAnnotationResult, std::string> analyze_and_annotate_move(
 
     MoveClassificationInput input;
     input.played_move = played_move;
-    input.best_move = best_move;
-    input.best_eval = best_eval;
+    input.best_move = root_expected->best_move;
+    input.best_eval = root_expected->best_eval;
     input.played_eval = played_eval;
-    input.second_best_eval = second_best_eval;
+    input.second_best_eval = root_expected->second_best_eval;
     input.legal_move_count = legal_count;
     input.is_book_move = is_book_move;
     input.is_sacrifice = is_sacrifice;
@@ -659,12 +684,12 @@ std::expected<MoveAnnotationResult, std::string> analyze_and_annotate_move(
     output.ply = root_ply;
     output.side_to_move = root.side_to_move();
     output.played_move = played_move;
-    output.best_move = best_move;
-    output.best_eval = best_eval;
+    output.best_move = root_expected->best_move;
+    output.best_eval = root_expected->best_eval;
     output.played_eval = played_eval;
-    output.second_best_eval = second_best_eval;
-    output.centipawn_loss = compute_centipawn_loss(best_eval, played_eval);
-    output.win_prob_before = win_probability_from_eval(best_eval);
+    output.second_best_eval = root_expected->second_best_eval;
+    output.centipawn_loss = compute_centipawn_loss(root_expected->best_eval, played_eval);
+    output.win_prob_before = win_probability_from_eval(root_expected->best_eval);
     output.win_prob_after = win_probability_from_eval(played_eval);
     output.accuracy_percent =
         move_accuracy_percent(output.win_prob_before, output.win_prob_after);
@@ -676,8 +701,8 @@ std::expected<MoveAnnotationResult, std::string> analyze_and_annotate_move(
             output.centipawn_loss = 0;
         }
     }
-    output.depth = completed_depth;
-    output.best_pv = root_capture.result.pv;
+    output.depth = root_expected->completed_depth;
+    output.best_pv = std::move(root_expected->best_pv);
     output.played_pv = std::move(played_pv);
     output.is_sacrifice = is_sacrifice;
     output.is_capture_move = is_capture_move;
@@ -686,8 +711,9 @@ std::expected<MoveAnnotationResult, std::string> analyze_and_annotate_move(
     return output;
 }
 
-std::expected<GameAnnotationResult, std::string> annotate_game(
-    SearchService& service, const GameState& initial_position, const std::span<const Move> moves,
+std::expected<GameAnnotationResult, std::string> annotate_game_with_backend(
+    void* context, AnalyzeRootFn root_fn, AnalyzePlayedMoveFn played_fn,
+    const GameState& initial_position, const std::span<const Move> moves,
     const MoveAnnotationOptions& options) {
     const auto limits_expected = build_base_limits(options);
     if (!limits_expected) {
@@ -713,7 +739,8 @@ std::expected<GameAnnotationResult, std::string> annotate_game(
             return std::unexpected(
                 "illegal move at ply " + std::to_string(index) + ": " + move.uci());
         }
-        auto annotated = analyze_and_annotate_move(service, cursor, move, ply_options);
+        auto annotated = analyze_move_with_backend(
+            context, root_fn, played_fn, cursor, move, *limits_expected, ply_options);
         if (!annotated) {
             return std::unexpected(annotated.error());
         }
@@ -744,6 +771,29 @@ std::expected<GameAnnotationResult, std::string> annotate_game(
     finalize_player_summary(game_result.white, white_accuracy_sum, white_cpl_sum);
     finalize_player_summary(game_result.black, black_accuracy_sum, black_cpl_sum);
     return game_result;
+}
+
+} // namespace detail
+
+std::expected<MoveAnnotationResult, std::string> analyze_and_annotate_move(
+    SearchService& service, const GameState& root, const Move played_move,
+    const MoveAnnotationOptions& options) {
+    const auto limits_expected = build_base_limits(options);
+    if (!limits_expected) {
+        return std::unexpected(limits_expected.error());
+    }
+    KoiServiceRootContext ctx{&service};
+    return detail::analyze_move_with_backend(
+        &ctx, &koi_analyze_root, &koi_analyze_played, root, played_move,
+        *limits_expected, options);
+}
+
+std::expected<GameAnnotationResult, std::string> annotate_game(
+    SearchService& service, const GameState& initial_position, const std::span<const Move> moves,
+    const MoveAnnotationOptions& options) {
+    KoiServiceRootContext ctx{&service};
+    return detail::annotate_game_with_backend(
+        &ctx, &koi_analyze_root, &koi_analyze_played, initial_position, moves, options);
 }
 
 } // namespace koi

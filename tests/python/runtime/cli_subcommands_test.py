@@ -1343,6 +1343,58 @@ class CliSubcommandsTest(unittest.TestCase):
                 self.assertEqual(bad_fixture.returncode, 2, bad_fixture.stdout)
                 self.assertIn(expected_err, bad_fixture.stderr)
 
+    def test_elo_subcommand_and_external_uci_engine(self) -> None:
+        direct_hce = self._run(
+            ["--hce", "elo", "--depth", "2", "moves", "f2f3", "e7e5", "g2g4", "d8h4"],
+            disable_nnue=True,
+            timeout=30,
+        )
+        self.assertEqual(direct_hce.returncode, 0, direct_hce.stderr)
+        self.assertEqual(direct_hce.stderr, "")
+        self.assertIn("Estimated Elo :", direct_hce.stdout)
+        self.assertIn("White\n", direct_hce.stdout)
+        self.assertIn("Black\n", direct_hce.stdout)
+
+        # Use `koi` itself in HCE mode as an external UCI analysis engine on the real
+        # 80-ply Stockfish PGN fixture (validates zero-network CLI --engine + PGN).
+        pgn_fixture = ROOT / "tests" / "data" / "games" / "2026-09-05-koi-vs-stockfish-19.pgn"
+        ext_pgn = self._run(
+            ["elo", "--engine", str(self.engine), "--pgn", str(pgn_fixture), "--depth", "1"],
+            disable_nnue=True,
+            extra_env={"KOI_EVALUATOR": "hce"},
+            timeout=60,
+        )
+        self.assertEqual(ext_pgn.returncode, 0, ext_pgn.stderr)
+        self.assertEqual(ext_pgn.stderr, "")
+        self.assertIn("Engine         : Koi ", ext_pgn.stdout)
+        self.assertIn("(plies: 80,", ext_pgn.stdout)
+        self.assertIn("White (Koi Engine)", ext_pgn.stdout)
+        self.assertIn("Black (Stockfish 19)", ext_pgn.stdout)
+
+        interactive_ext = self._run(
+            [
+                "--hce",
+                "-c",
+                f"setoption name AnalysisEngine value {self.engine}",
+                "-c",
+                "position startpos moves f2f3 e7e5 g2g4 d8h4",
+                "-c",
+                "elo depth 2",
+            ],
+            disable_nnue=True,
+            extra_env={"KOI_EVALUATOR": "hce"},
+            timeout=30,
+        )
+        self.assertEqual(interactive_ext.returncode, 0, interactive_ext.stderr)
+        self.assertEqual(interactive_ext.stderr, "")
+        self.assertIn("info string elo engine Koi ", interactive_ext.stdout)
+        self.assertIn("info string elo white ", interactive_ext.stdout)
+        self.assertIn("info string elo black ", interactive_ext.stdout)
+
+        bad_elo = self._run(["elo"], disable_nnue=True)
+        self.assertEqual(bad_elo.returncode, 2)
+        self.assertIn("elo requires", bad_elo.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

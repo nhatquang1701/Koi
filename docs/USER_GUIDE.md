@@ -818,7 +818,7 @@ from the starting position (for example, `bestmove e2e4`).
 
 ### UCI Options Quick Reference
 
-Koi advertises 27 options during the `uci` handshake (plus two unadvertised `Debug` / `DebugFile` diagnostics options):
+Koi advertises 28 options during the `uci` handshake (plus two unadvertised `Debug` / `DebugFile` diagnostics options):
 
 | Option | Type | Default | Range / Values | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
@@ -848,6 +848,7 @@ Koi advertises 27 options during the `uci` handshake (plus two unadvertised `Deb
 | `Syzygy50MoveRule` | `check` | `true` | `true` / `false` | Respect 50-move draw clock in Syzygy probing |
 | `EvalFile` | `string` | `""` | Path | NNUE network path (`<autodiscovery>` marker when auto-loaded) |
 | `EvalMode` | `combo` | `nnue` | `nnue`, `hce` | Active evaluator backend (NNUE or clean tapered HCE) |
+| `AnalysisEngine` | `string` | `""` | Path | Optional external UCI engine binary (e.g. Stockfish 19) for `elo` |
 | `Protocol` | `combo` | `uci` | `uci`, `usi`, `ucci`, `ucicyclone`, `xboard` | Wire protocol dialect (or `--protocol <name>` at launch) |
 
 ### Timing controls

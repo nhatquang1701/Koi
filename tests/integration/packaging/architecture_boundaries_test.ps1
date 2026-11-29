@@ -49,6 +49,14 @@ foreach ($source in $engineSources) {
     $relative = [System.IO.Path]::GetRelativePath($repositoryRoot, $source.FullName).Replace('\', '/')
     if ($relative -eq 'src/koi/uci_controller.cpp') { continue }
     $content = Get-Content -LiteralPath $source.FullName -Raw
+    # external_uci_engine.cpp is the outbound UCI client parser reading a child
+    # engine's stdout (never a wire protocol writer on Koi's own stdout).
+    if ($relative -eq 'src/koi/detail/external_uci_engine.cpp') {
+        if ($content -match '#include\s*<iostream>|\bstd::cout\b') {
+            Fail "$relative must not include <iostream> or write to std::cout"
+        }
+        continue
+    }
     foreach ($literal in $protocolLiterals) {
         if ($content.Contains($literal)) {
             Fail "protocol literal $literal found outside uci_controller.cpp in $relative"
@@ -143,8 +151,8 @@ if (-not (Test-Path -LiteralPath $optionTablePath)) {
     Fail 'src/koi/detail/uci_option_table.hpp is missing'
 } else {
     $optionTable = Get-Content -LiteralPath $optionTablePath -Raw
-    if ($optionTable -notmatch 'array<UciOptionDescriptor, 29>') {
-        Fail 'the option catalog must declare the 29-entry table'
+    if ($optionTable -notmatch 'array<UciOptionDescriptor, 30>') {
+        Fail 'the option catalog must declare the 30-entry table'
     }
     $controllerSource = Read-RepositoryFile 'src/koi/uci_controller.cpp'
     if ($controllerSource -match 'enum class UciOptionKind') {
