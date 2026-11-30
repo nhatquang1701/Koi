@@ -13,14 +13,17 @@ namespace koi::detail {
 // the halfmove clock.  Search bounds are different: a reversible continuation
 // can reach a 50/75-move draw from one clock value but not another.  Reversible
 // ancestor context matters as well: the same descendant can be a repetition
-// in one history and a fresh position in another. Keep both pieces of rule
-// state in the private search key without changing the public TT format or
+// in one history and a fresh position in another. Normalize pre-80 halfmove
+// clocks to 0 so quiet transpositions reuse TT entries, keep clocks >= 80
+// distinct for 50/75-move draw accuracy, and isolate suppressed null-branch
+// history in the private search key without changing the public TT format or
 // the identity key used by UCI/search-session cancellation.
 [[nodiscard]] inline std::uint64_t search_transposition_key(
     const std::uint64_t position_key, const int halfmove_clock,
     const bool repetition_history_suppressed) noexcept {
+    const int clock_bucket = halfmove_clock >= 80 ? halfmove_clock : 0;
     std::uint64_t key = position_key ^
-        (static_cast<std::uint64_t>(halfmove_clock) +
+        (static_cast<std::uint64_t>(clock_bucket) +
          0x9E3779B97F4A7C15ULL);
     // The reversible-history fingerprint deliberately stays out of the key:
     // it is order-sensitive and would defeat transposition reuse across move

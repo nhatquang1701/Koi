@@ -280,11 +280,14 @@ Details (`src/koi/position.cpp`):
 
 It **does not** include the halfmove clock, fullmove number, repetition history,
 or future repetition potential. `repetition_history_fingerprint()` is a separate
-search-only key over reversible ancestor keys. `pawn_key()` covers only the two
-pawn bitboards, and `polyglot_key()` is the compatibility-mirror key used by the
-opening book. `SearchContext::evaluate` keys its 16K direct-mapped static-evaluation
-cache by `position_key()` XORed with a side-to-move salt (`kSideToMoveCacheSalt`;
-`fullmove_number` is not mixed).
+search-only key over reversible ancestor keys. `detail::search_transposition_key()`
+mixes a halfmove-clock bucket (`halfmove_clock >= 80 ? halfmove_clock : 0`,
+maximizing transposition reuse far from the 50-move boundary while isolating
+exact near-draw clocks) and a separate salt for `repetition_history_suppressed`.
+`pawn_key()` covers only the two pawn bitboards, and `polyglot_key()` is the
+compatibility-mirror key used by the opening book. `SearchContext::evaluate` keys
+its 16K direct-mapped static-evaluation cache by `position_key()` XORed with a
+side-to-move salt (`kSideToMoveCacheSalt`; `fullmove_number` is not mixed).
 
 ## 4. Evaluation
 

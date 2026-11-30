@@ -4222,6 +4222,26 @@ void test_qsearch_exact_tt_cutoff_precedes_tactical_move_generation() {
             "an exact qsearch TT cutoff must skip tactical move generation");
 }
 
+void test_search_transposition_key_normalizes_pre80_halfmove_clock() {
+    const std::uint64_t pos_key = koi::GameState::startpos().position_key();
+    const std::uint64_t clock0 = koi::detail::search_transposition_key(pos_key, 0, false);
+    require(koi::detail::search_transposition_key(pos_key, 1, false) == clock0 &&
+                koi::detail::search_transposition_key(pos_key, 25, false) == clock0 &&
+                koi::detail::search_transposition_key(pos_key, 79, false) == clock0,
+            "halfmove clocks below 80 must share one transposition bucket");
+
+    const std::uint64_t clock80 = koi::detail::search_transposition_key(pos_key, 80, false);
+    const std::uint64_t clock81 = koi::detail::search_transposition_key(pos_key, 81, false);
+    const std::uint64_t clock99 = koi::detail::search_transposition_key(pos_key, 99, false);
+    require(clock80 != clock0 && clock81 != clock80 && clock99 != clock81 &&
+                clock99 != clock80,
+            "halfmove clocks >= 80 must stay distinct for 50/75-move draw accuracy");
+
+    require(koi::detail::search_transposition_key(pos_key, 0, true) != clock0 &&
+                koi::detail::search_transposition_key(pos_key, 80, true) != clock80,
+            "suppressed repetition history must remain isolated below and above 80");
+}
+
 void test_qsearch_lower_tt_cutoff_is_limited_to_null_windows() {
     koi::test::MaterialEvaluator evaluator;
     koi::SearchLimits limits;
@@ -5528,6 +5548,7 @@ int main(int argc, char** argv) {
         {"service hash persistence", test_service_hash_configuration_survives_default_start_and_non_default_override},
         {"search timing context", test_search_result_reports_root_tt_timing_context},
         {"hash bounds and clear", test_hash_configuration_clamps_to_uci_bounds_and_clear_discards_warmed_entries},
+        {"search transposition key halfmove normalization", test_search_transposition_key_normalizes_pre80_halfmove_clock},
         {"transposition table", test_transposition_table_stores_probes_and_clears_entries},
         {"transposition table hashfull", test_transposition_table_reports_hashfull_occupancy},
         {"transposition table memory cap", test_transposition_table_caps_large_requests_without_throwing},
