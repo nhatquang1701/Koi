@@ -69,8 +69,8 @@ inline constexpr int kReverseFutilityMinimumDepth = 1;
 // already keep Koi's version far more conservative than the reference, so the
 // depth envelope can match it without weakening the gate's calibration.
 inline constexpr int kReverseFutilityMaximumDepth = 18;
-inline constexpr int kReverseFutilityBaseMargin = 80;
-inline constexpr int kReverseFutilityDepthMargin = 60;
+inline constexpr int kReverseFutilityBaseMargin = 70;
+inline constexpr int kReverseFutilityDepthMargin = 55;
 inline constexpr int kReverseFutilityImprovingDiscount = 32;
 inline constexpr int kReverseFutilityWorseningSurcharge = 24;
 // A continuation-history pruning threshold adapted to Koi's signed history

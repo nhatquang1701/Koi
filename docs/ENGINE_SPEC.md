@@ -516,7 +516,7 @@ unless another file is named.
 | PVS | Full-window first move, null-window scouts for the rest, full re-search on fail-high |
 | Null-move pruning | Eligible at non-PV cut nodes (ply > 0, `ply >= null_verification_min_ply`) when depth ≥ 4, not checked, `beta` finite, `beta - alpha <= 1`, not repetition-sensitive, both sides have non-pawn material, `halfmove_clock < 90` (`kNullMoveRuleSafetyHalfmoves`), and static eval ≥ `beta` (active across all phases including low-phase `phase < 8` and sparse ≤ 8-piece endgames); `R = min(depth - 1, 3 + depth/3 + min((eval - beta)/200, 3))` (retaining ≥ 1 regular reply ply) |
 | Null-move verification | When `depth >= 16` (and `R >= 3`) OR in low-phase (`phase < 8`) / sparse (`piece_count <= 8`) endgames (provided `null_verification_min_ply == 0`), a no-null confirmation search (TT enabled, blocking nested null moves until `ply + 3*null_depth/4`) must reproduce the fail-high; otherwise the reduced null probe's cutoff applies directly (`SearchPolicy::dynamic_null_move`, `SearchContext::negamax`) |
-| Reverse futility | Depth 1..18, non-PV, not checked, static eval ≥ beta (including quiet TT-move nodes); margin `80 + 60*depth - 32*improving + 24*opponent_worsening` |
+| Reverse futility | Depth 1..18, non-PV, not checked, static eval ≥ beta (including quiet TT-move nodes); margin `70 + 55*depth - 32*improving - 24*opponent_worsening` |
 | Razoring | Depth 1 only, static eval + `120 * depth^2 <= alpha`; a qsearch upper bound is used and may return a selective score |
 | ProbCut | Depth ≥ 3, non-PV cut node, static eval ≥ `beta - 160 - 16*depth`; margin `241 - 64*improving`; reduced depth `max(0, depth - (improving ? 5 : 3))`; qsearch then reduced regular confirmation without `!selective_bound` discard; TT ProbCut additionally needs depth ≥ 4, a lower TT bound at `depth - 4`, and score ≥ `beta + 428` |
 | Internal iterative reduction (IIR) | Non-PV, not checked, not claimable-draw/excluded/repetition-sensitive, ply > 0: depth is reduced by 1 either when no TT move is present at depth ≥ 4 (depth ≥ 6 on TT-PV nodes, pawn endgames, or sparse ≤ 8-piece positions), or on non-TT-PV, non-pawn-endgame, > 8-piece cut nodes at depth ≥ 4 when the TT entry depth is ≤ depth - 4 |
@@ -568,7 +568,7 @@ unless another file is named.
 | `kTrueInternalIterativeDeepeningMinimumDepth` | 6 | same |
 | `kTranspositionProbCutMargin` | 428 | same |
 | `kReverseFutilityMinimumDepth` / `MaximumDepth` | 1 / 18 | same |
-| `kReverseFutilityBaseMargin` / `DepthMargin` / `ImprovingDiscount` / `WorseningSurcharge` | 80 / 60 / 32 / 24 | same |
+| `kReverseFutilityBaseMargin` / `DepthMargin` / `ImprovingDiscount` / `WorseningSurcharge` | 70 / 55 / 32 / 24 | same |
 | `kNegativeContinuationHistoryBase` | 4,136 | same |
 | `kNullMoveVerificationMinimumDepth` | 16 | same |
 | `kTablebaseInteriorWinScore` / `LossScore` | ±90,000 | same |

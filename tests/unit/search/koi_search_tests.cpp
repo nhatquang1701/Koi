@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "../../support/material_evaluator.hpp"
+#include "koi/classical_evaluator.hpp"
 #include "koi/detail/root_fallback.hpp"
 #include "koi/detail/search_context.hpp"
 #include "koi/detail/search_ordering.hpp"
@@ -1546,11 +1547,12 @@ void test_short_search_rejects_the_c5b4_queen_check_trap() {
     limits.movetime = 250ms;
     koi::SearchOptions options;
     // Keep the 250 ms short-search contract free of cold 512 MiB page-fault
-    // stalls and Lazy SMP helper-TT races under the material-only fixture (the
-    // fail-high depth-7 mate interaction is pinned deterministically right below).
+    // stalls and Lazy SMP helper-TT races, and use ClassicalEvaluator since
+    // MaterialEvaluator lacks king-safety terms (the deterministic 400,000-node
+    // MaterialEvaluator mate check remains pinned right below).
     options.hash_mb = 16;
     options.threads = 1;
-    koi::SearchService service(std::make_shared<koi::test::MaterialEvaluator>());
+    koi::SearchService service(std::make_shared<koi::ClassicalEvaluator>());
     const koi::SearchResult result = search(service, root, limits, options);
 
     require(result.best_move.has_value() && root.is_legal(*result.best_move),
