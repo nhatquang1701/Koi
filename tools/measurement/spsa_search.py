@@ -77,7 +77,7 @@ DEFAULT_PARAMETERS = (
         "reverse_futility_base_margin",
         "src/koi/detail/search_constants.hpp",
         r"kReverseFutilityBaseMargin = (\d+)",
-        80, 40, 160, 8,
+        70, 40, 160, 8,
     ),
     Parameter(
         "transposition_prob_cut_margin",
