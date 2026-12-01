@@ -28,8 +28,69 @@ namespace {
 constexpr int kWdlScoreLimit = 1'000;
 
 template <typename T>
-std::string debug_optional(const std::optional<T>& value) {
-    return value.has_value() ? std::to_string(*value) : "-";
+void append_int(std::string& out, const T value) {
+    std::array<char, 32> buf{};
+    const auto [ptr, ec] = std::to_chars(buf.data(), buf.data() + buf.size(), value);
+    if (ec == std::errc{}) {
+        out.append(buf.data(), static_cast<std::size_t>(ptr - buf.data()));
+    }
+}
+
+void append_signed_int(std::string& out, const int value) {
+    if (value >= 0) {
+        out.push_back('+');
+    }
+    append_int(out, value);
+}
+
+template <typename T>
+void append_optional(std::string& out, const std::optional<T>& value) {
+    if (value.has_value()) {
+        append_int(out, *value);
+    } else {
+        out.push_back('-');
+    }
+}
+
+[[nodiscard]] constexpr bool is_ascii_space(const char ch) noexcept {
+    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f';
+}
+
+[[nodiscard]] std::vector<std::string_view> split_ascii_tokens(const std::string_view text) {
+    std::vector<std::string_view> tokens;
+    std::size_t pos = 0;
+    while (pos < text.size()) {
+        while (pos < text.size() && is_ascii_space(text[pos])) {
+            ++pos;
+        }
+        if (pos >= text.size()) {
+            break;
+        }
+        const std::size_t start = pos;
+        while (pos < text.size() && !is_ascii_space(text[pos])) {
+            ++pos;
+        }
+        tokens.push_back(text.substr(start, pos - start));
+    }
+    return tokens;
+}
+
+[[nodiscard]] std::string join_token_views(const std::vector<std::string_view>& tokens,
+                                           const std::size_t first,
+                                           const std::size_t last) {
+    std::size_t total_size = 0;
+    for (std::size_t index = first; index < last; ++index) {
+        total_size += tokens[index].size() + (index > first ? 1U : 0U);
+    }
+    std::string result;
+    result.reserve(total_size);
+    for (std::size_t index = first; index < last; ++index) {
+        if (!result.empty()) {
+            result.push_back(' ');
+        }
+        result.append(tokens[index]);
+    }
+    return result;
 }
 
 bool parse_int64_token(const std::string_view value, std::int64_t& parsed) noexcept {
@@ -82,32 +143,61 @@ std::string debug_castling(const std::uint8_t rights) {
 }
 
 std::string debug_limits(const SearchLimits& limits) {
-    std::ostringstream stream;
-    stream << "depth=" << debug_optional(limits.depth)
-           << ",nodes=" << debug_optional(limits.nodes)
-           << ",movetime_ms=" <<
-        (limits.movetime.has_value() ? std::to_string(limits.movetime->count()) : "-")
-           << ",wtime_ms=" <<
-        (limits.white_clock.has_value() ? std::to_string(limits.white_clock->remaining.count()) : "-")
-           << ",btime_ms=" <<
-        (limits.black_clock.has_value() ? std::to_string(limits.black_clock->remaining.count()) : "-")
-           << ",winc_ms=" <<
-        (limits.white_clock.has_value() ? std::to_string(limits.white_clock->increment.count()) : "-")
-           << ",binc_ms=" <<
-        (limits.black_clock.has_value() ? std::to_string(limits.black_clock->increment.count()) : "-")
-           << ",movestogo=" << debug_optional(limits.moves_to_go)
-           << ",infinite=" << (limits.infinite ? "true" : "false")
-           << ",ponder=" << (limits.ponder ? "true" : "false")
-           << ",searchmoves=" << (limits.search_moves_specified ? "true" : "false");
+    std::string out;
+    out.reserve(160);
+    out += "depth=";
+    append_optional(out, limits.depth);
+    out += ",nodes=";
+    append_optional(out, limits.nodes);
+    out += ",movetime_ms=";
+    if (limits.movetime.has_value()) {
+        append_int(out, limits.movetime->count());
+    } else {
+        out.push_back('-');
+    }
+    out += ",wtime_ms=";
+    if (limits.white_clock.has_value()) {
+        append_int(out, limits.white_clock->remaining.count());
+    } else {
+        out.push_back('-');
+    }
+    out += ",btime_ms=";
+    if (limits.black_clock.has_value()) {
+        append_int(out, limits.black_clock->remaining.count());
+    } else {
+        out.push_back('-');
+    }
+    out += ",winc_ms=";
+    if (limits.white_clock.has_value()) {
+        append_int(out, limits.white_clock->increment.count());
+    } else {
+        out.push_back('-');
+    }
+    out += ",binc_ms=";
+    if (limits.black_clock.has_value()) {
+        append_int(out, limits.black_clock->increment.count());
+    } else {
+        out.push_back('-');
+    }
+    out += ",movestogo=";
+    append_optional(out, limits.moves_to_go);
+    out += ",infinite=";
+    out += limits.infinite ? "true" : "false";
+    out += ",ponder=";
+    out += limits.ponder ? "true" : "false";
+    out += ",searchmoves=";
+    out += limits.search_moves_specified ? "true" : "false";
     if (limits.search_moves_specified) {
         std::array<char, 5> move_buf{};
-        stream << ",searchmove_list=";
+        out += ",searchmove_list=";
         for (std::size_t index = 0; index < limits.search_moves.size(); ++index) {
-            if (index != 0) stream << ',';
-            stream << limits.search_moves[index].format_uci(move_buf);
+            if (index != 0) {
+                out.push_back(',');
+            }
+            out += limits.search_moves[index].format_uci(move_buf);
         }
     }
-    return stream.str();
+    return out;
 }
 
 const char* disposition_name(const CompletionDisposition disposition) noexcept {
@@ -144,10 +234,6 @@ std::string hex_bytes(const std::uint8_t* const data, const std::size_t count) {
 
 [[nodiscard]] constexpr char ascii_lower(const char ch) noexcept {
     return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
-}
-
-[[nodiscard]] constexpr bool is_ascii_space(const char ch) noexcept {
-    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f';
 }
 
 } // namespace
@@ -565,15 +651,20 @@ std::string format_ascii_board(const GameState& position) {
         return piece.color == Color::white ? symbol : static_cast<char>(symbol - 'A' + 'a');
     };
 
-    std::ostringstream buffer;
-    buffer << "\n +---+---+---+---+---+---+---+---+\n";
+    std::string buffer;
+    buffer.reserve(768);
+    buffer += "\n +---+---+---+---+---+---+---+---+\n";
     for (int rank = 7; rank >= 0; --rank) {
-        buffer << " |";
+        buffer += " |";
         for (int file = 0; file < 8; ++file) {
             const Piece piece = board[static_cast<std::size_t>(rank * 8 + file)];
-            buffer << ' ' << piece_symbol(piece) << " |";
+            buffer.push_back(' ');
+            buffer.push_back(piece_symbol(piece));
+            buffer += " |";
         }
-        buffer << ' ' << (rank + 1) << "\n +---+---+---+---+---+---+---+---+\n";
+        buffer.push_back(' ');
+        buffer.push_back(static_cast<char>('1' + rank));
+        buffer += "\n +---+---+---+---+---+---+---+---+\n";
     }
     const std::size_t legal_count = position.legal_moves_into({});
     std::string_view state_label = "ongoing";
@@ -604,38 +695,48 @@ std::string format_ascii_board(const GameState& position) {
         }
     }
     const std::uint64_t checkers_mask = position.checkers();
-    buffer << "   a   b   c   d   e   f   g   h\n\n"
-           << "Fen   : " << fen << '\n'
-           << "Key   : " << debug_hex(key) << '\n'
-           << "Side  : " << (white_to_move ? "white" : "black") << '\n'
-           << "Check : " << (checked ? "yes" : "no");
+    buffer += "   a   b   c   d   e   f   g   h\n\nFen   : ";
+    buffer += fen;
+    buffer += "\nKey   : ";
+    buffer += debug_hex(key);
+    buffer += "\nSide  : ";
+    buffer += white_to_move ? "white" : "black";
+    buffer += "\nCheck : ";
+    buffer += checked ? "yes" : "no";
     if (checkers_mask != 0) {
-        buffer << " (";
+        buffer += " (";
         bool first_checker = true;
         std::uint64_t remaining = checkers_mask;
         while (remaining != 0) {
             const auto square = static_cast<std::uint8_t>(std::countr_zero(remaining));
             remaining &= remaining - 1;
             if (!first_checker) {
-                buffer << ' ';
+                buffer.push_back(' ');
             }
             first_checker = false;
-            buffer << Square::from_index(square).uci();
+            buffer += Square::from_index(square).uci();
         }
-        buffer << ')';
+        buffer.push_back(')');
     }
-    buffer << '\n'
-           << "Moves : " << legal_count << '\n'
-           << "State : " << state_label << '\n';
-    return buffer.str();
+    buffer += "\nMoves : ";
+    append_int(buffer, legal_count);
+    buffer += "\nState : ";
+    buffer += state_label;
+    buffer.push_back('\n');
+    return buffer;
 }
 
 std::string format_key_info(const GameState& position) {
-    std::ostringstream buffer;
-    buffer << "Position key : " << debug_hex(position.position_key()) << '\n'
-           << "Pawn key     : " << debug_hex(position.pawn_key()) << '\n'
-           << "Polyglot key : " << debug_hex(position.polyglot_key()) << '\n';
-    return buffer.str();
+    std::string buffer;
+    buffer.reserve(108);
+    buffer += "Position key : ";
+    buffer += debug_hex(position.position_key());
+    buffer += "\nPawn key     : ";
+    buffer += debug_hex(position.pawn_key());
+    buffer += "\nPolyglot key : ";
+    buffer += debug_hex(position.polyglot_key());
+    buffer.push_back('\n');
+    return buffer;
 }
 
 namespace {
@@ -655,17 +756,21 @@ std::string format_legal_moves_impl(const GameState& position, const bool san) {
         }
     }
     std::sort(moves.begin(), moves.end());
-    std::ostringstream buffer;
-    buffer << "Legal moves (" << moves.size() << "):";
+    std::string buffer;
+    buffer.reserve(32U + moves.size() * 6U);
+    buffer += "Legal moves (";
+    append_int(buffer, moves.size());
+    buffer += "):";
     if (moves.empty()) {
-        buffer << " (none)";
+        buffer += " (none)";
     } else {
         for (const std::string& move : moves) {
-            buffer << ' ' << move;
+            buffer.push_back(' ');
+            buffer += move;
         }
     }
-    buffer << '\n';
-    return buffer.str();
+    buffer.push_back('\n');
+    return buffer;
 }
 
 } // namespace
@@ -704,17 +809,21 @@ std::string format_book_entries(const std::string_view book_name,
 }
 
 std::string format_syzygy_probe(const SyzygyTablebase* const syzygy, const GameState& position) {
-    std::ostringstream buffer;
+    std::string buffer;
+    buffer.reserve(96);
     if (syzygy == nullptr || !syzygy->enabled()) {
-        buffer << "Syzygy : unavailable\n";
+        buffer = "Syzygy : unavailable\n";
     } else if (!syzygy->probe_eligible(position)) {
-        buffer << "Syzygy : loaded (max " << syzygy->large_table_limit()
-               << " pieces; position has " << position.piece_count()
-               << ", not eligible)\n";
+        buffer += "Syzygy : loaded (max ";
+        append_int(buffer, syzygy->large_table_limit());
+        buffer += " pieces; position has ";
+        append_int(buffer, position.piece_count());
+        buffer += ", not eligible)\n";
     } else if (const std::optional<SyzygyRootResult> root = syzygy->probe_root(position);
                !root.has_value()) {
-        buffer << "Syzygy : loaded (max " << syzygy->large_table_limit()
-               << " pieces; no hit)\n";
+        buffer += "Syzygy : loaded (max ";
+        append_int(buffer, syzygy->large_table_limit());
+        buffer += " pieces; no hit)\n";
     } else {
         const char* wdl_name = "draw";
         switch (root->wdl) {
@@ -734,19 +843,23 @@ std::string format_syzygy_probe(const SyzygyTablebase* const syzygy, const GameS
             wdl_name = "loss";
             break;
         }
-        buffer << "Syzygy : " << wdl_name << " (" << std::showpos << root->score.score_cp
-               << " cp) | moves:";
+        buffer += "Syzygy : ";
+        buffer += wdl_name;
+        buffer += " (";
+        append_signed_int(buffer, root->score.score_cp);
+        buffer += " cp) | moves:";
         if (root->moves.empty()) {
-            buffer << " (none)";
+            buffer += " (none)";
         } else {
             std::array<char, 5> move_buf{};
             for (const Move& move : root->moves) {
-                buffer << ' ' << move.format_uci(move_buf);
+                buffer.push_back(' ');
+                buffer += move.format_uci(move_buf);
             }
         }
-        buffer << '\n';
+        buffer.push_back('\n');
     }
-    return buffer.str();
+    return buffer;
 }
 
 std::string format_eval_summary(const GameState& position,
@@ -886,138 +999,206 @@ std::string format_interactive_help() {
 }
 
 std::string format_options_summary(const LiveOptionsSnapshot& snapshot) {
-    const auto bool_str = [](const bool value) noexcept -> const char* {
+    const auto bool_str = [](const bool value) noexcept -> std::string_view {
         return value ? "true" : "false";
     };
-    std::ostringstream buffer;
-    buffer << "Protocol        : " << snapshot.protocol_name << '\n'
-           << "Evaluator       : " << snapshot.evaluator_name << '\n'
-           << "EvalFile        : "
-           << (snapshot.eval_file.empty() ? "<autodiscovery>" : snapshot.eval_file) << '\n'
-           << "AnalysisEngine  : "
-           << (snapshot.analysis_engine.empty() ? "<built-in>" : snapshot.analysis_engine) << '\n'
-           << "Hash            : " << snapshot.hash_mb << " MB\n"
-           << "Threads         : " << snapshot.threads << '\n'
-           << "MultiPV         : " << snapshot.multi_pv << '\n'
-           << "Ponder          : " << bool_str(snapshot.ponder) << '\n'
-           << "UCI_AnalyseMode : " << bool_str(snapshot.analyse_mode) << '\n'
-           << "UCI_ShowWDL     : " << bool_str(snapshot.show_wdl) << '\n'
-           << "Contempt        : " << snapshot.contempt_cp << " cp\n"
-           << "Move Overhead   : " << snapshot.move_overhead_ms
-           << " ms (dynamic: " << bool_str(snapshot.dynamic_overhead)
-           << ", observed: " << snapshot.observed_gui_overhead_ms << " ms)\n"
-           << "Slow Mover      : " << snapshot.slow_mover_percent << " %\n"
-           << "RandomSeed      : " << snapshot.random_seed << '\n'
-           << "OwnBook         : " << bool_str(snapshot.own_book)
-           << " (explicit: " << bool_str(snapshot.own_book_explicit)
-           << ", available: " << bool_str(snapshot.book_available)
-           << ", file: " << snapshot.book_file
-           << ", depth: " << static_cast<unsigned>(snapshot.book_depth)
-           << ", random: " << bool_str(snapshot.book_random)
-           << ", safety: " << bool_str(snapshot.book_safety) << '/'
-           << static_cast<unsigned>(snapshot.book_safety_depth) << ")\n"
-           << "SyzygyPath      : "
-           << (snapshot.syzygy_path.empty() ? "<none>" : snapshot.syzygy_path)
-           << " (auto: " << bool_str(snapshot.syzygy_auto_detected)
-           << ", depth: " << static_cast<unsigned>(snapshot.syzygy_probe_depth)
-           << ", limit: " << static_cast<unsigned>(snapshot.syzygy_probe_limit)
-           << ", interior: " << static_cast<unsigned>(snapshot.syzygy_interior_depth)
-           << ", 50-move: " << bool_str(snapshot.syzygy_50_move_rule) << ")\n";
-    return buffer.str();
+    std::string buffer;
+    buffer.reserve(640);
+    buffer += "Protocol        : ";
+    buffer += snapshot.protocol_name;
+    buffer += "\nEvaluator       : ";
+    buffer += snapshot.evaluator_name;
+    buffer += "\nEvalFile        : ";
+    buffer += snapshot.eval_file.empty() ? std::string_view{"<autodiscovery>"} : std::string_view{snapshot.eval_file};
+    buffer += "\nAnalysisEngine  : ";
+    buffer += snapshot.analysis_engine.empty() ? std::string_view{"<built-in>"} : std::string_view{snapshot.analysis_engine};
+    buffer += "\nHash            : ";
+    append_int(buffer, snapshot.hash_mb);
+    buffer += " MB\nThreads         : ";
+    append_int(buffer, snapshot.threads);
+    buffer += "\nMultiPV         : ";
+    append_int(buffer, snapshot.multi_pv);
+    buffer += "\nPonder          : ";
+    buffer += bool_str(snapshot.ponder);
+    buffer += "\nUCI_AnalyseMode : ";
+    buffer += bool_str(snapshot.analyse_mode);
+    buffer += "\nUCI_ShowWDL     : ";
+    buffer += bool_str(snapshot.show_wdl);
+    buffer += "\nContempt        : ";
+    append_int(buffer, snapshot.contempt_cp);
+    buffer += " cp\nMove Overhead   : ";
+    append_int(buffer, snapshot.move_overhead_ms);
+    buffer += " ms (dynamic: ";
+    buffer += bool_str(snapshot.dynamic_overhead);
+    buffer += ", observed: ";
+    append_int(buffer, snapshot.observed_gui_overhead_ms);
+    buffer += " ms)\nSlow Mover      : ";
+    append_int(buffer, snapshot.slow_mover_percent);
+    buffer += " %\nRandomSeed      : ";
+    append_int(buffer, snapshot.random_seed);
+    buffer += "\nOwnBook         : ";
+    buffer += bool_str(snapshot.own_book);
+    buffer += " (explicit: ";
+    buffer += bool_str(snapshot.own_book_explicit);
+    buffer += ", available: ";
+    buffer += bool_str(snapshot.book_available);
+    buffer += ", file: ";
+    buffer += snapshot.book_file;
+    buffer += ", depth: ";
+    append_int(buffer, static_cast<unsigned>(snapshot.book_depth));
+    buffer += ", random: ";
+    buffer += bool_str(snapshot.book_random);
+    buffer += ", safety: ";
+    buffer += bool_str(snapshot.book_safety);
+    buffer.push_back('/');
+    append_int(buffer, static_cast<unsigned>(snapshot.book_safety_depth));
+    buffer += ")\nSyzygyPath      : ";
+    buffer += snapshot.syzygy_path.empty() ? std::string_view{"<none>"} : std::string_view{snapshot.syzygy_path};
+    buffer += " (auto: ";
+    buffer += bool_str(snapshot.syzygy_auto_detected);
+    buffer += ", depth: ";
+    append_int(buffer, static_cast<unsigned>(snapshot.syzygy_probe_depth));
+    buffer += ", limit: ";
+    append_int(buffer, static_cast<unsigned>(snapshot.syzygy_probe_limit));
+    buffer += ", interior: ";
+    append_int(buffer, static_cast<unsigned>(snapshot.syzygy_interior_depth));
+    buffer += ", 50-move: ";
+    buffer += bool_str(snapshot.syzygy_50_move_rule);
+    buffer += ")\n";
+    return buffer;
 }
 
 std::string format_nnue_info(const std::string_view display_path, const NnueNetwork& network) {
     const NnueManifest& manifest = network.manifest;
-    std::ostringstream buffer;
-    buffer << "NNUE file      : " << display_path << '\n'
-           << "Format version : v" << manifest.version << '\n'
-           << "Feature set    : " << manifest.feature_set << '\n'
-           << "Architecture   : " << manifest.layer_sizes[0] << " -> "
-           << manifest.layer_sizes[1];
+    std::string buffer;
+    buffer.reserve(320);
+    buffer += "NNUE file      : ";
+    buffer += display_path;
+    buffer += "\nFormat version : v";
+    append_int(buffer, manifest.version);
+    buffer += "\nFeature set    : ";
+    buffer += manifest.feature_set;
+    buffer += "\nArchitecture   : ";
+    append_int(buffer, manifest.layer_sizes[0]);
+    buffer += " -> ";
+    append_int(buffer, manifest.layer_sizes[1]);
     if (manifest.version == kKoiNnueHalfkaHmV9FormatVersion ||
         manifest.version == kKoiNnueHalfkaKingBucketV1FormatVersion ||
         (manifest.version == kKoiNnueHalfkaThreatV8FormatVersion &&
          manifest.layer_sizes[0] == kKoiNnueHalfkaKingBucketV1FeatureCount)) {
-        buffer << " x 2 -> " << manifest.layer_sizes[2];
+        buffer += " x 2 -> ";
+        append_int(buffer, manifest.layer_sizes[2]);
     } else if (manifest.version == kKoiNnueHalfkaThreatV5FormatVersion ||
                manifest.version == kKoiNnueHalfkaThreatV6FormatVersion ||
                manifest.version == kKoiNnueHalfkaThreatV8FormatVersion) {
-        buffer << " x 2 -> " << manifest.layer_sizes[2] << " -> " << manifest.layer_sizes[3];
+        buffer += " x 2 -> ";
+        append_int(buffer, manifest.layer_sizes[2]);
+        buffer += " -> ";
+        append_int(buffer, manifest.layer_sizes[3]);
     } else {
-        buffer << " -> " << manifest.layer_sizes[2] << " -> " << manifest.layer_sizes[3];
+        buffer += " -> ";
+        append_int(buffer, manifest.layer_sizes[2]);
+        buffer += " -> ";
+        append_int(buffer, manifest.layer_sizes[3]);
     }
-    buffer << '\n' << "Quantization   : " << manifest.quantization;
+    buffer += "\nQuantization   : ";
+    buffer += manifest.quantization;
     if (manifest.version == kKoiNnueHalfkaHmV9FormatVersion) {
-        buffer << " (QA=" << static_cast<unsigned>(network.qa)
-               << ", QB=" << static_cast<unsigned>(network.qb)
-               << ", scale=" << network.eval_scale << ')';
+        buffer += " (QA=";
+        append_int(buffer, static_cast<unsigned>(network.qa));
+        buffer += ", QB=";
+        append_int(buffer, static_cast<unsigned>(network.qb));
+        buffer += ", scale=";
+        append_int(buffer, network.eval_scale);
+        buffer.push_back(')');
     } else if (network.hidden_shift != 0 || network.bottleneck_shift != 0 ||
                network.output_shift != 0 || network.l1_shift != 0 ||
                network.l1_diff_shift != 0) {
-        buffer << " (shifts:"
-               << " h=" << static_cast<unsigned>(network.hidden_shift)
-               << " b=" << static_cast<unsigned>(network.bottleneck_shift)
-               << " o=" << static_cast<unsigned>(network.output_shift);
+        buffer += " (shifts: h=";
+        append_int(buffer, static_cast<unsigned>(network.hidden_shift));
+        buffer += " b=";
+        append_int(buffer, static_cast<unsigned>(network.bottleneck_shift));
+        buffer += " o=";
+        append_int(buffer, static_cast<unsigned>(network.output_shift));
         if (network.l1_shift != 0 || network.l1_diff_shift != 0) {
-            buffer << " l1=" << static_cast<unsigned>(network.l1_shift)
-                   << " diff=" << static_cast<unsigned>(network.l1_diff_shift);
+            buffer += " l1=";
+            append_int(buffer, static_cast<unsigned>(network.l1_shift));
+            buffer += " diff=";
+            append_int(buffer, static_cast<unsigned>(network.l1_diff_shift));
         }
-        buffer << ')';
+        buffer.push_back(')');
     }
-    buffer << '\n'
-           << "Payload bytes  : " << manifest.payload_size << '\n'
-           << "Payload SHA256 : "
-           << hex_bytes(manifest.network_sha256.data(), manifest.network_sha256.size()) << '\n'
-           << "Status         : valid (checksum verified)\n";
-    return buffer.str();
+    buffer += "\nPayload bytes  : ";
+    append_int(buffer, manifest.payload_size);
+    buffer += "\nPayload SHA256 : ";
+    buffer += hex_bytes(manifest.network_sha256.data(), manifest.network_sha256.size());
+    buffer += "\nStatus         : valid (checksum verified)\n";
+    return buffer;
 }
 
 std::string format_compiler_info(const std::string_view version, const std::string_view commit) {
-    std::ostringstream buffer;
-    buffer << "Koi " << version << " (" << commit << ")\n";
-    buffer << "Compiled by    : ";
+    std::string buffer;
+    buffer.reserve(192);
+    buffer += "Koi ";
+    buffer += version;
+    buffer += " (";
+    buffer += commit;
+    buffer += ")\nCompiled by    : ";
 #if defined(_MSC_VER)
-    buffer << "MSVC " << _MSC_VER;
+    buffer += "MSVC ";
+    append_int(buffer, _MSC_VER);
 #elif defined(__apple_build_version__)
-    buffer << "AppleClang " << __clang_major__ << '.' << __clang_minor__ << '.'
-           << __clang_patchlevel__;
+    buffer += "AppleClang ";
+    append_int(buffer, __clang_major__);
+    buffer.push_back('.');
+    append_int(buffer, __clang_minor__);
+    buffer.push_back('.');
+    append_int(buffer, __clang_patchlevel__);
 #elif defined(__clang__)
-    buffer << "Clang " << __clang_major__ << '.' << __clang_minor__ << '.'
-           << __clang_patchlevel__;
+    buffer += "Clang ";
+    append_int(buffer, __clang_major__);
+    buffer.push_back('.');
+    append_int(buffer, __clang_minor__);
+    buffer.push_back('.');
+    append_int(buffer, __clang_patchlevel__);
 #elif defined(__GNUC__)
-    buffer << "GCC " << __GNUC__ << '.' << __GNUC_MINOR__ << '.' << __GNUC_PATCHLEVEL__;
+    buffer += "GCC ";
+    append_int(buffer, __GNUC__);
+    buffer.push_back('.');
+    append_int(buffer, __GNUC_MINOR__);
+    buffer.push_back('.');
+    append_int(buffer, __GNUC_PATCHLEVEL__);
 #else
-    buffer << "Unknown";
+    buffer += "Unknown";
 #endif
-    buffer << "\nC++ standard   : C++26\nArchitecture   : ";
+    buffer += "\nC++ standard   : C++26\nArchitecture   : ";
 #if defined(__x86_64__) || defined(_M_X64)
-    buffer << "x86_64";
+    buffer += "x86_64";
 #elif defined(__aarch64__) || defined(_M_ARM64)
-    buffer << "arm64";
+    buffer += "arm64";
 #else
-    buffer << "64-bit";
+    buffer += "64-bit";
 #endif
-    buffer << "\nSIMD / ISA     : ";
+    buffer += "\nSIMD / ISA     : ";
 #if defined(KOI_CPU_REQUIRES_AVX512) || defined(__AVX512F__)
-    buffer << "AVX-512";
+    buffer += "AVX-512";
 #elif defined(KOI_CPU_REQUIRES_AVX2) || defined(__AVX2__)
-    buffer << "AVX2";
+    buffer += "AVX2";
 #elif defined(__ARM_NEON)
-    buffer << "NEON";
+    buffer += "NEON";
 #else
-    buffer << "baseline";
+    buffer += "baseline";
 #endif
 #if defined(KOI_PEXT_ATTACKS) || defined(__BMI2__)
-    buffer << " + BMI2 PEXT";
+    buffer += " + BMI2 PEXT";
 #endif
-    buffer << '\n';
-    return buffer.str();
+    buffer.push_back('\n');
+    return buffer;
 }
 
 SearchLimits parse_go_limits(const std::string_view arguments,
                              const std::chrono::milliseconds bare_go_fallback) {
-    std::istringstream command{std::string(arguments)};
-    const std::vector<std::string> tokens = remaining_tokens(command);
+    const std::vector<std::string_view> tokens = split_ascii_tokens(arguments);
     SearchLimits limits;
     std::optional<std::chrono::milliseconds> white_time;
     std::optional<std::chrono::milliseconds> black_time;
@@ -1025,7 +1206,7 @@ SearchLimits parse_go_limits(const std::string_view arguments,
     std::optional<std::chrono::milliseconds> black_increment;
 
     for (std::size_t index = 0; index < tokens.size(); ++index) {
-        const std::string& token = tokens[index];
+        const std::string_view token = tokens[index];
         if (token == "infinite") {
             limits.infinite = true;
             continue;
@@ -1054,7 +1235,7 @@ SearchLimits parse_go_limits(const std::string_view arguments,
             continue;
         }
 
-        const std::string& value = tokens[index + 1];
+        const std::string_view value = tokens[index + 1];
         if (token == "depth") {
             std::uint64_t parsed = 0;
             if (parse_uint64(value, parsed) && parsed > 0 &&
@@ -1499,16 +1680,16 @@ std::optional<std::string> flip_position_fen(const std::string_view fen) {
 
 std::string translate_ucci_go_arguments(const std::string_view arguments,
                                         const Color side_to_move) {
-    std::istringstream stream{std::string(arguments)};
-    const std::vector<std::string> tokens = remaining_tokens(stream);
-    std::ostringstream translated;
+    const std::vector<std::string_view> tokens = split_ascii_tokens(arguments);
+    std::string translated;
+    translated.reserve(arguments.size() + 32U);
     std::optional<std::int64_t> ucci_time;
     std::optional<std::int64_t> ucci_opptime;
     std::optional<std::int64_t> ucci_inc;
     std::optional<std::int64_t> ucci_oppinc;
 
     for (std::size_t index = 0; index < tokens.size(); ++index) {
-        const std::string& token = tokens[index];
+        const std::string_view token = tokens[index];
         if (index + 1 < tokens.size()) {
             std::int64_t val = 0;
             if (token == "time" && parse_int64_token(tokens[index + 1], val) && val >= 0) {
@@ -1532,40 +1713,44 @@ std::string translate_ucci_go_arguments(const std::string_view arguments,
                 continue;
             }
         }
-        if (translated.tellp() > 0) {
-            translated << ' ';
+        if (!translated.empty()) {
+            translated.push_back(' ');
         }
-        translated << token;
+        translated.append(token);
     }
 
     if (ucci_time.has_value()) {
-        if (translated.tellp() > 0) {
-            translated << ' ';
+        if (!translated.empty()) {
+            translated.push_back(' ');
         }
+        const auto append_kv = [&](const std::string_view key, const std::int64_t value) {
+            translated.append(key);
+            append_int(translated, value);
+        };
         if (side_to_move == Color::white) {
-            translated << "wtime " << *ucci_time;
-            if (ucci_opptime.has_value()) translated << " btime " << *ucci_opptime;
-            if (ucci_inc.has_value()) translated << " winc " << *ucci_inc;
-            if (ucci_oppinc.has_value()) translated << " binc " << *ucci_oppinc;
+            append_kv("wtime ", *ucci_time);
+            if (ucci_opptime.has_value()) append_kv(" btime ", *ucci_opptime);
+            if (ucci_inc.has_value()) append_kv(" winc ", *ucci_inc);
+            if (ucci_oppinc.has_value()) append_kv(" binc ", *ucci_oppinc);
         } else {
-            translated << "btime " << *ucci_time;
-            if (ucci_opptime.has_value()) translated << " wtime " << *ucci_opptime;
-            if (ucci_inc.has_value()) translated << " binc " << *ucci_inc;
-            if (ucci_oppinc.has_value()) translated << " winc " << *ucci_oppinc;
+            append_kv("btime ", *ucci_time);
+            if (ucci_opptime.has_value()) append_kv(" wtime ", *ucci_opptime);
+            if (ucci_inc.has_value()) append_kv(" binc ", *ucci_inc);
+            if (ucci_oppinc.has_value()) append_kv(" winc ", *ucci_oppinc);
         }
     }
-    return translated.str();
+    return translated;
 }
 
 std::string translate_usi_go_arguments(const std::string_view arguments) {
-    std::istringstream stream{std::string(arguments)};
-    const std::vector<std::string> tokens = remaining_tokens(stream);
-    std::ostringstream translated;
+    const std::vector<std::string_view> tokens = split_ascii_tokens(arguments);
+    std::string translated;
+    translated.reserve(arguments.size() + 16U);
     bool has_explicit = false;
     std::optional<std::int64_t> usi_byoyomi;
 
     for (std::size_t index = 0; index < tokens.size(); ++index) {
-        const std::string& token = tokens[index];
+        const std::string_view token = tokens[index];
         if (token == "byoyomi" && index + 1 < tokens.size()) {
             std::int64_t val = 0;
             if (parse_int64_token(tokens[index + 1], val) && val >= 0) {
@@ -1579,19 +1764,20 @@ std::string translate_usi_go_arguments(const std::string_view arguments) {
             token == "ponder" || token == "mate") {
             has_explicit = true;
         }
-        if (translated.tellp() > 0) {
-            translated << ' ';
+        if (!translated.empty()) {
+            translated.push_back(' ');
         }
-        translated << token;
+        translated.append(token);
     }
 
     if (usi_byoyomi.has_value() && !has_explicit) {
-        if (translated.tellp() > 0) {
-            translated << ' ';
+        if (!translated.empty()) {
+            translated.push_back(' ');
         }
-        translated << "movetime " << std::max<std::int64_t>(1, *usi_byoyomi);
+        translated += "movetime ";
+        append_int(translated, std::max<std::int64_t>(1, *usi_byoyomi));
     }
-    return translated.str();
+    return translated;
 }
 
 std::optional<std::pair<std::string, std::string>> parse_xboard_option_assignment(
@@ -1638,11 +1824,7 @@ bool is_bare_coordinate_move_token(const std::string_view token) noexcept {
 std::optional<ParsedCliPosition> parse_cli_position_with_history(
     const std::string_view spec, std::string& error) {
     error.clear();
-    std::istringstream stream{std::string(spec)};
-    std::vector<std::string> tokens;
-    for (std::string token; stream >> token;) {
-        tokens.push_back(std::move(token));
-    }
+    const std::vector<std::string_view> tokens = split_ascii_tokens(spec);
     if (tokens.empty()) {
         return ParsedCliPosition{GameState::startpos(), {}, GameState::startpos()};
     }
@@ -1665,7 +1847,7 @@ std::optional<ParsedCliPosition> parse_cli_position_with_history(
         while (moves_index < tokens.size() && tokens[moves_index] != "moves") {
             ++moves_index;
         }
-        std::string fen_text = join_tokens(tokens, fen_start, moves_index);
+        std::string fen_text = join_token_views(tokens, fen_start, moves_index);
         if (fen_text.empty()) {
             error = "invalid FEN '" + std::string(spec) + "'";
             return std::nullopt;
@@ -1691,7 +1873,7 @@ std::optional<ParsedCliPosition> parse_cli_position_with_history(
     for (std::size_t index = move_start; index < tokens.size(); ++index) {
         const std::optional<Move> move = parse_move_uci_or_san(state, tokens[index]);
         if (!move.has_value() || !state.make_move(*move)) {
-            error = "illegal move '" + tokens[index] + "'";
+            error = "illegal move '" + std::string(tokens[index]) + "'";
             return std::nullopt;
         }
         moves.push_back(*move);
@@ -1955,9 +2137,14 @@ std::string format_speedtest_summary(const std::size_t threads, const std::size_
 }
 
 std::string format_see_result(const std::string_view move_uci, const int gain_cp) {
-    std::ostringstream out;
-    out << "SEE " << move_uci << " : " << std::showpos << gain_cp << " cp\n";
-    return out.str();
+    std::string out;
+    out.reserve(move_uci.size() + 24U);
+    out += "SEE ";
+    out.append(move_uci);
+    out += " : ";
+    append_signed_int(out, gain_cp);
+    out += " cp\n";
+    return out;
 }
 
 std::optional<std::string> move_to_san(const GameState& state, const Move move) {
@@ -2115,27 +2302,32 @@ namespace {
 
 std::string format_san_movetext(GameState& state, const std::vector<Move>& moves) {
     state.detach_mirror();
-    std::ostringstream out;
+    std::string out;
+    out.reserve(moves.size() * 8U);
     bool first = true;
     for (std::size_t index = 0; index < moves.size(); ++index) {
         const Move& move = moves[index];
         const std::string token = move_to_san(state, move).value_or(move.uci());
         if (!first) {
-            out << ' ';
+            out.push_back(' ');
         }
         first = false;
         if (state.side_to_move() == Color::white) {
-            out << state.fullmove_number() << ". " << token;
+            append_int(out, state.fullmove_number());
+            out += ". ";
+            out += token;
         } else if (index == 0) {
-            out << state.fullmove_number() << "... " << token;
+            append_int(out, state.fullmove_number());
+            out += "... ";
+            out += token;
         } else {
-            out << token;
+            out += token;
         }
         if (!state.make_move(move)) {
             break;
         }
     }
-    return out.str();
+    return out;
 }
 
 } // namespace
@@ -2143,60 +2335,85 @@ std::string format_san_movetext(GameState& state, const std::vector<Move>& moves
 std::string format_move_history(const GameState& origin, const std::vector<Move>& moves) {
     const std::string origin_fen = origin.fen();
     const bool is_startpos = (origin_fen == kStartposFen);
-    std::ostringstream out;
-    out << "Origin  : " << (is_startpos ? "startpos" : origin_fen) << '\n'
-        << "Plies   : " << moves.size() << '\n'
-        << "Moves   :";
+    std::string out;
+    out.reserve(160U + moves.size() * 18U);
+    out += "Origin  : ";
+    out += is_startpos ? std::string_view{"startpos"} : std::string_view{origin_fen};
+    out += "\nPlies   : ";
+    append_int(out, moves.size());
+    out += "\nMoves   :";
     if (moves.empty()) {
-        out << " (none)\nSAN     : (none)";
+        out += " (none)\nSAN     : (none)";
     } else {
         std::array<char, 5> move_buffer{};
         for (const Move& move : moves) {
-            out << ' ' << move.format_uci(move_buffer);
+            out.push_back(' ');
+            out += move.format_uci(move_buffer);
         }
         GameState final_state = origin;
-        out << "\nSAN     : " << format_san_movetext(final_state, moves);
+        out += "\nSAN     : ";
+        out += format_san_movetext(final_state, moves);
     }
-    out << "\nCommand : position " << (is_startpos ? "startpos" : ("fen " + origin_fen));
+    out += "\nCommand : position ";
+    if (is_startpos) {
+        out += "startpos";
+    } else {
+        out += "fen ";
+        out += origin_fen;
+    }
     if (!moves.empty()) {
         std::array<char, 5> move_buffer{};
-        out << " moves";
+        out += " moves";
         for (const Move& move : moves) {
-            out << ' ' << move.format_uci(move_buffer);
+            out.push_back(' ');
+            out += move.format_uci(move_buffer);
         }
     }
-    out << '\n';
-    return out.str();
+    out.push_back('\n');
+    return out;
 }
 
 std::string format_pgn(const GameState& origin, const std::vector<Move>& moves) {
     GameState final_state = origin;
     const std::string movetext = format_san_movetext(final_state, moves);
-    const char* result = "*";
-    if (!final_state.has_legal_move()) {
-        result = final_state.in_check()
-            ? (final_state.side_to_move() == Color::white ? "0-1" : "1-0")
-            : "1/2-1/2";
-    } else if (final_state.is_draw_by_rule()) {
-        result = "1/2-1/2";
-    }
+    const std::string_view result = [&]() noexcept -> std::string_view {
+        if (!final_state.has_legal_move()) {
+            return final_state.in_check()
+                ? (final_state.side_to_move() == Color::white ? "0-1" : "1-0")
+                : "1/2-1/2";
+        }
+        if (final_state.is_draw_by_rule()) {
+            return "1/2-1/2";
+        }
+        return "*";
+    }();
 
     const std::string origin_fen = origin.fen();
     const bool is_startpos = (origin_fen == kStartposFen);
-    std::ostringstream out;
-    out << "[Event \"Koi Session\"]\n"
-        << "[Site \"?\"]\n"
-        << "[Date \"????.??.??\"]\n"
-        << "[Round \"?\"]\n"
-        << "[White \"?\"]\n"
-        << "[Black \"?\"]\n"
-        << "[Result \"" << result << "\"]\n";
+    std::string out;
+    out.reserve(192U + movetext.size() + (is_startpos ? 0U : origin_fen.size() + 32U));
+    out += "[Event \"Koi Session\"]\n"
+           "[Site \"?\"]\n"
+           "[Date \"????.??.??\"]\n"
+           "[Round \"?\"]\n"
+           "[White \"?\"]\n"
+           "[Black \"?\"]\n"
+           "[Result \"";
+    out += result;
+    out += "\"]\n";
     if (!is_startpos) {
-        out << "[SetUp \"1\"]\n"
-            << "[FEN \"" << origin_fen << "\"]\n";
+        out += "[SetUp \"1\"]\n[FEN \"";
+        out += origin_fen;
+        out += "\"]\n";
     }
-    out << '\n' << (movetext.empty() ? std::string(result) : (movetext + ' ' + result)) << '\n';
-    return out.str();
+    out.push_back('\n');
+    if (!movetext.empty()) {
+        out += movetext;
+        out.push_back(' ');
+    }
+    out += result;
+    out.push_back('\n');
+    return out;
 }
 
 std::string format_epd(const GameState& position) {

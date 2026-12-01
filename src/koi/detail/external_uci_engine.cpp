@@ -2,10 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <limits>
-#include <sstream>
 #include <utility>
 
 #if defined(_WIN32)
@@ -858,29 +858,41 @@ std::expected<ExternalAnalysisLine, std::string> ExternalUciEngine::analyze_posi
         return std::unexpected(pos.error());
     }
 
-    std::ostringstream go_cmd;
-    go_cmd << "go";
+    std::string go_cmd = "go";
+    go_cmd.reserve(64);
+    const auto append_int = [&](const auto value) {
+        std::array<char, 32> buf{};
+        const auto [ptr, ec] = std::to_chars(buf.data(), buf.data() + buf.size(), value);
+        if (ec == std::errc{}) {
+            go_cmd.append(buf.data(), static_cast<std::size_t>(ptr - buf.data()));
+        }
+    };
     bool has_limit = false;
     if (limits.depth.has_value()) {
-        go_cmd << " depth " << *limits.depth;
+        go_cmd += " depth ";
+        append_int(*limits.depth);
         has_limit = true;
     }
     if (limits.movetime.has_value()) {
-        go_cmd << " movetime " << std::max<std::int64_t>(1, limits.movetime->count());
+        go_cmd += " movetime ";
+        append_int(std::max<std::int64_t>(1, limits.movetime->count()));
         has_limit = true;
     }
     if (limits.nodes.has_value()) {
-        go_cmd << " nodes " << *limits.nodes;
+        go_cmd += " nodes ";
+        append_int(*limits.nodes);
         has_limit = true;
     }
     if (!has_limit) {
-        go_cmd << " depth 4";
+        go_cmd += " depth 4";
     }
     if (restricted_move.has_value()) {
-        go_cmd << " searchmoves " << restricted_move->uci();
+        std::array<char, 5> move_buf{};
+        go_cmd += " searchmoves ";
+        go_cmd += restricted_move->format_uci(move_buf);
     }
 
-    if (auto sent = write_command(go_cmd.str()); !sent) {
+    if (auto sent = write_command(go_cmd); !sent) {
         return std::unexpected(sent.error());
     }
 
