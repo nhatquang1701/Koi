@@ -7,7 +7,7 @@ direction, and every node names a real translation unit or header.
 ```mermaid
 flowchart TD
     GUI["UCI / XBoard GUI · Arena<br/>Cute Chess · lichess-bot"] -- "UCI / XBoard" --> UCI
-    UCI["uci_controller.cpp<br/>options · protocol output<br/>d · fen · epd · key · moves · book · tb<br/>bench · speedtest · options · eval · nnue<br/>flip · makemove · undo · history · pgn · annotate · see · perft · wait"]
+    UCI["uci_controller.cpp<br/>options · protocol output<br/>d · fen · epd · key · moves · book · tb<br/>bench · speedtest · options · eval · nnue<br/>flip · makemove · undo · history · pgn · annotate · elo · see · perft · wait"]
     UCI --> UCISUPPORT["detail/uci_support.*<br/>parsers · go limits · formatters"]
     UCI --> TIME["time_manager.cpp<br/>soft/hard budgets<br/>move overhead"]
     UCI --> SERVICE["search_service.cpp<br/>request snapshot<br/>cancellation · exactly-once"]
@@ -29,9 +29,13 @@ flowchart TD
 
 | File | Responsibility |
 | --- | --- |
-| `src/main.cpp`, `src/cli_support.*` | Entry point, signal/stack setup, CPU variant guard & dispatch, pre-boot CLI/env option & NNUE resolution (`resolve_boot_nnue_path`, `version`, `help`, `--engine-json`, `--hash`, `--threads`, `-c`/`--cmd` batch script, `speedtest`, `--hce`, `--nnue`, `--book`, `--syzygy`, `--protocol`), and zero-network CLI subcommands (`compiler`, `nnue`, `d`, `fen`, `epd`, `key`, `moves [--san]`, `history`, `pgn`, `flip`, `book`, `tb`, `see`, `perft [--suite]`). |
+| `src/main.cpp`, `src/cli_support.*` | Entry point, signal/stack setup, CPU variant guard & dispatch, pre-boot CLI/env option & NNUE resolution (`resolve_boot_nnue_path`, `version`, `help`, `--engine-json`, `--hash`, `--threads`, `-c`/`--cmd` batch script, `speedtest`, `--hce`, `--nnue`, `--book`, `--syzygy`, `--protocol`), and zero-network CLI subcommands (`compiler`, `nnue`, `d`, `fen`, `epd`, `key`, `moves [--san]`, `history`, `pgn`, `flip`, `book`, `tb`, `see`, `perft [--suite]`, and external-engine `elo --engine`). |
 | `uci_controller.cpp` | Owns the current position and the search-worker lifecycle; the only layer that writes UCI output (`detail/uci_support.*` never emits `"info string` literals). |
-| `detail/uci_support.*` | Pure protocol-literal-free UCI/XBoard/annotation parsers, `parse_cli_position_with_history` / `parse_cli_position_spec` (`[startpos|fen] [moves <uci|san>...]`), `parse_epd_prefix`, `move_to_san` / `parse_san_move` / `parse_move_uci_or_san`, `go` limit parser, network overhead estimator, debug-JSON payload builders, WDL conversion, FEN flip helper, ASCII board/key/moves (`format_legal_moves_san`)/epd (`format_epd`)/book/tb/nnue/eval/options/bench/speedtest/history/pgn/see/perft/annotate/compiler formatters, `kPerftSuite`, `run_perft_suite`, and benchmark FEN suite. |
+| `detail/uci_support.*` | Pure protocol-literal-free zero-copy ASCII tokenizers (`next_ascii_token`, `split_ascii_tokens`, `join_tokens`), UCI/XBoard/annotation/`elo` parsers (`parse_elo_command_args`), `parse_cli_position_with_history` / `parse_cli_position_spec` (`[startpos|fen] [moves <uci|san>...]`), `parse_epd_prefix`, `move_to_san` / `parse_san_move` / `parse_move_uci_or_san`, `go` limit parser, network overhead estimator, debug-JSON payload builders (`debug_quoted`), WDL conversion, FEN flip helper, ASCII board/key/moves (`format_legal_moves_san`)/epd (`format_epd`)/book/tb/nnue/eval/options/bench/speedtest/history/pgn/see/perft/annotate/elo/compiler formatters, `kPerftSuite`, `run_perft_suite`, and benchmark FEN suite. |
+| `move_annotation.cpp`, `detail/annotation_backend.hpp` | Single-move and full-game tactical/accuracy/NAG move classification (`analyze_and_annotate_move`, `annotate_game`) plus the backend-agnostic root/played analysis hook shared with external UCI delegation. |
+| `elo_estimator.*` | Multi-feature pure-analysis White and Black Elo estimator (`build_elo_samples`, `estimate_game_elo`) from evaluation precision, phase/sharpness weighting, trimmed ACPL, and Bayesian uncertainty intervals. |
+| `detail/external_uci_engine.*` | Subprocess UCI analysis client (`ExternalUciEngine`, `annotate_game_with_external_engine`) delegating `elo` analysis to any standard UCI engine such as Stockfish 19. |
+| `detail/pgn_reader.*` | Multi-game FIDE PGN parser (`parse_pgn_text`, `parse_pgn_file`) supporting `[FEN]`/`[SetUp]`, comments, RAV variations, NAGs, and SAN/UCI movetext for `koi elo --pgn`. |
 | `search_service.cpp` | Public search lifecycle boundary: request snapshot, cancellation, exactly-once completion. |
 | `detail/search_session.cpp` | One immutable request, worker ownership, cancellation/ponderhit timer, completion claim. |
 | `detail/root_fallback.*` | Bounded root-fallback policy: emergency static/one-ply scanners used when a short search cannot complete an authoritative iteration. |
@@ -74,9 +78,9 @@ The clean HCE is an optional evaluator, not a second production default:
 
 - `classical_evaluator.{hpp,cpp}` implements the existing `Evaluator` interface;
   it is stateless and advertises concurrent evaluation.
-- It derives its own board/attack/mobility state from
-  `GameState::copy_board_to` and the native attack tables; it does **not** use
-  the shared NNUE `PositionFeatures` container.
+- It derives its own board/attack/mobility state directly from zero-copy
+  `GameState::exchange_snapshot()` bitboards and the native attack tables; it
+  does **not** use the shared NNUE `PositionFeatures` container.
 - Evaluation is tapered mg/eg with explicit PST tables for every piece; the
   internal `KOI_HCE_*_SCALE` variables are development/tuning seams and are not
   a public UCI surface.
