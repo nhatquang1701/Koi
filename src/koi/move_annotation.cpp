@@ -117,7 +117,6 @@ struct MoveExposure {
     const GameState& detached_root, const MoveMetadata& meta,
     const Square tracked_origin = Square{}) noexcept {
     GameState after = detached_root;
-    after.detach_mirror();
     if (!after.make_move(meta.move)) {
         return std::nullopt;
     }
@@ -633,8 +632,8 @@ std::expected<MoveAnnotationResult, std::string> analyze_move_with_backend(
         return std::unexpected(root_expected.error());
     }
 
-    MoveScoreEval played_eval = root_expected->best_eval;
-    std::vector<Move> played_pv = root_expected->best_pv;
+    MoveScoreEval played_eval{};
+    std::vector<Move> played_pv;
     if (played_move == root_expected->best_move) {
         played_eval = root_expected->best_eval;
         played_pv = root_expected->best_pv;
@@ -723,6 +722,7 @@ std::expected<GameAnnotationResult, std::string> annotate_game_with_backend(
     GameAnnotationResult game_result;
     game_result.moves.reserve(moves.size());
     GameState cursor = initial_position;
+    cursor.detach_mirror();
 
     double white_accuracy_sum = 0.0;
     double white_cpl_sum = 0.0;

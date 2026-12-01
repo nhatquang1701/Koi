@@ -46,69 +46,18 @@ constexpr std::uint64_t kMaximumSearchTotalTimeoutMs = 600'000ULL;
             .count());
 }
 
-[[nodiscard]] bool is_space_char(const char ch) noexcept {
-    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f';
-}
-
-[[nodiscard]] std::vector<std::string_view> split_tokens(const std::string_view line) {
-    std::vector<std::string_view> tokens;
-    std::size_t pos = 0;
-    while (pos < line.size()) {
-        while (pos < line.size() && is_space_char(line[pos])) {
-            ++pos;
-        }
-        if (pos >= line.size()) {
-            break;
-        }
-        const std::size_t start = pos;
-        while (pos < line.size() && !is_space_char(line[pos])) {
-            ++pos;
-        }
-        tokens.push_back(line.substr(start, pos - start));
-    }
-    return tokens;
-}
-
-[[nodiscard]] bool parse_signed_int(const std::string_view text, int& value) noexcept {
+[[nodiscard]] bool parse_signed_int(std::string_view text, int& value) noexcept {
     if (text.empty()) {
         return false;
     }
-    std::size_t idx = 0;
-    bool negative = false;
-    if (text[0] == '-') {
-        negative = true;
-        idx = 1;
-    } else if (text[0] == '+') {
-        idx = 1;
-    }
-    if (idx >= text.size()) {
-        return false;
-    }
-    std::int64_t acc = 0;
-    constexpr std::int64_t kMaxAbs = static_cast<std::int64_t>(std::numeric_limits<int>::max()) + 1;
-    for (; idx < text.size(); ++idx) {
-        const char ch = text[idx];
-        if (ch < '0' || ch > '9') {
-            return false;
-        }
-        acc = acc * 10 + (ch - '0');
-        if (acc > kMaxAbs) {
+    if (text[0] == '+') {
+        text.remove_prefix(1);
+        if (text.empty() || text[0] < '0' || text[0] > '9') {
             return false;
         }
     }
-    if (negative) {
-        const std::int64_t signed_val = -acc;
-        if (signed_val < std::numeric_limits<int>::min()) {
-            return false;
-        }
-        value = static_cast<int>(signed_val);
-        return true;
-    }
-    if (acc > std::numeric_limits<int>::max()) {
-        return false;
-    }
-    value = static_cast<int>(acc);
-    return true;
+    const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+    return ec == std::errc{} && end == text.data() + text.size();
 }
 
 struct ParsedExternalInfo {
@@ -138,7 +87,7 @@ struct ParsedExternalInfo {
 
 [[nodiscard]] std::optional<ParsedExternalInfo> parse_external_info_line(
     const std::string_view line, const GameState& root) {
-    const std::vector<std::string_view> tokens = split_tokens(line);
+    const std::vector<std::string_view> tokens = split_ascii_tokens(line);
     if (tokens.size() < 2 || tokens[0] != "info") {
         return std::nullopt;
     }
@@ -922,7 +871,7 @@ std::expected<ExternalAnalysisLine, std::string> ExternalUciEngine::analyze_posi
             continue;
         }
         if (trimmed.starts_with("bestmove ") || trimmed == "bestmove") {
-            const std::vector<std::string_view> tokens = split_tokens(trimmed);
+            const std::vector<std::string_view> tokens = split_ascii_tokens(trimmed);
             if (tokens.size() >= 2 && tokens[1] != "0000" && tokens[1] != "(none)") {
                 const auto parsed = Move::parse_uci(tokens[1]);
                 if (parsed.has_value() && root.is_legal(*parsed)) {
