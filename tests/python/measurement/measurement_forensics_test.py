@@ -83,6 +83,21 @@ class MeasurementForensicsTests(unittest.TestCase):
         self.assertIn("under artifacts", completed.stderr)
         self.assertFalse(output_path.exists())
 
+    def test_pgn_corpus_reports_clean_error_for_missing_directory(self):
+        with tempfile.TemporaryDirectory(prefix="koi pgn forensics ") as temporary_directory:
+            missing_dir = Path(temporary_directory) / "does-not-exist"
+            completed = run_script(
+                PGN_FORENSICS_SCRIPT,
+                "--pgn-dir",
+                str(missing_dir),
+                "--output",
+                str(Path(temporary_directory) / "report.json"),
+            )
+
+        self.assertEqual(completed.returncode, 2)
+        self.assertIn("PGN directory is missing", completed.stderr)
+        self.assertNotIn("Traceback", completed.stderr)
+
     def test_gigabase_sampling_is_read_only_deterministic_and_bounded(self):
         with tempfile.TemporaryDirectory(prefix="koi gigabase ") as temporary_directory:
             temporary_path = Path(temporary_directory)

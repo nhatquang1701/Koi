@@ -49,15 +49,20 @@ def _require_output_path(path: Path) -> Path:
     return resolved
 
 
-def discover_pgns(directory: Path) -> list[Path]:
-    """Return all PGNs below a directory in stable relative-path order."""
-
+def _resolve_pgn_dir(directory: Path) -> Path:
     try:
         resolved = directory.expanduser().resolve(strict=True)
     except OSError as error:
         raise ForensicsError(f"PGN directory is missing: '{directory}'") from error
     if not resolved.is_dir():
         raise ForensicsError(f"PGN directory is not a directory: '{directory}'")
+    return resolved
+
+
+def discover_pgns(directory: Path) -> list[Path]:
+    """Return all PGNs below a directory in stable relative-path order."""
+
+    resolved = _resolve_pgn_dir(directory)
     paths = [path for path in resolved.rglob("*") if path.is_file() and path.suffix.lower() == ".pgn"]
     return sorted(paths, key=lambda path: path.relative_to(resolved).as_posix().casefold())
 
@@ -75,7 +80,7 @@ def _canonical_hash(files: list[dict[str, Any]]) -> str:
 def build_corpus_report(directory: Path) -> dict[str, Any]:
     """Read and parse every PGN below ``directory`` without starting an engine."""
 
-    resolved_directory = directory.expanduser().resolve(strict=True)
+    resolved_directory = _resolve_pgn_dir(directory)
     files: list[dict[str, Any]] = []
     game_count = 0
     position_count = 0

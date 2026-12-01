@@ -44,7 +44,7 @@ def convert_line(line: str) -> str | None:
     try:
         board = chess.Board(parts[0])
         white_cp = int(float(parts[1]))
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
     score = white_cp if board.turn == chess.WHITE else -white_cp
     return f"{parts[0]};{score}"

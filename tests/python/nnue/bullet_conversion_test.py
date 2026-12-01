@@ -58,6 +58,8 @@ class BulletConversionTests(unittest.TestCase):
         self.assertIsNone(convert_line("not a bullet row"))
         self.assertIsNone(convert_line("not a fen | 42 | 0.5"))
         self.assertIsNone(convert_line(f"{STARTPOS} w KQkq - 0 1 | nope | 0.5"))
+        self.assertIsNone(convert_line(f"{STARTPOS} w KQkq - 0 1 | inf | 0.5"))
+        self.assertIsNone(convert_line(f"{STARTPOS} w KQkq - 0 1 | nan | 0.5"))
 
     def test_cli_missing_input_exits_two(self) -> None:
         script = REPO_ROOT / "tools" / "measurement" / "convert_bullet_corpus.py"

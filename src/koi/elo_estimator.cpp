@@ -62,11 +62,6 @@ struct PhaseAccumulator {
     }
 };
 
-struct AnalyzedTerm {
-    double weight = 1.0;
-    double accuracy = 100.0;
-};
-
 [[nodiscard]] PlayerEloEstimate estimate_side_elo(
     const Color side, const std::span<const EloPlySample> samples) {
     PlayerEloEstimate est;
@@ -74,6 +69,8 @@ struct AnalyzedTerm {
 
     double total_weight = 0.0;
     double weighted_acc_sum = 0.0;
+    double running_acc_mean = 0.0;
+    double weighted_acc_m2 = 0.0;
     double raw_acc_sum = 0.0;
     double weighted_cpl_sum = 0.0;
     double sharp_weight_sum = 0.0;
@@ -81,9 +78,7 @@ struct AnalyzedTerm {
     double depth_sum = 0.0;
     std::size_t best_count = 0;
 
-    std::vector<AnalyzedTerm> analyzed_terms;
     std::vector<int> capped_cpls;
-    analyzed_terms.reserve(samples.size() / 2 + 1);
     capped_cpls.reserve(samples.size() / 2 + 1);
 
     for (const EloPlySample& sample : samples) {
@@ -134,6 +129,13 @@ struct AnalyzedTerm {
         const double w = w_decided * w_sharp * w_phase;
 
         total_weight += w;
+        if (w > 0.0) {
+            // West (1979) single-pass weighted variance: algebraically identical
+            // to sum(w * (accuracy - mean)^2) without a second pass or buffer.
+            const double delta = accuracy - running_acc_mean;
+            running_acc_mean += (w / total_weight) * delta;
+            weighted_acc_m2 += w * delta * (accuracy - running_acc_mean);
+        }
         weighted_acc_sum += w * accuracy;
         raw_acc_sum += accuracy;
         weighted_cpl_sum += w * static_cast<double>(capped_cpl);
@@ -163,7 +165,6 @@ struct AnalyzedTerm {
             ++est.inaccuracies;
         }
 
-        analyzed_terms.push_back(AnalyzedTerm{w, accuracy});
         capped_cpls.push_back(capped_cpl);
     }
 
@@ -228,12 +229,7 @@ struct AnalyzedTerm {
     const double shrunk = (total_weight * raw_elo + prior_w * 1500.0) / (total_weight + prior_w);
     est.elo = static_cast<int>(std::clamp<long>(std::lround(shrunk), 400L, 3400L));
 
-    double weighted_sq_diff = 0.0;
-    for (const AnalyzedTerm& term : analyzed_terms) {
-        const double diff = term.accuracy - est.weighted_accuracy;
-        weighted_sq_diff += term.weight * diff * diff;
-    }
-    const double acc_std = std::sqrt(std::max(0.0, weighted_sq_diff / total_weight));
+    const double acc_std = std::sqrt(std::max(0.0, weighted_acc_m2 / total_weight));
     const double avg_depth = depth_sum / n;
     const double depth_pen = (avg_depth < 6.0) ? 45.0 : (avg_depth < 10.0 ? 20.0 : 0.0);
     const double raw_unc = 620.0 / std::sqrt(total_weight + 1.0) +
