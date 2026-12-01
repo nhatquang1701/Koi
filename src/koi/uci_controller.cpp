@@ -16,7 +16,6 @@
 #include <limits>
 #include <memory>
 #include <span>
-#include <sstream>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -63,6 +62,7 @@ using detail::kMaximumMoveOverheadMs;
 using detail::kUciOptions;
 using detail::legal_move_digest;
 using detail::legal_pv_prefix;
+using detail::next_ascii_token;
 using detail::parse_annotate_limits;
 using detail::parse_boolean;
 using detail::parse_random_seed;
@@ -73,9 +73,9 @@ using detail::parse_xboard_level_time;
 using detail::parse_xboard_option_assignment;
 using detail::parse_xboard_seconds;
 using detail::read_bounded_protocol_line;
-using detail::remaining_tokens;
 using detail::root_ply;
 using detail::score_to_wdl;
+using detail::split_ascii_tokens;
 using detail::translate_ucci_go_arguments;
 using detail::translate_usi_go_arguments;
 using detail::xboard_terminal_result_line;
@@ -381,7 +381,7 @@ void UciController::start_xboard_search(const bool analyze_mode) {
     start_search(position_, std::move(limits), analyze_mode, analyze_mode, search_started);
 }
 
-bool UciController::handle_xboard_command(const std::string_view name, std::istream& command,
+bool UciController::handle_xboard_command(const std::string_view name, std::string_view args,
                                           bool& should_quit) {
     if (name == "xboard") {
         stop_and_suppress_active_search();
@@ -393,8 +393,6 @@ bool UciController::handle_xboard_command(const std::string_view name, std::istr
         return true;
     }
     if (name == "protover") {
-        int version = 0;
-        (void)(command >> version);
         write_xboard_features();
         return true;
     }
@@ -403,13 +401,12 @@ bool UciController::handle_xboard_command(const std::string_view name, std::istr
         name == "ics" || name == "hint" || name == "bk" || name == "draw" ||
         name == "result" || name == "white" || name == "black" || name == "option") {
         if (name == "option") {
-            const std::vector<std::string> tokens = remaining_tokens(command);
+            const std::vector<std::string_view> tokens = split_ascii_tokens(args);
             if (!tokens.empty()) {
                 if (const auto parsed_opt =
                         parse_xboard_option_assignment(join_tokens(tokens, 0, tokens.size()));
                     parsed_opt.has_value()) {
-                    apply_setoption(parsed_opt->first,
-                                    std::string(detail::trim_ascii(parsed_opt->second)));
+                    apply_setoption(parsed_opt->first, detail::trim_ascii(parsed_opt->second));
                 }
             }
         }
@@ -429,11 +426,11 @@ bool UciController::handle_xboard_command(const std::string_view name, std::istr
         return true;
     }
     if (name == "variant") {
-        std::string variant_name;
-        if ((command >> variant_name) && !equals_ignore_case(variant_name, "normal") &&
-            !equals_ignore_case(variant_name, "standard")) {
+        if (const std::optional<std::string_view> variant_name = next_ascii_token(args);
+            variant_name.has_value() && !equals_ignore_case(*variant_name, "normal") &&
+            !equals_ignore_case(*variant_name, "standard")) {
             std::lock_guard lock(output_mutex_);
-            output_ << "Error (unknown variant): " << variant_name << '\n' << std::flush;
+            output_ << "Error (unknown variant): " << *variant_name << '\n' << std::flush;
         }
         return true;
     }
@@ -497,8 +494,8 @@ bool UciController::handle_xboard_command(const std::string_view name, std::istr
         return true;
     }
     if (name == "ping") {
-        std::string token;
-        if (command >> token) {
+        if (const std::optional<std::string_view> token = next_ascii_token(args);
+            token.has_value()) {
             bool can_wait = false;
             {
                 std::lock_guard lock(output_mutex_);
@@ -511,27 +508,27 @@ bool UciController::handle_xboard_command(const std::string_view name, std::istr
             }
             ensure_auto_syzygy_loaded();
             std::lock_guard lock(output_mutex_);
-            output_ << "pong " << token << '\n' << std::flush;
+            output_ << "pong " << *token << '\n' << std::flush;
         }
         return true;
     }
     if (name == "memory") {
-        std::string token;
-        if (command >> token) {
-            apply_setoption("Hash", token);
+        if (const std::optional<std::string_view> token = next_ascii_token(args);
+            token.has_value()) {
+            apply_setoption("Hash", *token);
         }
         return true;
     }
     if (name == "cores") {
-        std::string token;
-        if (command >> token) {
-            apply_setoption("Threads", token);
+        if (const std::optional<std::string_view> token = next_ascii_token(args);
+            token.has_value()) {
+            apply_setoption("Threads", *token);
         }
         return true;
     }
     if (name == "setboard") {
         stop_and_suppress_active_search();
-        const std::vector<std::string> tokens = remaining_tokens(command);
+        const std::vector<std::string_view> tokens = split_ascii_tokens(args);
         if (tokens.size() < 4) {
             std::lock_guard lock(output_mutex_);
             output_ << "tellusererror Illegal position\n" << std::flush;
@@ -560,13 +557,15 @@ bool UciController::handle_xboard_command(const std::string_view name, std::istr
         return true;
     }
     if (name == "level") {
-        std::string mps_tok, base_tok, inc_tok;
-        if (command >> mps_tok >> base_tok >> inc_tok) {
+        const std::optional<std::string_view> mps_tok = next_ascii_token(args);
+        const std::optional<std::string_view> base_tok = next_ascii_token(args);
+        const std::optional<std::string_view> inc_tok = next_ascii_token(args);
+        if (mps_tok.has_value() && base_tok.has_value() && inc_tok.has_value()) {
             std::uint64_t mps = 0;
             std::chrono::milliseconds base{};
             std::chrono::milliseconds inc{};
-            if (parse_uint64(mps_tok, mps) && parse_xboard_level_time(base_tok, base) &&
-                parse_xboard_seconds(inc_tok, inc)) {
+            if (parse_uint64(*mps_tok, mps) && parse_xboard_level_time(*base_tok, base) &&
+                parse_xboard_seconds(*inc_tok, inc)) {
                 constexpr std::uint64_t kMaxMovesToGo =
                     static_cast<std::uint64_t>(std::numeric_limits<int>::max());
                 xboard_moves_to_go_ = mps > 0
@@ -583,28 +582,26 @@ bool UciController::handle_xboard_command(const std::string_view name, std::istr
         return true;
     }
     if (name == "st") {
-        std::string sec_tok;
         std::chrono::milliseconds parsed{};
-        if ((command >> sec_tok) && parse_xboard_seconds(sec_tok, parsed) &&
-            parsed.count() > 0) {
+        if (const std::optional<std::string_view> sec_tok = next_ascii_token(args);
+            sec_tok.has_value() && parse_xboard_seconds(*sec_tok, parsed) && parsed.count() > 0) {
             xboard_fixed_movetime_ = parsed;
             xboard_clock_configured_ = false;
         }
         return true;
     }
     if (name == "sd") {
-        std::string depth_tok;
         std::uint64_t depth = 0;
-        if ((command >> depth_tok) && parse_uint64(depth_tok, depth) && depth > 0 &&
-            depth <= 64) {
+        if (const std::optional<std::string_view> depth_tok = next_ascii_token(args);
+            depth_tok.has_value() && parse_uint64(*depth_tok, depth) && depth > 0 && depth <= 64) {
             xboard_fixed_depth_ = static_cast<int>(depth);
         }
         return true;
     }
     if (name == "time" || name == "otim") {
-        std::string cs_tok;
-        if (command >> cs_tok) {
-            if (const auto ms = parse_xboard_centiseconds_ms(cs_tok); ms.has_value()) {
+        if (const std::optional<std::string_view> cs_tok = next_ascii_token(args);
+            cs_tok.has_value()) {
+            if (const auto ms = parse_xboard_centiseconds_ms(*cs_tok); ms.has_value()) {
                 const bool engine_is_white = (position_.side_to_move() == Color::white);
                 const bool target_white = (name == "time") ? engine_is_white : !engine_is_white;
                 if (target_white) {
@@ -643,13 +640,15 @@ bool UciController::handle_xboard_command(const std::string_view name, std::istr
         return true;
     }
 
-    std::string move_token;
+    std::string_view move_token;
     if (name == "usermove") {
-        if (!(command >> move_token)) {
+        const std::optional<std::string_view> parsed_tok = next_ascii_token(args);
+        if (!parsed_tok.has_value()) {
             return true;
         }
+        move_token = *parsed_tok;
     } else if (is_bare_coordinate_move_token(name)) {
-        move_token = std::string(name);
+        move_token = name;
     } else {
         return false;
     }
@@ -700,11 +699,12 @@ int UciController::run() {
         if (debug_logging_enabled()) {
             debug_event("command " + line);
         }
-        std::istringstream command(line);
-        std::string name;
-        if (!(command >> name)) {
+        std::string_view remaining = line;
+        const std::optional<std::string_view> name_opt = next_ascii_token(remaining);
+        if (!name_opt.has_value()) {
             continue;
         }
+        const std::string_view name = *name_opt;
 
         try {
         ProtocolMode current_protocol = ProtocolMode::uci;
@@ -743,7 +743,7 @@ int UciController::run() {
             switch_to_uci_family(ProtocolMode::ucci, true);
         } else if (name == "xboard" || current_protocol == ProtocolMode::xboard) {
             bool should_quit = false;
-            if (handle_xboard_command(name, command, should_quit)) {
+            if (handle_xboard_command(name, remaining, should_quit)) {
                 if (should_quit) {
                     return 0;
                 }
@@ -757,15 +757,15 @@ int UciController::run() {
                     name == "uccinewgame")) {
             reset_new_game();
         } else if (name == "position") {
-            handle_position(command, line);
+            handle_position(remaining, line);
         } else if (name == "setoption") {
-            handle_setoption(command);
+            handle_setoption(remaining);
         } else if (name == "go") {
-            handle_go(command);
+            handle_go(remaining);
         } else if (name == "annotate") {
-            handle_annotate(command);
+            handle_annotate(remaining);
         } else if (name == "elo") {
-            handle_elo(command);
+            handle_elo(remaining);
         } else if (name == "d") {
             handle_display();
         } else if (name == "fen") {
@@ -775,7 +775,7 @@ int UciController::run() {
         } else if (name == "key") {
             handle_key();
         } else if (name == "moves") {
-            handle_moves(command);
+            handle_moves(remaining);
         } else if (name == "book") {
             handle_book();
         } else if (name == "tb") {
@@ -785,25 +785,25 @@ int UciController::run() {
         } else if (name == "nnue") {
             handle_nnue();
         } else if (name == "see") {
-            handle_see(command);
+            handle_see(remaining);
         } else if (name == "flip") {
             handle_flip();
         } else if (name == "makemove") {
-            handle_makemove(command);
+            handle_makemove(remaining);
         } else if (name == "undo") {
-            handle_undo(command);
+            handle_undo(remaining);
         } else if (name == "history") {
             handle_history();
         } else if (name == "pgn") {
             handle_pgn();
         } else if (name == "perft") {
-            handle_perft_command(command);
+            handle_perft_command(remaining);
         } else if (name == "compiler") {
             handle_compiler();
         } else if (name == "bench") {
-            handle_bench(command);
+            handle_bench(remaining);
         } else if (name == "speedtest") {
-            handle_speedtest(command);
+            handle_speedtest(remaining);
         } else if (name == "options") {
             handle_options();
         } else if (name == "wait") {
@@ -815,11 +815,11 @@ int UciController::run() {
         } else if (name == "debug") {
             // Standard UCI `debug on|off` command. It aliases the unadvertised
             // Debug option so both spellings configure the same diagnostics.
-            std::string debug_value;
-            if ((command >> debug_value) &&
-                (equals_ignore_case(debug_value, "on") ||
-                 equals_ignore_case(debug_value, "off"))) {
-                const bool debug = equals_ignore_case(debug_value, "on");
+            if (const std::optional<std::string_view> debug_value = next_ascii_token(remaining);
+                debug_value.has_value() &&
+                (equals_ignore_case(*debug_value, "on") ||
+                 equals_ignore_case(*debug_value, "off"))) {
+                const bool debug = equals_ignore_case(*debug_value, "on");
                 if (debug_log_->enabled() != debug) {
                     stop_and_suppress_active_search();
                     debug_log_->set_enabled(debug);
@@ -855,14 +855,14 @@ int UciController::run() {
     return 0;
 }
 
-void UciController::handle_position(std::istream& command, std::string_view command_text) {
+void UciController::handle_position(const std::string_view args, const std::string_view command_text) {
     // Suppress the old generation before doing any parsing work. A worker may
     // finish while a replacement position is being validated; it must not be
     // allowed to emit a completion for the old root during that window. The
     // suppression bumps the generation and leaves the state Idle, so a malformed
     // position command no longer latches the controller in ShuttingDown.
     stop_and_suppress_active_search();
-    const std::vector<std::string> tokens = remaining_tokens(command);
+    const std::vector<std::string_view> tokens = split_ascii_tokens(args);
     if (tokens.empty()) {
         write_position_error("missing position");
         return;
@@ -905,6 +905,7 @@ void UciController::handle_position(std::istream& command, std::string_view comm
             return;
         }
         ++next;
+        parsed_moves.reserve(tokens.size() - next);
         for (; next < tokens.size(); ++next) {
             const auto move = Move::parse_uci(tokens[next]);
             if (!move || !candidate.make_move(*move)) {
@@ -935,8 +936,8 @@ void UciController::handle_position(std::istream& command, std::string_view comm
     }
 }
 
-void UciController::handle_setoption(std::istream& command) {
-    const std::vector<std::string> tokens = remaining_tokens(command);
+void UciController::handle_setoption(const std::string_view args) {
+    const std::vector<std::string_view> tokens = split_ascii_tokens(args);
     ProtocolMode current_protocol = ProtocolMode::uci;
     {
         std::lock_guard lock(output_mutex_);
@@ -952,7 +953,7 @@ void UciController::handle_setoption(std::istream& command) {
     apply_setoption(parsed->name, parsed->value);
 }
 
-void UciController::apply_setoption(const std::string& name, const std::string& value) {
+void UciController::apply_setoption(const std::string_view name, const std::string_view value) {
     const UciOptionDescriptor* option = find_uci_option(name);
     if (option == nullptr) {
         return;
@@ -1329,18 +1330,16 @@ void UciController::apply_setoption(const std::string& name, const std::string& 
     }
 }
 
-void UciController::handle_go(std::istream& command) {
+void UciController::handle_go(const std::string_view args) {
     const auto go_received = std::chrono::steady_clock::now();
     ensure_auto_syzygy_loaded();
-    std::string arguments;
-    std::getline(command, arguments);
     ProtocolMode current_protocol = ProtocolMode::uci;
     {
         std::lock_guard lock(output_mutex_);
         current_protocol = protocol_mode_;
     }
     SearchLimits limits =
-        parse_protocol_go_limits(current_protocol, arguments, position_.side_to_move());
+        parse_protocol_go_limits(current_protocol, args, position_.side_to_move());
 
     if (limits.perft.has_value()) {
         // `go perft N` is a debugging command, not a search: answer with the
@@ -1409,7 +1408,7 @@ MoveAnnotationOptions UciController::build_annotation_options(const SearchLimits
     return options;
 }
 
-void UciController::handle_annotate(std::istream& command) {
+void UciController::handle_annotate(const std::string_view args) {
     {
         std::lock_guard lock(output_mutex_);
         if (protocol_mode_ == ProtocolMode::xboard) {
@@ -1419,7 +1418,7 @@ void UciController::handle_annotate(std::istream& command) {
     stop_and_suppress_active_search();
     ensure_auto_syzygy_loaded();
 
-    const std::vector<std::string> tokens = remaining_tokens(command);
+    const std::vector<std::string_view> tokens = split_ascii_tokens(args);
     if (tokens.empty()) {
         write_uci_info_string("annotate error: missing move or game target");
         return;
@@ -1463,7 +1462,7 @@ void UciController::handle_annotate(std::istream& command) {
 
     const std::optional<Move> played_move = detail::parse_move_uci_or_san(position_, tokens[0]);
     if (!played_move.has_value()) {
-        write_uci_info_string("annotate error: invalid move " + tokens[0]);
+        write_uci_info_string("annotate error: invalid move " + std::string(tokens[0]));
         return;
     }
 
@@ -1476,7 +1475,7 @@ void UciController::handle_annotate(std::istream& command) {
     write_uci_info_string(format_annotate_move_line(*annotated));
 }
 
-void UciController::handle_elo(std::istream& command) {
+void UciController::handle_elo(const std::string_view args) {
     {
         std::lock_guard lock(output_mutex_);
         if (protocol_mode_ == ProtocolMode::xboard) {
@@ -1486,11 +1485,9 @@ void UciController::handle_elo(std::istream& command) {
     stop_and_suppress_active_search();
     ensure_auto_syzygy_loaded();
 
-    std::string raw_args;
-    std::getline(command, raw_args);
     detail::ParsedEloArgs parsed_args;
     std::string parse_error;
-    if (!detail::parse_elo_command_args(raw_args, parsed_args, parse_error)) {
+    if (!detail::parse_elo_command_args(args, parsed_args, parse_error)) {
         write_uci_info_string("elo error: " + parse_error);
         return;
     }
@@ -1554,9 +1551,9 @@ void UciController::handle_key() {
     write_plain_output(detail::format_key_info(position_));
 }
 
-void UciController::handle_moves(std::istream& command) {
-    std::string mode;
-    const bool san = (command >> mode) && (equals_ignore_case(mode, "san") || mode == "--san");
+void UciController::handle_moves(std::string_view args) {
+    const std::optional<std::string_view> mode = next_ascii_token(args);
+    const bool san = mode.has_value() && (equals_ignore_case(*mode, "san") || *mode == "--san");
     write_plain_output(san ? detail::format_legal_moves_san(position_)
                            : detail::format_legal_moves(position_));
 }
@@ -1605,15 +1602,15 @@ void UciController::handle_nnue() {
     write_plain_output(text);
 }
 
-void UciController::handle_see(std::istream& command) {
-    std::string token;
-    if (!(command >> token)) {
+void UciController::handle_see(std::string_view args) {
+    const std::optional<std::string_view> token = next_ascii_token(args);
+    if (!token.has_value()) {
         write_uci_info_string("see requires a legal UCI or SAN move (e.g. see e4d5)");
         return;
     }
-    const std::optional<Move> move = detail::parse_move_uci_or_san(position_, token);
+    const std::optional<Move> move = detail::parse_move_uci_or_san(position_, *token);
     if (!move.has_value() || !position_.is_legal(*move)) {
-        write_uci_info_string("see rejected illegal move '" + token + "'");
+        write_uci_info_string("see rejected illegal move '" + std::string(*token) + "'");
         return;
     }
     const int gain = detail::static_exchange_gain(position_, *move);
@@ -1644,8 +1641,8 @@ void UciController::handle_flip() {
                               : "flipped side to move (black)");
 }
 
-void UciController::handle_makemove(std::istream& command) {
-    const std::vector<std::string> tokens = remaining_tokens(command);
+void UciController::handle_makemove(const std::string_view args) {
+    const std::vector<std::string_view> tokens = split_ascii_tokens(args);
     if (tokens.empty()) {
         write_uci_info_string("makemove requires at least one legal UCI or SAN move");
         return;
@@ -1653,10 +1650,10 @@ void UciController::handle_makemove(std::istream& command) {
     GameState candidate = position_;
     std::vector<Move> applied;
     applied.reserve(tokens.size());
-    for (const std::string& token : tokens) {
+    for (const std::string_view token : tokens) {
         const std::optional<Move> move = detail::parse_move_uci_or_san(candidate, token);
         if (!move.has_value() || !candidate.is_legal(*move) || !candidate.make_move(*move)) {
-            write_uci_info_string("makemove rejected illegal move '" + token + "'");
+            write_uci_info_string("makemove rejected illegal move '" + std::string(token) + "'");
             return;
         }
         applied.push_back(*move);
@@ -1676,8 +1673,8 @@ void UciController::rewind_position_history(const std::size_t plies) {
     }
 }
 
-void UciController::handle_undo(std::istream& command) {
-    const std::vector<std::string> tokens = remaining_tokens(command);
+void UciController::handle_undo(const std::string_view args) {
+    const std::vector<std::string_view> tokens = split_ascii_tokens(args);
     if (tokens.size() > 1) {
         write_uci_info_string("undo ignored unexpected trailing arguments");
         return;
@@ -1686,7 +1683,7 @@ void UciController::handle_undo(std::istream& command) {
     if (tokens.size() == 1) {
         std::uint64_t parsed = 0;
         if (!parse_uint64(tokens[0], parsed) || parsed < 1) {
-            write_uci_info_string("undo ignored invalid count '" + tokens[0] + "'");
+            write_uci_info_string("undo ignored invalid count '" + std::string(tokens[0]) + "'");
             return;
         }
         count = parsed;
@@ -1714,18 +1711,18 @@ void UciController::handle_pgn() {
     write_plain_output(detail::format_pgn(position_origin_, position_moves_));
 }
 
-void UciController::handle_perft_command(std::istream& command) {
-    std::string token;
-    if (!(command >> token)) {
+void UciController::handle_perft_command(std::string_view args) {
+    const std::optional<std::string_view> token = next_ascii_token(args);
+    if (!token.has_value()) {
         write_uci_info_string("perft ignored invalid depth (expected 1..10 or suite)");
         return;
     }
-    std::string extra;
-    if (command >> extra) {
-        write_uci_info_string("perft ignored unexpected trailing argument '" + extra + "'");
+    if (const std::optional<std::string_view> extra = next_ascii_token(args); extra.has_value()) {
+        write_uci_info_string("perft ignored unexpected trailing argument '" +
+                              std::string(*extra) + "'");
         return;
     }
-    if (equals_ignore_case(token, "suite") || token == "--suite") {
+    if (equals_ignore_case(*token, "suite") || *token == "--suite") {
         stop_and_suppress_active_search();
         const detail::PerftSuiteReport report = detail::run_perft_suite();
         std::lock_guard lock(output_mutex_);
@@ -1736,7 +1733,7 @@ void UciController::handle_perft_command(std::istream& command) {
         return;
     }
     std::uint64_t parsed = 0;
-    if (!parse_bounded_uint64(token, 1, 10, parsed)) {
+    if (!parse_bounded_uint64(*token, 1, 10, parsed)) {
         write_uci_info_string("perft ignored invalid depth (expected 1..10 or suite)");
         return;
     }
@@ -1749,40 +1746,41 @@ void UciController::handle_compiler() {
         detail::format_compiler_info(KOI_ENGINE_BUILD_VERSION, KOI_ENGINE_BUILD_COMMIT));
 }
 
-void UciController::handle_bench(std::istream& command) {
+void UciController::handle_bench(std::string_view args) {
     int depth = kDefaultBenchDepth;
     std::size_t hash_mb = kDefaultBenchHashMb;
     std::size_t threads = kDefaultBenchThreads;
-    std::string token;
-    if (command >> token) {
+    if (const std::optional<std::string_view> token = next_ascii_token(args); token.has_value()) {
         std::uint64_t parsed = 0;
-        if (!parse_bounded_uint64(token, 1, 64, parsed)) {
-            write_uci_info_string("bench ignored invalid depth '" + token + "' (expected 1..64)");
+        if (!parse_bounded_uint64(*token, 1, 64, parsed)) {
+            write_uci_info_string("bench ignored invalid depth '" + std::string(*token) +
+                                  "' (expected 1..64)");
             return;
         }
         depth = static_cast<int>(parsed);
     }
-    if (command >> token) {
+    if (const std::optional<std::string_view> token = next_ascii_token(args); token.has_value()) {
         std::uint64_t parsed = 0;
-        if (!parse_bounded_uint64(token, 1, kMaximumHashMegabytes, parsed)) {
-            write_uci_info_string("bench ignored invalid hash '" + token + "' (expected 1.." +
-                                  std::to_string(kMaximumHashMegabytes) + ")");
+        if (!parse_bounded_uint64(*token, 1, kMaximumHashMegabytes, parsed)) {
+            write_uci_info_string("bench ignored invalid hash '" + std::string(*token) +
+                                  "' (expected 1.." + std::to_string(kMaximumHashMegabytes) + ")");
             return;
         }
         hash_mb = static_cast<std::size_t>(parsed);
     }
-    if (command >> token) {
+    if (const std::optional<std::string_view> token = next_ascii_token(args); token.has_value()) {
         std::uint64_t parsed = 0;
         const std::uint64_t max_threads = static_cast<std::uint64_t>(maximum_search_threads());
-        if (!parse_bounded_uint64(token, 1, max_threads, parsed)) {
-            write_uci_info_string("bench ignored invalid threads '" + token + "' (expected 1.." +
-                                  std::to_string(max_threads) + ")");
+        if (!parse_bounded_uint64(*token, 1, max_threads, parsed)) {
+            write_uci_info_string("bench ignored invalid threads '" + std::string(*token) +
+                                  "' (expected 1.." + std::to_string(max_threads) + ")");
             return;
         }
         threads = static_cast<std::size_t>(parsed);
     }
-    if (command >> token) {
-        write_uci_info_string("bench ignored unexpected trailing argument '" + token + "'");
+    if (const std::optional<std::string_view> token = next_ascii_token(args); token.has_value()) {
+        write_uci_info_string("bench ignored unexpected trailing argument '" +
+                              std::string(*token) + "'");
         return;
     }
     (void)run_bench(depth, hash_mb, threads);
@@ -1920,41 +1918,41 @@ int UciController::run_bench(int depth, std::size_t hash_mb, std::size_t threads
     return 0;
 }
 
-void UciController::handle_speedtest(std::istream& command) {
+void UciController::handle_speedtest(std::string_view args) {
     std::size_t threads = kDefaultSpeedtestThreads;
     std::size_t hash_mb = kDefaultSpeedtestHashMb;
     int seconds = kDefaultSpeedtestSeconds;
     const std::uint64_t max_threads = static_cast<std::uint64_t>(maximum_search_threads());
-    std::string token;
-    if (command >> token) {
+    if (const std::optional<std::string_view> token = next_ascii_token(args); token.has_value()) {
         std::uint64_t parsed = 0;
-        if (!parse_bounded_uint64(token, 1, max_threads, parsed)) {
-            write_uci_info_string("speedtest ignored invalid threads '" + token + "' (expected 1.." +
-                                  std::to_string(max_threads) + ")");
+        if (!parse_bounded_uint64(*token, 1, max_threads, parsed)) {
+            write_uci_info_string("speedtest ignored invalid threads '" + std::string(*token) +
+                                  "' (expected 1.." + std::to_string(max_threads) + ")");
             return;
         }
         threads = static_cast<std::size_t>(parsed);
     }
-    if (command >> token) {
+    if (const std::optional<std::string_view> token = next_ascii_token(args); token.has_value()) {
         std::uint64_t parsed = 0;
-        if (!parse_bounded_uint64(token, 1, kMaximumHashMegabytes, parsed)) {
-            write_uci_info_string("speedtest ignored invalid hash '" + token + "' (expected 1.." +
-                                  std::to_string(kMaximumHashMegabytes) + ")");
+        if (!parse_bounded_uint64(*token, 1, kMaximumHashMegabytes, parsed)) {
+            write_uci_info_string("speedtest ignored invalid hash '" + std::string(*token) +
+                                  "' (expected 1.." + std::to_string(kMaximumHashMegabytes) + ")");
             return;
         }
         hash_mb = static_cast<std::size_t>(parsed);
     }
-    if (command >> token) {
+    if (const std::optional<std::string_view> token = next_ascii_token(args); token.has_value()) {
         std::uint64_t parsed = 0;
-        if (!parse_bounded_uint64(token, 1, 60, parsed)) {
-            write_uci_info_string("speedtest ignored invalid seconds '" + token +
+        if (!parse_bounded_uint64(*token, 1, 60, parsed)) {
+            write_uci_info_string("speedtest ignored invalid seconds '" + std::string(*token) +
                                   "' (expected 1..60)");
             return;
         }
         seconds = static_cast<int>(parsed);
     }
-    if (command >> token) {
-        write_uci_info_string("speedtest ignored unexpected trailing argument '" + token + "'");
+    if (const std::optional<std::string_view> token = next_ascii_token(args); token.has_value()) {
+        write_uci_info_string("speedtest ignored unexpected trailing argument '" +
+                              std::string(*token) + "'");
         return;
     }
     (void)run_speedtest(threads, hash_mb, seconds);

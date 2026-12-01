@@ -136,16 +136,17 @@ struct PerftSuiteReport {
 [[nodiscard]] const char* hash_status_name(HashResizeStatus status) noexcept;
 [[nodiscard]] const char* hash_reason_name(HashResizeReason reason) noexcept;
 
-[[nodiscard]] std::vector<std::string> remaining_tokens(std::istream& command);
+[[nodiscard]] std::optional<std::string_view> next_ascii_token(std::string_view& input) noexcept;
+[[nodiscard]] std::vector<std::string_view> split_ascii_tokens(std::string_view text);
 [[nodiscard]] std::string join_tokens(
-    const std::vector<std::string>& tokens, std::size_t first, std::size_t last);
+    std::span<const std::string_view> tokens, std::size_t first, std::size_t last);
 [[nodiscard]] bool equals_ignore_case(std::string_view left, std::string_view right) noexcept;
 [[nodiscard]] std::string_view trim_ascii(std::string_view value) noexcept;
 
 // UCCI allows `setoption <option> <value>` without `name`/`value` keywords in
 // addition to standard `setoption name <option> value <value>`.
 [[nodiscard]] std::optional<ParsedOption> parse_setoption_for_protocol(
-    const std::vector<std::string>& tokens, bool allow_ucci_shorthand);
+    std::span<const std::string_view> tokens, bool allow_ucci_shorthand);
 
 [[nodiscard]] bool parse_uint64(std::string_view value, std::uint64_t& parsed) noexcept;
 [[nodiscard]] bool parse_boolean(std::string_view value, bool& parsed);
@@ -165,7 +166,7 @@ struct PerftSuiteReport {
 [[nodiscard]] std::vector<Move> legal_pv_prefix(
     const GameState& root, const std::vector<Move>& pv);
 [[nodiscard]] bool parse_annotate_limits(
-    const std::vector<std::string>& tokens, std::size_t first_index,
+    std::span<const std::string_view> tokens, std::size_t first_index,
     SearchLimits& limits, std::string& error);
 
 [[nodiscard]] SearchLimits parse_go_limits(

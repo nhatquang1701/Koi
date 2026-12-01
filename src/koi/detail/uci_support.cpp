@@ -56,43 +56,6 @@ void append_optional(std::string& out, const std::optional<T>& value) {
     return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f';
 }
 
-[[nodiscard]] std::vector<std::string_view> split_ascii_tokens(const std::string_view text) {
-    std::vector<std::string_view> tokens;
-    std::size_t pos = 0;
-    while (pos < text.size()) {
-        while (pos < text.size() && is_ascii_space(text[pos])) {
-            ++pos;
-        }
-        if (pos >= text.size()) {
-            break;
-        }
-        const std::size_t start = pos;
-        while (pos < text.size() && !is_ascii_space(text[pos])) {
-            ++pos;
-        }
-        tokens.push_back(text.substr(start, pos - start));
-    }
-    return tokens;
-}
-
-[[nodiscard]] std::string join_token_views(const std::vector<std::string_view>& tokens,
-                                           const std::size_t first,
-                                           const std::size_t last) {
-    std::size_t total_size = 0;
-    for (std::size_t index = first; index < last; ++index) {
-        total_size += tokens[index].size() + (index > first ? 1U : 0U);
-    }
-    std::string result;
-    result.reserve(total_size);
-    for (std::size_t index = first; index < last; ++index) {
-        if (!result.empty()) {
-            result.push_back(' ');
-        }
-        result.append(tokens[index]);
-    }
-    return result;
-}
-
 bool parse_int64_token(const std::string_view value, std::int64_t& parsed) noexcept {
     const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), parsed);
     return error == std::errc{} && end == value.data() + value.size();
@@ -116,7 +79,7 @@ std::string format_eval_tokens(const MoveScoreEval& eval) {
     return "cp " + std::to_string(eval.score_cp);
 }
 
-std::optional<ParsedOption> parse_setoption(const std::vector<std::string>& tokens) {
+std::optional<ParsedOption> parse_setoption(const std::span<const std::string_view> tokens) {
     if (tokens.size() < 2 || tokens[0] != "name") {
         return std::nullopt;
     }
@@ -300,22 +263,45 @@ const char* hash_reason_name(const HashResizeReason reason) noexcept {
     return "unknown";
 }
 
-std::vector<std::string> remaining_tokens(std::istream& command) {
-    std::vector<std::string> tokens;
-    for (std::string token; command >> token;) {
-        tokens.push_back(std::move(token));
+std::optional<std::string_view> next_ascii_token(std::string_view& input) noexcept {
+    std::size_t pos = 0;
+    while (pos < input.size() && is_ascii_space(input[pos])) {
+        ++pos;
+    }
+    if (pos >= input.size()) {
+        input = {};
+        return std::nullopt;
+    }
+    const std::size_t start = pos;
+    while (pos < input.size() && !is_ascii_space(input[pos])) {
+        ++pos;
+    }
+    const std::string_view token = input.substr(start, pos - start);
+    input.remove_prefix(pos);
+    return token;
+}
+
+std::vector<std::string_view> split_ascii_tokens(std::string_view text) {
+    std::vector<std::string_view> tokens;
+    while (const std::optional<std::string_view> token = next_ascii_token(text)) {
+        tokens.push_back(*token);
     }
     return tokens;
 }
 
-std::string join_tokens(const std::vector<std::string>& tokens, const std::size_t first,
+std::string join_tokens(const std::span<const std::string_view> tokens, const std::size_t first,
                         const std::size_t last) {
+    std::size_t total_size = 0;
+    for (std::size_t index = first; index < last; ++index) {
+        total_size += tokens[index].size() + (index > first ? 1U : 0U);
+    }
     std::string result;
+    result.reserve(total_size);
     for (std::size_t index = first; index < last; ++index) {
         if (!result.empty()) {
-            result += ' ';
+            result.push_back(' ');
         }
-        result += tokens[index];
+        result.append(tokens[index]);
     }
     return result;
 }
@@ -332,15 +318,15 @@ bool equals_ignore_case(const std::string_view left, const std::string_view righ
     return true;
 }
 
-std::optional<ParsedOption> parse_setoption_for_protocol(const std::vector<std::string>& tokens,
-                                                         const bool allow_ucci_shorthand) {
+std::optional<ParsedOption> parse_setoption_for_protocol(
+    const std::span<const std::string_view> tokens, const bool allow_ucci_shorthand) {
     if (std::optional<ParsedOption> standard = parse_setoption(tokens); standard.has_value()) {
         return standard;
     }
     if (!allow_ucci_shorthand || tokens.size() < 2) {
         return std::nullopt;
     }
-    return ParsedOption{tokens[0], join_tokens(tokens, 1, tokens.size())};
+    return ParsedOption{std::string(tokens[0]), join_tokens(tokens, 1, tokens.size())};
 }
 
 bool parse_uint64(const std::string_view value, std::uint64_t& parsed) noexcept {
@@ -590,10 +576,11 @@ std::vector<Move> legal_pv_prefix(const GameState& root, const std::vector<Move>
     return prefix;
 }
 
-bool parse_annotate_limits(const std::vector<std::string>& tokens, const std::size_t first_index,
-                           SearchLimits& limits, std::string& error) {
+bool parse_annotate_limits(const std::span<const std::string_view> tokens,
+                           const std::size_t first_index, SearchLimits& limits,
+                           std::string& error) {
     for (std::size_t index = first_index; index < tokens.size();) {
-        const std::string& token = tokens[index];
+        const std::string_view token = tokens[index];
         if (token == "depth") {
             std::uint64_t parsed = 0;
             if (index + 1 >= tokens.size() || !parse_uint64(tokens[index + 1], parsed) ||
@@ -622,7 +609,7 @@ bool parse_annotate_limits(const std::vector<std::string>& tokens, const std::si
             limits.nodes = parsed;
             index += 2;
         } else {
-            error = "unsupported annotation limit: " + token;
+            error = "unsupported annotation limit: " + std::string(token);
             return false;
         }
     }
@@ -1847,7 +1834,7 @@ std::optional<ParsedCliPosition> parse_cli_position_with_history(
         while (moves_index < tokens.size() && tokens[moves_index] != "moves") {
             ++moves_index;
         }
-        std::string fen_text = join_token_views(tokens, fen_start, moves_index);
+        std::string fen_text = join_tokens(tokens, fen_start, moves_index);
         if (fen_text.empty()) {
             error = "invalid FEN '" + std::string(spec) + "'";
             return std::nullopt;

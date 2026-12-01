@@ -115,33 +115,33 @@ private:
         ShuttingDown,
     };
 
-    void handle_position(std::istream& command, std::string_view command_text);
-    void handle_setoption(std::istream& command);
-    void apply_setoption(const std::string& name, const std::string& value);
-    void handle_go(std::istream& command);
+    void handle_position(std::string_view args, std::string_view command_text);
+    void handle_setoption(std::string_view args);
+    void apply_setoption(std::string_view name, std::string_view value);
+    void handle_go(std::string_view args);
     void handle_ponderhit();
-    void handle_annotate(std::istream& command);
-    void handle_elo(std::istream& command);
+    void handle_annotate(std::string_view args);
+    void handle_elo(std::string_view args);
     [[nodiscard]] MoveAnnotationOptions build_annotation_options(const SearchLimits& limits) const;
     void handle_display();
     void handle_fen();
     void handle_epd();
     void handle_key();
-    void handle_moves(std::istream& command);
+    void handle_moves(std::string_view args);
     void handle_book();
     void handle_tb();
     void handle_eval();
     void handle_nnue();
-    void handle_see(std::istream& command);
+    void handle_see(std::string_view args);
     void handle_flip();
-    void handle_makemove(std::istream& command);
-    void handle_undo(std::istream& command);
+    void handle_makemove(std::string_view args);
+    void handle_undo(std::string_view args);
     void handle_history();
     void handle_pgn();
-    void handle_perft_command(std::istream& command);
+    void handle_perft_command(std::string_view args);
     void handle_compiler();
-    void handle_bench(std::istream& command);
-    void handle_speedtest(std::istream& command);
+    void handle_bench(std::string_view args);
+    void handle_speedtest(std::string_view args);
     void handle_options();
     void handle_wait();
     void handle_help();
@@ -150,7 +150,7 @@ private:
     [[nodiscard]] std::pair<std::uint64_t, std::int64_t> run_bench_positions(
         std::size_t position_count, std::size_t hash_mb, std::size_t threads,
         const SearchLimits& limits);
-    bool handle_xboard_command(std::string_view name, std::istream& command, bool& should_quit);
+    bool handle_xboard_command(std::string_view name, std::string_view args, bool& should_quit);
     void start_xboard_search(bool analyze_mode);
     void apply_pending_xboard_move();
     void start_search(GameState root, SearchLimits limits, bool skip_book = false,
