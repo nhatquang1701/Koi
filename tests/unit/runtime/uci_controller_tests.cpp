@@ -3482,6 +3482,44 @@ void test_interactive_engine_commands_display_eval_compiler_and_bench() {
 void test_uci_support_helpers_direct() {
     using namespace koi::detail;
 
+    std::string_view token_cursor = " \talpha\r\n beta   gamma\t ";
+    const auto tok1 = next_ascii_token(token_cursor);
+    const auto tok2 = next_ascii_token(token_cursor);
+    const auto tok3 = next_ascii_token(token_cursor);
+    const auto tok4 = next_ascii_token(token_cursor);
+    require(tok1 == "alpha" && tok2 == "beta" && tok3 == "gamma" && !tok4.has_value() &&
+                token_cursor.empty(),
+            "next_ascii_token must scan ASCII whitespace-delimited tokens without copying");
+    const std::vector<std::string_view> split_views =
+        split_ascii_tokens("  name  Move Overhead  value  45  ");
+    require(split_views.size() == 5 &&
+                join_tokens(split_views, 1, 3) == "Move Overhead" &&
+                join_tokens(split_views, 4, 5) == "45",
+            "split_ascii_tokens / join_tokens mismatch");
+    const auto parsed_uci_opt = parse_setoption_for_protocol(split_views, false);
+    require(parsed_uci_opt.has_value() && parsed_uci_opt->name == "Move Overhead" &&
+                parsed_uci_opt->value == "45",
+            "parse_setoption_for_protocol standard UCI mismatch");
+    const std::vector<std::string_view> ucci_views = split_ascii_tokens("Hash 256");
+    require(!parse_setoption_for_protocol(ucci_views, false).has_value() &&
+                parse_setoption_for_protocol(ucci_views, true).has_value() &&
+                parse_setoption_for_protocol(ucci_views, true)->name == "Hash" &&
+                parse_setoption_for_protocol(ucci_views, true)->value == "256",
+            "parse_setoption_for_protocol UCCI shorthand mismatch");
+    koi::SearchLimits ann_limits;
+    std::string ann_err;
+    const std::vector<std::string_view> ann_views =
+        split_ascii_tokens("game depth 6 movetime 250 nodes 5000");
+    require(parse_annotate_limits(ann_views, 1, ann_limits, ann_err) &&
+                ann_limits.depth == 6 &&
+                ann_limits.movetime == std::chrono::milliseconds{250} &&
+                ann_limits.nodes == 5000ULL,
+            "parse_annotate_limits mismatch");
+    const std::vector<std::string_view> bad_ann_views = split_ascii_tokens("game bogus 1");
+    require(!parse_annotate_limits(bad_ann_views, 1, ann_limits, ann_err) &&
+                ann_err.find("unsupported annotation limit") != std::string::npos,
+            "parse_annotate_limits must reject unknown limits");
+
     const std::optional<std::string> flipped =
         flip_position_fen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e3 0 1");
     require(flipped.has_value() &&

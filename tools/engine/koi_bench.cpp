@@ -106,12 +106,16 @@ struct PositionProfile {
 };
 
 bool accepts_move(const BenchPosition& benchmark, const koi::Move& move) {
-    return std::find(benchmark.accepted_moves.begin(), benchmark.accepted_moves.end(), move.uci()) !=
+    std::array<char, 5> buf{};
+    const std::string_view uci = move.format_uci(buf);
+    return std::find(benchmark.accepted_moves.begin(), benchmark.accepted_moves.end(), uci) !=
         benchmark.accepted_moves.end();
 }
 
 bool avoids_move(const BenchPosition& benchmark, const koi::Move& move) {
-    return std::find(benchmark.avoid_moves.begin(), benchmark.avoid_moves.end(), move.uci()) !=
+    std::array<char, 5> buf{};
+    const std::string_view uci = move.format_uci(buf);
+    return std::find(benchmark.avoid_moves.begin(), benchmark.avoid_moves.end(), uci) !=
         benchmark.avoid_moves.end();
 }
 
@@ -328,43 +332,16 @@ std::vector<BenchPosition> load_suite_positions(const bool optional) {
     return positions;
 }
 
-[[nodiscard]] constexpr bool is_ascii_space(const char character) noexcept {
-    return character == ' ' || character == '\t' || character == '\r' ||
-        character == '\n' || character == '\v' || character == '\f';
-}
-
-std::string_view trim(std::string_view value) noexcept {
-    while (!value.empty() && is_ascii_space(value.front())) {
-        value.remove_prefix(1);
-    }
-    while (!value.empty() && is_ascii_space(value.back())) {
-        value.remove_suffix(1);
-    }
-    return value;
-}
-
 void parse_epd_move_list(const koi::GameState& state, std::string_view operand,
                          std::string_view opcode, std::string_view payload,
                          std::array<std::string, 3>& destination,
                          std::string* first_move) {
     std::size_t move_count = 0;
-    std::size_t pos = 0;
-    while (pos < operand.size()) {
-        while (pos < operand.size() && is_ascii_space(operand[pos])) {
-            ++pos;
-        }
-        const std::size_t tok_start = pos;
-        while (pos < operand.size() && !is_ascii_space(operand[pos])) {
-            ++pos;
-        }
-        if (tok_start == pos) {
-            break;
-        }
-        const std::string_view move_tok = operand.substr(tok_start, pos - tok_start);
-        const auto move = koi::detail::parse_move_uci_or_san(state, move_tok);
+    while (const auto move_tok = koi::detail::next_ascii_token(operand)) {
+        const auto move = koi::detail::parse_move_uci_or_san(state, *move_tok);
         if (!move.has_value()) {
             throw std::runtime_error("illegal EPD " + std::string(opcode) + " move '" +
-                                     std::string(move_tok) + "' in: " + std::string(payload));
+                                     std::string(*move_tok) + "' in: " + std::string(payload));
         }
         if (move_count == 0 && first_move != nullptr) {
             *first_move = move->uci();
@@ -387,7 +364,7 @@ std::vector<BenchPosition> load_fen_positions(const std::string& path) {
         if (positions.empty() && line.starts_with("\xEF\xBB\xBF")) {
             line.erase(0, 3);
         }
-        const std::string_view trimmed = trim(line);
+        const std::string_view trimmed = koi::detail::trim_ascii(line);
         if (trimmed.empty() || trimmed.front() == '#') {
             continue;
         }
@@ -397,8 +374,8 @@ std::vector<BenchPosition> load_fen_positions(const std::string& path) {
         std::string_view payload = trimmed;
         const std::size_t separator = trimmed.find('|');
         if (separator != std::string_view::npos) {
-            name = trim(trimmed.substr(0, separator));
-            payload = trim(trimmed.substr(separator + 1));
+            name = koi::detail::trim_ascii(trimmed.substr(0, separator));
+            payload = koi::detail::trim_ascii(trimmed.substr(separator + 1));
         }
         if (payload.empty()) {
             throw std::runtime_error("empty benchmark position in FEN file: " + path);
@@ -428,20 +405,17 @@ std::vector<BenchPosition> load_fen_positions(const std::string& path) {
                     bool has_epd_clocks = false;
                     while (!ops.empty()) {
                         const std::size_t semi = ops.find(';');
-                        const std::string_view op = trim(
+                        std::string_view op = koi::detail::trim_ascii(
                             semi == std::string_view::npos ? ops : ops.substr(0, semi));
                         ops = semi == std::string_view::npos
                             ? std::string_view{}
                             : ops.substr(semi + 1);
-                        if (op.empty()) {
+                        const auto opcode_opt = koi::detail::next_ascii_token(op);
+                        if (!opcode_opt.has_value()) {
                             continue;
                         }
-                        std::size_t split = 0;
-                        while (split < op.size() && !is_ascii_space(op[split])) {
-                            ++split;
-                        }
-                        const std::string_view opcode = op.substr(0, split);
-                        const std::string_view operand = trim(op.substr(split));
+                        const std::string_view opcode = *opcode_opt;
+                        const std::string_view operand = koi::detail::trim_ascii(op);
                         if (opcode == "id" && !operand.empty()) {
                             std::string_view cleaned = operand;
                             if (cleaned.size() >= 2 && cleaned.front() == '"' &&
@@ -497,23 +471,13 @@ std::vector<BenchPosition> load_fen_positions(const std::string& path) {
             position.fen = parsed_state->fen();
         } else {
             koi::GameState state = koi::GameState::startpos();
-            std::size_t cursor = 0;
-            while (cursor < payload.size()) {
-                while (cursor < payload.size() && is_ascii_space(payload[cursor])) {
-                    ++cursor;
-                }
-                const std::size_t token_start = cursor;
-                while (cursor < payload.size() && !is_ascii_space(payload[cursor])) {
-                    ++cursor;
-                }
-                if (token_start == cursor) {
-                    break;
-                }
-                const std::string_view token = payload.substr(token_start, cursor - token_start);
-                const auto move = koi::detail::parse_move_uci_or_san(state, token);
+            state.detach_mirror();
+            std::string_view remaining = payload;
+            while (const auto token = koi::detail::next_ascii_token(remaining)) {
+                const auto move = koi::detail::parse_move_uci_or_san(state, *token);
                 if (!move.has_value() || !state.make_move(*move)) {
                     throw std::runtime_error(
-                        "illegal move in FEN/EPD file: " + std::string(token));
+                        "illegal move in FEN/EPD file: " + std::string(*token));
                 }
             }
             position.fen = state.fen();
