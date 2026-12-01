@@ -19,8 +19,8 @@ constexpr std::string_view kUsage =
     "usage: koi-replay [--pgn] <startpos|fen 4-or-6-field-fen> [moves <uci|san>...]\n";
 
 struct ReplayResult {
-    std::string result = "*";
-    std::string termination = "ongoing";
+    std::string_view result = "*";
+    std::string_view termination = "ongoing";
 };
 
 int fen_field_count(std::string_view fen) noexcept {
@@ -136,6 +136,7 @@ int main(int argument_count, char* arguments[]) {
     }
 
     const koi::GameState origin = state;
+    state.detach_mirror();
     std::vector<koi::Move> played_moves;
     bool legal = true;
     std::string illegal_token;

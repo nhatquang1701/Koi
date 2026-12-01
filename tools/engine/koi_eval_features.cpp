@@ -31,27 +31,6 @@
 
 namespace {
 
-std::string strip_carriage_return(std::string line) {
-    if (!line.empty() && line.back() == '\r') {
-        line.pop_back();
-    }
-    return line;
-}
-
-[[nodiscard]] constexpr bool is_ascii_space(const char ch) noexcept {
-    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f';
-}
-
-std::string_view trim_ascii(std::string_view value) noexcept {
-    while (!value.empty() && is_ascii_space(value.front())) {
-        value.remove_prefix(1);
-    }
-    while (!value.empty() && is_ascii_space(value.back())) {
-        value.remove_suffix(1);
-    }
-    return value;
-}
-
 struct ParsedEvalInput {
     koi::GameState state;
     std::string fen;
@@ -63,7 +42,7 @@ std::optional<ParsedEvalInput> parse_fen_or_epd_line(std::string_view line) {
         line.remove_prefix(3);
     }
     const std::size_t separator = line.find(';');
-    const std::string_view raw_fen = trim_ascii(
+    const std::string_view raw_fen = koi::detail::trim_ascii(
         separator == std::string_view::npos ? line : line.substr(0, separator));
     std::string_view label;
     if (separator != std::string_view::npos) {
@@ -209,18 +188,20 @@ int main(int argc, char** argv) {
     std::string line;
     std::uint64_t emitted = 0;
     while ((!limit.has_value() || emitted < *limit) && std::getline(*input, line)) {
-        line = strip_carriage_return(std::move(line));
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
         if (emitted == 0 && line.starts_with("\xEF\xBB\xBF")) {
             line.erase(0, 3);
         }
-        const std::string_view trimmed = trim_ascii(line);
+        const std::string_view trimmed = koi::detail::trim_ascii(line);
         if (trimmed.empty() || trimmed.front() == '#') {
             continue;
         }
         const auto parsed = parse_fen_or_epd_line(line);
         if (!parsed.has_value()) {
             const std::size_t separator = line.find(';');
-            const std::string_view raw_fen = trim_ascii(
+            const std::string_view raw_fen = koi::detail::trim_ascii(
                 separator == std::string::npos ? std::string_view{line}
                                                : std::string_view{line}.substr(0, separator));
             if (!raw_fen.empty()) {

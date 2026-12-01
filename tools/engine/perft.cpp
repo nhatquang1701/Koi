@@ -120,9 +120,11 @@ int main(int argc, char* argv[]) {
     if (*depth == 0) {
         total = 1;
     } else {
+        state.detach_mirror();
         std::array<koi::Move, koi::kMaximumLegalMoves> moves{};
         const std::size_t move_count =
             std::min(state.legal_moves_into(moves), moves.size());
+        std::array<char, 5> move_buf{};
         for (std::size_t move_index = 0; move_index < move_count; ++move_index) {
             const koi::Move& move = moves[move_index];
             koi::GameState child = state;
@@ -131,7 +133,7 @@ int main(int argc, char* argv[]) {
             }
             const std::uint64_t nodes = koi::perft(child, *depth - 1);
             total += nodes;
-            std::cout << move.uci() << ": " << nodes << '\n';
+            std::cout << move.format_uci(move_buf) << ": " << nodes << '\n';
         }
     }
     const auto elapsed_ms = std::max<std::int64_t>(

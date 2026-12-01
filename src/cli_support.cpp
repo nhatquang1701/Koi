@@ -163,7 +163,7 @@ void restore_env_bounded_uint(std::optional<IntT>& field, const char* name,
     }
 }
 
-void set_environment_value(const char* name, std::string_view value) noexcept {
+void set_environment_value(const char* name, std::string_view value) {
     std::string value_copy(value);
 #if defined(_WIN32)
     (void)::_putenv_s(name, value_copy.c_str());
@@ -230,19 +230,6 @@ void restore_env_bounded_size(std::size_t& field, const char* name, std::size_t 
         std::size_t parsed = 0;
         if (parse_bounded_uint(env_value, minimum, maximum, parsed)) {
             field = parsed;
-        }
-    }
-}
-
-void restore_env_bounded_opt_size(std::optional<std::size_t>& field, const char* name,
-                                  std::size_t minimum, std::size_t maximum) noexcept {
-    if (!field.has_value()) {
-        if (const char* env_value = std::getenv(name);
-            env_value != nullptr && *env_value != '\0') {
-            std::size_t parsed = 0;
-            if (parse_bounded_uint(env_value, minimum, maximum, parsed)) {
-                field = parsed;
-            }
         }
     }
 }
@@ -791,8 +778,8 @@ std::optional<int> parse_cli_options(
             out.initial_protocol = env_protocol;
         }
     }
-    restore_env_bounded_opt_size(out.initial_hash_mb, "KOI_CLI_HASH", 1, kMaximumBenchHashMb);
-    restore_env_bounded_opt_size(out.initial_threads, "KOI_CLI_THREADS", 1, max_bench_threads);
+    restore_env_bounded_uint(out.initial_hash_mb, "KOI_CLI_HASH", 1ULL, kMaximumBenchHashMb);
+    restore_env_bounded_uint(out.initial_threads, "KOI_CLI_THREADS", 1ULL, max_bench_threads);
     if (emit_engine_json) {
         write_engine_json(argc, argv, version, out.initial_threads.value_or(1),
                           out.initial_hash_mb.value_or(512));
@@ -858,13 +845,7 @@ std::optional<int> parse_cli_options(
     restore_env_flag(out.eval, "KOI_CLI_EVAL");
     restore_env_flag(out.options, "KOI_CLI_OPTIONS");
     restore_env_string(out.eval_fen, "KOI_CLI_EVAL_FEN");
-    if (!out.perft_depth.has_value()) {
-        std::optional<std::size_t> parsed;
-        restore_env_bounded_opt_size(parsed, "KOI_CLI_PERFT", 1, 10);
-        if (parsed.has_value()) {
-            out.perft_depth = static_cast<int>(*parsed);
-        }
-    }
+    restore_env_bounded_uint(out.perft_depth, "KOI_CLI_PERFT", 1ULL, 10ULL);
     restore_env_flag(out.perft_suite, "KOI_CLI_PERFT_SUITE");
     restore_env_string(out.perft_fen, "KOI_CLI_PERFT_FEN");
     restore_env_flag(out.elo, "KOI_CLI_ELO");
@@ -883,11 +864,7 @@ std::optional<int> parse_cli_options(
         return 2;
     }
     if (!out.bench_depth.has_value()) {
-        std::optional<std::size_t> parsed_depth;
-        restore_env_bounded_opt_size(parsed_depth, "KOI_BENCH_DEPTH", 1, 64);
-        if (parsed_depth.has_value()) {
-            out.bench_depth = static_cast<int>(*parsed_depth);
-        }
+        restore_env_bounded_uint(out.bench_depth, "KOI_BENCH_DEPTH", 1ULL, 64ULL);
         restore_env_bounded_size(out.bench_hash_mb, "KOI_BENCH_HASH", 1, kMaximumBenchHashMb);
         restore_env_bounded_size(out.bench_threads, "KOI_BENCH_THREADS", 1, max_bench_threads);
     }
@@ -897,10 +874,10 @@ std::optional<int> parse_cli_options(
                                  max_bench_threads);
         restore_env_bounded_size(out.speedtest_hash_mb, "KOI_SPEEDTEST_HASH", 1,
                                  kMaximumBenchHashMb);
-        std::optional<std::size_t> parsed_seconds;
-        restore_env_bounded_opt_size(parsed_seconds, "KOI_SPEEDTEST_SECONDS", 1, 60);
+        std::optional<int> parsed_seconds;
+        restore_env_bounded_uint(parsed_seconds, "KOI_SPEEDTEST_SECONDS", 1ULL, 60ULL);
         if (parsed_seconds.has_value()) {
-            out.speedtest_seconds = static_cast<int>(*parsed_seconds);
+            out.speedtest_seconds = *parsed_seconds;
         }
     }
     if (!out.commands.empty() &&
@@ -1065,7 +1042,8 @@ std::optional<int> run_zero_network_cli_command(
         if (!resolved.has_value()) {
             return 2;
         }
-        const GameState& root = *resolved;
+        GameState root = *resolved;
+        root.detach_mirror();
         std::array<Move, kMaximumLegalMoves> legal_moves{};
         const std::size_t move_count =
             std::min(root.legal_moves_into(legal_moves), legal_moves.size());

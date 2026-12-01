@@ -65,7 +65,6 @@ struct PhaseAccumulator {
 struct AnalyzedTerm {
     double weight = 1.0;
     double accuracy = 100.0;
-    int capped_cpl = 0;
 };
 
 [[nodiscard]] PlayerEloEstimate estimate_side_elo(
@@ -164,7 +163,7 @@ struct AnalyzedTerm {
             ++est.inaccuracies;
         }
 
-        analyzed_terms.push_back(AnalyzedTerm{w, accuracy, capped_cpl});
+        analyzed_terms.push_back(AnalyzedTerm{w, accuracy});
         capped_cpls.push_back(capped_cpl);
     }
 
@@ -183,10 +182,14 @@ struct AnalyzedTerm {
 
     const double cpl_weighted = weighted_cpl_sum / total_weight;
     if (est.analyzed_moves >= 5U) {
-        std::sort(capped_cpls.begin(), capped_cpls.end());
         const std::size_t drop = static_cast<std::size_t>(
             std::floor(0.10 * static_cast<double>(capped_cpls.size())));
         const std::size_t keep = std::max<std::size_t>(1U, capped_cpls.size() - drop);
+        if (keep < capped_cpls.size()) {
+            std::nth_element(capped_cpls.begin(),
+                             capped_cpls.begin() + static_cast<std::ptrdiff_t>(keep),
+                             capped_cpls.end());
+        }
         double trim_sum = 0.0;
         for (std::size_t i = 0; i < keep; ++i) {
             trim_sum += static_cast<double>(capped_cpls[i]);

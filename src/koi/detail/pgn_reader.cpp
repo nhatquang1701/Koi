@@ -10,19 +10,19 @@ namespace {
 
 constexpr std::uintmax_t kMaxPgnFileBytes = 16ULL * 1024ULL * 1024ULL;
 
-[[nodiscard]] bool is_space(const char ch) noexcept {
+[[nodiscard]] constexpr bool is_space(const char ch) noexcept {
     return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f';
 }
 
-[[nodiscard]] bool is_digit(const char ch) noexcept {
+[[nodiscard]] constexpr bool is_digit(const char ch) noexcept {
     return ch >= '0' && ch <= '9';
 }
 
-[[nodiscard]] bool is_result_token(const std::string_view token) noexcept {
+[[nodiscard]] constexpr bool is_result_token(const std::string_view token) noexcept {
     return token == "1-0" || token == "0-1" || token == "1/2-1/2" || token == "*";
 }
 
-[[nodiscard]] bool is_pure_digits(const std::string_view text) noexcept {
+[[nodiscard]] constexpr bool is_pure_digits(const std::string_view text) noexcept {
     if (text.empty()) {
         return false;
     }
@@ -34,7 +34,7 @@ constexpr std::uintmax_t kMaxPgnFileBytes = 16ULL * 1024ULL * 1024ULL;
     return true;
 }
 
-[[nodiscard]] std::string_view strip_leading_move_number(std::string_view token) noexcept {
+[[nodiscard]] constexpr std::string_view strip_leading_move_number(std::string_view token) noexcept {
     std::size_t digits = 0;
     while (digits < token.size() && is_digit(token[digits])) {
         ++digits;
@@ -60,8 +60,6 @@ struct ActivePgnGame {
     GameState cursor = GameState::startpos();
     bool has_tags = false;
     bool has_moves = false;
-    bool has_fen_tag = false;
-    bool line_start = true;
 };
 
 [[nodiscard]] std::expected<void, std::string> parse_tag_pair(
@@ -135,7 +133,6 @@ struct ActivePgnGame {
         current.game.initial_position = *parsed;
         current.cursor = *parsed;
         current.cursor.detach_mirror();
-        current.has_fen_tag = true;
     }
     return {};
 }
@@ -291,8 +288,7 @@ std::expected<std::vector<ParsedPgnGame>, std::string> parse_pgn_text(
         }
 
         const std::optional<Move> parsed_move = parse_move_uci_or_san(current.cursor, token);
-        if (!parsed_move.has_value() || !current.cursor.is_legal(*parsed_move) ||
-            !current.cursor.make_move(*parsed_move)) {
+        if (!parsed_move.has_value() || !current.cursor.make_move(*parsed_move)) {
             return std::unexpected(
                 "illegal PGN move '" + std::string(token) + "' at ply " +
                 std::to_string(current.game.moves.size()) + " in game " +
