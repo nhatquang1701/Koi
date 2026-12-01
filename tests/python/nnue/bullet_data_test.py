@@ -225,9 +225,16 @@ class RunBulletTests(unittest.TestCase):
             Path("koi.metadata.json"), 1024, [6, 7, 8], [12, 14], 4000,
         )
         self.assertIn("export_bullet_v4.py", export[1])
+        self.assertIn("--validation", export)
         self.assertEqual(export[export.index("--hidden-shifts") + 1:export.index("--output-shifts")],
                          ["6", "7", "8"])
         self.assertEqual(export[-1], "4000")
+
+        export_no_val = run_bullet.build_export_command(
+            Path("checkpoints"), None, Path("koi.nnue"),
+            Path("koi.metadata.json"), 1024, [6, 7, 8], [12, 14], 4000,
+        )
+        self.assertNotIn("--validation", export_no_val)
 
         convert = run_bullet.build_convert_command(Path("labels.txt"), Path("bullet"), 0.05, 0)
         self.assertIn("to_bullet.py", convert[1])

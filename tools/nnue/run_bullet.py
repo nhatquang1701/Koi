@@ -148,7 +148,7 @@ def build_train_command(
 
 def build_export_command(
     checkpoint: Path,
-    validation: Path,
+    validation: Path | None,
     net_out: Path,
     meta_out: Path,
     hidden: int,
@@ -164,7 +164,10 @@ def build_export_command(
         sys.executable,
         str(TOOLS_MEASUREMENT / script),
         "--checkpoint", str(checkpoint),
-        "--validation", str(validation),
+    ]
+    if validation is not None:
+        command += ["--validation", str(validation)]
+    command += [
         "--net-out", str(net_out),
         "--meta-out", str(meta_out),
         "--hidden", str(hidden),
@@ -220,7 +223,6 @@ def _stream(command: list[str], env: dict[str, str]) -> int:
 
 def run_pipeline(args: argparse.Namespace) -> int:
     out_dir = args.out
-    out_dir.mkdir(parents=True, exist_ok=True)
     data_dir = args.data_dir
     checkpoint_dir = args.checkpoint_dir or (out_dir / "checkpoints")
     net_name = args.net_name
@@ -262,6 +264,8 @@ def run_pipeline(args: argparse.Namespace) -> int:
         print("dry-run train: " + subprocess.list2cmdline(train_command))
         print("dry-run export: " + subprocess.list2cmdline(export_command))
         return 0
+
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     if convert_command is not None:
         if not args.corpus.is_file():
