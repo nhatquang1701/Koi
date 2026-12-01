@@ -296,7 +296,7 @@ class DatasetEncoder:
             self.offset = int(state["offset"])
             self.records = int(state["records"])
             self.data_bytes = int(state["data_bytes"])
-            self.handle = open(self.output, "r+b")
+            self.handle = self.output.open("r+b")
             self.handle.seek(0, os.SEEK_END)
             log(f"resume: {self.records} records checkpointed at input offset {self.offset}")
         else:
@@ -304,7 +304,7 @@ class DatasetEncoder:
                 log(f"ignoring stale checkpoint {self.state_path}")
                 self.state_path.unlink()
             self.output.parent.mkdir(parents=True, exist_ok=True)
-            self.handle = open(self.output, "w+b")
+            self.handle = self.output.open("w+b")
             if self.version == VERSION:
                 self.handle.write(struct.pack("<8sIH", MAGIC, VERSION, len(GROUP_FEATURE_SETS)))
                 for name in GROUP_FEATURE_SETS:
@@ -370,7 +370,7 @@ class DatasetEncoder:
         if not self.input_path.exists():
             raise DatasetError(f"input corpus not found: {self.input_path}")
         processed = 0
-        with open(self.input_path, "rb") as source:
+        with self.input_path.open("rb") as source:
             source.seek(self.offset)
             while True:
                 if limit and processed >= limit:
@@ -430,8 +430,12 @@ class DatasetEncoder:
     @staticmethod
     def read_header_bytes(data: bytes) -> dict:
         magic, version = struct.unpack_from("<8sI", data, 0)
+        if magic != MAGIC:
+            raise struct.error(f"invalid dataset magic {magic!r}")
         if version == 1:
             feature_length = struct.unpack_from("<H", data, 12)[0]
+            if len(data) < 14 + feature_length + 8:
+                raise struct.error("truncated dataset v1 header")
             feature_set = data[14 : 14 + feature_length].decode("utf-8", errors="replace")
             count = struct.unpack_from("<Q", data, 14 + feature_length)[0]
             return {
@@ -447,6 +451,8 @@ class DatasetEncoder:
             for _ in range(group_count):
                 length = struct.unpack_from("<H", data, offset)[0]
                 offset += 2
+                if len(data) < offset + length:
+                    raise struct.error("truncated dataset v2 group name")
                 groups.append(data[offset : offset + length].decode("utf-8", errors="replace"))
                 offset += length
             count = struct.unpack_from("<Q", data, offset)[0]
@@ -460,8 +466,10 @@ class DatasetEncoder:
 
     @staticmethod
     def read_header(path: Path) -> dict:
-        with open(path, "rb") as handle:
-            return DatasetEncoder.read_header_bytes(handle.read())
+        with path.open("rb") as handle:
+            # Read only the fixed prefix + group table instead of buffering multi-GB payloads.
+            prefix = handle.read(4096)
+            return DatasetEncoder.read_header_bytes(prefix)
 
 
 def encode_command(args: argparse.Namespace) -> int:
@@ -526,9 +534,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str]) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
     if args.command == "info":
         return info_command(args.input)
+    if args.limit < 0:
+        parser.error("--limit must be >= 0")
+    if args.progress_every < 0:
+        parser.error("--progress-every must be >= 0")
     return encode_command(args)
 
 

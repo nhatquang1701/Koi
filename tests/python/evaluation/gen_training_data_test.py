@@ -106,6 +106,22 @@ class GenTrainingDataTest(unittest.TestCase):
             gen_training_data.move_weight(capture_promotion, chess.Move.from_uci("a7b8n")), 8
         )
 
+    def test_main_rejects_invalid_numeric_bounds(self):
+        cases = (
+            ["all", "--workers", "0"],
+            ["all", "--games", "0"],
+            ["all", "--game-depth", "0"],
+            ["all", "--label-depth", "0"],
+            ["all", "--game-hash", "0"],
+            ["all", "--label-hash", "0"],
+            ["all", "--noise-fraction", "1.5"],
+            ["all", "--limit", "-1"],
+        )
+        for argv in cases:
+            with self.subTest(argv=argv), self.assertRaises(SystemExit) as ctx:
+                gen_training_data.main(argv)
+            self.assertEqual(ctx.exception.code, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

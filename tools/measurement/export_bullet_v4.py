@@ -65,6 +65,8 @@ def infer_hidden_units(raw_bytes: int) -> int:
 def latest_checkpoint(directory: Path) -> Path:
     if directory.is_file():
         return directory
+    if (directory / "raw.bin").is_file():
+        return directory
     candidates = sorted(
         (
             path
@@ -250,10 +252,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.hidden < 0:
+        parser.error("--hidden must be >= 0")
+    if args.tune_samples < 0:
+        parser.error("--tune-samples must be >= 0")
     try:
         checkpoint = latest_checkpoint(args.checkpoint)
-        hidden, weights = read_raw_weights(checkpoint / "raw.bin")
+        raw_path = checkpoint if checkpoint.is_file() else checkpoint / "raw.bin"
+        checkpoint_dir = checkpoint.parent if checkpoint.is_file() else checkpoint
+        hidden, weights = read_raw_weights(raw_path)
     except (ExportError, OSError) as error:
         print(f"export_bullet_v4: {error}", file=sys.stderr)
         return 2
@@ -271,8 +280,8 @@ def main(argv: list[str] | None = None) -> int:
         log(f"export: hidden {hidden} is not a multiple of 16; AVX2 falls back to scalar")
 
     validation = args.validation
-    if validation is None:
-        candidate = checkpoint.parents[1] / "validation.txt"
+    if validation is None and len(checkpoint_dir.parents) >= 2:
+        candidate = checkpoint_dir.parents[1] / "validation.txt"
         validation = candidate if candidate.is_file() else None
     if validation is not None and not validation.is_file():
         print(f"export_bullet_v4: validation file {validation} not found", file=sys.stderr)

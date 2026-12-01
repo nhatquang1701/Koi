@@ -356,6 +356,27 @@ class KoiDatasetTest(unittest.TestCase):
         self.assertEqual(header["feature_set"], "halfka-king-bucket-v1")
         self.assertEqual(header["records"], 7)
 
+    def test_header_validation_rejects_bad_magic_and_truncation(self):
+        with self.assertRaises(struct.error):
+            koi_dataset.DatasetEncoder.read_header_bytes(b"BADMAGIC" + struct.pack("<IHQ", 1, 0, 0))
+        truncated_v1 = koi_dataset.MAGIC + struct.pack("<IH", 1, 10) + b"short"
+        with self.assertRaises(struct.error):
+            koi_dataset.DatasetEncoder.read_header_bytes(truncated_v1)
+        truncated_v2 = koi_dataset.MAGIC + struct.pack("<IHH", 2, 1, 10) + b"short"
+        with self.assertRaises(struct.error):
+            koi_dataset.DatasetEncoder.read_header_bytes(truncated_v2)
+
+    def test_encode_rejects_negative_limit_and_progress(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            corpus = directory / "labels.txt"
+            write_corpus(corpus, ROWS)
+            out = directory / "out.bin"
+            for flag in ("--limit", "--progress-every"):
+                with self.subTest(flag=flag):
+                    result = run_tool("encode", "--input", str(corpus), "--output", str(out), flag, "-1")
+                    self.assertEqual(result.returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

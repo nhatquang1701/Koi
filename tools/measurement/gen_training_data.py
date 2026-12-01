@@ -97,7 +97,7 @@ def load_seen_positions(path: Path) -> set[str]:
     seen: set[str] = set()
     if not path.exists():
         return seen
-    with open(path, encoding="utf-8") as handle:
+    with path.open(encoding="utf-8") as handle:
         for line in handle:
             line = line.strip()
             if not line:
@@ -117,7 +117,7 @@ def load_labeled_fens(path: Path) -> set[str]:
     done: set[str] = set()
     if not path.exists():
         return done
-    with open(path, encoding="utf-8") as handle:
+    with path.open(encoding="utf-8") as handle:
         for line in handle:
             parts = line.strip().split(";")
             if parts and parts[0]:
@@ -264,7 +264,7 @@ def run_games_stage(args: argparse.Namespace) -> int:
     }
     noise_target = int(args.games * args.noise_fraction)
     engine_target = args.games - noise_target
-    with open(path, "a", encoding="utf-8") as positions_fh:
+    with path.open("a", encoding="utf-8") as positions_fh:
         if engine_target > 0:
             counters["games_done"] = 0
             counters["games_target"] = engine_target
@@ -297,7 +297,7 @@ def run_label_stage(args: argparse.Namespace) -> int:
     output_path = Path(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     rows: list[tuple[str, str | None]] = []
-    with open(positions_path, encoding="utf-8") as handle:
+    with positions_path.open(encoding="utf-8") as handle:
         for line in handle:
             line = line.strip()
             if not line:
@@ -327,54 +327,58 @@ def run_label_stage(args: argparse.Namespace) -> int:
 
     counters = {"labeled": 0, "skipped": 0, "start": time.time(), "lock": threading.Lock()}
     writer_lock = threading.Lock()
-    output_fh = open(output_path, "a", encoding="utf-8", buffering=1)
     target = args.limit if args.limit > 0 else len(rows)
     label_target = min(target, pending)
 
-    def worker() -> None:
-        labeler = Labeler(args.stockfish, depth=args.label_depth, hash_mb=args.label_hash, threads=1)
-        try:
-            while True:
-                item = work.get()
-                if item is None:
-                    break
-                fen, outcome = item
-                with counters["lock"]:
-                    if counters["labeled"] >= target:
-                        work.task_done()
-                        continue
-                try:
-                    board = chess.Board(fen)
-                    result = labeler.label(board)
-                except (ValueError, chess.engine.EngineTerminatedError):
-                    result = None
-                if result is None:
+    with output_path.open("a", encoding="utf-8", buffering=1) as output_fh:
+        def worker() -> None:
+            labeler = Labeler(
+                args.stockfish, depth=args.label_depth, hash_mb=args.label_hash, threads=1
+            )
+            try:
+                while True:
+                    item = work.get()
+                    if item is None:
+                        break
+                    fen, outcome = item
                     with counters["lock"]:
-                        counters["skipped"] += 1
-                else:
-                    cp, best = result
-                    suffix = f";{outcome}" if outcome else ""
-                    with writer_lock:
-                        output_fh.write(f"{fen};{cp};{best}{suffix}\n")
-                    with counters["lock"]:
-                        counters["labeled"] += 1
-                        if counters["labeled"] % 5000 == 0:
-                            elapsed = time.time() - counters["start"]
-                            rate = counters["labeled"] / max(1e-6, elapsed)
-                            eta = format_progress_eta(
-                                counters["labeled"], label_target, elapsed
-                            )
-                            log(f"labeled {counters['labeled']}/{label_target} ({rate:.0f}/s) | {eta}")
-                work.task_done()
-        finally:
-            labeler.close()
+                        if counters["labeled"] >= target:
+                            work.task_done()
+                            continue
+                    try:
+                        board = chess.Board(fen)
+                        result = labeler.label(board)
+                    except (ValueError, chess.engine.EngineTerminatedError):
+                        result = None
+                    if result is None:
+                        with counters["lock"]:
+                            counters["skipped"] += 1
+                    else:
+                        cp, best = result
+                        suffix = f";{outcome}" if outcome else ""
+                        with writer_lock:
+                            output_fh.write(f"{fen};{cp};{best}{suffix}\n")
+                        with counters["lock"]:
+                            counters["labeled"] += 1
+                            if counters["labeled"] % 5000 == 0:
+                                elapsed = time.time() - counters["start"]
+                                rate = counters["labeled"] / max(1e-6, elapsed)
+                                eta = format_progress_eta(
+                                    counters["labeled"], label_target, elapsed
+                                )
+                                log(
+                                    f"labeled {counters['labeled']}/{label_target} "
+                                    f"({rate:.0f}/s) | {eta}"
+                                )
+                    work.task_done()
+            finally:
+                labeler.close()
 
-    threads = [threading.Thread(target=worker, daemon=False) for _ in range(args.workers)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    output_fh.close()
+        threads = [threading.Thread(target=worker, daemon=False) for _ in range(args.workers)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
     log(f"labeled {counters['labeled']} positions ({counters['skipped']} skipped); wrote {output_path}")
     return 0
 
@@ -399,7 +403,20 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str]) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.workers < 1:
+        parser.error("--workers must be >= 1")
+    if args.games < 1:
+        parser.error("--games must be >= 1")
+    if args.game_depth < 1 or args.label_depth < 1:
+        parser.error("--game-depth and --label-depth must be >= 1")
+    if args.game_hash < 1 or args.label_hash < 1:
+        parser.error("--game-hash and --label-hash must be >= 1")
+    if not (0.0 <= args.noise_fraction <= 1.0):
+        parser.error("--noise-fraction must be between 0.0 and 1.0")
+    if args.limit < 0:
+        parser.error("--limit must be >= 0")
     if not args.stockfish.exists():
         print(f"Stockfish binary not found: {args.stockfish}", file=sys.stderr)
         return 2

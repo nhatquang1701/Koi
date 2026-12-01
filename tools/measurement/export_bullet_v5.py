@@ -99,6 +99,9 @@ def latest_checkpoint(directory: pathlib.Path) -> pathlib.Path:
         return directory
     if not directory.is_dir():
         raise ExportError(f"checkpoint path not found: {directory}")
+    direct = directory / "raw.bin"
+    if direct.is_file():
+        return direct
     candidates: list[pathlib.Path] = []
     for child in sorted(directory.iterdir()):
         if not child.is_dir():
@@ -394,7 +397,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.hidden < 0:
+        parser.error("--hidden must be >= 0")
+    if args.l1_units < 1:
+        parser.error("--l1-units must be >= 1")
+    if args.tune_samples < 0:
+        parser.error("--tune-samples must be >= 0")
     try:
         raw_path = latest_checkpoint(args.checkpoint)
         raw_size = raw_path.stat().st_size

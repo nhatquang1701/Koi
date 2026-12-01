@@ -296,6 +296,9 @@ class ExporterTests(unittest.TestCase):
         self.assertEqual(args.tune_samples, 4000)
 
     def test_exporter_rejects_a_hidden_mismatch(self) -> None:
+        import contextlib
+        import io
+
         hidden = 32
         half = hidden // 2
         with tempfile.TemporaryDirectory() as temp:
@@ -306,13 +309,43 @@ class ExporterTests(unittest.TestCase):
                 + np.zeros(8 * half, dtype="<f4").tobytes()
                 + np.zeros(8, dtype="<f4").tobytes()
             )
-            exit_code = export_bullet_v4.main([
-                "--checkpoint", str(raw),
-                "--hidden", "64",
-                "--net-out", str(Path(temp) / "net.nnue"),
-                "--meta-out", str(Path(temp) / "net.metadata.json"),
-            ])
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                exit_code = export_bullet_v4.main([
+                    "--checkpoint", str(raw),
+                    "--hidden", "64",
+                    "--net-out", str(Path(temp) / "net.nnue"),
+                    "--meta-out", str(Path(temp) / "net.metadata.json"),
+                ])
         self.assertEqual(exit_code, 2)
+        self.assertIn("does not match --hidden 64", stderr.getvalue())
+
+    def test_exporter_v4_accepts_raw_file_and_single_checkpoint_dir(self) -> None:
+        hidden = 32
+        half = hidden // 2
+        raw_bytes = (
+            np.zeros(export_bullet_v4.train_nnue_koi.INPUT_UNITS * hidden, dtype="<f4").tobytes()
+            + np.zeros(hidden, dtype="<f4").tobytes()
+            + np.zeros(8 * half, dtype="<f4").tobytes()
+            + np.zeros(8, dtype="<f4").tobytes()
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            ckpt_dir = Path(temp) / "ckpt-1"
+            ckpt_dir.mkdir()
+            raw = ckpt_dir / "raw.bin"
+            raw.write_bytes(raw_bytes)
+            for idx, target in enumerate((raw, ckpt_dir)):
+                net = Path(temp) / f"net_{idx}.nnue"
+                meta = Path(temp) / f"net_{idx}.metadata.json"
+                exit_code = export_bullet_v4.main([
+                    "--checkpoint", str(target),
+                    "--hidden", str(hidden),
+                    "--net-out", str(net),
+                    "--meta-out", str(meta),
+                ])
+                self.assertEqual(exit_code, 0)
+                self.assertTrue(net.is_file())
+                self.assertTrue(meta.is_file())
 
     def test_validation_rows_with_inf_or_nan_are_skipped(self) -> None:
         valid = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 17 | 0.5"
@@ -509,6 +542,29 @@ class ExporterV5Tests(unittest.TestCase):
             ])
             self.assertEqual(exit_code, 0)
             self.assertTrue(net.exists())
+
+    def test_exporter_v5_accepts_single_checkpoint_directory(self) -> None:
+        hidden = 32
+        l1 = 8
+        with tempfile.TemporaryDirectory() as temp:
+            ckpt_dir = Path(temp) / "ckpt-1"
+            ckpt_dir.mkdir()
+            (ckpt_dir / "raw.bin").write_bytes(
+                b"\x00"
+                * (hidden * export_bullet_v5.bytes_per_hidden(l1) + export_bullet_v5.tail_bytes(l1))
+            )
+            net = Path(temp) / "koi-v5.nnue"
+            exit_code = export_bullet_v5.main([
+                "--checkpoint", str(ckpt_dir),
+                "--net-out", str(net),
+                "--hidden", str(hidden),
+                "--l1-units", str(l1),
+                "--hidden-shifts", "7",
+                "--l1-shifts", "6",
+                "--output-shifts", "12",
+            ])
+            self.assertEqual(exit_code, 0)
+            self.assertTrue(net.is_file())
 
 
 if __name__ == "__main__":
