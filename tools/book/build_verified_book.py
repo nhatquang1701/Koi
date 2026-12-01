@@ -21,6 +21,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import threading
 from collections import deque
 from collections.abc import Iterable
 
@@ -117,9 +118,9 @@ def _open_pgn_lines(path: pathlib.Path) -> Iterable[str]:
     if path.suffix == ".zst":
         if zstandard is not None:
             with path.open("rb") as raw:
-                reader = zstandard.ZstdDecompressor().stream_reader(raw)
-                text_stream = io.TextIOWrapper(reader, encoding="utf-8", errors="replace")
-                yield from text_stream
+                with zstandard.ZstdDecompressor().stream_reader(raw) as reader:
+                    with io.TextIOWrapper(reader, encoding="utf-8", errors="replace") as text_stream:
+                        yield from text_stream
             return
         proc = subprocess.Popen(
             ["zstd", "-dc", str(path)],
@@ -130,15 +131,45 @@ def _open_pgn_lines(path: pathlib.Path) -> Iterable[str]:
             errors="replace",
         )
         assert proc.stdout is not None
+        stderr_chunks: list[str] = []
+
+        def _drain_stderr() -> None:
+            if proc.stderr is None:
+                return
+            try:
+                stderr_chunks.append(proc.stderr.read())
+            except OSError:
+                pass
+
+        stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+        stderr_thread.start()
+        exhausted = False
         try:
             yield from proc.stdout
+            exhausted = True
         finally:
-            proc.stdout.close()
-            if proc.wait() != 0 and proc.stderr is not None:
-                err = proc.stderr.read()
-                raise RuntimeError(f"zstd failed for {path}: {err}")
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+            if not exhausted and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            else:
+                proc.wait()
+            stderr_thread.join(timeout=5)
             if proc.stderr is not None:
-                proc.stderr.close()
+                try:
+                    proc.stderr.close()
+                except OSError:
+                    pass
+            if exhausted and proc.returncode != 0:
+                err = "".join(stderr_chunks).strip()
+                raise RuntimeError(f"zstd failed for {path}: {err}")
         return
 
     with path.open("r", encoding="utf-8", errors="replace") as handle:
@@ -460,7 +491,7 @@ def _eval_worker_chunk(
         [engine_path],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
         text=True,
         encoding="utf-8",
         errors="replace",
@@ -496,9 +527,11 @@ def _eval_worker_chunk(
             best_pv0: str | None = None
             has_exact = False
             bestmove_tok: str | None = None
+            saw_bestmove = False
             for raw in proc.stdout:
                 stripped = raw.strip()
                 if stripped.startswith("bestmove "):
+                    saw_bestmove = True
                     parts = stripped.split()
                     if len(parts) > 1 and parts[1] not in ("0000", "(none)", "none"):
                         bestmove_tok = parts[1]
@@ -512,6 +545,8 @@ def _eval_worker_chunk(
                             best_pv0 = pv0
                         if not is_bound:
                             has_exact = True
+            if not saw_bestmove:
+                raise RuntimeError(f"UCI engine exited before bestmove for {fen}")
             results.append((key, best_eval, best_pv0 or bestmove_tok))
         send("quit")
         proc.wait(timeout=5)

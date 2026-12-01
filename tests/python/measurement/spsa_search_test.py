@@ -57,6 +57,46 @@ class StagingTest(unittest.TestCase):
         with self.assertRaises(spsa_search.TuningError):
             spsa_search.apply_values("value = 5\nvalue = 6\n", parameter, 7)
 
+    def test_stage_variant_and_manifest_reject_escaping_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            output = tmp / "variant"
+            for bad_path in ("../escape.hpp", "/abs/path.hpp", ""):
+                parameter = spsa_search.Parameter(
+                    "escaped", bad_path, r"value = (\d+)", 5, 0, 10, 1)
+                with self.subTest(bad_path=bad_path), self.assertRaises(spsa_search.TuningError):
+                    spsa_search.stage_variant(ROOT, [parameter], {"escaped": 5}, output)
+                manifest_path = tmp / "bad-manifest.json"
+                manifest_path.write_text(
+                    json.dumps({
+                        "schema": spsa_search.MANIFEST_SCHEMA,
+                        "parameters": [{
+                            "name": "escaped",
+                            "path": bad_path,
+                            "pattern": r"value = (\d+)",
+                            "value": 5,
+                            "minimum": 0,
+                            "maximum": 10,
+                            "step": 1,
+                        }],
+                    }),
+                    encoding="utf-8",
+                )
+                with self.subTest(manifest_bad_path=bad_path), self.assertRaises(spsa_search.TuningError):
+                    spsa_search.load_manifest(manifest_path)
+
+    def test_spsa_step_rejects_nonfinite_inputs(self):
+        parameters = [
+            spsa_search.Parameter("first", "x.hpp", r"(\d+)", 10, 0, 100, 2),
+        ]
+        for kwargs in (
+            {"score_plus": float("nan"), "score_minus": 0.5, "coefficient": 1.0},
+            {"score_plus": 0.5, "score_minus": float("inf"), "coefficient": 1.0},
+            {"score_plus": 0.5, "score_minus": 0.5, "coefficient": float("nan")},
+        ):
+            with self.subTest(**kwargs), self.assertRaises(spsa_search.TuningError):
+                spsa_search.spsa_step({"first": 10}, parameters, {"first": 1}, **kwargs)
+
 
 class UpdateTest(unittest.TestCase):
     def test_positive_gradient_raises_values(self):
@@ -135,7 +175,16 @@ class DryRunTest(unittest.TestCase):
 
     def test_run_rejects_nonpositive_iterations_or_games(self):
         with tempfile.TemporaryDirectory() as directory:
-            for kwargs in ({"iterations": 0, "games": 10}, {"iterations": 1, "games": 0}):
+            for kwargs in (
+                {"iterations": 0, "games": 10, "a0": 2.0, "alpha": 0.602, "a_bar": 10.0},
+                {"iterations": 1, "games": 0, "a0": 2.0, "alpha": 0.602, "a_bar": 10.0},
+                {"iterations": 1, "games": 10, "a0": 0.0, "alpha": 0.602, "a_bar": 10.0},
+                {"iterations": 1, "games": 10, "a0": float("nan"), "alpha": 0.602, "a_bar": 10.0},
+                {"iterations": 1, "games": 10, "a0": 2.0, "alpha": 0.602, "a_bar": 0.0},
+                {"iterations": 1, "games": 10, "a0": 2.0, "alpha": 0.602, "a_bar": -1.0},
+                {"iterations": 1, "games": 10, "a0": 2.0, "alpha": -0.1, "a_bar": 10.0},
+                {"iterations": 1, "games": 10, "a0": 2.0, "alpha": float("inf"), "a_bar": 10.0},
+            ):
                 with self.subTest(**kwargs), self.assertRaises(spsa_search.TuningError):
                     spsa_search.run(
                         root=ROOT,
@@ -143,13 +192,35 @@ class DryRunTest(unittest.TestCase):
                         staging_root=Path(directory) / "staging",
                         runner="",
                         seed=1,
-                        a0=2.0,
-                        alpha=0.602,
-                        a_bar=10.0,
                         report_path=Path(directory) / "report.json",
                         dry_run=True,
                         **kwargs,
                     )
+
+    def test_run_rejects_nonfinite_runner_score(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            runner_script = tmp / "emit_nan.py"
+            runner_script.write_text(
+                "import pathlib, sys\n"
+                "(pathlib.Path(sys.argv[1]) / 'score.json').write_text('{\"score\": NaN}', encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(spsa_search.TuningError):
+                spsa_search.run(
+                    root=ROOT,
+                    parameters=list(spsa_search.DEFAULT_PARAMETERS[:1]),
+                    staging_root=tmp / "staging",
+                    runner=f'"{sys.executable}" "{runner_script}" "{{dir}}"',
+                    iterations=1,
+                    games=2,
+                    seed=1,
+                    a0=2.0,
+                    alpha=0.602,
+                    a_bar=10.0,
+                    report_path=tmp / "report.json",
+                    dry_run=False,
+                )
 
 
 class EtaSupportTest(unittest.TestCase):

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import pathlib
 import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 for extra in (ROOT / "tools" / "book", ROOT / "tools" / "measurement"):
@@ -200,6 +202,76 @@ class VerifiedBookBuilderTest(unittest.TestCase):
             self.assertIn("e2e4", root_edges)
             self.assertIn("d2d4", root_edges)
             self.assertTrue(root_edges["e2e4"].sf_seeded)
+
+    def test_zstd_cli_fallback_handles_early_close_and_reports_errors(self):
+        class FakeZstdProc:
+            def __init__(self, stdout_text: str, stderr_text: str, returncode: int):
+                self.stdout = io.StringIO(stdout_text)
+                self.stderr = io.StringIO(stderr_text)
+                self.returncode = None
+                self._final_rc = returncode
+                self.terminated = False
+
+            def poll(self):
+                return self.returncode
+
+            def terminate(self):
+                self.terminated = True
+                self.returncode = -15
+
+            def kill(self):
+                self.returncode = -9
+
+            def wait(self, timeout=None):
+                if self.returncode is None:
+                    self.returncode = self._final_rc
+                return self.returncode
+
+        early_proc = FakeZstdProc("line1\nline2\nline3\n", "", returncode=141)
+        with mock.patch.object(builder, "zstandard", None), mock.patch.object(
+            builder.subprocess, "Popen", return_value=early_proc
+        ):
+            gen = builder._open_pgn_lines(pathlib.Path("sample.pgn.zst"))
+            self.assertEqual(next(gen), "line1\n")
+            gen.close()
+        self.assertTrue(early_proc.terminated)
+        self.assertTrue(early_proc.stdout.closed)
+        self.assertTrue(early_proc.stderr.closed)
+
+        failing_proc = FakeZstdProc("partial\n", "corrupt frame\n", returncode=1)
+        with mock.patch.object(builder, "zstandard", None), mock.patch.object(
+            builder.subprocess, "Popen", return_value=failing_proc
+        ):
+            with self.assertRaisesRegex(RuntimeError, "corrupt frame"):
+                list(builder._open_pgn_lines(pathlib.Path("corrupt.pgn.zst")))
+        self.assertTrue(failing_proc.stdout.closed)
+        self.assertTrue(failing_proc.stderr.closed)
+
+    def test_eval_worker_chunk_raises_when_engine_exits_before_bestmove(self):
+        class CrashingEngineProc:
+            def __init__(self):
+                self.stdin = io.StringIO()
+                self.stdout = io.StringIO("uciok\nreadyok\ninfo depth 1 score cp 15\n")
+                self.stderr = None
+                self.returncode = 1
+
+            def poll(self):
+                return self.returncode
+
+            def kill(self):
+                pass
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+        with mock.patch.object(
+            builder.subprocess, "Popen", return_value=CrashingEngineProc()
+        ) as popen_mock:
+            with self.assertRaisesRegex(RuntimeError, "before bestmove"):
+                builder._eval_worker_chunk(
+                    ("fake-engine", [(1, chess.Board().fen())], 1000, 0, 16)
+                )
+        self.assertEqual(popen_mock.call_args.kwargs["stderr"], builder.subprocess.DEVNULL)
 
 
 if __name__ == "__main__":

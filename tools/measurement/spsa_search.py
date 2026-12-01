@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import pathlib
 import random
 import re
@@ -131,11 +132,34 @@ def default_manifest() -> dict[str, object]:
     }
 
 
+def _validate_relative_path(relative: str, parameter_name: str) -> pathlib.Path:
+    if not relative or not relative.strip():
+        raise TuningError(f"parameter {parameter_name} has an empty path")
+    candidate = pathlib.Path(relative)
+    if (candidate.is_absolute() or candidate.anchor or candidate.drive
+            or relative.startswith(("/", "\\")) or ".." in candidate.parts):
+        raise TuningError(
+            f"parameter {parameter_name} path must stay relative inside root: {relative}")
+    return candidate
+
+
+def _resolve_within(base: pathlib.Path, relative: str, parameter_name: str) -> pathlib.Path:
+    rel_path = _validate_relative_path(relative, parameter_name)
+    resolved_base = base.resolve()
+    resolved_target = (resolved_base / rel_path).resolve()
+    if not resolved_target.is_relative_to(resolved_base):
+        raise TuningError(
+            f"parameter {parameter_name} path escapes {resolved_base}: {relative}")
+    return resolved_target
+
+
 def load_manifest(path: pathlib.Path) -> list[Parameter]:
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
         raise TuningError(f"manifest is unreadable: {error}") from error
+    if not isinstance(document, dict):
+        raise TuningError("manifest root must be a JSON object")
     if document.get("schema") != MANIFEST_SCHEMA:
         raise TuningError(f"manifest schema must be {MANIFEST_SCHEMA}")
     raw = document.get("parameters")
@@ -158,6 +182,7 @@ def load_manifest(path: pathlib.Path) -> list[Parameter]:
             raise TuningError(f"malformed parameter entry: {error}") from error
         if parameter.name in names:
             raise TuningError(f"duplicate parameter name: {parameter.name}")
+        _validate_relative_path(parameter.path, parameter.name)
         if parameter.minimum > parameter.maximum:
             raise TuningError(f"parameter {parameter.name} has an empty range")
         if not parameter.minimum <= parameter.value <= parameter.maximum:
@@ -199,6 +224,7 @@ def stage_variant(
 ) -> pathlib.Path:
     """Write one variant tree (only the touched headers) under ``output``."""
     by_path: dict[str, str] = {}
+    targets: dict[str, pathlib.Path] = {}
     for parameter in parameters:
         if parameter.name not in values:
             raise TuningError(f"missing value for {parameter.name}")
@@ -206,16 +232,18 @@ def stage_variant(
         if not parameter.minimum <= value <= parameter.maximum:
             raise TuningError(
                 f"value {value} for {parameter.name} is outside its range")
+        source = _resolve_within(root, parameter.path, parameter.name)
+        destination = _resolve_within(output, parameter.path, parameter.name)
+        targets[parameter.path] = destination
         text = by_path.get(parameter.path)
         if text is None:
-            source = root / parameter.path
             try:
                 text = source.read_text(encoding="utf-8")
             except OSError as error:
                 raise TuningError(f"cannot read {source}: {error}") from error
         by_path[parameter.path] = apply_values(text, parameter, value)
     for relative, text in by_path.items():
-        destination = output / relative
+        destination = targets[relative]
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(text, encoding="utf-8")
     return output
@@ -235,6 +263,9 @@ def spsa_step(
     Integer knobs take whole steps; the fractional part becomes a stochastic
     rounding probability so small gradients still move a parameter sometimes.
     """
+    if not (math.isfinite(score_plus) and math.isfinite(score_minus)
+            and math.isfinite(coefficient)):
+        raise TuningError("SPSA scores and gain coefficient must be finite")
     rng = rng if rng is not None else random.Random(0)
     gradient = (score_plus - score_minus) / 2.0
     updated: dict[str, int] = {}
@@ -270,6 +301,12 @@ def run(
         raise TuningError("iterations must be positive")
     if games < 1:
         raise TuningError("games must be positive")
+    if not math.isfinite(a0) or a0 <= 0.0:
+        raise TuningError("a0 must be finite and positive")
+    if not math.isfinite(a_bar) or a_bar <= 0.0:
+        raise TuningError("a_bar must be finite and positive")
+    if not math.isfinite(alpha) or alpha < 0.0:
+        raise TuningError("alpha must be finite and non-negative")
     rng = random.Random(seed)
     values = {parameter.name: parameter.value for parameter in parameters}
     history: list[dict[str, object]] = []
@@ -322,6 +359,10 @@ def run(
                 raise TuningError(
                     f"runner did not leave a usable score.json in {output}: {error}"
                 ) from error
+            if not math.isfinite(score):
+                raise TuningError(
+                    f"runner left a non-finite score in {output}: {score}"
+                )
             scores[tag] = score
 
         values = spsa_step(values, parameters, delta, scores["plus"], scores["minus"],
@@ -402,10 +443,14 @@ def main(argv: list[str] | None = None) -> int:
         report_path, out_dir = (pathlib.Path(item) for item in arguments.stage_final)
         try:
             report = json.loads(report_path.read_text(encoding="utf-8"))
+            if not isinstance(report, dict):
+                raise TuningError("report root must be a JSON object")
             raw_parameters = report["parameters"]
+            if not isinstance(raw_parameters, list):
+                raise TuningError("report parameters must be a list")
             parameters = [Parameter(**item) for item in raw_parameters]
             stage_final(arguments.root, parameters, report, out_dir)
-        except (OSError, json.JSONDecodeError, KeyError, TypeError, TuningError) as error:
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError, TuningError) as error:
             print(f"spsa stage-final failed: {error}", file=sys.stderr)
             return 1
         print(f"staged {out_dir}")
