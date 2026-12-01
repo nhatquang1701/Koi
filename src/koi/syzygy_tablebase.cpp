@@ -303,13 +303,6 @@ SyzygyTablebase::SyzygyTablebase(std::filesystem::path path, const std::uint8_t 
     impl_->probe_depth.store(std::clamp<std::uint8_t>(probe_depth, 1, 100),
                              std::memory_order_relaxed);
     impl_->fifty_move_rule.store(fifty_move_rule, std::memory_order_relaxed);
-    std::error_code path_error;
-    // Fathom accepts a platform path list and splits it itself (SEP_CHAR:
-    // ';' on Windows, ':' elsewhere).  A list is not a directory, so the
-    // single-directory readability gate must not reject it up front.
-    const bool path_list = is_path_list(impl_->path.string());
-    const bool readable_directory =
-        path_list || std::filesystem::is_directory(impl_->path, path_error);
     if (impl_->path.empty()) {
         impl_->status = SyzygyLoadStatus::empty_path;
         return;
@@ -318,11 +311,19 @@ SyzygyTablebase::SyzygyTablebase(std::filesystem::path path, const std::uint8_t 
         impl_->status = SyzygyLoadStatus::disabled;
         return;
     }
+    std::error_code path_error;
+    // Fathom accepts a platform path list and splits it itself (SEP_CHAR:
+    // ';' on Windows, ':' elsewhere).  A list is not a directory, so the
+    // single-directory readability gate must not reject it up front.
+    const std::string raw_path = impl_->path.string();
+    const bool path_list = is_path_list(raw_path);
+    const bool readable_directory =
+        path_list || std::filesystem::is_directory(impl_->path, path_error);
     if (path_error || !readable_directory) {
         impl_->status = SyzygyLoadStatus::path_not_directory;
         return;
     }
-    impl_->status = acquire_fathom(impl_->path.string());
+    impl_->status = acquire_fathom(raw_path);
     impl_->enabled = impl_->status == SyzygyLoadStatus::loaded;
 }
 

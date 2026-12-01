@@ -3,6 +3,8 @@
 #include <string>
 #include <utility>
 
+#include "koi/detail/uci_support.hpp"
+
 namespace koi::detail {
 namespace {
 
@@ -17,48 +19,6 @@ constexpr std::uintmax_t kDebugRotationBytes = 8U * 1024U * 1024U;
         return false;
     }
     return std::filesystem::is_regular_file(path, error) && !error;
-}
-
-[[nodiscard]] std::string quoted(std::string_view value) {
-    std::string result;
-    result.reserve(value.size() + 2);
-    result.push_back('"');
-    for (const char character : value) {
-        switch (character) {
-        case '\\':
-        case '"':
-            result.push_back('\\');
-            result.push_back(character);
-            break;
-        case '\b':
-            result += "\\b";
-            break;
-        case '\f':
-            result += "\\f";
-            break;
-        case '\n':
-            result += "\\n";
-            break;
-        case '\r':
-            result += "\\r";
-            break;
-        case '\t':
-            result += "\\t";
-            break;
-        default:
-            if (static_cast<unsigned char>(character) < 0x20) {
-                result += "\\u00";
-                constexpr char kHex[] = "0123456789abcdef";
-                result.push_back(kHex[(static_cast<unsigned char>(character) >> 4) & 0xF]);
-                result.push_back(kHex[static_cast<unsigned char>(character) & 0xF]);
-            } else {
-                result.push_back(character);
-            }
-            break;
-        }
-    }
-    result.push_back('"');
-    return result;
 }
 
 } // namespace
@@ -174,7 +134,7 @@ void DebugLog::write_event(std::string_view event, std::string_view fields) noex
         if (!ensure_open_locked(target)) {
             return;
         }
-        std::string message = "{\"event\":" + quoted(event);
+        std::string message = "{\"event\":" + debug_quoted(event);
         if (!fields.empty()) {
             message += ',';
             message += fields;

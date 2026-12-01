@@ -62,12 +62,11 @@ std::optional<Move> CompletionGate::common_fallback(
     for (std::size_t index = 0; index < move_count; ++index) {
         const Move& move = legal[index];
         if (!allowed_root_move(limits, move) ||
-            std::find(snapshot.shadow_legal_moves.begin(),
-                      snapshot.shadow_legal_moves.end(),
-                      move.uci()) == snapshot.shadow_legal_moves.end()) {
+            !contains_uci(snapshot.shadow_legal_moves, move)) {
             continue;
         }
         GameState probe = root;
+        probe.detach_mirror();
         if (probe.make_move(move)) {
             return move;
         }
