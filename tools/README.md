@@ -285,9 +285,10 @@ The default `koi-pgn-forensics-v1` report is written below
 
 `tools/measurement/annotate_pgn.py` drives Koi's native UCI `annotate` analyzer
 over PGN files to score and classify each move (`best`, `excellent`, `good`,
-`inaccuracy`, `mistake`, `blunder`) and compute accuracy/CPL summaries, with
-optional `--eval-file <path.nnue>` or `--hce` evaluator selection and structured
-`--output-json` / `--output-pgn` reporting.
+`inaccuracy`, `mistake`, `blunder`), compute accuracy/CPL summaries, and capture
+Koi's pure-analysis `WhiteEstimatedElo` / `BlackEstimatedElo` ratings (`white_elo`
+/ `black_elo` in JSON), with optional `--eval-file <path.nnue>` or `--hce`
+evaluator selection and structured `--output-json` / `--output-pgn` reporting.
 
 ## Read-only GigaBase sampling
 

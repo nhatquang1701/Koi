@@ -23,6 +23,7 @@ except ImportError:  # pragma: no cover - direct CLI invocation
 ANNOTATE_MOVE_PREFIX = "info string annotate move "
 ANNOTATE_SUMMARY_PREFIX = "info string annotate summary "
 ANNOTATE_ERROR_PREFIX = "info string annotate error:"
+ELO_PLAYER_PREFIX = "info string elo "
 ANNOTATION_CATEGORIES = (
     "brilliant",
     "great",
@@ -127,6 +128,55 @@ def parse_annotate_summary_line(line: str) -> dict[str, Any] | None:
     return summary
 
 
+def parse_elo_player_line(line: str) -> dict[str, Any] | None:
+    """Parse one `info string elo <white|black> ...` line emitted by Koi."""
+
+    stripped = line.strip()
+    if not stripped.startswith(ELO_PLAYER_PREFIX):
+        return None
+    tokens = stripped[len(ELO_PLAYER_PREFIX) :].split()
+    if len(tokens) < 2 or tokens[0] not in {"white", "black"}:
+        return None
+    try:
+        elo_value = int(tokens[1])
+    except ValueError:
+        return None
+
+    record: dict[str, Any] = {
+        "side": tokens[0],
+        "elo": elo_value,
+        "elo_low": elo_value,
+        "elo_high": elo_value,
+        "uncertainty": 0,
+        "accuracy": 0.0,
+        "raw_accuracy": 0.0,
+        "acpl": 0.0,
+        "moves": 0,
+        "analyzed": 0,
+        "best": 0.0,
+        "blunders": 0,
+        "mistakes": 0,
+        "inaccuracies": 0,
+    }
+    index = 2
+    while index + 1 < len(tokens):
+        key = tokens[index]
+        val = tokens[index + 1]
+        try:
+            if key == "range" and ".." in val:
+                lo_text, hi_text = val.split("..", 1)
+                record["elo_low"] = int(lo_text)
+                record["elo_high"] = int(hi_text)
+            elif key in {"uncertainty", "moves", "analyzed", "blunders", "mistakes", "inaccuracies"}:
+                record[key] = int(val)
+            elif key in {"accuracy", "raw_accuracy", "acpl", "best"}:
+                record[key] = float(val)
+        except ValueError:
+            pass
+        index += 2
+    return record
+
+
 def empty_summary(side: str) -> dict[str, Any]:
     summary: dict[str, Any] = {
         "side": side,
@@ -189,9 +239,10 @@ def _annotate_game_with_engine(
     movetime_ms: int | None,
     nodes: int | None,
     engine_options: dict[str, Any],
-) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, dict[str, Any] | None]]:
+    empty_elo: dict[str, dict[str, Any] | None] = {"white": None, "black": None}
     if not uci_moves:
-        return [], {"white": empty_summary("white"), "black": empty_summary("black")}
+        return [], {"white": empty_summary("white"), "black": empty_summary("black")}, empty_elo
 
     engine._set_options(engine_options)
     engine._wait_ready()
@@ -224,6 +275,7 @@ def _annotate_game_with_engine(
         "white": empty_summary("white"),
         "black": empty_summary("black"),
     }
+    elo_estimates: dict[str, dict[str, Any] | None] = {"white": None, "black": None}
     while True:
         line = engine._read_line("annotate game")
         if line == "readyok":
@@ -237,7 +289,11 @@ def _annotate_game_with_engine(
         parsed_summary = parse_annotate_summary_line(line)
         if parsed_summary is not None:
             summaries[parsed_summary["side"]] = parsed_summary
-    return move_records, summaries
+            continue
+        parsed_elo = parse_elo_player_line(line)
+        if parsed_elo is not None:
+            elo_estimates[parsed_elo["side"]] = parsed_elo
+    return move_records, summaries, elo_estimates
 
 
 def _wrap_pgn_tokens(tokens: Sequence[str], width: int = 80) -> str:
@@ -263,11 +319,17 @@ def _format_annotated_pgn(
     summaries: dict[str, dict[str, Any]],
     *,
     include_glyphs: bool,
+    elo_estimates: dict[str, dict[str, Any] | None] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     headers = dict(game.headers)
     headers["Annotator"] = "Koi"
     headers["WhiteAccuracy"] = f"{summaries['white']['accuracy']:.1f}%"
     headers["BlackAccuracy"] = f"{summaries['black']['accuracy']:.1f}%"
+    if elo_estimates:
+        if elo_estimates.get("white") is not None:
+            headers["WhiteEstimatedElo"] = str(elo_estimates["white"]["elo"])
+        if elo_estimates.get("black") is not None:
+            headers["BlackEstimatedElo"] = str(elo_estimates["black"]["elo"])
 
     board = game.board()
     tokens: list[str] = []
@@ -411,7 +473,7 @@ def annotate_pgn_file(
         for index, game in enumerate(games, start=1):
             start_fen = game.headers.get("FEN")
             uci_moves = [node.move.uci() for node in game.mainline() if node.move is not None]
-            move_records, summaries = _annotate_game_with_engine(
+            move_records, summaries, elo_estimates = _annotate_game_with_engine(
                 koi,
                 start_fen,
                 uci_moves,
@@ -426,17 +488,21 @@ def annotate_pgn_file(
                 move_records,
                 summaries,
                 include_glyphs=include_glyphs,
+                elo_estimates=elo_estimates,
             )
             annotated_pgn_blocks.append(block_text)
-            report_games.append(
-                {
-                    "game_index": index,
-                    "headers": dict(game.headers),
-                    "white_summary": summaries["white"],
-                    "black_summary": summaries["black"],
-                    "moves": json_moves,
-                }
-            )
+            game_entry: dict[str, Any] = {
+                "game_index": index,
+                "headers": dict(game.headers),
+                "white_summary": summaries["white"],
+                "black_summary": summaries["black"],
+                "moves": json_moves,
+            }
+            if elo_estimates["white"] is not None:
+                game_entry["white_elo"] = elo_estimates["white"]
+            if elo_estimates["black"] is not None:
+                game_entry["black_elo"] = elo_estimates["black"]
+            report_games.append(game_entry)
 
     return {
         "schema": "koi-pgn-annotation-v1",

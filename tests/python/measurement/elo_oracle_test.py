@@ -724,6 +724,21 @@ class MoveAnnotationTests(unittest.TestCase):
         self.assertEqual(parsed_summary["blunder"], 0)
         self.assertEqual(annotate_pgn.format_pgn_eval_tag(0, -1, "white"), "#-1")
         self.assertEqual(annotate_pgn.format_pgn_eval_tag(125, None, "black"), "-1.25")
+        self.assertIsNone(
+            annotate_pgn.parse_elo_player_line("info string elo engine Koi plies 4 avg_depth 3.0")
+        )
+        parsed_elo = annotate_pgn.parse_elo_player_line(
+            "info string elo black 2350 range 2100..2600 uncertainty 250 accuracy 100.0 "
+            "raw_accuracy 100.0 acpl 0.0 moves 2 analyzed 2 best 100.0 blunders 0 mistakes 0 inaccuracies 0"
+        )
+        self.assertIsNotNone(parsed_elo)
+        assert parsed_elo is not None
+        self.assertEqual(parsed_elo["side"], "black")
+        self.assertEqual(parsed_elo["elo"], 2350)
+        self.assertEqual(parsed_elo["elo_low"], 2100)
+        self.assertEqual(parsed_elo["elo_high"], 2600)
+        self.assertEqual(parsed_elo["uncertainty"], 250)
+        self.assertEqual(parsed_elo["analyzed"], 2)
 
         fake_koi_source = textwrap.dedent(
             """
@@ -742,6 +757,8 @@ class MoveAnnotationTests(unittest.TestCase):
                     print("info string annotate move d8h4 ply 3 side black best d8h4 classification great cpl 0 accuracy 100.0 wp_before 1.000 wp_after 1.000 eval mate 1 best_eval mate 1 depth 3 glyph ! nag 1 pv d8h4", flush=True)
                     print("info string annotate summary white moves 2 accuracy 36.0 avg_cpl 49987.5 brilliant 0 great 0 best 0 excellent 0 good 0 book 0 forced 0 inaccuracy 1 mistake 0 miss 0 blunder 1", flush=True)
                     print("info string annotate summary black moves 2 accuracy 100.0 avg_cpl 0.0 brilliant 0 great 1 best 1 excellent 0 good 0 book 0 forced 0 inaccuracy 0 mistake 0 miss 0 blunder 0", flush=True)
+                    print("info string elo white 980 range 600..1360 uncertainty 380 accuracy 36.0 raw_accuracy 36.0 acpl 287.5 moves 2 analyzed 2 best 0.0 blunders 1 mistakes 0 inaccuracies 1", flush=True)
+                    print("info string elo black 2350 range 2100..2600 uncertainty 250 accuracy 100.0 raw_accuracy 100.0 acpl 0.0 moves 2 analyzed 2 best 100.0 blunders 0 mistakes 0 inaccuracies 0", flush=True)
                 elif line == "quit":
                     break
             """
@@ -786,11 +803,15 @@ class MoveAnnotationTests(unittest.TestCase):
 
         self.assertIn('[WhiteAccuracy "36.0%"]', pgn_text)
         self.assertIn('[BlackAccuracy "100.0%"]', pgn_text)
+        self.assertIn('[WhiteEstimatedElo "980"]', pgn_text)
+        self.assertIn('[BlackEstimatedElo "2350"]', pgn_text)
         self.assertIn("$6", pgn_text)
         self.assertIn("$4", pgn_text)
         self.assertIn("[%eval #-1]", pgn_text)
         self.assertEqual(payload["game_count"], 1)
         self.assertEqual(payload["games"][0]["white_summary"]["blunder"], 1)
+        self.assertEqual(payload["games"][0]["white_elo"]["elo"], 980)
+        self.assertEqual(payload["games"][0]["black_elo"]["elo"], 2350)
         self.assertEqual(payload["games"][0]["moves"][2]["classification"], "blunder")
 
     def test_annotate_pgn_rejects_invalid_limits_and_control_char_fen(self):
