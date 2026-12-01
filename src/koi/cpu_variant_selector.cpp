@@ -97,8 +97,10 @@ int launch_variant(const std::filesystem::path& directory, CpuVariant variant,
                 (void)::SetConsoleCtrlHandler(nullptr, FALSE);
             }
             if (explicit_choice) {
+                const std::u8string utf8_path = child_path.u8string();
+                const std::string display_path(utf8_path.begin(), utf8_path.end());
                 std::fprintf(stderr, "koi: could not start %s (error %lu).\n",
-                             child_path.string().c_str(), static_cast<unsigned long>(error));
+                             display_path.c_str(), static_cast<unsigned long>(error));
             }
             return -1;
         }

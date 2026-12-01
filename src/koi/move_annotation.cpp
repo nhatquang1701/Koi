@@ -83,7 +83,9 @@ static_assert(annotation_table_valid(),
 
 [[nodiscard]] int effective_cp(const MoveScoreEval& eval) noexcept {
     if (eval.mate.has_value()) {
-        const int clamped_distance = std::min(std::abs(*eval.mate), 1'000);
+        const auto raw_distance = static_cast<std::int64_t>(*eval.mate);
+        const int clamped_distance = static_cast<int>(
+            std::min<std::int64_t>(raw_distance < 0 ? -raw_distance : raw_distance, 1'000));
         return *eval.mate > 0 ? (kMateEvalCp - clamped_distance) : (-kMateEvalCp + clamped_distance);
     }
     return std::clamp(eval.score_cp, -kMateEvalCp + 1'001, kMateEvalCp - 1'001);
@@ -506,8 +508,10 @@ int compute_centipawn_loss(const MoveScoreEval& best_eval,
 
 double move_accuracy_percent(const double win_prob_before,
                              const double win_prob_after) noexcept {
-    const double clamped_before = std::clamp(win_prob_before, 0.0, 1.0);
-    const double clamped_after = std::clamp(win_prob_after, 0.0, 1.0);
+    const double clamped_before =
+        std::isfinite(win_prob_before) ? std::clamp(win_prob_before, 0.0, 1.0) : 0.5;
+    const double clamped_after =
+        std::isfinite(win_prob_after) ? std::clamp(win_prob_after, 0.0, 1.0) : clamped_before;
     const double wp_drop = std::max(0.0, clamped_before - clamped_after);
     if (wp_drop <= 1e-12) {
         return 100.0;

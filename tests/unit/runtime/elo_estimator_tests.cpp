@@ -1,5 +1,6 @@
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -137,6 +138,24 @@ void test_symmetry_book_forced_filtering_and_edge_cases() {
                 blunder_est.white.elo <= blunder_est.white.elo_high &&
                 blunder_est.white.trimmed_acpl <= 500.0,
             "single mate blunder must remain finite, clamped, and CPL-capped");
+
+    // Extreme INT_MIN mate values and non-finite accuracy/win-probability inputs must not UB or NaN.
+    const int min_mate_cpl = koi::compute_centipawn_loss(
+        MoveScoreEval{0, 1}, MoveScoreEval{0, std::numeric_limits<int>::min()});
+    require(min_mate_cpl > 0, "INT_MIN mate distance must compute finite positive CPL");
+    const double nan_acc = koi::move_accuracy_percent(
+        std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity());
+    require(std::isfinite(nan_acc) && nan_acc >= 0.0 && nan_acc <= 100.0,
+            "non-finite win probabilities must clamp to finite accuracy");
+    EloPlySample nan_sample = make_synthetic_sample(16, Color::white, 20, 20);
+    nan_sample.annotation.win_prob_before = std::numeric_limits<double>::quiet_NaN();
+    nan_sample.annotation.win_prob_after = std::numeric_limits<double>::quiet_NaN();
+    nan_sample.annotation.accuracy_percent = std::numeric_limits<double>::quiet_NaN();
+    const GameEloEstimate nan_est = koi::estimate_game_elo(std::span<const EloPlySample>{&nan_sample, 1});
+    require(nan_est.white.elo >= 400 && nan_est.white.elo <= 3400 &&
+                std::isfinite(nan_est.white.weighted_accuracy) &&
+                std::isfinite(nan_est.white.raw_accuracy),
+            "non-finite synthetic Elo sample fields must produce finite clamped estimates");
 
     // Uncertainty must narrow strictly as analyzed sample size grows.
     const auto short_samples = build_uniform_profile_game(Color::white, 4, 15, 0, 0, 0);

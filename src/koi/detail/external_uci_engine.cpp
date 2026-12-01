@@ -171,7 +171,9 @@ struct ParsedExternalInfo {
 
 [[nodiscard]] int info_effective_cp(const MoveScoreEval& eval) noexcept {
     if (eval.mate.has_value()) {
-        const int clamped = std::min(std::abs(*eval.mate), 1'000);
+        const auto raw_distance = static_cast<std::int64_t>(*eval.mate);
+        const int clamped = static_cast<int>(
+            std::min<std::int64_t>(raw_distance < 0 ? -raw_distance : raw_distance, 1'000));
         return *eval.mate > 0 ? (100'000 - clamped) : (-100'000 + clamped);
     }
     return std::clamp(eval.score_cp, -98'999, 98'999);

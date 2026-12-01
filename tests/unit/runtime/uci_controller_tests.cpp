@@ -3064,6 +3064,23 @@ void test_annotate_rejects_invalid_limits_and_debug_log_stays_nonthrowing() {
                         std::string::npos,
                 "DebugLog must write properly escaped JSON lines; got:\n" + log_text);
     }
+
+    const std::filesystem::path unicode_log =
+        temp.path() / std::filesystem::path(std::u8string_view(u8"koi-\u03b1\u03b2.log"));
+    {
+        std::ofstream seed(unicode_log, std::ios::binary | std::ios::trunc);
+        const std::string chunk(1024U * 1024U, 'x');
+        for (int i = 0; i < 8; ++i) {
+            seed.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+        }
+    }
+    log.set_requested_path(unicode_log.filename());
+    log.configure();
+    log.write_event("unicode_rotate", "\"ok\":true");
+    std::filesystem::path unicode_backup = unicode_log;
+    unicode_backup += ".1";
+    require(std::filesystem::exists(unicode_log) && std::filesystem::exists(unicode_backup),
+            "DebugLog must rotate Unicode log filenames cleanly without codepage loss");
 }
 
 void test_xboard_suppresses_uci_info_strings_across_all_handlers() {

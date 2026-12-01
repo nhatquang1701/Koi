@@ -441,10 +441,11 @@ bool parse_xboard_level_time(const std::string_view value, std::chrono::millisec
 }
 
 int cecp_mate_score(const int mate_in_moves) noexcept {
-    if (mate_in_moves > 0) {
-        return 100'000 - (2 * mate_in_moves - 1);
+    const std::int64_t clamped = std::clamp<std::int64_t>(mate_in_moves, -49'999, 49'999);
+    if (clamped > 0) {
+        return static_cast<int>(100'000 - (2 * clamped - 1));
     }
-    return -100'000 + (-2 * mate_in_moves);
+    return static_cast<int>(-100'000 + (-2 * clamped));
 }
 
 std::string xboard_terminal_result_line(const GameState& state) {
@@ -470,7 +471,8 @@ std::string xboard_terminal_result_line(const GameState& state) {
 }
 
 std::uint32_t root_ply(const GameState& state) {
-    const std::uint32_t completed_fullmoves = static_cast<std::uint32_t>(state.fullmove_number() - 1);
+    const std::uint32_t completed_fullmoves =
+        state.fullmove_number() > 0 ? static_cast<std::uint32_t>(state.fullmove_number() - 1) : 0U;
     return completed_fullmoves * 2 + (state.side_to_move() == Color::black ? 1U : 0U);
 }
 

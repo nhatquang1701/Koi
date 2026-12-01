@@ -21,6 +21,14 @@ constexpr std::uintmax_t kDebugRotationBytes = 8U * 1024U * 1024U;
     return std::filesystem::is_regular_file(path, error) && !error;
 }
 
+[[nodiscard]] std::filesystem::path backup_log_path(const std::filesystem::path& target,
+                                                    const int backup) {
+    std::filesystem::path result = target;
+    result += ".";
+    result += std::to_string(backup);
+    return result;
+}
+
 } // namespace
 
 DebugLog::~DebugLog() {
@@ -112,8 +120,8 @@ void DebugLog::rotate_if_needed_locked(const std::filesystem::path& target,
         file_.close();
     }
     for (int backup = 2; backup >= 1; --backup) {
-        const std::filesystem::path source = target.string() + "." + std::to_string(backup);
-        const std::filesystem::path destination = target.string() + "." + std::to_string(backup + 1);
+        const std::filesystem::path source = backup_log_path(target, backup);
+        const std::filesystem::path destination = backup_log_path(target, backup + 1);
         std::filesystem::remove(destination, error);
         error.clear();
         if (std::filesystem::exists(source, error) && !error) {
@@ -121,7 +129,10 @@ void DebugLog::rotate_if_needed_locked(const std::filesystem::path& target,
             error.clear();
         }
     }
-    std::filesystem::rename(target, target.string() + ".1", error);
+    const std::filesystem::path first_backup = backup_log_path(target, 1);
+    std::filesystem::remove(first_backup, error);
+    error.clear();
+    std::filesystem::rename(target, first_backup, error);
 }
 
 void DebugLog::write_event(std::string_view event, std::string_view fields) noexcept {

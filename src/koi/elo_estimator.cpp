@@ -11,6 +11,11 @@ namespace {
 
 constexpr int kMaxCappedCpl = 500;
 
+[[nodiscard]] double sanitize_clamped(const double value, const double low, const double high,
+                                      const double fallback) noexcept {
+    return std::isfinite(value) ? std::clamp(value, low, high) : fallback;
+}
+
 [[nodiscard]] GamePhaseBand classify_phase_band(const EloPlySample& sample) noexcept {
     if (sample.game_phase.has_value()) {
         if (*sample.game_phase >= 18 && sample.annotation.ply < 16U) {
@@ -99,10 +104,10 @@ struct PhaseAccumulator {
         ++phase_acc.analyzed_moves;
         depth_sum += static_cast<double>(std::max(0, m.depth));
 
-        const double best_wp = std::clamp(m.win_prob_before, 0.0, 1.0);
-        const double played_wp = std::clamp(m.win_prob_after, 0.0, 1.0);
+        const double best_wp = sanitize_clamped(m.win_prob_before, 0.0, 1.0, 0.5);
+        const double played_wp = sanitize_clamped(m.win_prob_after, 0.0, 1.0, best_wp);
         const double delta_wp = std::max(0.0, best_wp - played_wp);
-        const double accuracy = std::clamp(m.accuracy_percent, 0.0, 100.0);
+        const double accuracy = sanitize_clamped(m.accuracy_percent, 0.0, 100.0, 50.0);
         const int capped_cpl = std::clamp(m.centipawn_loss, 0, kMaxCappedCpl);
 
         // Downweight already-decided positions unless the player throws away the advantage.
