@@ -125,9 +125,9 @@ private:
             const std::uint32_t first = schedule[index - 15];
             const std::uint32_t second = schedule[index - 2];
             const std::uint32_t sigma0 =
-                ((first >> 7) | (first << 25)) ^ ((first >> 18) | (first << 14)) ^ (first >> 3);
+                std::rotr(first, 7) ^ std::rotr(first, 18) ^ (first >> 3);
             const std::uint32_t sigma1 =
-                ((second >> 17) | (second << 15)) ^ ((second >> 19) | (second << 13)) ^ (second >> 10);
+                std::rotr(second, 17) ^ std::rotr(second, 19) ^ (second >> 10);
             schedule[index] = schedule[index - 16] + sigma0 + schedule[index - 7] + sigma1;
         }
 
@@ -141,11 +141,11 @@ private:
         std::uint32_t h = state_[7];
         for (std::size_t index = 0; index < 64U; ++index) {
             const std::uint32_t sigma1 =
-                ((e >> 6) | (e << 26)) ^ ((e >> 11) | (e << 21)) ^ ((e >> 25) | (e << 7));
+                std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25);
             const std::uint32_t choose = (e & f) ^ (~e & g);
             const std::uint32_t temporary1 = h + sigma1 + choose + kRoundConstants[index] + schedule[index];
             const std::uint32_t sigma0 =
-                ((a >> 2) | (a << 30)) ^ ((a >> 13) | (a << 19)) ^ ((a >> 22) | (a << 10));
+                std::rotr(a, 2) ^ std::rotr(a, 13) ^ std::rotr(a, 22);
             const std::uint32_t majority = (a & b) ^ (a & c) ^ (b & c);
             const std::uint32_t temporary2 = sigma0 + majority;
             h = g;

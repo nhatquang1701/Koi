@@ -652,18 +652,7 @@ DepthSample median_sample(const std::vector<DepthSample>& samples) {
 }
 
 void write_json_string(std::ostream& output, std::string_view value) {
-    output << '"';
-    for (const char character : value) {
-        switch (character) {
-        case '\\': output << "\\\\"; break;
-        case '"': output << "\\\""; break;
-        case '\n': output << "\\n"; break;
-        case '\r': output << "\\r"; break;
-        case '\t': output << "\\t"; break;
-        default: output << character; break;
-        }
-    }
-    output << '"';
+    output << koi::detail::debug_quoted(value);
 }
 
 void write_run_metrics(std::ostream& output, const BenchmarkRun& run, bool timed) {

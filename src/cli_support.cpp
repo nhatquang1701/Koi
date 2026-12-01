@@ -30,55 +30,14 @@ namespace koi::cli {
 
 namespace {
 
-std::string json_escape(std::string_view text) {
-    std::string escaped;
-    escaped.reserve(text.size() + 8);
-    for (const unsigned char ch : text) {
-        switch (ch) {
-        case '\\':
-            escaped += "\\\\";
-            break;
-        case '"':
-            escaped += "\\\"";
-            break;
-        case '\b':
-            escaped += "\\b";
-            break;
-        case '\f':
-            escaped += "\\f";
-            break;
-        case '\n':
-            escaped += "\\n";
-            break;
-        case '\r':
-            escaped += "\\r";
-            break;
-        case '\t':
-            escaped += "\\t";
-            break;
-        default:
-            if (ch < 0x20U) {
-                constexpr char kHex[] = "0123456789abcdef";
-                escaped += "\\u00";
-                escaped.push_back(kHex[(ch >> 4U) & 0x0fU]);
-                escaped.push_back(kHex[ch & 0x0fU]);
-            } else {
-                escaped.push_back(static_cast<char>(ch));
-            }
-            break;
-        }
-    }
-    return escaped;
-}
-
 void write_engine_json(int argc, char* argv[], std::string_view version,
                        std::size_t threads, std::size_t hash_mb) {
     const std::string exe_path = resolved_executable_path(argc, argv).string();
     std::cout << "{\n"
               << "  \"type\": \"local\",\n"
               << "  \"name\": \"Koi\",\n"
-              << "  \"version\": \"" << json_escape(version) << "\",\n"
-              << "  \"path\": \"" << json_escape(exe_path) << "\",\n"
+              << "  \"version\": " << detail::debug_quoted(version) << ",\n"
+              << "  \"path\": " << detail::debug_quoted(exe_path) << ",\n"
               << "  \"loaded\": true,\n"
               << "  \"settings\": [\n"
               << "    { \"name\": \"Threads\", \"value\": " << threads << " },\n"
