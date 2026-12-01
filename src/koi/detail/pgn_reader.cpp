@@ -253,6 +253,7 @@ std::expected<std::vector<ParsedPgnGame>, std::string> parse_pgn_text(
         while (pos < pgn_text.size() && !is_space(pgn_text[pos]) &&
                pgn_text[pos] != '{' && pgn_text[pos] != '}' &&
                pgn_text[pos] != '(' && pgn_text[pos] != ')' &&
+               pgn_text[pos] != '[' && pgn_text[pos] != ']' &&
                pgn_text[pos] != ';' && pgn_text[pos] != '$') {
             ++pos;
         }

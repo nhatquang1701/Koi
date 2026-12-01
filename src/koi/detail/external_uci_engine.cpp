@@ -38,6 +38,16 @@ constexpr std::uint64_t kHandshakeTimeoutMs = 30'000ULL;
 constexpr std::uint64_t kReadyTimeoutMs = 30'000ULL;
 constexpr std::uint64_t kDefaultSearchIdleTimeoutMs = 120'000ULL;
 constexpr std::uint64_t kMaximumSearchTotalTimeoutMs = 600'000ULL;
+constexpr std::size_t kMaximumExternalLineBytes = 1024U * 1024U;
+
+[[nodiscard]] std::string take_tail_line(std::string& read_buffer) {
+    std::string tail = std::move(read_buffer);
+    read_buffer.clear();
+    if (!tail.empty() && tail.back() == '\r') {
+        tail.pop_back();
+    }
+    return tail;
+}
 
 [[nodiscard]] std::uint64_t monotonic_ms() noexcept {
     return static_cast<std::uint64_t>(
@@ -372,6 +382,10 @@ std::expected<std::string, std::string> ExternalUciEngine::read_line_with_timeou
             return line;
         }
 
+        if (read_buffer_.size() > kMaximumExternalLineBytes) {
+            return std::unexpected("external engine emitted an excessively long output line");
+        }
+
         const std::uint64_t now = monotonic_ms();
         if (now >= deadline) {
             return std::unexpected("timed out waiting for external UCI engine output");
@@ -382,12 +396,7 @@ std::expected<std::string, std::string> ExternalUciEngine::read_line_with_timeou
         DWORD available = 0;
         if (!::PeekNamedPipe(handle_->stdout_read, nullptr, 0, nullptr, &available, nullptr)) {
             if (!read_buffer_.empty()) {
-                std::string tail = std::move(read_buffer_);
-                read_buffer_.clear();
-                if (!tail.empty() && tail.back() == '\r') {
-                    tail.pop_back();
-                }
-                return tail;
+                return take_tail_line(read_buffer_);
             }
             return std::unexpected("external engine closed output stream unexpectedly");
         }
@@ -399,9 +408,7 @@ std::expected<std::string, std::string> ExternalUciEngine::read_line_with_timeou
             if (!::ReadFile(handle_->stdout_read, chunk.data(), to_read, &bytes_read, nullptr) ||
                 bytes_read == 0) {
                 if (!read_buffer_.empty()) {
-                    std::string tail = std::move(read_buffer_);
-                    read_buffer_.clear();
-                    return tail;
+                    return take_tail_line(read_buffer_);
                 }
                 return std::unexpected("external engine closed output stream unexpectedly");
             }
@@ -414,12 +421,7 @@ std::expected<std::string, std::string> ExternalUciEngine::read_line_with_timeou
             if (!::PeekNamedPipe(handle_->stdout_read, nullptr, 0, nullptr, &post_avail, nullptr) ||
                 post_avail == 0) {
                 if (!read_buffer_.empty()) {
-                    std::string tail = std::move(read_buffer_);
-                    read_buffer_.clear();
-                    if (!tail.empty() && tail.back() == '\r') {
-                        tail.pop_back();
-                    }
-                    return tail;
+                    return take_tail_line(read_buffer_);
                 }
                 return std::unexpected("external engine exited unexpectedly");
             }
@@ -451,12 +453,7 @@ std::expected<std::string, std::string> ExternalUciEngine::read_line_with_timeou
         }
         if (bytes_read == 0) {
             if (!read_buffer_.empty()) {
-                std::string tail = std::move(read_buffer_);
-                read_buffer_.clear();
-                if (!tail.empty() && tail.back() == '\r') {
-                    tail.pop_back();
-                }
-                return tail;
+                return take_tail_line(read_buffer_);
             }
             return std::unexpected("external engine exited unexpectedly");
         }
@@ -607,6 +604,8 @@ std::expected<ExternalUciEngine, std::string> ExternalUciEngine::launch(
         delete handle;
         return std::unexpected("failed creating exec status pipe for external engine");
     }
+    (void)::fcntl(in_sv[1], F_SETFD, FD_CLOEXEC);
+    (void)::fcntl(out_sv[0], F_SETFD, FD_CLOEXEC);
     (void)::fcntl(exec_err_pipe[1], F_SETFD, FD_CLOEXEC);
 
     const std::string exe_str = executable.string();

@@ -192,6 +192,13 @@ void test_pgn_reader_and_elo_arg_parser() {
     require((*parsed_multi)[1].moves.size() == 4,
             "compact second PGN game move count mismatch");
 
+    const auto parsed_adjacent =
+        koi::detail::parse_pgn_text("1.e4 e5[Event \"Adjacent\"]\n1.d4 d5\n");
+    require(parsed_adjacent.has_value() && parsed_adjacent->size() == 2 &&
+                (*parsed_adjacent)[0].moves.size() == 2 &&
+                (*parsed_adjacent)[1].moves.size() == 2,
+            "adjacent PGN tag bracket after a move must start a new game cleanly");
+
     require(!koi::detail::parse_pgn_text("1. e4 e5 2. Qh5? Ke9").has_value(),
             "illegal PGN move must be rejected");
     require(!koi::detail::parse_pgn_text("").has_value(),
