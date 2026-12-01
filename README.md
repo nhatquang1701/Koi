@@ -42,7 +42,7 @@
 | **Pruning & Ordering** | Adaptive Null-Move Pruning with verification · Reverse Futility, Futility, Razoring, ProbCut, SEE pruning · Internal Iterative Reductions (IIR) & Singular Extensions / Multi-Cut · Late Move Reductions (LMR) · Quiet, Capture, Pawn, Continuation (6-ply), Counter-Move, and 6-table Static Eval Correction Histories |
 | **Evaluation** | **HalfKA-HM v9 NNUE** (`7680 → 256×2 → 1`, SCReLU, 10 mirrored king buckets, 8 output buckets, 20-slot Finny cache) with AVX-512 / AVX2 / ARM NEON kernels · Built-in tapered classical evaluator (`EvalMode=hce` or `KOI_EVALUATOR=hce`) |
 | **Protocols & Assets** | **UCI**, **XBoard/CECP v2**, **USI**, **UCCI**, **UCI_Cyclone** (`--protocol` / `Protocol` option) · Flag-proof time management · In-place `ponder`/`ponderhit` · `UCI_ShowWDL` · Bundled Stockfish-verified CC0 Polyglot book (`book.bin`) · Automatic Syzygy 3–7 man WDL/DTZ probing (`syzygy/`) |
-| **Hardware & CLI** | Silent x86-64 CPU dispatch (`koi-avx512` → `koi-avx2` → baseline) · Native Apple Silicon `arm64` · Interactive & CLI `bench`, `speedtest`, `options`, `d`, `fen`, `epd`, `key`, `moves`, `pgn`, `book`, `tb`, `eval`, `nnue`, `flip`, `makemove`, `undo`, `history`, `see`, `compiler`, `perft`, and `-c`/`--cmd` batch execution |
+| **Hardware & CLI** | Silent x86-64 CPU dispatch (`koi-avx512` → `koi-avx2` → baseline) · Native Apple Silicon `arm64` · Interactive & CLI `bench`, `speedtest`, `options`, `d`, `fen`, `epd`, `key`, `moves`, `pgn`, `book`, `tb`, `eval`, `nnue`, `flip`, `makemove`, `undo`, `history`, `annotate`, `elo` (with external UCI engine delegation), `see`, `compiler`, `perft`, and `-c`/`--cmd` batch execution |
 
 ---
 
@@ -96,6 +96,8 @@ koi tb [fen]                    # optional --syzygy <dir>
 koi see <move> [fen]
 koi eval [fen]
 koi options                     # print live active protocol, evaluator, book, and Syzygy options
+koi elo --pgn game.pgn --depth 10                   # pure-analysis White & Black Elo estimate
+koi elo --engine /path/to/stockfish-19 --pgn game.pgn --depth 12  # external UCI delegation (no NNUE needed)
 koi perft 5 [fen]               # or `koi perft --suite` (6 CPW positions)
 
 # Evaluator selection, initial hash/threads, batch commands, version, GUI JSON, protocol, and help
@@ -129,7 +131,8 @@ Inside an interactive session (`koi`):
 | `undo [plies]` | Steps back `N` plies (default `1`) in the current position's move history |
 | `history` | Prints the position origin (`startpos` or FEN), ply count, UCI moves, FIDE SAN movetext, and full `position ...` command |
 | `pgn` | Exports the current position and move history as FIDE PGN (Seven Tag Roster, SAN movetext, result) |
-| `annotate <move|game>` | Classifies a UCI/SAN move or current game history with accuracy %, centipawn loss, and NAG glyphs |
+| `annotate <move\|game>` | Classifies a UCI/SAN move or current game history with accuracy %, centipawn loss, NAG glyphs, and pure-analysis `elo` summaries |
+| `elo [limits] [engine <path>]` | Estimates pure-analysis White and Black Elo from evaluation precision (uses Koi, `AnalysisEngine`, or inline `engine <path>`) |
 | `see <move>` | Computes the bitboard static exchange evaluation (SEE) of a legal UCI or FIDE SAN move in centipawns |
 | `compiler` | Prints version, git commit, compiler toolchain, C++ standard, and compiled ISA (`AVX-512` / `AVX2` / `NEON` / `PEXT`) |
 | `perft <depth>` / `go perft <depth>` | Runs an interruptible perft divide (`depth 1..10`) from the current position |
@@ -155,7 +158,7 @@ cmake --preset linux-gcc-release && cmake --build --preset linux-gcc-release && 
 cmake --preset macos-arm64-release && cmake --build --preset macos-arm64-release && ctest --preset macos-arm64-release
 ```
 
-Available presets in [CMakePresets.json](CMakePresets.json): `windows-release`, `windows-debug`, `windows-asan`, `linux-gcc-release`, `linux-clang-release`, `linux-clang-asan`, `linux-gcc-tsan`, `macos-arm64-release`, `macos-arm64-debug`, and `macos-arm64-asan`. On Linux and macOS you can also use the OpenBench-compatible [Makefile](Makefile) (`make`, `make tools`, `make profile-build` for PGO, `make asan`, `make EXE=koi`, `make engine-json`, `make smoke`, `make speedtest`, `make bench EVALFILE=...`, `make nnue`, `make options`, `make eval`, `make d`, `make version`, `make compiler`, `make perft PERFT_DEPTH=... [FEN=...]`, `make epd [FEN=...]`, `make history [FEN=...]`, `make pgn [FEN=...]`, `make test`, `make docs`). See the [User Guide](docs/USER_GUIDE.md#build-prerequisites) for Profile-Guided Optimization (`-DKOI_PGO=generate|use`), CPU variant selection (`KOI_CPU_VARIANT`), and developer tools (`koi-bench`, `koi-perft`, `koi-replay`).
+Available presets in [CMakePresets.json](CMakePresets.json): `windows-release`, `windows-debug`, `windows-asan`, `linux-gcc-release`, `linux-clang-release`, `linux-clang-asan`, `linux-gcc-tsan`, `macos-arm64-release`, `macos-arm64-debug`, and `macos-arm64-asan`. On Linux and macOS you can also use the OpenBench-compatible [Makefile](Makefile) (`make`, `make tools`, `make profile-build` for PGO, `make asan`, `make EXE=koi`, `make engine-json`, `make smoke`, `make speedtest`, `make bench EVALFILE=...`, `make nnue`, `make options`, `make eval`, `make d`, `make version`, `make compiler`, `make perft PERFT_DEPTH=... [FEN=...]`, `make epd [FEN=...]`, `make history [FEN=...]`, `make pgn [FEN=...]`, `make elo [PGN=...|FEN=...] [ELO_ENGINE=...]`, `make test`, `make docs`). See the [User Guide](docs/USER_GUIDE.md#build-prerequisites) for Profile-Guided Optimization (`-DKOI_PGO=generate|use`), CPU variant selection (`KOI_CPU_VARIANT`), and developer tools (`koi-bench`, `koi-perft`, `koi-replay`).
 
 ---
 

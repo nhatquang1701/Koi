@@ -74,6 +74,7 @@ koi book [fen]             # Probe active or --book <path> Polyglot weights
 koi tb [fen]               # Probe active or --syzygy <dir> Syzygy tablebases
 koi see <move> [fen]       # Compute static exchange evaluation (SEE) in cp
 koi eval [fen]             # Inspect NNUE metadata or HCE term breakdown table
+koi elo --pgn game.pgn     # Pure-analysis White & Black Elo (--engine <path> delegates to Stockfish/UCI)
 koi options                # Print live active protocol, evaluator, book, and Syzygy options
 koi --hce eval [fen]       # Evaluate directly with classical HCE (no network)
 koi --nnue <path> bench    # Benchmark an explicit NNUE weight file
@@ -83,7 +84,7 @@ koi --version              # Print version and git build commit
 koi --engine-json          # Print En Croissant / Pawn Appétit JSON profile
 ```
 
-Inside a UCI session, Koi also accepts `d`, `fen`, `epd`, `key`, `moves [san]`, `book`, `tb`, `eval`, `nnue`, `flip`, `makemove <move...>`, `undo [plies]`, `history`, `pgn`, `annotate <move|game>`, `see <move>`, `options`, `compiler`, `bench [depth [hash [threads]]]`, `speedtest [threads [hash [seconds]]]`, `perft <depth|suite>`, `wait`, and `help` (and one-shot CLI position arguments accept `startpos`, a FEN, or `moves <uci|san>...`). For full flag details, see the [CLI & Interactive Reference](docs/CLI.md).
+Inside a UCI session, Koi also accepts `d`, `fen`, `epd`, `key`, `moves [san]`, `book`, `tb`, `eval`, `nnue`, `flip`, `makemove <move...>`, `undo [plies]`, `history`, `pgn`, `annotate <move|game>`, `elo [limits] [engine <path>]`, `see <move>`, `options`, `compiler`, `bench [depth [hash [threads]]]`, `speedtest [threads [hash [seconds]]]`, `perft <depth|suite>`, `wait`, and `help` (and one-shot CLI position arguments accept `startpos`, a FEN, or `moves <uci|san>...`). For full flag details, see the [CLI & Interactive Reference](docs/CLI.md).
 
 ---
 
@@ -92,7 +93,7 @@ Inside a UCI session, Koi also accepts `d`, `fen`, `epd`, `key`, `moves [san]`, 
 | Section | Contents |
 | :--- | :--- |
 | **[User Guide](docs/USER_GUIDE.md)** | Installation, build presets, UCI options, time controls, GUI registration, opening books, and Syzygy tablebases. |
-| **[CLI & Interactive Reference](docs/CLI.md)** | Zero-network subcommands (`compiler`, `nnue`, `d`, `fen`, `epd`, `key`, `moves`, `history`, `pgn`, `flip`, `book`, `tb`, `see`, `perft`), `--hce`/`--nnue`/`--book`/`--syzygy` flags, `eval`, interactive commands, protocols, and dev tools. |
+| **[CLI & Interactive Reference](docs/CLI.md)** | Zero-network subcommands (`compiler`, `nnue`, `d`, `fen`, `epd`, `key`, `moves`, `history`, `pgn`, `flip`, `book`, `tb`, `see`, `perft`, `elo --engine`), `--hce`/`--nnue`/`--book`/`--syzygy` flags, `eval`, `elo`, interactive commands, protocols, and dev tools. |
 | **[Lichess Bot](docs/lichess-bot.md)** | Running Koi on Lichess via `tools/bot/koi-bot.sh` with automated matchmaking and release updates. |
 | **[System Architecture](docs/ARCHITECTURE.md)** | Interactive module diagram, translation-unit responsibilities, threading model, and 1.0.0 architecture boundaries. |
 | **[Engine Specification](docs/ENGINE_SPEC.md)** | Complete technical specification of rules, search heuristics, NNUE v2–v9 containers, time formulas, and UCI contracts. |
