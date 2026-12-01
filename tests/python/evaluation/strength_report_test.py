@@ -173,6 +173,27 @@ class StrengthReportTests(unittest.TestCase):
         self.assertNotEqual(completed.returncode, 0)
         self.assertIn("threads", completed.stderr)
 
+    def test_empty_pv_counts_as_mismatch_without_crashing(self):
+        with tempfile.TemporaryDirectory(prefix="koi strength empty pv ") as temporary:
+            root = Path(temporary)
+            data = profile()
+            data["positions"][0]["pv"] = []
+            profile_path = root / "profile.json"
+            output_path = root / "report.json"
+            profile_path.write_text(json.dumps(data), encoding="utf-8")
+            completed = run_report(
+                "--profile",
+                str(profile_path),
+                "--expected-suite",
+                "optional_strength",
+                "--output",
+                str(output_path),
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            report = json.loads(output_path.read_text(encoding="utf-8"))
+        self.assertEqual(report["accepted_count"], 0)
+        self.assertEqual(report["mismatch_ids"], ["positional_01", "endgame_01"])
+
 
 if __name__ == "__main__":
     unittest.main()

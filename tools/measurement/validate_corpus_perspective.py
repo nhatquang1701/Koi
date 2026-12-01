@@ -13,6 +13,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import math
 import pathlib
 import random
 import sys
@@ -51,22 +52,29 @@ def pearson(xs: list[float], ys: list[float]) -> float:
     return cov / (vx**0.5 * vy**0.5)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("corpus", type=pathlib.Path)
     parser.add_argument("--sample", type=int, default=20000)
     parser.add_argument("--threshold", type=float, default=0.8)
     parser.add_argument("--seed", type=int, default=20261006)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.sample < 1:
         print("validate_corpus_perspective: --sample must be at least 1", file=sys.stderr)
+        return 2
+    if not math.isfinite(args.threshold) or not (-1.0 <= args.threshold <= 1.0):
+        print(
+            "validate_corpus_perspective: --threshold must be a finite number in [-1, 1]",
+            file=sys.stderr,
+        )
         return 2
     if not args.corpus.exists():
         print(f"corpus not found: {args.corpus}", file=sys.stderr)
         return 2
 
     reservoir: list[tuple[chess.Board, int]] = []
+    rng = random.Random(args.seed)
     seen = 0
     with args.corpus.open("r", encoding="utf-8", errors="replace") as handle:
         for raw in handle:
@@ -85,7 +93,7 @@ def main() -> int:
             if len(reservoir) < args.sample:
                 reservoir.append((board, score))
             else:
-                j = random.Random(args.seed + seen).randrange(seen)
+                j = rng.randrange(seen)
                 if j < args.sample:
                     reservoir[j] = (board, score)
 

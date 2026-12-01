@@ -24,6 +24,7 @@ sys.path.insert(0, str(REPO_ROOT / "tools" / "measurement"))
 import koi_chess as chess  # noqa: E402
 
 from convert_bullet_corpus import convert_file, convert_line  # noqa: E402
+import validate_corpus_perspective  # noqa: E402
 
 STARTPOS = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
 
@@ -95,6 +96,29 @@ class BulletConversionTests(unittest.TestCase):
             self.assertEqual(
                 destination.read_text(encoding="utf-8").splitlines(),
                 [f"{STARTPOS} w KQkq - 0 1;10", f"{STARTPOS} b KQkq - 0 1;-10"],
+            )
+
+    def test_perspective_validator_rejects_non_finite_threshold_and_checks_reservoir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            corpus = pathlib.Path(tmp) / "corpus.txt"
+            rows = [
+                # White up a queen (+900 stm material) -> positive cp
+                "rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1;900",
+                # Black to move and down a queen (-900 stm material) -> negative cp
+                "rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1;-900",
+                # Black up a rook (+500 stm material) -> positive cp
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/1NBQKBNR b KQkq - 0 1;500",
+                # White down a rook (-500 stm material) -> negative cp
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/1NBQKBNR w KQkq - 0 1;-500",
+            ]
+            corpus.write_text("\n".join(rows) + "\n", encoding="utf-8")
+            self.assertEqual(
+                validate_corpus_perspective.main([str(corpus), "--threshold", "nan"]),
+                2,
+            )
+            self.assertEqual(
+                validate_corpus_perspective.main([str(corpus), "--sample", "3", "--threshold", "0.8"]),
+                0,
             )
 
 

@@ -5,18 +5,22 @@ param(
     [string]$BaselinePath,
     [string]$ReplayPath = '',
     [string]$OpeningFile = (Join-Path $PSScriptRoot '../../tests/data/openings/openings-curated-32.txt'),
+    [ValidateRange(1, 2147483647)]
     [int]$Nodes = 20000,
     [string]$TimeControl = '',
     # Fixed per-move budget for paired self-play gates (mutually exclusive with
     # -TimeControl; -Nodes is ignored when this is set).
     [ValidateRange(0, 600000)]
     [int]$MovetimeMs = 0,
+    [ValidateRange(1, 1000)]
     [int]$Games = 1,
     [int]$MinGames = 20,
     [int]$MaxGames = 32,
     [double]$Elo0 = 0,
     [double]$Elo1 = 5,
+    [ValidateRange(1, 64)]
     [int]$Threads = 1,
+    [ValidateRange(1, 4096)]
     [int]$Hash = 64,
     [string]$OutputDirectory = 'artifacts/matches/sprt-compare',
     [string]$Label = 'compare',
@@ -112,6 +116,11 @@ Assert-FileExists $ReplayPath 'replay tool'
 Assert-FileExists $OpeningFile 'opening file'
 if (-not [string]::IsNullOrWhiteSpace($TimeControl) -and $MovetimeMs -gt 0) {
     throw 'Choose -TimeControl or -MovetimeMs, not both.'
+}
+if ([double]::IsNaN($Elo0) -or [double]::IsNaN($Elo1) -or
+    [double]::IsInfinity($Elo0) -or [double]::IsInfinity($Elo1) -or
+    $Elo1 -le $Elo0) {
+    throw "SPRT bounds require finite -Elo0 < -Elo1 (got Elo0=$Elo0, Elo1=$Elo1)."
 }
 if ($Hce -and (-not [string]::IsNullOrWhiteSpace($NnuePath) -or
                -not [string]::IsNullOrWhiteSpace($CandidateNnuePath) -or
@@ -390,10 +399,8 @@ try {
 
 $white = Read-ColorResult 'white'
 $black = Read-ColorResult 'black'
-# PowerShell variable names are case-insensitive, so the combined $games total
-# below would overwrite the requested $Games parameter. Snapshot it first.
 $requestedGamesPerOpening = $Games
-$games = [int]$white.sprt.games + [int]$black.sprt.games
+$combinedGames = [int]$white.sprt.games + [int]$black.sprt.games
 $wins = [int]$white.sprt.wins + [int]$black.sprt.wins
 $draws = [int]$white.sprt.draws + [int]$black.sprt.draws
 $losses = [int]$white.sprt.losses + [int]$black.sprt.losses
@@ -435,10 +442,10 @@ if ($duplicateAnalysis.duplicate_games_detected) {
 
 $decision = [string]$combined.decision
 
-$score = if ($games -gt 0) { ([double]$wins + 0.5 * [double]$draws) / [double]$games } else { 0.0 }
+$score = if ($combinedGames -gt 0) { ([double]$wins + 0.5 * [double]$draws) / [double]$combinedGames } else { 0.0 }
 $combinedElo = ([double]$white.sprt.elo + [double]$black.sprt.elo) / 2.0
 Write-Output ("combined: {0} games {1}W/{2}D/{3}L score {4} elo {5} llr {6} decision {7}" -f `
-    $games, $wins, $draws, $losses,
+    $combinedGames, $wins, $draws, $losses,
     [Math]::Round($score, 4), [Math]::Round($combinedElo, 1), [Math]::Round($combinedLlr, 3), $decision)
 Write-Output "sprt-compare: results under $root"
 

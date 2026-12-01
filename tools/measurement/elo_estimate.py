@@ -146,13 +146,6 @@ def _same_path(left: Path, right: Path) -> bool:
     return os.path.normcase(str(_canonical(left))) == os.path.normcase(str(_canonical(right)))
 
 
-def _read_bytes(path: Path, label: str) -> bytes:
-    try:
-        return path.read_bytes()
-    except OSError as error:
-        raise EloEstimateError(f"{label} is missing or unreadable: {path}") from error
-
-
 def _require_file(path: Path, label: str) -> Path:
     resolved = _canonical(path)
     if not resolved.is_file():
@@ -160,8 +153,25 @@ def _require_file(path: Path, label: str) -> Path:
     return resolved
 
 
+def _stream_sha256_and_size(path: Path, label: str) -> tuple[str, int, bytes]:
+    hasher = hashlib.sha256()
+    size_bytes = 0
+    header = bytearray()
+    try:
+        with path.open("rb") as stream:
+            while chunk := stream.read(65536):
+                if len(header) < 12:
+                    header.extend(chunk[: 12 - len(header)])
+                hasher.update(chunk)
+                size_bytes += len(chunk)
+    except OSError as error:
+        raise EloEstimateError(f"{label} is missing or unreadable: {path}") from error
+    return hasher.hexdigest(), size_bytes, bytes(header)
+
+
 def sha256_file(path: Path, label: str = "file") -> str:
-    return hashlib.sha256(_read_bytes(_require_file(path, label), label)).hexdigest()
+    digest, _, _ = _stream_sha256_and_size(_require_file(path, label), label)
+    return digest
 
 
 def parse_opening_corpus(text: str) -> tuple[Opening, ...]:
@@ -196,14 +206,14 @@ def load_koi_evaluator(path: Path) -> KoiEvaluator:
     """Load a Koi NNUE network and derive its attestation mode from the header."""
 
     resolved = _require_file(path, "Koi EvalFile")
-    data = _read_bytes(resolved, "Koi EvalFile")
-    if len(data) < 12 or data[:8] != KOI_NNUE_MAGIC:
+    digest, size_bytes, header = _stream_sha256_and_size(resolved, "Koi EvalFile")
+    if len(header) < 12 or header[:8] != KOI_NNUE_MAGIC:
         raise EloEstimateError(f"Koi EvalFile is not a Koi NNUE container: {resolved}")
-    version = int.from_bytes(data[8:12], "little")
+    version = int.from_bytes(header[8:12], "little")
     mode = KOI_EVALUATOR_MODES.get(version)
     if mode is None:
         raise EloEstimateError(f"Koi EvalFile container version {version} has no evaluator attestation mode: {resolved}")
-    return KoiEvaluator(resolved, hashlib.sha256(data).hexdigest(), len(data), version, mode)
+    return KoiEvaluator(resolved, digest, size_bytes, version, mode)
 
 
 def load_koi_options_json(path: Path) -> KoiOptionsJson:

@@ -99,6 +99,9 @@ $ErrorActionPreference = 'Stop'
 if (-not [string]::IsNullOrWhiteSpace($TimeControl) -and $MovetimeMs -gt 0) {
     throw 'Choose -TimeControl or -MovetimeMs, not both.'
 }
+if ([string]::IsNullOrWhiteSpace($TimeControl) -and $MovetimeMs -eq 0 -and $Nodes -lt 1) {
+    throw '-Nodes must be at least 1 when neither -TimeControl nor -MovetimeMs is set.'
+}
 Import-Module (Join-Path $PSScriptRoot '../stability/EtaSupport.psm1') -Force
 $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $binarySuffix = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }
@@ -112,7 +115,6 @@ if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $OutputDirectory = Join-Path (Join-Path $repositoryRoot 'artifacts/matches') ('nnue-net-' +
         (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss-fff'))
 }
-New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 
 $nnuePath = (Resolve-Path -LiteralPath $NnueNet).Path
 $opponentPath = (Resolve-Path -LiteralPath $OpponentNet).Path
@@ -212,6 +214,7 @@ if ($Games -gt $maximumDistinctGames) {
         "with both colors per opening at most $maximumDistinctGames games can be distinct. " +
         "Reduce -Games or provide a larger opening file.")
 }
+New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 
 function Get-MoveSequenceHash {
     param(

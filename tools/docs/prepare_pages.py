@@ -150,6 +150,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     output_directory = args.output.resolve()
+    if (
+        output_directory == output_directory.parent
+        or output_directory == REPOSITORY_ROOT
+        or output_directory in REPOSITORY_ROOT.parents
+    ):
+        raise RuntimeError(
+            f"Refusing to clear unsafe output directory: {output_directory}"
+        )
 
     paths = tracked_markdown_paths()
     if not paths:

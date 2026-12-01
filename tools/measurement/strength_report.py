@@ -172,7 +172,7 @@ def build_report(paths: list[Path], expected_suite: str) -> dict[str, Any]:
                 expected_count += 1
                 category_expected += 1
                 accepted = position.get("accepted_moves", [expected])
-                if position["pv"][0] in accepted:
+                if position["pv"] and position["pv"][0] in accepted:
                     accepted_count += 1
                     category_accepted += 1
                 else:
