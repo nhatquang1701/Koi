@@ -1,7 +1,9 @@
 [CmdletBinding()]
 param(
     [string]$EnginePath = '',
+    [ValidateNotNullOrEmpty()]
     [string]$HashValues = '512,2048,3072,4096',
+    [ValidateRange(1, 100)]
     [int]$Cycles = 1,
     [string]$NnuePath = '',
     [switch]$Hce,
@@ -22,6 +24,14 @@ $resolvedEnginePath = [System.IO.Path]::GetFullPath($EnginePath)
 $resolvedOutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
 $parsedHashValues = @($HashValues -split '[,;\s]+' | Where-Object { $_ -ne '' } |
     ForEach-Object { [int]$_ })
+if ($parsedHashValues.Count -lt 1) {
+    throw 'HashValues must contain at least one integer megabyte value.'
+}
+foreach ($hashValue in $parsedHashValues) {
+    if ($hashValue -lt 1 -or $hashValue -gt 4096) {
+        throw "Hash value is outside the public UCI range: $hashValue"
+    }
+}
 $artifactRoot = [System.IO.Path]::GetFullPath((Join-Path $repositoryRoot 'artifacts'))
 $artifactPrefix = $artifactRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
 
@@ -229,9 +239,6 @@ $totalProbes = $parsedHashValues.Count * $Cycles
 $probeIndex = 0
 $soakStartedUtc = [DateTime]::UtcNow
 foreach ($hash in $parsedHashValues) {
-    if ($hash -lt 1 -or $hash -gt 4096) {
-        throw "Hash value is outside the public UCI range: $hash"
-    }
     for ($cycle = 1; $cycle -le $Cycles; ++$cycle) {
         ++$probeIndex
         $caseDirectory = Join-Path $runDirectory ("hash-{0:D4}-cycle-{1:D2}" -f $hash, $cycle)
