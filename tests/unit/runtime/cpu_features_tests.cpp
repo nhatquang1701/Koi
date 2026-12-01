@@ -29,12 +29,28 @@ void test_avx512_cpu_feature_query() {
     }
 }
 
+void test_fast_pext_cpu_feature_query() {
+    const bool first = koi::cpu_supports_fast_pext();
+    koi::test::require(first == koi::cpu_supports_fast_pext(),
+                       "cached fast-PEXT detection must be stable across calls");
+#if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
+    if (koi::cpu_supports_avx512()) {
+        koi::test::require(first,
+                           "every x86 AVX-512 host must report hardware fast-PEXT support");
+    }
+#else
+    koi::test::require(!first,
+                       "a non-x86 host must not report x86 fast-PEXT support");
+#endif
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     const std::vector<koi::test::TestCase> tests{
         {"AVX2 CPU feature query", test_avx2_cpu_feature_query},
         {"AVX-512 CPU feature query", test_avx512_cpu_feature_query},
+        {"fast-PEXT CPU feature query", test_fast_pext_cpu_feature_query},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

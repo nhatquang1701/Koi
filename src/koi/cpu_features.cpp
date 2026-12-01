@@ -114,59 +114,69 @@ namespace {
 #endif
 }
 
+#if KOI_CPU_ARCH_X86
+[[nodiscard]] constexpr bool vendor_has_fast_pext(
+    const std::uint32_t ebx0, const std::uint32_t ecx0, const std::uint32_t edx0,
+    const std::uint32_t eax1, const std::uint32_t ebx7) noexcept {
+    // Leaf 0 returns the 12-byte vendor ID in EBX, EDX, ECX order.
+    const bool intel = ebx0 == 0x756E6547U && edx0 == 0x49656E69U && ecx0 == 0x6C65746EU;  // "GenuineIntel"
+    const bool amd = ebx0 == 0x68747541U && edx0 == 0x69746E65U && ecx0 == 0x444D4163U;    // "AuthenticAMD"
+    if ((ebx7 & (1U << 8U)) == 0U) {  // BMI2
+        return false;
+    }
+    if (intel) {
+        return true;
+    }
+    if (amd) {
+        const std::uint32_t base_family = (eax1 >> 8U) & 0xFU;
+        const std::uint32_t family = base_family == 0xFU
+            ? base_family + ((eax1 >> 20U) & 0xFFU)
+            : base_family;
+        return family >= 0x19U;  // Zen 3 and newer; Zen 1/2 are family 0x17
+    }
+    return false;
+}
+#endif
+
 [[nodiscard]] bool detect_fast_pext_support() noexcept {
 #if !KOI_CPU_ARCH_X86
     return false;
 #elif defined(_MSC_VER)
-    int registers[4]{};
-    __cpuid(registers, 0);
-    const bool intel = registers[1] == 0x756E6547 && registers[2] == 0x49656E69 &&
-        registers[3] == 0x6C65746E;  // "GenuineIntel"
-    const bool amd = registers[1] == 0x68747541 && registers[2] == 0x69746E65 &&
-        registers[3] == 0x444D4163;  // "AuthenticAMD"
-    if (registers[0] < 7) {
+    int leaf0[4]{};
+    __cpuid(leaf0, 0);
+    if (leaf0[0] < 7) {
         return false;
     }
-    __cpuidex(registers, 7, 0);
-    if ((registers[1] & (1 << 8)) == 0) {  // BMI2
-        return false;
-    }
-    __cpuid(registers, 1);
-    const unsigned base_family = (static_cast<unsigned>(registers[0]) >> 8U) & 0xFU;
-    const unsigned family = base_family == 0xFU ?
-        base_family + ((static_cast<unsigned>(registers[0]) >> 20U) & 0xFFU) : base_family;
-    if (intel) {
-        return true;
-    }
-    if (amd) {
-        return family >= 0x19U;  // Zen 3 and newer; Zen 1/2 are family 0x17
-    }
-    return false;
+    int leaf1[4]{};
+    __cpuid(leaf1, 1);
+    int leaf7[4]{};
+    __cpuidex(leaf7, 7, 0);
+    return vendor_has_fast_pext(
+        static_cast<std::uint32_t>(leaf0[1]),
+        static_cast<std::uint32_t>(leaf0[2]),
+        static_cast<std::uint32_t>(leaf0[3]),
+        static_cast<std::uint32_t>(leaf1[0]),
+        static_cast<std::uint32_t>(leaf7[1]));
 #else
-    unsigned int eax = 0;
-    unsigned int ebx = 0;
-    unsigned int ecx = 0;
-    unsigned int edx = 0;
+    unsigned int eax0 = 0;
+    unsigned int ebx0 = 0;
+    unsigned int ecx0 = 0;
+    unsigned int edx0 = 0;
     if (__get_cpuid_max(0, nullptr) < 7U) {
         return false;
     }
-    __cpuid(0U, eax, ebx, ecx, edx);
-    const bool intel = ebx == 0x756E6547 && edx == 0x49656E69 && ecx == 0x6C65746E;
-    const bool amd = ebx == 0x68747541 && edx == 0x69746E65 && ecx == 0x444D4163;
-    __cpuid_count(7U, 0U, eax, ebx, ecx, edx);
-    if ((ebx & (1U << 8)) == 0) {  // BMI2
-        return false;
-    }
-    __cpuid(1U, eax, ebx, ecx, edx);
-    const unsigned base_family = (eax >> 8U) & 0xFU;
-    const unsigned family = base_family == 0xFU ? base_family + ((eax >> 20U) & 0xFFU) : base_family;
-    if (intel) {
-        return true;
-    }
-    if (amd) {
-        return family >= 0x19U;
-    }
-    return false;
+    __cpuid(0U, eax0, ebx0, ecx0, edx0);
+    unsigned int eax1 = 0;
+    unsigned int ebx1 = 0;
+    unsigned int ecx1 = 0;
+    unsigned int edx1 = 0;
+    __cpuid(1U, eax1, ebx1, ecx1, edx1);
+    unsigned int eax7 = 0;
+    unsigned int ebx7 = 0;
+    unsigned int ecx7 = 0;
+    unsigned int edx7 = 0;
+    __cpuid_count(7U, 0U, eax7, ebx7, ecx7, edx7);
+    return vendor_has_fast_pext(ebx0, ecx0, edx0, eax1, ebx7);
 #endif
 }
 

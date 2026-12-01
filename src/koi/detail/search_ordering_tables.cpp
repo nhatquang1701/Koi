@@ -221,7 +221,7 @@ std::int64_t SearchOrderingTables::quiet_history_raw(
         static_cast<std::size_t>(metadata.move.to().index()) : 0U;
     std::int64_t score = history_[side_index][move_idx];
     score += piece_to_history_[piece_idx * 64U + to_sq];
-    if (context.ply < static_cast<int>(kLowPlyHistoryPlies)) {
+    if (context.ply >= 0 && context.ply < static_cast<int>(kLowPlyHistoryPlies)) {
         score += low_ply_history_[static_cast<std::size_t>(context.ply) * kMoveTableSize +
                                   move_idx];
     }
@@ -410,7 +410,7 @@ void SearchOrderingTables::record_quiet_cutoff(
     const int bonus = stat_bonus(depth);
     update_history(piece_to_history_[piece_to_index(metadata.moving_piece, metadata.move.to())],
                    bonus, kHistoryTableMaximum);
-    if (context.ply < static_cast<int>(kLowPlyHistoryPlies)) {
+    if (context.ply >= 0 && context.ply < static_cast<int>(kLowPlyHistoryPlies)) {
         update_history(low_ply_history_[static_cast<std::size_t>(context.ply) * kMoveTableSize +
                                         move_idx],
                        bonus, kHistoryTableMaximum);
@@ -480,7 +480,7 @@ void SearchOrderingTables::record_quiet_best(
     update_history(history, bonus, kMaximumHistoryScore);
     update_history(piece_to_history_[piece_to_index(metadata.moving_piece, metadata.move.to())],
                    bonus, kHistoryTableMaximum);
-    if (context.ply < static_cast<int>(kLowPlyHistoryPlies)) {
+    if (context.ply >= 0 && context.ply < static_cast<int>(kLowPlyHistoryPlies)) {
         update_history(low_ply_history_[static_cast<std::size_t>(context.ply) * kMoveTableSize +
                                         move_idx],
                        std::max(1, bonus * 3 / 4), kHistoryTableMaximum);
@@ -533,7 +533,7 @@ void SearchOrderingTables::record_quiet_fail(
     const int malus = -stat_bonus(depth);
     update_history(piece_to_history_[piece_to_index(metadata.moving_piece, metadata.move.to())],
                    malus, kHistoryTableMaximum);
-    if (context.ply < static_cast<int>(kLowPlyHistoryPlies)) {
+    if (context.ply >= 0 && context.ply < static_cast<int>(kLowPlyHistoryPlies)) {
         update_history(low_ply_history_[static_cast<std::size_t>(context.ply) * kMoveTableSize +
                                         move_idx],
                        malus, kHistoryTableMaximum);

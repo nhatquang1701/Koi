@@ -831,6 +831,36 @@ void test_saturated_capture_history_preserves_mvv_and_good_capture_staging() {
     }
 }
 
+void test_negative_ply_history_context_skips_low_ply_table_safely() {
+    const koi::GameState state = require_state("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1");
+    koi::MoveMetadataList moves;
+    state.legal_moves_with_metadata(moves, true, false);
+    const koi::Move quiet_push = require_move("e2e4");
+    const auto it = std::find_if(moves.begin(), moves.end(),
+        [&quiet_push](const koi::MoveMetadata& metadata) {
+            return metadata.move == quiet_push;
+        });
+    require(it != moves.end(), "negative-ply fixture must contain quiet move e2e4");
+
+    koi::detail::SearchMoveOrdering ordering;
+    koi::detail::SearchHistoryContext context = zeroed_history_context();
+    context.ply = -1;
+
+    ordering.record_quiet_cutoff(koi::Color::white, *it, 6, context);
+    ordering.record_quiet_best(koi::Color::white, *it, 6, context);
+    ordering.record_quiet_fail(koi::Color::white, *it, 4, context);
+    const int direct = ordering.quiet_history_score(koi::Color::white, *it, context);
+    const auto combined = ordering.quiet_and_continuation_scores(koi::Color::white, *it, context);
+    require(direct == combined.quiet,
+            "negative-ply history queries must stay consistent without low-ply out-of-bounds reads");
+
+    koi::detail::SearchMovePicker picker(
+        ordering, state, moves, std::nullopt, &context,
+        koi::detail::SearchMovePicker::Mode::main);
+    require(picker.next() != nullptr,
+            "move picker must emit moves safely for a negative-ply history context");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -860,6 +890,8 @@ int main(int argc, char** argv) {
         {"quiet history gravity scale", test_quiet_history_gravity_keeps_the_lmr_scale},
         {"saturated capture history ordering and staging",
          test_saturated_capture_history_preserves_mvv_and_good_capture_staging},
+        {"negative ply history context bounds",
+         test_negative_ply_history_context_skips_low_ply_table_safely},
     };
 
     return koi::test::run_tests(tests, argc, argv);

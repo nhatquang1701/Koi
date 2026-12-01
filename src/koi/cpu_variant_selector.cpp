@@ -74,9 +74,12 @@ int launch_variant(const std::filesystem::path& directory, CpuVariant variant,
         }
 
         PROCESS_INFORMATION process{};
+        // Inherit the parent's current working directory (nullptr), matching
+        // POSIX execv() so relative CLI paths (--pgn, --book, --nnue) resolve
+        // identically after re-execing an optimized sibling.
         const BOOL created =
             ::CreateProcessW(child_path.c_str(), command_line.data(), nullptr, nullptr, TRUE, 0,
-                             nullptr, directory.c_str(), &startup, &process);
+                             nullptr, nullptr, &startup, &process);
 
         for (HANDLE& handle : duplicates) {
             if (handle != nullptr) {
@@ -170,11 +173,11 @@ int run_cpu_selector() noexcept {
         }
 
         std::error_code exists_error;
-        const bool avx512_available = std::filesystem::exists(
+        const bool avx512_available = std::filesystem::is_regular_file(
             directory / std::filesystem::path(cpu_variant_executable_name(CpuVariant::avx512)),
             exists_error);
         exists_error.clear();
-        const bool avx2_available = std::filesystem::exists(
+        const bool avx2_available = std::filesystem::is_regular_file(
             directory / std::filesystem::path(cpu_variant_executable_name(CpuVariant::avx2)),
             exists_error);
 
