@@ -309,32 +309,52 @@ def load_binary_dataset_v4_dual(
     if version != 2:
         raise TrainerError(f"{path} has dataset version {version}; expected 2 for v4-dual")
     position = 14
+    groups: list[str] = []
     for _ in range(group_count):
+        if position + 2 > len(data):
+            raise TrainerError(f"{path} is truncated in the group table")
         length = struct.unpack_from("<H", data, position)[0]
-        position += 2 + length
+        position += 2
+        if position + length > len(data):
+            raise TrainerError(f"{path} is truncated in the group table")
+        groups.append(data[position : position + length].decode("utf-8", errors="replace"))
+        position += length
+    expected_groups = [FEATURE_SET.decode(), THREAT_FEATURE_SET.decode()]
+    if group_count != 2 or groups != expected_groups:
+        raise TrainerError(
+            f"{path} has groups {groups!r}; expected {expected_groups!r}"
+        )
+    if position + 8 > len(data):
+        raise TrainerError(f"{path} is truncated before the record count")
     count = struct.unpack_from("<Q", data, position)[0]
     position += 8
-    if limit and limit < count:
-        count = limit
+    if count > len(data):
+        raise TrainerError(f"{path} claims {count} records but is only {len(data)} bytes")
+    target_count = min(count, limit) if limit else count
     capacity = 32
-    own_indices = np.empty(count * capacity, dtype=np.int32)
-    own_offsets = np.zeros(count + 1, dtype=np.int64)
-    opp_indices = np.empty(count * capacity, dtype=np.int32)
-    opp_offsets = np.zeros(count + 1, dtype=np.int64)
-    scores = np.zeros(count, dtype=np.int32)
-    buckets = np.zeros(count, dtype=np.int64)
+    own_indices = np.empty(target_count * capacity, dtype=np.int32)
+    own_offsets = np.zeros(target_count + 1, dtype=np.int64)
+    opp_indices = np.empty(target_count * capacity, dtype=np.int32)
+    opp_offsets = np.zeros(target_count + 1, dtype=np.int64)
+    scores = np.zeros(target_count, dtype=np.int32)
+    buckets = np.zeros(target_count, dtype=np.int64)
     own_written = 0
     opp_written = 0
     loaded = 0
-    for row in range(count):
+    for row in range(target_count):
         if position + 8 > len(data):
-            break
+            raise TrainerError(f"{path} ends early at record {row}")
         c0, c1, c2, c3 = struct.unpack_from("<4H", data, position)
         position += 8
+        if c0 > capacity or c2 > capacity:
+            raise TrainerError(f"{path} record {row} has too many HalfKA indices")
         total_own = c0 + c1
         total_opp = c2 + c3
+        value_bytes = (total_own + total_opp) * 2
+        if position + value_bytes + 4 > len(data):
+            raise TrainerError(f"{path} record {row} is truncated")
         values = struct.unpack_from(f"<{total_own + total_opp}H", data, position)
-        position += (total_own + total_opp) * 2
+        position += value_bytes
         scores[row] = struct.unpack_from("<i", data, position)[0]
         position += 4
         a_own = values[:c0]
@@ -347,6 +367,8 @@ def load_binary_dataset_v4_dual(
         opp_offsets[row + 1] = opp_written
         buckets[row] = min(7, (32 - min(c0, 32)) // 4)
         loaded = row + 1
+    if not limit and position != len(data):
+        raise TrainerError(f"{path} has {len(data) - position} trailing bytes")
     return (own_indices[:own_written], own_offsets[: loaded + 1],
             opp_indices[:opp_written], opp_offsets[: loaded + 1],
             scores[:loaded], buckets[:loaded])
@@ -377,12 +399,13 @@ def load_binary_dataset(path: pathlib.Path, limit: int) -> tuple[np.ndarray, np.
     if not limit and cache_path.exists() and cache_path.stat().st_mtime >= path.stat().st_mtime:
         cached = np.load(cache_path)
         return cached["indices"], cached["offsets"], cached["scores"]
-    indices = np.empty(count * 32, dtype=np.int32)
-    offsets = np.zeros(count + 1, dtype=np.int64)
-    scores = np.zeros(count, dtype=np.int32)
+    target_count = min(count, limit) if limit else count
+    indices = np.empty(target_count * 32, dtype=np.int32)
+    offsets = np.zeros(target_count + 1, dtype=np.int64)
+    scores = np.zeros(target_count, dtype=np.int32)
     written = 0
     position = 14 + feature_length + 8
-    for row in range(count):
+    for row in range(target_count):
         if position + 2 > len(data):
             raise TrainerError(f"{path} ends early at record {row}")
         features = struct.unpack_from("<H", data, position)[0]
@@ -398,11 +421,6 @@ def load_binary_dataset(path: pathlib.Path, limit: int) -> tuple[np.ndarray, np.
         indices[written : written + features] = values
         written += features
         offsets[row + 1] = written
-        if limit and row + 1 >= limit:
-            count = row + 1
-            offsets = offsets[: count + 1]
-            scores = scores[:count]
-            break
     if not limit and position != len(data):
         raise TrainerError(f"{path} has {len(data) - position} trailing bytes")
     return indices[:written], offsets, scores
@@ -429,6 +447,8 @@ def load_binary_dataset_v2(
             raise TrainerError(f"{path} is truncated in the group table")
         length = struct.unpack_from("<H", data, position)[0]
         position += 2
+        if position + length > len(data):
+            raise TrainerError(f"{path} is truncated in the group table")
         name = data[position : position + length].decode("utf-8", errors="replace")
         position += length
         groups.append(name)
@@ -443,17 +463,18 @@ def load_binary_dataset_v2(
     position += 8
     if count > len(data):
         raise TrainerError(f"{path} claims {count} records but is only {len(data)} bytes")
+    target_count = min(count, limit) if limit else count
     capacity = 160  # group A (<= 32) + group B (<= 128) per side
-    own_indices = np.empty(count * capacity, dtype=np.int32)
-    own_offsets = np.zeros(count + 1, dtype=np.int64)
-    opp_indices = np.empty(count * capacity, dtype=np.int32)
-    opp_offsets = np.zeros(count + 1, dtype=np.int64)
-    scores = np.zeros(count, dtype=np.int32)
-    buckets = np.zeros(count, dtype=np.int64)
+    own_indices = np.empty(target_count * capacity, dtype=np.int32)
+    own_offsets = np.zeros(target_count + 1, dtype=np.int64)
+    opp_indices = np.empty(target_count * capacity, dtype=np.int32)
+    opp_offsets = np.zeros(target_count + 1, dtype=np.int64)
+    scores = np.zeros(target_count, dtype=np.int32)
+    buckets = np.zeros(target_count, dtype=np.int64)
     own_written = 0
     opp_written = 0
     loaded = 0
-    for row in range(count):
+    for row in range(target_count):
         if position + 8 > len(data):
             raise TrainerError(f"{path} ends early at record {row}")
         counts = struct.unpack_from("<4H", data, position)
@@ -462,10 +483,11 @@ def load_binary_dataset_v2(
         total_opp = counts[2] + counts[3]
         if total_own > capacity or total_opp > capacity:
             raise TrainerError(f"{path} record {row} has too many indices")
-        values = struct.unpack_from(f"<{total_own + total_opp}H", data, position)
-        position += (total_own + total_opp) * 2
-        if position + 4 > len(data):
+        value_bytes = (total_own + total_opp) * 2
+        if position + value_bytes + 4 > len(data):
             raise TrainerError(f"{path} record {row} is truncated")
+        values = struct.unpack_from(f"<{total_own + total_opp}H", data, position)
+        position += value_bytes
         scores[row] = struct.unpack_from("<i", data, position)[0]
         position += 4
         own_indices[own_written : own_written + total_own] = values[:total_own]
@@ -480,8 +502,6 @@ def load_binary_dataset_v2(
         # selected the wrong head whenever threat features were present.
         buckets[row] = min(7, (32 - min(counts[0], 32)) // 4)
         loaded = row + 1
-        if limit and loaded >= limit:
-            break
     own_offsets = own_offsets[: loaded + 1]
     opp_offsets = opp_offsets[: loaded + 1]
     scores = scores[:loaded]

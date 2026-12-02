@@ -573,6 +573,36 @@ class DatasetLoaderTests(unittest.TestCase):
             self.assertEqual(int(own_offsets[-1]), 32 + 2 + 4 + 65)
             self.assertEqual(int(opp_offsets[-1]), 32 + 0 + 3 + 0)
 
+            (own_lim, own_off_lim, opp_lim, opp_off_lim, scores_lim,
+             buckets_lim) = train_nnue_koi.load_binary_dataset_v2(path, 1)
+            self.assertEqual(list(scores_lim), [10])
+            self.assertEqual(list(buckets_lim), [0])
+            self.assertEqual(list(own_off_lim), [0, 34])
+            self.assertEqual(list(opp_off_lim), [0, 32])
+            self.assertEqual(len(own_lim), 34)
+            self.assertEqual(len(opp_lim), 32)
+
+            (dual_own, dual_own_off, dual_opp, dual_opp_off, dual_scores,
+             dual_buckets) = train_nnue_koi.load_binary_dataset_v4_dual(path, 0)
+            self.assertEqual(list(dual_scores), [10, -5])
+            self.assertEqual(list(dual_buckets), [0, 7])
+            self.assertEqual(list(dual_own_off), [0, 32, 36])
+            self.assertEqual(list(dual_opp_off), [0, 32, 35])
+            self.assertEqual(len(dual_own), 36)
+            self.assertEqual(len(dual_opp), 35)
+
+            (_, dual_lim_off, _, _, dual_lim_scores,
+             _) = train_nnue_koi.load_binary_dataset_v4_dual(path, 1)
+            self.assertEqual(list(dual_lim_scores), [10])
+            self.assertEqual(list(dual_lim_off), [0, 32])
+
+            truncated = pathlib.Path(directory) / "truncated-v2.koi-data"
+            truncated.write_bytes(bytes(blob[:-2]))
+            with self.assertRaises(train_nnue_koi.TrainerError):
+                train_nnue_koi.load_binary_dataset_v2(truncated, 0)
+            with self.assertRaises(train_nnue_koi.TrainerError):
+                train_nnue_koi.load_binary_dataset_v4_dual(truncated, 0)
+
     def test_text_corpus_v5_buckets_follow_piece_counts(self):
         self.assertIsNotNone(train_nnue_koi)
         corpus = (
