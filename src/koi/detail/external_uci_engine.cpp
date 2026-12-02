@@ -40,6 +40,112 @@ constexpr std::uint64_t kDefaultSearchIdleTimeoutMs = 120'000ULL;
 constexpr std::uint64_t kMaximumSearchTotalTimeoutMs = 600'000ULL;
 constexpr std::size_t kMaximumExternalLineBytes = 1024U * 1024U;
 
+// Prevent parent Koi CLI/bench env vars from altering a nested Koi subprocess.
+constexpr std::array<const char*, 42> kClearEnvVars{{
+    "KOI_PROTOCOL",
+    "KOI_CLI_HASH",
+    "KOI_CLI_THREADS",
+    "KOI_CLI_COMMANDS",
+    "KOI_CLI_COMPILER",
+    "KOI_CLI_DISPLAY",
+    "KOI_CLI_FEN_CMD",
+    "KOI_CLI_EPD",
+    "KOI_CLI_KEY",
+    "KOI_CLI_MOVES",
+    "KOI_CLI_MOVES_SAN",
+    "KOI_CLI_HISTORY",
+    "KOI_CLI_PGN",
+    "KOI_CLI_FLIP",
+    "KOI_CLI_BOOK",
+    "KOI_CLI_TB",
+    "KOI_CLI_NNUE_INFO",
+    "KOI_CLI_NNUE_INFO_PATH",
+    "KOI_CLI_BOOK_PATH",
+    "KOI_CLI_SYZYGY_PATH",
+    "KOI_CLI_SEE_MOVE",
+    "KOI_CLI_FEN",
+    "KOI_CLI_EVAL",
+    "KOI_CLI_OPTIONS",
+    "KOI_CLI_EVAL_FEN",
+    "KOI_CLI_PERFT",
+    "KOI_CLI_PERFT_SUITE",
+    "KOI_CLI_PERFT_FEN",
+    "KOI_CLI_ELO",
+    "KOI_CLI_ELO_ENGINE",
+    "KOI_CLI_ELO_PGN",
+    "KOI_CLI_ELO_POSITION",
+    "KOI_CLI_ELO_DEPTH",
+    "KOI_CLI_ELO_MOVETIME",
+    "KOI_CLI_ELO_NODES",
+    "KOI_BENCH_DEPTH",
+    "KOI_BENCH_HASH",
+    "KOI_BENCH_THREADS",
+    "KOI_SPEEDTEST",
+    "KOI_SPEEDTEST_THREADS",
+    "KOI_SPEEDTEST_HASH",
+    "KOI_SPEEDTEST_SECONDS",
+}};
+
+#if defined(_WIN32)
+[[nodiscard]] bool is_cleared_windows_env_name(const std::wstring_view name) noexcept {
+    for (const char* raw_target : kClearEnvVars) {
+        const std::string_view target(raw_target);
+        if (name.size() != target.size()) {
+            continue;
+        }
+        bool match = true;
+        for (std::size_t i = 0; i < target.size(); ++i) {
+            wchar_t ch = name[i];
+            if (ch >= L'a' && ch <= L'z') {
+                ch = static_cast<wchar_t>(ch - L'a' + L'A');
+            }
+            if (ch != static_cast<wchar_t>(static_cast<unsigned char>(target[i]))) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] std::optional<std::wstring> build_filtered_windows_environment() {
+    struct EnvStringsGuard {
+        LPWCH ptr = nullptr;
+        ~EnvStringsGuard() {
+            if (ptr != nullptr) {
+                ::FreeEnvironmentStringsW(ptr);
+            }
+        }
+    };
+    EnvStringsGuard raw{::GetEnvironmentStringsW()};
+    if (raw.ptr == nullptr) {
+        return std::nullopt;
+    }
+    std::wstring filtered;
+    for (const wchar_t* cursor = raw.ptr; *cursor != L'\0';) {
+        const std::wstring_view entry(cursor);
+        cursor += entry.size() + 1;
+        const std::size_t eq = entry.find(L'=', 1);
+        const std::wstring_view name =
+            eq == std::wstring_view::npos ? entry : entry.substr(0, eq);
+        if (is_cleared_windows_env_name(name)) {
+            continue;
+        }
+        filtered.append(entry);
+        filtered.push_back(L'\0');
+    }
+    if (filtered.empty()) {
+        filtered.assign(2, L'\0');
+    } else {
+        filtered.push_back(L'\0');
+    }
+    return filtered;
+}
+#endif
+
 [[nodiscard]] std::string take_tail_line(std::string& read_buffer) {
     std::string tail = std::move(read_buffer);
     read_buffer.clear();
@@ -559,9 +665,13 @@ std::expected<ExternalUciEngine, std::string> ExternalUciEngine::launch(
 
     PROCESS_INFORMATION pi{};
     std::wstring cmdline = L"\"" + executable.wstring() + L"\"";
+    std::optional<std::wstring> child_env = build_filtered_windows_environment();
+    const DWORD creation_flags =
+        CREATE_NO_WINDOW | (child_env.has_value() ? CREATE_UNICODE_ENVIRONMENT : 0U);
+    LPVOID env_ptr = child_env.has_value() ? static_cast<LPVOID>(child_env->data()) : nullptr;
     const BOOL created = ::CreateProcessW(
-        nullptr, cmdline.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
-        nullptr, nullptr, &si, &pi);
+        nullptr, cmdline.data(), nullptr, nullptr, TRUE, creation_flags,
+        env_ptr, nullptr, &si, &pi);
 
     ::CloseHandle(stdin_read);
     ::CloseHandle(stdout_write);
@@ -632,7 +742,7 @@ std::expected<ExternalUciEngine, std::string> ExternalUciEngine::launch(
         (void)::dup2(in_sv[0], STDIN_FILENO);
         (void)::dup2(out_sv[1], STDOUT_FILENO);
         const int devnull = ::open("/dev/null", O_WRONLY);
-        if (devnull >= 0) {
+        if (devnull >= 0 && devnull != STDERR_FILENO) {
             (void)::dup2(devnull, STDERR_FILENO);
             ::close(devnull);
         }
@@ -643,16 +753,6 @@ std::expected<ExternalUciEngine, std::string> ExternalUciEngine::launch(
             ::close(out_sv[1]);
         }
 
-        // Prevent parent Koi CLI/bench env vars from altering a nested Koi subprocess.
-        static constexpr std::array<const char*, 19> kClearEnvVars{{
-            "KOI_CLI_COMMANDS", "KOI_CLI_ELO", "KOI_CLI_ELO_ENGINE",
-            "KOI_CLI_ELO_PGN", "KOI_CLI_ELO_POSITION", "KOI_CLI_ELO_DEPTH",
-            "KOI_CLI_ELO_MOVETIME", "KOI_CLI_ELO_NODES", "KOI_CLI_EVAL",
-            "KOI_CLI_OPTIONS", "KOI_BENCH_DEPTH", "KOI_BENCH_HASH",
-            "KOI_BENCH_THREADS", "KOI_SPEEDTEST", "KOI_SPEEDTEST_THREADS",
-            "KOI_SPEEDTEST_HASH", "KOI_SPEEDTEST_SECONDS", "KOI_PROTOCOL",
-            "KOI_CLI_COMPILER",
-        }};
         for (const char* name : kClearEnvVars) {
             (void)::unsetenv(name);
         }
@@ -857,9 +957,13 @@ std::expected<ExternalAnalysisLine, std::string> ExternalUciEngine::analyze_posi
     std::vector<ParsedExternalInfo> by_root_move;
     std::optional<Move> final_bestmove;
 
-    const std::uint64_t idle_budget_ms = limits.movetime.has_value()
-        ? std::max<std::uint64_t>(60'000ULL, static_cast<std::uint64_t>(limits.movetime->count()) * 10ULL + 10'000ULL)
-        : kDefaultSearchIdleTimeoutMs;
+    std::uint64_t idle_budget_ms = kDefaultSearchIdleTimeoutMs;
+    if (limits.movetime.has_value()) {
+        const std::uint64_t safe_movetime_ms = static_cast<std::uint64_t>(std::clamp<std::int64_t>(
+            limits.movetime->count(), 1, static_cast<std::int64_t>(kMaximumSearchTotalTimeoutMs)));
+        idle_budget_ms = std::clamp<std::uint64_t>(
+            safe_movetime_ms * 10ULL + 10'000ULL, 60'000ULL, kMaximumSearchTotalTimeoutMs);
+    }
     const std::uint64_t hard_deadline = monotonic_ms() + kMaximumSearchTotalTimeoutMs;
     std::uint64_t idle_deadline = monotonic_ms() + idle_budget_ms;
 
@@ -923,10 +1027,24 @@ std::expected<ExternalAnalysisLine, std::string> ExternalUciEngine::analyze_posi
 
     ExternalAnalysisLine output;
     output.best_move = *final_bestmove;
-    if (primary.has_value()) {
-        output.best_eval = primary->eval;
-        output.depth = primary->depth;
-        output.best_pv = std::move(primary->pv);
+    const ParsedExternalInfo* chosen_primary = nullptr;
+    if (primary.has_value() && !primary->pv.empty() && primary->pv.front() == output.best_move) {
+        chosen_primary = &*primary;
+    } else {
+        for (const ParsedExternalInfo& candidate : by_root_move) {
+            if (!candidate.pv.empty() && candidate.pv.front() == output.best_move) {
+                chosen_primary = &candidate;
+                break;
+            }
+        }
+        if (chosen_primary == nullptr && primary.has_value()) {
+            chosen_primary = &*primary;
+        }
+    }
+    if (chosen_primary != nullptr) {
+        output.best_eval = chosen_primary->eval;
+        output.depth = chosen_primary->depth;
+        output.best_pv = chosen_primary->pv;
     }
 
     if (!restricted_move.has_value() && target_multipv >= 2) {
