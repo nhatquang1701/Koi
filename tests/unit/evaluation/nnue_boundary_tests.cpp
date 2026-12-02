@@ -2888,31 +2888,52 @@ void test_v10_inference_paths_agree() {
             for (std::int32_t& b : variant.hidden_bias) {
                 b += bias_offset;
             }
-            const auto weights = std::make_shared<const koi::NnueNetwork>(std::move(variant));
-            koi::NnueWorker w_scalar(weights);
-            koi::NnueWorker w_auto(weights);
-            koi::NnueWorker w_avx2(weights);
-            const std::array<std::string_view, 3> fens{{
-                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-                "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R b KQkq - 0 1",
-                "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
-            }};
-            for (const std::string_view fen : fens) {
-                const koi::GameState state = require_state(fen);
-                const koi::EvaluationFeatures features = koi::EvaluationFeatureExtractor::extract(state);
-                const int expected = reference_v10_score(*weights, features, state.side_to_move());
-                const int s_stateless = w_scalar.evaluate(features, state.side_to_move(), koi::NnueInferencePath::scalar);
-                const int a_stateless = w_auto.evaluate(features, state.side_to_move(), koi::NnueInferencePath::automatic);
-                const int x_stateless = w_avx2.evaluate(features, state.side_to_move(), koi::NnueInferencePath::avx2_compatible);
-                const int s_state = w_scalar.evaluate(state, state.side_to_move(), koi::NnueInferencePath::scalar);
-                const int a_state = w_auto.evaluate(state, state.side_to_move(), koi::NnueInferencePath::automatic);
-                const int a_score_only = w_auto.evaluate_score_only(state, state.side_to_move(), koi::NnueInferencePath::automatic);
-                require(s_stateless == expected && a_stateless == expected &&
-                            x_stateless == expected && s_state == expected &&
-                            a_state == expected && a_score_only == expected &&
-                            w_auto.accumulator().values == w_scalar.accumulator().values &&
-                            w_avx2.accumulator().values == w_scalar.accumulator().values,
-                        "v10 scalar/NEON/AVX2 paths must agree bit-identically");
+            const auto run_checks = [&](std::shared_ptr<const koi::NnueNetwork> weights) {
+                koi::NnueWorker w_scalar(weights);
+                koi::NnueWorker w_auto(weights);
+                koi::NnueWorker w_avx2(weights);
+                const std::array<std::string_view, 3> fens{{
+                    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R b KQkq - 0 1",
+                    "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+                }};
+                for (const std::string_view fen : fens) {
+                    const koi::GameState state = require_state(fen);
+                    const koi::EvaluationFeatures features =
+                        koi::EvaluationFeatureExtractor::extract(state);
+                    const int expected =
+                        reference_v10_score(*weights, features, state.side_to_move());
+                    const int s_stateless = w_scalar.evaluate(
+                        features, state.side_to_move(), koi::NnueInferencePath::scalar);
+                    const int a_stateless = w_auto.evaluate(
+                        features, state.side_to_move(), koi::NnueInferencePath::automatic);
+                    const int x_stateless = w_avx2.evaluate(
+                        features, state.side_to_move(), koi::NnueInferencePath::avx2_compatible);
+                    const int s_state = w_scalar.evaluate(
+                        state, state.side_to_move(), koi::NnueInferencePath::scalar);
+                    const int a_state = w_auto.evaluate(
+                        state, state.side_to_move(), koi::NnueInferencePath::automatic);
+                    const int a_score_only = w_auto.evaluate_score_only(
+                        state, state.side_to_move(), koi::NnueInferencePath::automatic);
+                    const int x_score_only = w_avx2.evaluate_score_only(
+                        state, state.side_to_move(), koi::NnueInferencePath::avx2_compatible);
+                    require(s_stateless == expected && a_stateless == expected &&
+                                x_stateless == expected && s_state == expected &&
+                                a_state == expected && a_score_only == expected &&
+                                x_score_only == expected &&
+                                w_auto.accumulator().values == w_scalar.accumulator().values &&
+                                w_avx2.accumulator().values == w_scalar.accumulator().values,
+                            "v10 scalar/NEON/AVX2 paths must agree bit-identically");
+                }
+            };
+            run_checks(std::make_shared<const koi::NnueNetwork>(variant));
+            if (hl == 256U && bias_offset == 0) {
+                const auto encoded = koi::NnueLoader::serialize(variant);
+                require(encoded.has_value(), "v10 H=256 fixture must serialize");
+                const auto loaded = koi::NnueLoader::load(*encoded);
+                require(loaded.has_value() && !loaded->l1_weights_transposed.empty(),
+                        "loaded v10 H=256 fixture must populate transposed L1 cache");
+                run_checks(std::make_shared<const koi::NnueNetwork>(*loaded));
             }
         }
     }

@@ -163,6 +163,10 @@ struct NnueNetwork {
     // (output_buckets x l1_units) int16 values at scale `qb`. Versions 2-9
     // leave this empty.
     std::vector<std::int16_t> res_out_weights;
+    // Derived load-time cache for v10 transposed 4-byte-chunk L1 weights
+    // (`[bucket][chunk][unit][4]` when `(2 * hidden_units) % 4 == 0`).
+    // Not serialized; populated automatically by `NnueLoader::load()`.
+    std::vector<std::int8_t> l1_weights_transposed;
 
 };
 
