@@ -1067,8 +1067,59 @@ SyzygyDirectoryStatus syzygy_directory_status(const std::filesystem::path& direc
     return has_table ? SyzygyDirectoryStatus::usable : SyzygyDirectoryStatus::empty;
 }
 
+SyzygyPathCheck inspect_syzygy_path(const std::filesystem::path& path) {
+    if (path.empty()) {
+        return {SyzygyDirectoryStatus::missing, {}};
+    }
+    const NativeStringView raw_path = path.native();
+    if (!is_native_path_list(raw_path)) {
+        const SyzygyDirectoryStatus status = syzygy_directory_status(path);
+        if (status == SyzygyDirectoryStatus::corrupt ||
+            status == SyzygyDirectoryStatus::unreadable) {
+            return {status, path};
+        }
+        return {status, {}};
+    }
+    bool any_usable = false;
+    bool any_empty = false;
+    std::size_t begin = 0;
+    while (begin <= raw_path.size()) {
+        const std::size_t end = raw_path.find(kNativeSyzygySeparator, begin);
+        const std::size_t length =
+            (end == NativeStringView::npos ? raw_path.size() : end) - begin;
+        if (length != 0) {
+            const std::filesystem::path component(raw_path.substr(begin, length));
+            const SyzygyDirectoryStatus status = syzygy_directory_status(component);
+            if (status == SyzygyDirectoryStatus::corrupt ||
+                status == SyzygyDirectoryStatus::unreadable) {
+                return {status, component};
+            }
+            if (status == SyzygyDirectoryStatus::usable) {
+                any_usable = true;
+            } else if (status == SyzygyDirectoryStatus::empty) {
+                any_empty = true;
+            }
+        }
+        if (end == NativeStringView::npos) {
+            break;
+        }
+        begin = end + 1;
+    }
+    if (any_usable) {
+        return {SyzygyDirectoryStatus::usable, {}};
+    }
+    if (any_empty) {
+        return {SyzygyDirectoryStatus::empty, {}};
+    }
+    return {SyzygyDirectoryStatus::missing, {}};
+}
+
 bool is_usable_syzygy_directory(const std::filesystem::path& directory) {
     return syzygy_directory_status(directory) == SyzygyDirectoryStatus::usable;
+}
+
+bool is_usable_syzygy_path(const std::filesystem::path& path) {
+    return inspect_syzygy_path(path).status == SyzygyDirectoryStatus::usable;
 }
 
 std::optional<std::filesystem::path> discover_syzygy_directory(

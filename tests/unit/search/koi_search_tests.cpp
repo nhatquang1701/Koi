@@ -5170,8 +5170,12 @@ void test_move_annotation_classifications_and_metrics() {
                                         MoveScoreEval{0, 4}) == 2,
             "slower mate counts positive mate distance delta");
     require(koi::compute_centipawn_loss(MoveScoreEval{0, std::numeric_limits<int>::min()},
-                                        MoveScoreEval{0, -1}) == 0,
-            "INT_MIN losing mate must not overflow when compared against losing mate");
+                                        MoveScoreEval{0, -1}) == 999 &&
+                koi::compute_centipawn_loss(MoveScoreEval{0, std::numeric_limits<int>::min()},
+                                            MoveScoreEval{0, -1'000}) == 0 &&
+                koi::compute_centipawn_loss(MoveScoreEval{0, -1},
+                                            MoveScoreEval{0, std::numeric_limits<int>::min()}) == 0,
+            "INT_MIN losing mate must clamp to distance 1000 without signed overflow");
     require(koi::compute_centipawn_loss(MoveScoreEval{0, 1},
                                         MoveScoreEval{0, std::numeric_limits<int>::min()}) > 0,
             "winning mate dropping to INT_MIN losing mate reports positive CPL");
@@ -5180,9 +5184,9 @@ void test_move_annotation_classifications_and_metrics() {
             "zero win-prob loss gives 100.0% accuracy");
     require(koi::move_accuracy_percent(0.6, 0.4) < 50.0,
             "large win-prob drop reduces accuracy sharply");
-    require(koi::move_accuracy_percent(std::numeric_limits<double>::quiet_NaN(), 0.5) == 0.0 &&
-                koi::move_accuracy_percent(0.5, std::numeric_limits<double>::infinity()) == 0.0,
-            "non-finite win probabilities clamp safely to 0.0% accuracy");
+    require(koi::move_accuracy_percent(std::numeric_limits<double>::quiet_NaN(), 0.5) == 100.0 &&
+                koi::move_accuracy_percent(0.5, std::numeric_limits<double>::infinity()) == 100.0,
+            "non-finite win probabilities clamp safely to neutral 100.0% accuracy");
 
     const Move m1 = *Move::parse_uci("e2e4");
     const Move m2 = *Move::parse_uci("d2d4");

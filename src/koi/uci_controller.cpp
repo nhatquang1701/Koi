@@ -2793,51 +2793,20 @@ void UciController::rebuild_syzygy(const bool emit_diagnostics) {
     // registers tables by filename and would otherwise report a corrupt file
     // only at probe time (on stderr).  This applies to single directories and
     // to every component of a platform path list.
-    using NativeChar = std::filesystem::path::value_type;
-    using NativeStringView = std::basic_string_view<NativeChar>;
-    const NativeStringView raw_path = syzygy_path_.native();
-    const NativeChar native_separator = static_cast<NativeChar>(kSyzygyPathSeparator);
-    const bool path_list = raw_path.find(native_separator) != NativeStringView::npos;
     if (!syzygy_path_.empty()) {
-        const auto reject_unusable = [this, emit_diagnostics](const std::filesystem::path& bad,
-                                                              SyzygyDirectoryStatus status) {
+        const SyzygyPathCheck check = inspect_syzygy_path(syzygy_path_);
+        if (check.status == SyzygyDirectoryStatus::corrupt ||
+            check.status == SyzygyDirectoryStatus::unreadable) {
             if (emit_diagnostics) {
+                const std::filesystem::path& bad =
+                    check.problematic_component.empty() ? syzygy_path_ : check.problematic_component;
                 write_uci_info_string(
                     std::string("Syzygy: ") +
-                    (status == SyzygyDirectoryStatus::unreadable ? "unreadable" : "corrupt") +
+                    (check.status == SyzygyDirectoryStatus::unreadable ? "unreadable" : "corrupt") +
                     " tables at " + path_to_utf8(bad) + " (probing disabled)");
             }
             syzygy_ = std::make_shared<SyzygyTablebase>();
-        };
-        const auto unusable = [](SyzygyDirectoryStatus status) {
-            return status == SyzygyDirectoryStatus::corrupt ||
-                   status == SyzygyDirectoryStatus::unreadable;
-        };
-        if (!path_list) {
-            const SyzygyDirectoryStatus status = syzygy_directory_status(syzygy_path_);
-            if (unusable(status)) {
-                reject_unusable(syzygy_path_, status);
-                return;
-            }
-        } else {
-            std::size_t begin = 0;
-            while (begin <= raw_path.size()) {
-                const std::size_t end = raw_path.find(native_separator, begin);
-                const std::size_t length =
-                    (end == NativeStringView::npos ? raw_path.size() : end) - begin;
-                if (length != 0) {
-                    const std::filesystem::path component(raw_path.substr(begin, length));
-                    const SyzygyDirectoryStatus status = syzygy_directory_status(component);
-                    if (unusable(status)) {
-                        reject_unusable(component, status);
-                        return;
-                    }
-                }
-                if (end == NativeStringView::npos) {
-                    break;
-                }
-                begin = end + 1;
-            }
+            return;
         }
     }
     syzygy_ = std::make_shared<SyzygyTablebase>(

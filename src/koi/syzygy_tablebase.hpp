@@ -91,12 +91,26 @@ inline constexpr char kSyzygyPathSeparator = ':';
 [[nodiscard]] SyzygyDirectoryStatus syzygy_directory_status(
     const std::filesystem::path& directory);
 
+struct SyzygyPathCheck {
+    SyzygyDirectoryStatus status = SyzygyDirectoryStatus::missing;
+    std::filesystem::path problematic_component;
+};
+
+// Validates either a single Syzygy directory or a platform-separated path list
+// (`;` on Windows, `:` on POSIX). Fails closed on the first corrupt or
+// unreadable component and reports that component in `problematic_component`.
+[[nodiscard]] SyzygyPathCheck inspect_syzygy_path(const std::filesystem::path& path);
+
 // True when `directory` contains at least one `.rtbw`/`.rtbz` file and every
 // such file starts with the standard Syzygy magic bytes for its format.  Fathom
 // registers tables by filename alone, so a corrupt zero-filled file would be
 // "enabled" and only fail later (printing `Corrupted table.` to stderr); the
 // UCI layer validates first and fails closed instead.
 [[nodiscard]] bool is_usable_syzygy_directory(const std::filesystem::path& directory);
+
+// True when a single Syzygy directory or platform-separated path list has at
+// least one usable component and no corrupt or unreadable component.
+[[nodiscard]] bool is_usable_syzygy_path(const std::filesystem::path& path);
 
 class SyzygyTablebase {
 public:

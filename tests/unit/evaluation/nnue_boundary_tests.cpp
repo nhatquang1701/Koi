@@ -2458,6 +2458,21 @@ void test_v9_container_round_trip_and_validation() {
     bad_scale_hi[31] = 0x10U;  // 4097
     require(!koi::NnueLoader::load(bad_scale_hi).has_value(),
             "v9 must reject eval_scale above limit");
+    std::vector<std::uint8_t> future_container = *encoded;
+    future_container[8] = 11U;
+    const auto future_container_res = koi::NnueLoader::load(future_container);
+    require(!future_container_res.has_value() &&
+                future_container_res.error().code == koi::NnueErrorCode::unsupported_version,
+            "future container version with high scale bytes must report unsupported_version");
+
+    std::vector<std::uint8_t> bad_magic_container = *encoded;
+    bad_magic_container[0] ^= 0xFFU;
+    bad_magic_container[28] = 0U;
+    const auto bad_magic_res = koi::NnueLoader::load(bad_magic_container);
+    require(!bad_magic_res.has_value() &&
+                bad_magic_res.error().code == koi::NnueErrorCode::bad_magic,
+            "bad magic must be reported before version-specific scale validation");
+
     std::vector<std::uint8_t> corrupt_crc = *encoded;
     corrupt_crc.back() ^= 1U;
     const auto crc_res = koi::NnueLoader::load(corrupt_crc);
@@ -2772,6 +2787,21 @@ void test_v10_container_round_trip_and_validation() {
         require(!res.has_value() && res.error().code == koi::NnueErrorCode::malformed_manifest,
                 "v10 must reject zero qa/qb");
     }
+    std::vector<std::uint8_t> future_container = *encoded;
+    future_container[8] = 11U;
+    const auto future_container_res = koi::NnueLoader::load(future_container);
+    require(!future_container_res.has_value() &&
+                future_container_res.error().code == koi::NnueErrorCode::unsupported_version,
+            "future container version with high scale bytes must report unsupported_version");
+
+    std::vector<std::uint8_t> bad_magic_container = *encoded;
+    bad_magic_container[0] ^= 0xFFU;
+    bad_magic_container[28] = 0U;
+    const auto bad_magic_res = koi::NnueLoader::load(bad_magic_container);
+    require(!bad_magic_res.has_value() &&
+                bad_magic_res.error().code == koi::NnueErrorCode::bad_magic,
+            "bad magic must be reported before version-specific scale validation");
+
     std::vector<std::uint8_t> corrupt_crc = *encoded;
     corrupt_crc.back() ^= 1U;
     const auto crc_res = koi::NnueLoader::load(corrupt_crc);

@@ -607,6 +607,29 @@ class CliSubcommandsTest(unittest.TestCase):
             self.assertEqual(tb_empty.returncode, 0, tb_empty.stderr)
             self.assertEqual(tb_empty.stdout.strip(), "Syzygy : unavailable")
 
+            tb_empty_dir = tmp_path / "tb_empty"
+            tb_valid_dir = tmp_path / "tb_valid"
+            tb_corrupt_dir = tmp_path / "tb_corrupt"
+            tb_empty_dir.mkdir()
+            tb_valid_dir.mkdir()
+            tb_corrupt_dir.mkdir()
+            (tb_valid_dir / "KQvK.rtbw").write_bytes(b"\x71\xe8\x23\x5d\x01" + b"\x00" * 267)
+            (tb_corrupt_dir / "KQvK.rtbw").write_bytes(b"\x00" * 80)
+
+            tb_list_ok = self._run(
+                ["--syzygy", f"{tb_empty_dir}{os.pathsep}{tb_valid_dir}", "tb"],
+                disable_nnue=True,
+            )
+            self.assertEqual(tb_list_ok.returncode, 0, tb_list_ok.stderr)
+            self.assertIn("Syzygy : loaded (max 3 pieces;", tb_list_ok.stdout)
+
+            tb_list_corrupt = self._run(
+                ["--syzygy", f"{tb_valid_dir}{os.pathsep}{tb_corrupt_dir}", "tb"],
+                disable_nnue=True,
+            )
+            self.assertEqual(tb_list_corrupt.returncode, 0, tb_list_corrupt.stderr)
+            self.assertEqual(tb_list_corrupt.stdout.strip(), "Syzygy : unavailable")
+
             book_opts = self._run(["--hce", "--book", str(book_file), "options"], disable_nnue=True)
             self.assertEqual(book_opts.returncode, 0, book_opts.stderr)
             self.assertEqual(book_opts.stderr, "")

@@ -651,6 +651,51 @@ void test_unicode_syzygy_directory_does_not_throw() {
             "Unicode Syzygy path list must never throw and must classify cleanly");
 }
 
+void test_syzygy_path_list_inspection() {
+    const koi::test::TempDirectory root;
+    const std::filesystem::path missing = root.file("missing");
+    const std::filesystem::path empty = root.file("empty");
+    const std::filesystem::path usable = root.file("usable");
+    const std::filesystem::path corrupt = root.file("corrupt");
+    std::filesystem::create_directories(empty);
+    std::filesystem::create_directories(usable);
+    std::filesystem::create_directories(corrupt);
+    {
+        std::ofstream table(usable / "KQvK.rtbw", std::ios::binary);
+        const unsigned char magic[4] = {0x71, 0xE8, 0x23, 0x5D};
+        table.write(reinterpret_cast<const char*>(magic), 4);
+        table.write("\x01", 1);
+        table.write(std::string(267, '\0').data(), 267);
+    }
+    {
+        std::ofstream table(corrupt / "KQvK.rtbw", std::ios::binary);
+        table.write(std::string(80, '\0').data(), 80);
+    }
+    const auto sep = static_cast<std::filesystem::path::value_type>(koi::kSyzygyPathSeparator);
+    const std::filesystem::path empty_then_usable(empty.native() + sep + usable.native());
+    const std::filesystem::path usable_then_corrupt(usable.native() + sep + corrupt.native());
+    const std::filesystem::path missing_then_empty(missing.native() + sep + empty.native());
+    const std::filesystem::path separators_only(std::filesystem::path::string_type(3, sep));
+
+    const koi::SyzygyPathCheck ok = koi::inspect_syzygy_path(empty_then_usable);
+    require(ok.status == koi::SyzygyDirectoryStatus::usable && ok.problematic_component.empty() &&
+                koi::is_usable_syzygy_path(empty_then_usable),
+            "path list with empty and valid directories must classify as usable");
+
+    const koi::SyzygyPathCheck bad = koi::inspect_syzygy_path(usable_then_corrupt);
+    require(bad.status == koi::SyzygyDirectoryStatus::corrupt &&
+                bad.problematic_component == corrupt &&
+                !koi::is_usable_syzygy_path(usable_then_corrupt),
+            "path list with any corrupt component must fail closed and report that component");
+
+    require(koi::inspect_syzygy_path(missing_then_empty).status == koi::SyzygyDirectoryStatus::empty &&
+                !koi::is_usable_syzygy_path(missing_then_empty),
+            "path list with only missing and empty directories must classify as empty");
+    require(koi::inspect_syzygy_path(separators_only).status == koi::SyzygyDirectoryStatus::missing &&
+                !koi::is_usable_syzygy_path(separators_only),
+            "separator-only Syzygy path list must classify as missing");
+}
+
 void test_expected_standard_syzygy_size_case_insensitive_lookup() {
     require(koi::expected_standard_syzygy_size("KBBBvK.rtbw") == 739600U &&
                 koi::expected_standard_syzygy_size("kbbbvk.rtbw") == 739600U,
@@ -677,6 +722,7 @@ int main(int argc, char** argv) {
         {"load status classification", test_load_status_classification},
         {"platform path list reaches Fathom", test_platform_path_list_is_forwarded_to_fathom},
         {"Syzygy directory status classification", test_syzygy_directory_status_classification},
+        {"Syzygy path list inspection", test_syzygy_path_list_inspection},
         {"zero-filled Syzygy tables", test_zero_payload_tables_are_corrupt},
         {"standard Syzygy size manifest", test_standard_syzygy_size_manifest},
         {"standard Syzygy binary search lookup",

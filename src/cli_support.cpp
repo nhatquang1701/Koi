@@ -864,7 +864,7 @@ std::optional<int> run_zero_network_cli_command(
         const std::filesystem::path tb_path = options.syzygy_path.has_value()
             ? std::filesystem::path(*options.syzygy_path)
             : discover_syzygy_directory(engine_directory).value_or(std::filesystem::path{});
-        if (!tb_path.empty() && is_usable_syzygy_directory(tb_path)) {
+        if (!tb_path.empty() && is_usable_syzygy_path(tb_path)) {
             SyzygyTablebase tb(tb_path);
             std::cout << detail::format_syzygy_probe(&tb, *root) << std::flush;
         } else {

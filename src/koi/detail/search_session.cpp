@@ -116,6 +116,12 @@ void SearchSession::request_stop_after(std::chrono::milliseconds delay) {
     if (delay <= std::chrono::milliseconds::zero()) {
         return;
     }
+    {
+        std::lock_guard lock(stop_timer_mutex_);
+        if (finished_ || stop_requested_.load(std::memory_order_acquire)) {
+            return;
+        }
+    }
     std::jthread next_timer([this, delay](std::stop_token token) {
         std::mutex wait_mutex;
         std::condition_variable_any wait_cv;

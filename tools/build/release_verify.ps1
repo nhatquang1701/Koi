@@ -322,15 +322,18 @@ try {
 
     $enCroissantDirectory = Join-Path $verificationRoot 'en-croissant-style-24ply'
     New-Item -ItemType Directory -Path $enCroissantDirectory -Force | Out-Null
+    $enCroissantOpponentOptions = Join-Path $verificationRoot 'en-croissant-opponent-options.json'
+    ([ordered]@{ EvalFile = $NnuePath } | ConvertTo-Json -Compress) |
+        Set-Content -LiteralPath $enCroissantOpponentOptions -Encoding UTF8
     $enCroissantThreads = if ($maximumThreads -ge 4) { 4 } else { $maximumThreads }
     $matchScript = Join-Path $repositoryRoot 'tools/stability/uci_match.ps1'
     # Use the current PowerShell host instead of a hardcoded powershell.exe so
     # the gate works on hosts that only ship pwsh.
     $matchOutput = Invoke-LoggedCommand (Get-Process -Id $PID).Path @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $matchScript,
         '-KoiPath', $enginePath, '-OpponentPath', $enginePath, '-ReplayPath', $replayPath,
-        '-KoiEvalFile', $NnuePath,
+        '-KoiEvalFile', $NnuePath, '-OpponentOptionsJsonPath', $enCroissantOpponentOptions,
         '-Depth', '2', '-Games', '1', '-MaxPlies', '24', '-TimeoutMilliseconds', '5000',
-        '-Threads', "$enCroissantThreads", '-Hash', '512', '-KoiOwnBook', 'false',
+        '-Threads', "$enCroissantThreads", '-Hash', '512', '-KoiOwnBook', 'false', '-OpponentOwnBook', 'false',
         '-OutputDirectory', $enCroissantDirectory) (Join-Path $verificationRoot 'en-croissant-style-command.txt')
     $enCroissantJson = @(Get-ChildItem -LiteralPath $enCroissantDirectory -Filter '*.json' -File)
     $enCroissantPgn = @(Get-ChildItem -LiteralPath $enCroissantDirectory -Filter '*.pgn' -File)

@@ -673,9 +673,24 @@ std::expected<NnueNetwork, NnueError> NnueLoader::load(
 
     NnueManifest manifest;
     manifest.magic.assign(reinterpret_cast<const char*>(container.data()), kKoiNnueMagic.size());
+    if (manifest.magic != kKoiNnueMagic) {
+        return std::unexpected(
+            make_error(NnueErrorCode::bad_magic, "NNUE container magic is not KOI-NNUE"));
+    }
     std::size_t offset = kKoiNnueMagic.size();
     if (!read_little_endian(container, offset, manifest.version)) {
         return std::unexpected(make_error(NnueErrorCode::malformed_manifest, "NNUE manifest is truncated"));
+    }
+    if (manifest.version != kKoiNnueFormatVersion &&
+        manifest.version != kKoiNnuePerspectiveV3FormatVersion &&
+        manifest.version != kKoiNnueHalfkaKingBucketV1FormatVersion &&
+        manifest.version != kKoiNnueHalfkaThreatV5FormatVersion &&
+        manifest.version != kKoiNnueHalfkaThreatV6FormatVersion &&
+        manifest.version != kKoiNnueHalfkaThreatV8FormatVersion &&
+        manifest.version != kKoiNnueHalfkaHmV9FormatVersion &&
+        manifest.version != kKoiNnueHalfkaHmV10FormatVersion) {
+        return std::unexpected(
+            make_error(NnueErrorCode::unsupported_version, "unsupported Koi NNUE container version"));
     }
     for (std::uint32_t& layer_size : manifest.layer_sizes) {
         if (!read_little_endian(container, offset, layer_size)) {
@@ -743,7 +758,7 @@ std::expected<NnueNetwork, NnueError> NnueLoader::load(
             return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
                                                "NNUE v4 shift is out of range"));
         }
-    } else if (manifest.version >= kKoiNnuePerspectiveV3FormatVersion) {
+    } else if (manifest.version == kKoiNnuePerspectiveV3FormatVersion) {
         if (container.size() - offset < 4) {
             return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
                                                "NNUE v3 scale metadata is truncated"));
