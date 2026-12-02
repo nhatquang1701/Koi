@@ -124,6 +124,28 @@ class TextConversionTests(unittest.TestCase):
             with self.assertRaises(to_bullet.ConversionError):
                 to_bullet.convert_labels(corpus, directory / "out", limit=-1)
 
+    def test_streaming_handles_full_validation_split_and_empty_corpus_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            corpus = directory / "labels.txt"
+            corpus.write_text(f"{STARTPOS};10;e2e4\n{BLACK_TO_MOVE};-10;e7e5\n", encoding="utf-8")
+            out_dir = directory / "all_val"
+            train_rows, validation_rows = to_bullet.convert_labels(
+                corpus, out_dir, val_fraction=1.0, log=lambda _: None
+            )
+            self.assertEqual((train_rows, validation_rows), (0, 2))
+            self.assertEqual((out_dir / "train.txt").read_text(encoding="utf-8"), "")
+            self.assertEqual(len((out_dir / "validation.txt").read_text(encoding="utf-8").splitlines()), 2)
+
+            bad = directory / "bad.txt"
+            bad.write_text("not-a-fen;10;e2e4\n", encoding="utf-8")
+            bad_out = directory / "bad_out"
+            with self.assertRaises(to_bullet.ConversionError):
+                to_bullet.convert_labels(bad, bad_out, val_fraction=0.1, log=lambda _: None)
+            self.assertFalse((bad_out / "train.txt").exists())
+            self.assertFalse((bad_out / ".train.txt.tmp").exists())
+            self.assertFalse((bad_out / ".validation.txt.tmp").exists())
+
 
 @unittest.skipUnless(BULLET_TOOLING_AVAILABLE, "numpy and the bullet tooling are required")
 class CliTests(unittest.TestCase):

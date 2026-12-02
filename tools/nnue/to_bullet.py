@@ -19,6 +19,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -85,49 +86,64 @@ def convert_labels(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     stride = validation_stride(val_fraction)
-    train_rows: list[str] = []
-    validation_rows: list[str] = []
+    train_path = output_dir / "train.txt"
+    validation_path = output_dir / "validation.txt"
+    train_tmp = output_dir / ".train.txt.tmp"
+    validation_tmp = output_dir / ".validation.txt.tmp"
+    train_count = 0
+    validation_count = 0
     accepted = 0
     skipped = 0
     recorded = 0
 
-    with input_path.open("r", encoding="utf-8", errors="replace") as handle:
-        for raw in handle:
-            if limit and accepted >= limit:
-                break
-            parsed = koi_dataset.parse_row(raw.encode("utf-8"))
-            if parsed is None:
-                skipped += 1
-                continue
-            board, cp = parsed
-            result = row_result(raw)
-            if result != PSEUDO_RESULT:
-                recorded += 1
-            index = accepted
-            accepted += 1
-            row = bullet_text_row(board.fen(), board.turn, cp, result)
-            if stride and index % stride == 0:
-                validation_rows.append(row)
-            else:
-                train_rows.append(row)
+    try:
+        with (
+            input_path.open("r", encoding="utf-8", errors="replace") as handle,
+            train_tmp.open("w", encoding="utf-8", newline="\n") as train_out,
+            validation_tmp.open("w", encoding="utf-8", newline="\n") as validation_out,
+        ):
+            for raw in handle:
+                if limit and accepted >= limit:
+                    break
+                parsed = koi_dataset.parse_row(raw.encode("utf-8"))
+                if parsed is None:
+                    skipped += 1
+                    continue
+                board, cp = parsed
+                result = row_result(raw)
+                if result != PSEUDO_RESULT:
+                    recorded += 1
+                index = accepted
+                accepted += 1
+                row = bullet_text_row(board.fen(), board.turn, cp, result)
+                if stride and index % stride == 0:
+                    validation_out.write(row + "\n")
+                    validation_count += 1
+                else:
+                    train_out.write(row + "\n")
+                    train_count += 1
 
-    if accepted == 0:
-        raise ConversionError(f"no usable rows in {input_path}")
+        if accepted == 0:
+            raise ConversionError(f"no usable rows in {input_path}")
 
-    train_path = output_dir / "train.txt"
-    train_path.write_text("\n".join(train_rows) + "\n", encoding="utf-8")
-    validation_path = output_dir / "validation.txt"
-    if validation_rows:
-        validation_path.write_text("\n".join(validation_rows) + "\n", encoding="utf-8")
-    elif validation_path.exists():
-        validation_path.unlink()
+        os.replace(train_tmp, train_path)
+        if validation_count:
+            os.replace(validation_tmp, validation_path)
+        else:
+            validation_tmp.unlink(missing_ok=True)
+            if validation_path.exists():
+                validation_path.unlink()
+    except BaseException:
+        train_tmp.unlink(missing_ok=True)
+        validation_tmp.unlink(missing_ok=True)
+        raise
 
-    log(f"to_bullet: wrote {len(train_rows)} train rows and {len(validation_rows)} validation rows")
+    log(f"to_bullet: wrote {train_count} train rows and {validation_count} validation rows")
     if recorded:
         log(f"to_bullet: carried a game result for {recorded} rows")
     if skipped:
         log(f"to_bullet: skipped {skipped} unusable lines")
-    return len(train_rows), len(validation_rows)
+    return train_count, validation_count
 
 
 def find_convert_exe(explicit: Path | None = None) -> Path | None:
