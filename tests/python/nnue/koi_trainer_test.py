@@ -18,7 +18,9 @@ The PyTorch cases are skipped when torch is not importable.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -616,6 +618,49 @@ class DatasetLoaderTests(unittest.TestCase):
              buckets) = train_nnue_koi.load_text_corpus_v5(path, 0)
             self.assertEqual(list(scores), [20, 90])
             self.assertEqual(list(buckets), [0, 7])
+
+    def test_load_nnue_v4_float_params_validation_and_cli_error(self):
+        self.assertIsNotNone(train_nnue_koi)
+        hidden = 32
+        params = {
+            "feature_weights": np.zeros(
+                (train_nnue_koi.INPUT_UNITS, hidden), dtype=np.int64
+            ),
+            "hidden_bias": np.zeros(hidden, dtype=np.int64),
+            "output_weights": np.zeros(
+                (train_nnue_koi.OUTPUT_BUCKETS, hidden // 2), dtype=np.int64
+            ),
+            "output_bias": np.zeros(train_nnue_koi.OUTPUT_BUCKETS, dtype=np.int64),
+        }
+        payload = train_nnue_koi.nnue_payload_v4(params, hidden)
+        container, _ = train_nnue_koi.nnue_container_v4(payload, hidden, 7, 6)
+        with tempfile.TemporaryDirectory() as directory:
+            valid = pathlib.Path(directory) / "valid.nnue"
+            valid.write_bytes(container)
+            loaded = train_nnue_koi.load_nnue_v4_float_params(valid)
+            self.assertEqual(loaded["hidden_units"], hidden)
+            self.assertEqual(loaded["layer3"], 0)
+
+            truncated = pathlib.Path(directory) / "truncated.nnue"
+            truncated.write_bytes(container[:-8])
+            with self.assertRaises(train_nnue_koi.TrainerError):
+                train_nnue_koi.load_nnue_v4_float_params(truncated)
+
+            corrupted = pathlib.Path(directory) / "corrupted.nnue"
+            mutated = bytearray(container)
+            mutated[-1] ^= 0xFF
+            corrupted.write_bytes(bytes(mutated))
+            with self.assertRaises(train_nnue_koi.TrainerError):
+                train_nnue_koi.load_nnue_v4_float_params(corrupted)
+
+            missing = pathlib.Path(directory) / "missing.koi-data"
+            stderr_capture = io.StringIO()
+            with contextlib.redirect_stderr(stderr_capture):
+                exit_code = train_nnue_koi.main(
+                    ["--arch", "v5", "--dataset", str(missing)]
+                )
+            self.assertEqual(exit_code, 2)
+            self.assertIn("dataset not found", stderr_capture.getvalue())
 
 
 TRAINER_CORPUS = """\

@@ -338,9 +338,18 @@ if (-not $PlanOnly) {
         }
 
         $runOutputPath = Join-Path $gameDirectory 'campaign-run-output.log'
-        $runOutput = @(& $stabilityScript @harnessParameters 2>&1 |
-            Tee-Object -FilePath $runOutputPath)
-        $runExitCode = $LASTEXITCODE
+        $runOutput = @()
+        $runExitCode = 1
+        try {
+            $runOutput = @(& $stabilityScript @harnessParameters 2>&1 |
+                Tee-Object -FilePath $runOutputPath)
+            $runExitCode = if ($null -eq $LASTEXITCODE) { 0 } else { [int]$LASTEXITCODE }
+        } catch {
+            $exceptionMessage = $_.Exception.Message
+            $runOutput = @($runOutput) + @($exceptionMessage)
+            Write-Utf8File $runOutputPath (($runOutput -join [Environment]::NewLine) + [Environment]::NewLine)
+            $runExitCode = 1
+        }
         $gameReportPath = Join-Path $gameDirectory 'stability-report.json'
         $gameReport = $null
         if (Test-Path -LiteralPath $gameReportPath -PathType Leaf) {

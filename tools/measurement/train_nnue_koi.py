@@ -397,8 +397,8 @@ def load_binary_dataset(path: pathlib.Path, limit: int) -> tuple[np.ndarray, np.
         raise TrainerError(f"{path} claims {count} records but is only {len(data)} bytes")
     cache_path = path.with_suffix(path.suffix + ".npz")
     if not limit and cache_path.exists() and cache_path.stat().st_mtime >= path.stat().st_mtime:
-        cached = np.load(cache_path)
-        return cached["indices"], cached["offsets"], cached["scores"]
+        with np.load(cache_path) as cached:
+            return cached["indices"], cached["offsets"], cached["scores"]
     target_count = min(count, limit) if limit else count
     indices = np.empty(target_count * 32, dtype=np.int32)
     offsets = np.zeros(target_count + 1, dtype=np.int64)
@@ -906,15 +906,27 @@ def load_nnue_v4_float_params(path: pathlib.Path) -> dict[str, np.ndarray | int]
         raise TrainerError(f"{path} is not a v4/v8 KOI-NNUE container (version={version})")
     if input_units != INPUT_UNITS or output_buckets != OUTPUT_BUCKETS:
         raise TrainerError(f"{path} has incompatible dimensions ({input_units}, {hidden_units}, {output_buckets})")
+    if hidden_units < 2 or hidden_units % 2 != 0:
+        raise TrainerError(f"{path} has invalid hidden_units={hidden_units}")
     if layer3 not in (0, 2):
         raise TrainerError(f"{path} has unsupported layer_sizes[3]={layer3}")
     offset = 76 + q_len + f_len
+    if offset + payload_len > len(data):
+        raise TrainerError(f"{path} is truncated before the end of its payload")
     payload = data[offset : offset + payload_len]
     head_inputs = hidden_units if layer3 == 2 else (hidden_units // 2)
     fw_count = input_units * hidden_units
     hb_count = hidden_units
     ow_count = output_buckets * head_inputs
     ob_count = output_buckets
+    expected_payload_len = fw_count * 2 + hb_count * 4 + ow_count + ob_count * 4
+    if payload_len != expected_payload_len:
+        raise TrainerError(
+            f"{path} payload length {payload_len} does not match expected {expected_payload_len}"
+        )
+    expected_digest = data[44:76]
+    if hashlib.sha256(payload).digest() != expected_digest:
+        raise TrainerError(f"{path} payload SHA-256 checksum mismatch")
     pos = 0
     fw_q = np.frombuffer(payload, dtype="<i2", count=fw_count, offset=pos).reshape(input_units, hidden_units)
     pos += fw_count * 2
@@ -2046,12 +2058,16 @@ def main(argv: list[str] | None = None) -> int:
     # threat-input form (v6 math) lost three straight matches against the
     # halfka-only nets, so it is no longer what "v8" means.
     v8_halfka = args.arch == "v8"
-    if args.arch == "v4-dual":
-        return main_v4_dual(args, rng)
-    if args.arch == "v6":
-        return main_v6(args, rng)
-    if args.arch == "v5":
-        return main_v5(args, rng)
+    try:
+        if args.arch == "v4-dual":
+            return main_v4_dual(args, rng)
+        if args.arch == "v6":
+            return main_v6(args, rng)
+        if args.arch == "v5":
+            return main_v5(args, rng)
+    except TrainerError as error:
+        print(f"train_nnue_koi.py: {error}", file=sys.stderr)
+        return 2
 
     device = resolve_training_device()
     log(f"training device {device} (torch {torch.__version__}, cuda {torch.version.cuda})")
@@ -2082,7 +2098,11 @@ def main(argv: list[str] | None = None) -> int:
 
     model = KoiNet(args.hidden_units)
     if args.init_nnue is not None:
-        init_model_from_nnue_files(model, args.init_nnue, dual=False)
+        try:
+            init_model_from_nnue_files(model, args.init_nnue, dual=False)
+        except TrainerError as error:
+            print(f"train_nnue_koi.py: {error}", file=sys.stderr)
+            return 2
         log(f"warm-started v4 from {[str(p) for p in args.init_nnue]}")
     if args.float_in is not None:
         model.load_state_dict(torch.load(args.float_in, map_location="cpu"))
