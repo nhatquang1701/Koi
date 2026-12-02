@@ -95,7 +95,7 @@ Inside a UCI session, Koi also accepts `d`, `fen`, `epd`, `key`, `moves [san]`, 
 | **[CLI & Interactive Reference](docs/CLI.md)** | Zero-network subcommands (`compiler`, `nnue`, `d`, `fen`, `epd`, `key`, `moves`, `history`, `pgn`, `flip`, `book`, `tb`, `see`, `perft`), `--hce`/`--nnue`/`--book`/`--syzygy` flags, `eval`, interactive commands, protocols, and dev tools. |
 | **[Lichess Bot](docs/lichess-bot.md)** | Running Koi on Lichess via `tools/bot/koi-bot.sh` with automated matchmaking and release updates. |
 | **[System Architecture](docs/ARCHITECTURE.md)** | Interactive module diagram, translation-unit responsibilities, threading model, and 1.0.0 architecture boundaries. |
-| **[Engine Specification](docs/ENGINE_SPEC.md)** | Complete technical specification of rules, search heuristics, NNUE v2–v9 containers, time formulas, and UCI contracts. |
+| **[Engine Specification](docs/ENGINE_SPEC.md)** | Complete technical specification of rules, search heuristics, NNUE v2–v10 containers, time formulas, and UCI contracts. |
 | **[NNUE Pipeline](docs/NNUE_PIPELINE.md)** | Self-play corpus generation, Bullet/PyTorch training, quantization, and equal-time SPRT promotion gates. |
 | **[Contributing](CONTRIBUTING.md)** | Prerequisites, CMake Presets, CTest matrix, engineering rules, and pull-request standards. |
 | **[Developer Tools](tools/README.md) & [Test Suite](tests/README.md)** | `koi-bench`, `koi-perft`, `koi-replay`, PGO, Elo/SPRT harnesses, reliability fuzzers, and CTest labels. |

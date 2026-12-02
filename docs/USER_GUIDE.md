@@ -44,7 +44,7 @@ cmake --preset linux-gcc-release && cmake --build --preset linux-gcc-release && 
 cmake --preset macos-arm64-release && cmake --build --preset macos-arm64-release && ctest --preset macos-arm64-release
 ```
 
-Available presets in [CMakePresets.json](../CMakePresets.json) include `windows-release`, `windows-debug`, `windows-asan`, `linux-gcc-release`, `linux-clang-release`, `linux-gcc-tsan`, `macos-arm64-release`, and `macos-arm64-debug`. On Linux and macOS you can also use the OpenBench-compatible [Makefile](../Makefile) (`make`, `make tools`, `make profile-build` for PGO, `make EXE=koi`, `make smoke`, `make speedtest`, `make bench`, `make nnue`, `make options`, `make eval`, `make d`, `make version`, `make compiler`, `make perft`, `make test`, `make docs`). Explicit toolchain requirements and manual CMake invocations follow below:
+Available presets in [CMakePresets.json](../CMakePresets.json) include `windows-release`, `windows-debug`, `windows-asan`, `linux-gcc-release`, `linux-clang-release`, `linux-clang-asan`, `linux-gcc-tsan`, `macos-arm64-release`, `macos-arm64-debug`, and `macos-arm64-asan`. On Linux and macOS you can also use the OpenBench-compatible [Makefile](../Makefile) (`make`, `make tools`, `make profile-build` for PGO, `make asan`, `make EXE=koi`, `make engine-json`, `make smoke`, `make speedtest`, `make bench`, `make nnue`, `make options`, `make eval`, `make d`, `make epd`, `make history`, `make pgn`, `make version`, `make compiler`, `make perft`, `make test`, `make docs`). Explicit toolchain requirements and manual CMake invocations follow below:
 
 === "Windows x64"
 
@@ -644,7 +644,7 @@ continues to evaluate standard FIDE chess.
 ### Test inventory and known gaps
 
 The reference Windows Release configuration with Python 3 and Cute Chess registers
-87 CTest tests (`86` without `cutechess_stability_smoke`; `KOI_BUILD_SHADOW_DIFF=OFF`);
+88 CTest tests (`87` without `cutechess_stability_smoke`; `KOI_BUILD_SHADOW_DIFF=OFF`);
 enabling the shadow-diff oracle adds `koi_shadow_diff_tests`, so the count
 varies with those optional pieces. Run `ctest -N`
 on the actual build instead of relying on a fixed number. Continuous

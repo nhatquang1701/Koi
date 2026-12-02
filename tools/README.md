@@ -531,7 +531,7 @@ Training and inspection use the Rust/CUDA Bullet pipeline and Python utilities:
 - `tools/measurement/train_nnue_koi.py` is the offline CPU PyTorch trainer
   for `--arch v4` (`halfka-king-bucket-v1`, 9216 inputs) and `--arch v5`
   (`halfka-king-bucket-v1+threat-pairs-v1`, 36864 inputs).
-- `tools/measurement/nnue_info.py` inspects `v4`/`v5`/`v6`/`v8`/`v9` `.nnue`
+- `tools/measurement/nnue_info.py` inspects `v4`/`v5`/`v6`/`v8`/`v9`/`v10` `.nnue`
   containers offline and verifies their embedded payload SHA-256 checksums.
 - `tools/measurement/validate_corpus_perspective.py` checks `FEN;cp` training
   corpora for side-to-move-relative score correlation before conversion.

@@ -332,7 +332,7 @@ with this evaluator; the unit suite lives in `classical_evaluator_tests`.
 
 The loader accepts Koi NNUE containers with magic `KOI-NNUE`, quantization
 `int16/int8`, a SHA-256 payload digest, and a 256 MiB maximum file size
-(`src/koi/detail/nnue_io.cpp`). Supported versions are 2, 3, 4, 5, 6, 8, and 9; version 1 is
+(`src/koi/detail/nnue_io.cpp`). Supported versions are 2, 3, 4, 5, 6, 8, 9, and 10; version 1 is
 not accepted by `validate_manifest` (v2 uses the `"piece-square-v1"` feature
 set name and is the earliest container version defined in `src/koi/nnue.hpp`).
 **There is no version 7 container:** no v7 constant or parser branch
@@ -342,7 +342,9 @@ the 36864-input v6 threat layout or the 9216-input v4 HalfKA-only layout,
 selected by the input width in the header. Version 9 uses the 10-bucket
 horizontally-mirrored `halfka-hm-v2` feature set (`7680` inputs) with
 dual-perspective SCReLU quantization (`qa`, `qb`, `eval_scale` packed in header
-bytes 28..31) and 8 piece-count output buckets.
+bytes 28..31) and 8 piece-count output buckets. Version 10 extends v9 with a
+bucketed quantized residual `L1` head (`L1` units in `8..128`, divisible by 4)
+on top of the linear SCReLU skip connection.
 
 | Version | Feature set | Inputs | Head | Notes |
 | --- | --- | --- | --- | --- |
@@ -353,6 +355,7 @@ bytes 28..31) and 8 piece-count output buckets.
 | 6 | Same as v5 | 36864 | Adds an antisymmetric L1 difference channel | Extra `l1_units × hidden_units` int8 matrix; split diff shift |
 | 8 | `halfka-king-bucket-v1` (9216) or `+threat-pairs-v1` (36864) | 9216 or 36864 | Same as v4 (9216) or v6 (36864) | Input width selects HalfKA-only or threat-pairs layout |
 | 9 | `halfka-hm-v2` | 7680 | even hidden 32..8192 → SCReLU `clamp(x,0,QA)^2` (`2 * hidden`) → 8 buckets | 10 symmetric horizontally-mirrored king buckets; `qa`/`qb`/`eval_scale` in header bytes 28..31 |
+| 10 | `halfka-hm-v2` | 7680 | v9 SCReLU skip + bucketed residual `L1` (`8..128`, multiple of 4) SCReLU → 8 buckets | Same 10 mirrored king buckets and header scale fields as v9; adds per-bucket `l1_weights` (int8), `l1_bias` (int32), and `res_out_weights` (int16) |
 
 Feature geometry (`src/koi/evaluation_features.hpp`):
 
@@ -367,19 +370,25 @@ Feature geometry (`src/koi/evaluation_features.hpp`):
   Each attack relation yields one input; non-sliders index victim type and
   square, sliders also index attacker type and square.
 - Combined v5 input: 9216 + 27648 = **36864**.
-- Sparse feature capacities: 64 (v4/v9), 128 (threat group), 160 (combined v5).
+- Sparse feature capacities: 64 (v4/v9/v10), 128 (threat group), 160 (combined v5).
 
 Inference:
 
 - First layer is an int16 weight matrix over sparse binary inputs, accumulated
-  into int32 sums (or `int16` incremental accumulator sums in v4/v9 when safe
-  range holds). Clipped ReLU clamps to `[0, 127]` (v2–v8); v9 applies SCReLU
+  into int32 sums (or `int16` incremental accumulator sums in v4/v9/v10 when safe
+  range holds). Clipped ReLU clamps to `[0, 127]` (v2–v8); v9/v10 apply SCReLU
   with `clamp(acc, 0, qa)^2` across both perspectives (`2 * hidden` inputs).
 - v4 forms pair products from the two halves of the hidden activation and a
   linear head selected by piece-count bucket.
   `output_bucket_for_pieces()` is `min(7, (32 - min(32, pieces)) / 4)`.
 - v9 evaluates `((bottleneck_bias[bucket] + sum_i (a_i * w_i) * a_i) * eval_scale) / (qa * qa * qb)`
   using truncating signed `int64` division toward zero and clamping to centipawns.
+- v10 adds a bucketed residual branch `res_dot` to v9's linear `skip_dot` before
+  the same final scaling: each perspective SCReLU value is quantized as
+  `x_q[k] = (a_k * a_k) >> 9` in `[0, 127]`, projected through per-bucket `int8`
+  `l1_weights` + `int32` `l1_bias`, rescaled and clamped to
+  `c = min((l1_acc * 512) / (qa * qb), qa)` when positive, and accumulated as
+  `sum_u c_u^2 * res_out_weights[bucket, u]`.
 - v5/v6 pair the two perspectives cross-wise (`own[i] * opp[i]`); v6 adds an
   own-minus-opp diff channel. The L1 stage is followed by an 8-bucket int8 head.
 - Explicit shifts are stored for v3+ (up to v8) and capped at 20
@@ -397,7 +406,7 @@ Incremental accumulator (`NnueWorker`):
   accumulators stay thread-local.
 - v4+ networks keep two perspective accumulators in 132 slots (root plus deepest
   line). Every cached slot is keyed by position key; a skipped or failed
-  notification causes a refresh, never a wrong score. v9 uses a 20-slot
+  notification causes a refresh, never a wrong score. v9/v10 use a 20-slot
   `(bucket, mirror)` Finny table so horizontal mirror flips (`e1` ↔ `d1`)
   refresh incrementally from the mirrored bucket cache.
 - v5+ additionally stores each perspective's sorted threat list and applies a
@@ -409,12 +418,12 @@ SIMD paths (`src/koi/nnue.cpp`):
 
 | Path | Availability | Scope |
 | --- | --- | --- |
-| AVX2 | x86-64 builds compiled with AVX2 **and** runtime `cpu_supports_avx2()` | Sparse/dense accumulator, v4 pair products and bucket dot product, v5 cross pair products and L1 stage, v9 SCReLU clamp and bucket dot product |
-| NEON | arm64 builds with `__ARM_NEON` | v4 and v9 fused `int16` accumulator deltas, clamp/pack, and hidden-layer SCReLU/CReLU inference; scalar fallback for non-v4/v9 formats |
+| AVX2 | x86-64 builds compiled with AVX2 **and** runtime `cpu_supports_avx2()` | Sparse/dense accumulator, v4 pair products and bucket dot product, v5 cross pair products and L1 stage, v9 SCReLU clamp and bucket dot product, v10 transposed 4-byte-chunk L1 residual inference |
+| NEON | arm64 builds with `__ARM_NEON` | v4, v9, and v10 fused `int16` accumulator deltas, clamp/pack, and hidden-layer SCReLU/CReLU + `SDOT` L1 inference; scalar fallback for older formats |
 | Scalar | Always compiled | Reference path and fallback; every vector path must agree exactly |
 
-The AVX2 code is only compiled on x86-64; arm64 builds use NEON kernels for v4
-and v9 incremental accumulator deltas, CReLU/SCReLU clamp/pack, and hidden-layer
+The AVX2 code is only compiled on x86-64; arm64 builds use NEON kernels for v4,
+v9, and v10 incremental accumulator deltas, CReLU/SCReLU clamp/pack, and hidden-layer
 inference, falling back to the scalar path for older formats. An AVX2 result that would overflow is rejected and
 recomputed scalar in the bucket-dot path so the vector path stays bit-identical.
 
@@ -1094,7 +1103,7 @@ unit -LE heavy` is the fast unit set. Search shards, `koi_strength_tests`,
 
 The exact registered count depends on optional dependencies (`pwsh`, Python 3,
 Cute Chess, `KOI_BUILD_SHADOW_DIFF`, modules). The reference Windows Release +
-Python + Cute Chess configuration registers **87 tests** (`86` without
+Python + Cute Chess configuration registers **88 tests** (`87` without
 `cutechess_stability_smoke`); always treat `ctest -N` on the actual
 build as authoritative.
 
@@ -1203,19 +1212,20 @@ name and version while the tag is the version alone.
   `SearchPolicy::dynamic_late_move`; any documentation that describes a "LMR
   table" is inaccurate for this tree.
 - **Platform feature gaps:** macOS arm64 ships no AVX2/AVX-512 siblings, uses
-  vectorized NEON fused inference for v4 and v9 and scalar NNUE for legacy
+  vectorized NEON fused inference for v4, v9, and v10 and scalar NNUE for legacy
   formats, disables named modules in the documented build, cannot use the
   static-runtime option, and has no CUDA path. Windows requires MSVC; Linux
   requires x86-64.
-- **Sanitizer coverage is partial:** ASan is MSVC-only and runs the fast subset;
-  TSan exists only on Linux; macOS has no sanitizer leg.
+- **Sanitizer coverage is partial:** CI runs ASan only on Windows (fast subset,
+  though `KOI_SANITIZE=ON` also supports Clang/AppleClang/GCC locally via
+  presets) and TSan only on Linux; macOS has no CI sanitizer leg.
 - **Version readability.** `uci` reports `id name Koi <version>` (CMake pin) and
   `info string build <commit>`; commit-level build identity also lives in
   `--version`, benchmark JSON, and package provenance.
 - **NNUE v1 containers are not accepted** by the current loader (versions 2, 3,
-  4, 5, 6, 8, and 9 are).
+  4, 5, 6, 8, 9, and 10 are).
 - **Test count depends on optional features:** `tests/README.md`,
-  `docs/USER_GUIDE.md`, and §9.1 document 87 registered tests in the reference
-  Windows Release + Python + Cute Chess configuration (`86` without
+  `docs/USER_GUIDE.md`, and §9.1 document 88 registered tests in the reference
+  Windows Release + Python + Cute Chess configuration (`87` without
   `cutechess_stability_smoke`), while `ctest -N` is authoritative for any
   specific build tree.
