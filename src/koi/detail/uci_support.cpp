@@ -879,15 +879,22 @@ std::string format_eval_summary(const GameState& position,
         buffer << "HCE (classical tapered)";
     } else if (nnue != nullptr && nnue->network() != nullptr) {
         const NnueManifest& m = nnue->network()->manifest;
-        const bool dual =
-            (m.version == kKoiNnueHalfkaHmV9FormatVersion) ||
-            (m.version == kKoiNnueHalfkaHmV10FormatVersion) ||
-            (m.version == kKoiNnueHalfkaKingBucketV1FormatVersion && m.layer_sizes[3] == 2U);
         buffer << "NNUE (v" << m.version << ' ' << m.feature_set << ", "
-               << m.layer_sizes[0] << "->" << m.layer_sizes[1]
-               << (dual ? "x2->" : "->") << m.layer_sizes[2];
+               << m.layer_sizes[0] << "->" << m.layer_sizes[1];
         if (m.version == kKoiNnueHalfkaHmV10FormatVersion) {
-            buffer << " + res L1=" << m.layer_sizes[3];
+            buffer << "x2->" << m.layer_sizes[2] << " + res L1=" << m.layer_sizes[3];
+        } else if (m.version == kKoiNnueHalfkaHmV9FormatVersion ||
+                   (m.version == kKoiNnueHalfkaKingBucketV1FormatVersion &&
+                    m.layer_sizes[3] == 2U)) {
+            buffer << "x2->" << m.layer_sizes[2];
+        } else if (m.version == kKoiNnueHalfkaKingBucketV1FormatVersion) {
+            buffer << "->" << m.layer_sizes[2];
+        } else if (m.version == kKoiNnueHalfkaThreatV5FormatVersion ||
+                   m.version == kKoiNnueHalfkaThreatV6FormatVersion ||
+                   m.version == kKoiNnueHalfkaThreatV8FormatVersion) {
+            buffer << "x2->" << m.layer_sizes[3] << "->" << m.layer_sizes[2];
+        } else {
+            buffer << "->" << m.layer_sizes[2] << "->" << m.layer_sizes[3];
         }
         buffer << ')';
     } else {
@@ -2049,10 +2056,20 @@ std::optional<Move> parse_san_move(const GameState& state, std::string_view toke
     } else {
         normalized = std::string(token);
         if (normalized.size() >= 3) {
-            const char promo = normalized.back();
-            const char dest_rank = normalized[normalized.size() - 2];
-            if ((promo == 'Q' || promo == 'R' || promo == 'B' || promo == 'N') &&
-                (dest_rank == '1' || dest_rank == '8')) {
+            const char raw_promo = normalized.back();
+            const char promo_upper =
+                (raw_promo >= 'a' && raw_promo <= 'z')
+                    ? static_cast<char>(raw_promo - 'a' + 'A')
+                    : raw_promo;
+            const bool is_promo_piece =
+                promo_upper == 'Q' || promo_upper == 'R' || promo_upper == 'B' || promo_upper == 'N';
+            const char prev = normalized[normalized.size() - 2];
+            if (is_promo_piece && prev == '=' && normalized.size() >= 4 &&
+                (normalized[normalized.size() - 3] == '1' ||
+                 normalized[normalized.size() - 3] == '8')) {
+                normalized.back() = promo_upper;
+            } else if (is_promo_piece && (prev == '1' || prev == '8')) {
+                normalized.back() = promo_upper;
                 normalized.insert(normalized.end() - 1, '=');
             }
         }

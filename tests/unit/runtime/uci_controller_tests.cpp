@@ -3819,6 +3819,17 @@ void test_uci_support_helpers_direct() {
                 std::string::npos,
             "format_nnue_info must format v10 residual L1 width");
 
+    const koi::NnueEvaluator v5_eval(
+        std::make_shared<const koi::NnueNetwork>(koi::test::synthetic_network_v5()));
+    const std::string v5_eval_summary = format_eval_summary(startpos, &v5_eval, false);
+    const auto& v5_layers = v5_eval.network()->manifest.layer_sizes;
+    const std::string expected_v5_arch =
+        std::to_string(v5_layers[0]) + "->" + std::to_string(v5_layers[1]) + "x2->" +
+        std::to_string(v5_layers[3]) + "->" + std::to_string(v5_layers[2]);
+    require(v5_eval_summary.find(expected_v5_arch) != std::string::npos,
+            "format_eval_summary must format v5 threat architecture with x2 and L1; got:\n" +
+                v5_eval_summary);
+
     const std::string help_text = format_interactive_help();
     for (const char* cmd : {"bench", "speedtest", "options", "d", "fen", "epd", "key", "moves",
                             "book", "tb", "eval", "nnue", "flip", "makemove", "undo", "history",
@@ -3899,7 +3910,11 @@ void test_uci_support_helpers_direct() {
     check_parse_san("4k3/P7/8/8/8/8/8/4K3 w - - 0 1", "a8=Q+", "a7a8q");
     check_parse_san("4k3/P7/8/8/8/8/8/4K3 w - - 0 1", "a8=Q", "a7a8q");
     check_parse_san("4k3/P7/8/8/8/8/8/4K3 w - - 0 1", "a8Q", "a7a8q");
+    check_parse_san("4k3/P7/8/8/8/8/8/4K3 w - - 0 1", "a8=q", "a7a8q");
+    check_parse_san("4k3/P7/8/8/8/8/8/4K3 w - - 0 1", "a8q", "a7a8q");
     check_parse_san("4k3/P7/8/8/8/8/8/4K3 w - - 0 1", "a8=N", "a7a8n");
+    check_parse_san("4k3/P7/8/8/8/8/8/4K3 w - - 0 1", "a8=n", "a7a8n");
+    check_parse_san("1r2k3/P7/8/8/8/8/8/4K3 w - - 0 1", "axb8=q+", "a7b8q");
     check_parse_san("7k/5Q2/6K1/8/8/8/8/8 w - - 0 1", "Qg7#", "f7g7");
     check_parse_san("7k/5Q2/6K1/8/8/8/8/8 w - - 0 1", "Qg7!", "f7g7");
     check_parse_san("7k/5Q2/6K1/8/8/8/8/8 w - - 0 1", "Qg7#!!", "f7g7");
