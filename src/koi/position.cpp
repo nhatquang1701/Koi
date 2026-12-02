@@ -374,11 +374,11 @@ int king_square(const NativeState& state, Color color) noexcept {
     return static_cast<int>(std::countr_zero(kings));
 }
 
-bool square_attacked(const NativeState& state, int target, Color attacker) noexcept {
+bool square_attacked(const NativeState& state, int target, Color attacker,
+                     std::uint64_t occupied) noexcept {
     if (!valid_square(target)) return false;
     const std::size_t color_index = attacker == Color::white ? 0U : 1U;
     const bool white = attacker == Color::white;
-    const std::uint64_t occupied = state.occupied;
 
     // Pawns attack `target` from the two squares a pawn of `attacker` would
     // have moved from; the reverse table answers that with one lookup.
@@ -397,7 +397,7 @@ bool square_attacked(const NativeState& state, int target, Color attacker) noexc
         return true;
     }
 
-    // Sliding attacks are generated from the target through the real
+    // Sliding attacks are generated from the target through the supplied
     // occupancy, so the first blocker on each ray naturally stops the mask.
     const std::uint64_t bishops =
         state.piece_bitboards[color_index][static_cast<std::size_t>(PieceType::bishop)] |
@@ -410,6 +410,44 @@ bool square_attacked(const NativeState& state, int target, Color attacker) noexc
     if (rooks != 0 && (detail::rook_pseudo_attacks(target) & rooks) != 0 &&
         (detail::rook_attacks(target, occupied) & rooks) != 0) return true;
     return false;
+}
+
+bool square_attacked_excluding(const NativeState& state, int target, Color attacker,
+                               std::uint64_t occupied,
+                               std::uint64_t excluded_attackers) noexcept {
+    if (!valid_square(target)) return false;
+    const std::size_t color_index = attacker == Color::white ? 0U : 1U;
+    const bool white = attacker == Color::white;
+    const std::uint64_t active = ~excluded_attackers;
+
+    const std::uint64_t pawns =
+        state.piece_bitboards[color_index][static_cast<std::size_t>(PieceType::pawn)] & active;
+    if ((detail::pawn_attackers_of(target, white) & pawns) != 0) return true;
+
+    if ((detail::knight_attacks(target) &
+         (state.piece_bitboards[color_index][static_cast<std::size_t>(PieceType::knight)] & active)) != 0) {
+        return true;
+    }
+    if ((detail::king_attacks(target) &
+         (state.piece_bitboards[color_index][static_cast<std::size_t>(PieceType::king)] & active)) != 0) {
+        return true;
+    }
+
+    const std::uint64_t bishops =
+        (state.piece_bitboards[color_index][static_cast<std::size_t>(PieceType::bishop)] |
+         state.piece_bitboards[color_index][static_cast<std::size_t>(PieceType::queen)]) & active;
+    if (bishops != 0 && (detail::bishop_pseudo_attacks(target) & bishops) != 0 &&
+        (detail::bishop_attacks(target, occupied) & bishops) != 0) return true;
+    const std::uint64_t rooks =
+        (state.piece_bitboards[color_index][static_cast<std::size_t>(PieceType::rook)] |
+         state.piece_bitboards[color_index][static_cast<std::size_t>(PieceType::queen)]) & active;
+    if (rooks != 0 && (detail::rook_pseudo_attacks(target) & rooks) != 0 &&
+        (detail::rook_attacks(target, occupied) & rooks) != 0) return true;
+    return false;
+}
+
+bool square_attacked(const NativeState& state, int target, Color attacker) noexcept {
+    return square_attacked(state, target, attacker, state.occupied);
 }
 
 int attacker_count(const NativeState& state, int target, Color attacker) noexcept {
@@ -1232,10 +1270,9 @@ public:
     // King moves are decided directly: after the king vacates `from`, the
     // destination must not be attacked.  Castling is already fully validated
     // during generation (path clear, not in check, transit and destination
-    // safe), so it needs no probe at all.  Clearing `from` from the occupancy
-    // is what makes the ray the king steps along visible; without it a
-    // checking slider behind the king would be missed.
-    [[nodiscard]] bool king_move_is_legal(const Move& move) noexcept {
+    // safe), so it needs no probe at all.  Passing `state.occupied & ~bit(from)`
+    // makes the ray behind the king visible without mutating `state`.
+    [[nodiscard]] bool king_move_is_legal(const Move& move) const noexcept {
         const int from = move.from().index();
         const int to = move.to().index();
         if (!valid_square(from) || !valid_square(to)) {
@@ -1246,18 +1283,14 @@ public:
         if (from_file - to_file == 2 || to_file - from_file == 2) {
             return true;
         }
-        const std::uint64_t saved_occupied = state.occupied;
-        state.occupied &= ~bit(from);
-        const bool attacked = square_attacked(state, to, opposite(state.side));
-        state.occupied = saved_occupied;
-        return !attacked;
+        return !square_attacked(state, to, opposite(state.side), state.occupied & ~bit(from));
     }
 
     // Full legality resolution for moves needing explicit verification
     // (king moves via king_move_is_legal; non-king, non-en-passant moves via
-    // O(1) pin-line / single-check evasion masks; en passant via minimal
-    // in-place trial).
-    [[nodiscard]] bool resolve_move_legality(const Move& move, Color mover) {
+    // O(1) pin-line / single-check evasion masks; en passant via read-only
+    // occupancy/victim-mask attack probe).
+    [[nodiscard]] bool resolve_move_legality(const Move& move, Color mover) const noexcept {
         const int from = move.from().index();
         const int to = move.to().index();
         if (!valid_square(from) || !valid_square(to)) {
@@ -1307,19 +1340,15 @@ public:
         }
 
         const int victim_square = to + (moving.color == Color::white ? -8 : 8);
-        const Piece victim = state.board[static_cast<std::size_t>(victim_square)];
-        const std::size_t opponent_index = 1U - side_index;
-        const std::size_t victim_type = static_cast<std::size_t>(victim.type);
-        const std::uint64_t saved_victim_board =
-            state.piece_bitboards[opponent_index][victim_type];
-        const std::uint64_t saved_occupied = state.occupied;
-        state.piece_bitboards[opponent_index][victim_type] &= ~bit(victim_square);
-        state.occupied =
-            (saved_occupied & ~bit(from) & ~bit(victim_square)) | bit(to);
-        const bool legal = !is_checked(state, mover);
-        state.occupied = saved_occupied;
-        state.piece_bitboards[opponent_index][victim_type] = saved_victim_board;
-        return legal;
+        const int king = king_square(state, mover);
+        if (king < 0) {
+            return false;
+        }
+        const std::uint64_t victim_bit = bit(victim_square);
+        const std::uint64_t next_occupied =
+            (state.occupied & ~bit(from) & ~victim_bit) | bit(to);
+        return !square_attacked_excluding(
+            state, king, opposite(mover), next_occupied, victim_bit);
     }
 
     // Sink for the existence probe: every emitted candidate from
@@ -1338,7 +1367,7 @@ public:
         bool found_ = false;
     };
 
-    std::vector<Move> legal_moves() {
+    std::vector<Move> legal_moves() const {
         std::vector<Move> result;
         result.reserve(64);
         VectorMoveSink sink(result);
@@ -1349,17 +1378,17 @@ public:
     enum class PseudoGenMode : std::uint8_t { all, tactical_only, tactical_and_checks, quiet_only };
 
     template <PseudoGenMode Mode>
-    std::size_t legal_moves_into_impl(std::span<Move> output) {
+    std::size_t legal_moves_into_impl(std::span<Move> output) const {
         SpanMoveSink sink(output);
         generate_pseudo<Mode>(sink);
         return sink.count();
     }
 
-    std::size_t legal_moves_into(std::span<Move> output) {
+    std::size_t legal_moves_into(std::span<Move> output) const {
         return legal_moves_into_impl<PseudoGenMode::all>(output);
     }
 
-    [[nodiscard]] std::size_t count_legal_moves_up_to(const std::size_t limit) noexcept {
+    [[nodiscard]] std::size_t count_legal_moves_up_to(const std::size_t limit) const noexcept {
         if (limit == 0) {
             return 0;
         }
@@ -1368,23 +1397,23 @@ public:
         return sink.count();
     }
 
-    [[nodiscard]] bool has_legal_checking_move() noexcept {
+    [[nodiscard]] bool has_legal_checking_move() const noexcept {
         SearchMetadataSink<true, false, true, true> sink(state);
         generate_pseudo<PseudoGenMode::tactical_and_checks>(sink);
         return sink.found_check();
     }
 
-    std::size_t legal_tactical_moves_into(std::span<Move> output) {
+    std::size_t legal_tactical_moves_into(std::span<Move> output) const {
         return legal_moves_into_impl<PseudoGenMode::tactical_only>(output);
     }
 
-    std::size_t legal_tactical_and_checking_moves_into(std::span<Move> output) {
+    std::size_t legal_tactical_and_checking_moves_into(std::span<Move> output) const {
         return legal_moves_into_impl<PseudoGenMode::tactical_and_checks>(output);
     }
 
     void legal_search_metadata_into(MoveMetadataList& output,
                                     const bool include_check_flags,
-                                    const bool quiet_checks_only) noexcept {
+                                    const bool quiet_checks_only) const noexcept {
         output.clear();
         if (include_check_flags) {
             if (quiet_checks_only) {
@@ -1405,7 +1434,7 @@ public:
 
     [[nodiscard]] bool legal_tactical_search_metadata_into(
         MoveMetadataList& output, const bool include_quiet_checks,
-        const bool known_has_legal_move = false) noexcept {
+        const bool known_has_legal_move = false) const noexcept {
         output.clear();
         const bool checked = state.checkers[state.side == Color::white ? 0U : 1U] != 0;
         if (checked) {
@@ -1426,14 +1455,14 @@ public:
         return known_has_legal_move || !output.empty() || has_legal_move();
     }
 
-    void legal_tactical_only_search_metadata_into(MoveMetadataList& output) noexcept {
+    void legal_tactical_only_search_metadata_into(MoveMetadataList& output) const noexcept {
         output.clear();
         SearchMetadataSink<false, false, false> sink(state, output);
         generate_pseudo<PseudoGenMode::tactical_only>(sink);
         sink.finish();
     }
 
-    void append_quiet_search_metadata_into(MoveMetadataList& output) noexcept {
+    void append_quiet_search_metadata_into(MoveMetadataList& output) const noexcept {
         SearchMetadataSink<true, true, false> sink(state, output);
         generate_pseudo<PseudoGenMode::quiet_only>(sink);
         sink.finish();
@@ -1518,7 +1547,7 @@ public:
     // Stops at the first legal candidate instead of materializing the whole
     // list.  Quiescence only needs to know whether a legal reply exists before
     // deciding that a position is terminal.
-    [[nodiscard]] bool has_legal_move() {
+    [[nodiscard]] bool has_legal_move() const {
         if (has_quick_unpinned_legal_move()) {
             return true;
         }
@@ -1573,7 +1602,6 @@ public:
     [[nodiscard]] bool is_legal_after_endpoints(const Move& move, const int from, const int to,
                                                 const Piece moving,
                                                 const Piece target) const noexcept {
-        auto* mut = const_cast<NativePosition*>(this);
         if (moving.type == PieceType::pawn) {
             const int promo_rank = state.side == Color::white ? 7 : 0;
             if ((rank_of(to) == promo_rank) != (move.promotion() != Promotion::none)) {
@@ -1602,7 +1630,7 @@ public:
             } else {
                 return false;
             }
-            return mut->resolve_move_legality(move, state.side);
+            return resolve_move_legality(move, state.side);
         }
         if (move.promotion() != Promotion::none) {
             return false;
@@ -1610,23 +1638,23 @@ public:
         switch (moving.type) {
             case PieceType::knight:
                 return (detail::knight_attacks(from) & bit(to)) != 0 &&
-                    mut->resolve_move_legality(move, state.side);
+                    resolve_move_legality(move, state.side);
             case PieceType::bishop:
                 return (detail::bishop_pseudo_attacks(from) & bit(to)) != 0 &&
                     (detail::between_mask(from, to) & state.occupied) == 0 &&
-                    mut->resolve_move_legality(move, state.side);
+                    resolve_move_legality(move, state.side);
             case PieceType::rook:
                 return (detail::rook_pseudo_attacks(from) & bit(to)) != 0 &&
                     (detail::between_mask(from, to) & state.occupied) == 0 &&
-                    mut->resolve_move_legality(move, state.side);
+                    resolve_move_legality(move, state.side);
             case PieceType::queen:
                 return ((detail::bishop_pseudo_attacks(from) |
                          detail::rook_pseudo_attacks(from)) & bit(to)) != 0 &&
                     (detail::between_mask(from, to) & state.occupied) == 0 &&
-                    mut->resolve_move_legality(move, state.side);
+                    resolve_move_legality(move, state.side);
             case PieceType::king: {
                 if ((detail::king_attacks(from) & bit(to)) != 0) {
-                    return mut->king_move_is_legal(move);
+                    return king_move_is_legal(move);
                 }
                 const int rank_base = state.side == Color::white ? 0 : 7;
                 const std::size_t side_index = state.side == Color::white ? 0U : 1U;
@@ -1638,8 +1666,8 @@ public:
                         return (state.castling & right) != 0 &&
                             state.board[static_cast<std::size_t>(rank_base * 8 + 5)].empty() &&
                             state.board[static_cast<std::size_t>(rank_base * 8 + 6)].empty() &&
-                            safe_king_step(mut->state, from, rank_base * 8 + 5, state.side) &&
-                            safe_king_step(mut->state, from, rank_base * 8 + 6, state.side);
+                            safe_king_step(state, from, rank_base * 8 + 5, state.side) &&
+                            safe_king_step(state, from, rank_base * 8 + 6, state.side);
                     }
                     if (to == rank_base * 8 + 2) {
                         const std::uint8_t right =
@@ -1648,8 +1676,8 @@ public:
                             state.board[static_cast<std::size_t>(rank_base * 8 + 1)].empty() &&
                             state.board[static_cast<std::size_t>(rank_base * 8 + 2)].empty() &&
                             state.board[static_cast<std::size_t>(rank_base * 8 + 3)].empty() &&
-                            safe_king_step(mut->state, from, rank_base * 8 + 3, state.side) &&
-                            safe_king_step(mut->state, from, rank_base * 8 + 2, state.side);
+                            safe_king_step(state, from, rank_base * 8 + 3, state.side) &&
+                            safe_king_step(state, from, rank_base * 8 + 2, state.side);
                     }
                 }
                 return false;
@@ -1974,10 +2002,9 @@ public:
 
     [[nodiscard]] bool is_checkmate() const noexcept {
         try {
-            auto* mutable_this = const_cast<NativePosition*>(this);
             // has_legal_move() runs the same pseudo-generation and legality
             // filter as legal_moves(), with an early exit and no allocation.
-            return in_check() && !mutable_this->has_legal_move();
+            return in_check() && !has_legal_move();
         } catch (...) {
             return false;
         }
@@ -2112,7 +2139,7 @@ public:
         return draw_status() != DrawStatus::none;
     }
 
-    [[nodiscard]] bool is_terminal() noexcept {
+    [[nodiscard]] bool is_terminal() const noexcept {
         const DrawStatus status = draw_status();
         if (status == DrawStatus::dead_position ||
             status == DrawStatus::automatic_fivefold ||
@@ -2162,7 +2189,7 @@ private:
     // moves; `tactical_and_checks` adds non-tactical checking candidates when
     // not in check. Both emit in the exact reference piece/ray order.
     template <PseudoGenMode Mode = PseudoGenMode::all, typename MoveSink>
-    void generate_pseudo(MoveSink& moves) {
+    void generate_pseudo(MoveSink& moves) const {
         const Color side = state.side;
         const std::size_t side_index = side == Color::white ? 0U : 1U;
         const std::size_t enemy_index = 1U - side_index;
@@ -3145,12 +3172,12 @@ const std::array<Piece, 64>& Position::board_squares() const noexcept {
 }
 
 std::vector<Move> Position::legal_moves() const {
-    return const_cast<NativePosition&>(impl_->position).legal_moves();
+    return impl_->position.legal_moves();
 }
 
 std::size_t Position::legal_moves_into(std::span<Move> output) const noexcept {
     try {
-        return const_cast<NativePosition&>(impl_->position).legal_moves_into(output);
+        return impl_->position.legal_moves_into(output);
     } catch (...) {
         return 0;
     }
@@ -3158,7 +3185,7 @@ std::size_t Position::legal_moves_into(std::span<Move> output) const noexcept {
 
 std::size_t Position::count_legal_moves_up_to(const std::size_t limit) const noexcept {
     try {
-        return const_cast<NativePosition&>(impl_->position).count_legal_moves_up_to(limit);
+        return impl_->position.count_legal_moves_up_to(limit);
     } catch (...) {
         return 0;
     }
@@ -3166,7 +3193,7 @@ std::size_t Position::count_legal_moves_up_to(const std::size_t limit) const noe
 
 std::size_t Position::legal_tactical_moves_into(std::span<Move> output) const noexcept {
     try {
-        return const_cast<NativePosition&>(impl_->position).legal_tactical_moves_into(output);
+        return impl_->position.legal_tactical_moves_into(output);
     } catch (...) {
         return 0;
     }
@@ -3175,8 +3202,7 @@ std::size_t Position::legal_tactical_moves_into(std::span<Move> output) const no
 std::size_t Position::legal_tactical_and_checking_moves_into(
     std::span<Move> output) const noexcept {
     try {
-        return const_cast<NativePosition&>(impl_->position)
-            .legal_tactical_and_checking_moves_into(output);
+        return impl_->position.legal_tactical_and_checking_moves_into(output);
     } catch (...) {
         return 0;
     }
@@ -3185,33 +3211,29 @@ std::size_t Position::legal_tactical_and_checking_moves_into(
 void Position::legal_search_metadata_into(
     MoveMetadataList& output, const bool include_check_flags,
     const bool quiet_checks_only) const noexcept {
-    const_cast<NativePosition&>(impl_->position)
-        .legal_search_metadata_into(output, include_check_flags, quiet_checks_only);
+    impl_->position.legal_search_metadata_into(output, include_check_flags, quiet_checks_only);
 }
 
 bool Position::legal_tactical_search_metadata_into(
     MoveMetadataList& output, const bool include_quiet_checks,
     const bool known_has_legal_move) const noexcept {
-    return const_cast<NativePosition&>(impl_->position)
-        .legal_tactical_search_metadata_into(
-            output, include_quiet_checks, known_has_legal_move);
+    return impl_->position.legal_tactical_search_metadata_into(
+        output, include_quiet_checks, known_has_legal_move);
 }
 
 void Position::legal_tactical_only_search_metadata_into(
     MoveMetadataList& output) const noexcept {
-    const_cast<NativePosition&>(impl_->position)
-        .legal_tactical_only_search_metadata_into(output);
+    impl_->position.legal_tactical_only_search_metadata_into(output);
 }
 
 void Position::append_quiet_search_metadata_into(
     MoveMetadataList& output) const noexcept {
-    const_cast<NativePosition&>(impl_->position)
-        .append_quiet_search_metadata_into(output);
+    impl_->position.append_quiet_search_metadata_into(output);
 }
 
 bool Position::has_legal_move() const noexcept {
     try {
-        return const_cast<NativePosition&>(impl_->position).has_legal_move();
+        return impl_->position.has_legal_move();
     } catch (...) {
         return false;
     }
@@ -3219,7 +3241,7 @@ bool Position::has_legal_move() const noexcept {
 
 bool Position::has_legal_checking_move() const noexcept {
     try {
-        return const_cast<NativePosition&>(impl_->position).has_legal_checking_move();
+        return impl_->position.has_legal_checking_move();
     } catch (...) {
         return false;
     }

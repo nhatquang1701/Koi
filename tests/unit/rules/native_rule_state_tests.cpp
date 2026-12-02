@@ -1,6 +1,8 @@
 #include <array>
+#include <atomic>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "koi/game_state.hpp"
@@ -693,6 +695,78 @@ void test_unpinned_knight_quick_legality_and_slider_between_mask_legality() {
         }
     }
 }
+
+void test_concurrent_const_position_queries_are_race_free() {
+    struct ProbeFixture {
+        koi::Position position;
+        std::vector<Move> probe_moves;
+        std::vector<bool> expected_legal;
+        std::size_t expected_count = 0;
+        bool expected_has_legal = false;
+        bool expected_terminal = false;
+    };
+
+    const auto make_fixture = [](std::string_view fen,
+                                 std::initializer_list<std::string_view> ucis) {
+        ProbeFixture fixture;
+        require(fixture.position.set_fen(fen), "concurrent probe FEN must parse");
+        const std::vector<Move> legal = fixture.position.legal_moves();
+        fixture.expected_count = legal.size();
+        fixture.expected_has_legal = fixture.position.has_legal_move();
+        fixture.expected_terminal = fixture.position.is_terminal();
+        for (const std::string_view uci : ucis) {
+            const Move move = require_move(uci);
+            fixture.probe_moves.push_back(move);
+            fixture.expected_legal.push_back(fixture.position.is_legal(move));
+        }
+        return fixture;
+    };
+
+    const std::array<ProbeFixture, 3> fixtures{{
+        // Horizontal en-passant pin + king moves along rank/file rays.
+        make_fixture("8/8/8/K2pP2r/8/8/8/7k w - d6 0 1",
+                     {"e5d6", "a5a4", "a5b5", "a5b4", "e5e6"}),
+        // Legal en-passant + castling + king steps.
+        make_fixture("r3k2r/ppp2ppp/8/3pP3/8/8/PPP2PPP/R3K2R w KQkq d6 0 1",
+                     {"e5d6", "e1g1", "e1c1", "e1d1", "e1f1", "e1e2"}),
+        // King in check along rank ray (step away along ray stays attacked).
+        make_fixture("4k3/8/8/8/8/8/8/r3K2R w K - 0 1",
+                     {"e1f1", "e1d1", "e1e2", "e1d2", "e1f2", "e1g1"}),
+    }};
+
+    std::atomic<bool> failed{false};
+    constexpr int kThreads = 4;
+    constexpr int kIterations = 500;
+    std::vector<std::thread> workers;
+    workers.reserve(kThreads);
+    for (int t = 0; t < kThreads; ++t) {
+        workers.emplace_back([&]() {
+            std::array<Move, koi::kMaximumLegalMoves> buffer{};
+            for (int iter = 0; iter < kIterations && !failed.load(std::memory_order_relaxed);
+                 ++iter) {
+                for (const ProbeFixture& fx : fixtures) {
+                    if (fx.position.legal_moves_into(buffer) != fx.expected_count ||
+                        fx.position.has_legal_move() != fx.expected_has_legal ||
+                        fx.position.is_terminal() != fx.expected_terminal) {
+                        failed.store(true, std::memory_order_relaxed);
+                        return;
+                    }
+                    for (std::size_t i = 0; i < fx.probe_moves.size(); ++i) {
+                        if (fx.position.is_legal(fx.probe_moves[i]) != fx.expected_legal[i]) {
+                            failed.store(true, std::memory_order_relaxed);
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+    }
+    for (std::thread& worker : workers) {
+        worker.join();
+    }
+    require(!failed.load(std::memory_order_relaxed),
+            "concurrent const Position legality queries must remain race-free and consistent");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -722,6 +796,8 @@ int main(int argc, char** argv) {
         {"bounded legal count and check probe", test_bounded_legal_move_count_and_checking_move_probe},
         {"unpinned knight quick legality and slider between mask",
          test_unpinned_knight_quick_legality_and_slider_between_mask_legality},
+        {"concurrent const position queries",
+         test_concurrent_const_position_queries_are_race_free},
     };
     return koi::test::run_tests(tests, argc, argv);
 }
