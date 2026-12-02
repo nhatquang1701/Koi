@@ -290,13 +290,13 @@ struct SearchContext {
     void refresh_budget_tuning() noexcept {
         clock_poll_interval = kClockPollInterval;
         quiescence_check_depth_limit = kMaximumQuiescenceCheckDepth;
-        if (const auto budget = time_manager.time_budget(); budget.has_value()) {
-            if (*budget <= std::chrono::milliseconds{500}) {
+        if (const auto time_budget = time_manager.time_budget(); time_budget.has_value()) {
+            if (*time_budget <= std::chrono::milliseconds{500}) {
                 clock_poll_interval = 32;
-            } else if (*budget <= std::chrono::milliseconds{2000}) {
+            } else if (*time_budget <= std::chrono::milliseconds{2000}) {
                 clock_poll_interval = 128;
             }
-            if (*budget <= kShortTimedSerialThreshold) {
+            if (*time_budget <= kShortTimedSerialThreshold) {
                 // A short timed search must finish its first root iteration before
                 // spending time on the deepest quiet-checking layer. Fixed-depth
                 // searches remain on the full horizon.

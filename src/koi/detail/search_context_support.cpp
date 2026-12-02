@@ -14,7 +14,7 @@ namespace koi::detail {
 namespace {
 
 [[nodiscard]] bool target_triggers_fork(const Piece target, const std::uint8_t square,
-                                        const std::uint8_t enemy,
+                                        const std::size_t enemy,
                                         const bool minors_only_pair,
                                         int& paired_hits) noexcept {
     if (target.empty() || target.type == PieceType::king ||

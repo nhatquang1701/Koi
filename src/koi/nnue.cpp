@@ -99,7 +99,6 @@ NnueWorker::NnueWorker(std::shared_ptr<const NnueNetwork> weights,
         (weights_ && !validate_manifest(weights_->manifest).has_value() &&
          arrays_match_manifest(*weights_));
     if (network_usable_) {
-        const std::size_t hidden_units = weights_->manifest.layer_sizes[1];
         const bool threat = uses_halfka_threat_features(weights_->manifest);
         const bool halfka_v4 = is_halfka_king_bucket_v1(weights_->manifest);
         const bool dual_v4 = is_halfka_dual_v4(weights_->manifest);
