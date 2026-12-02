@@ -244,6 +244,22 @@ template <typename Integer>
 }
 
 [[nodiscard]] std::optional<std::size_t> payload_size_for(const NnueManifest& manifest) noexcept {
+    if (detail::is_halfka_hm_v10(manifest)) {
+        if (manifest.feature_set != kKoiNnueHalfkaHmV2FeatureSet) {
+            return std::nullopt;
+        }
+        const std::size_t input_units = manifest.layer_sizes[0];
+        const std::size_t hidden_units = manifest.layer_sizes[1];
+        const std::size_t output_buckets = manifest.layer_sizes[2];
+        const std::size_t l1_units = manifest.layer_sizes[3];
+        return input_units * hidden_units * sizeof(std::int16_t) +
+            hidden_units * sizeof(std::int32_t) +
+            output_buckets * (2U * hidden_units) * sizeof(std::int8_t) +
+            output_buckets * sizeof(std::int32_t) +
+            output_buckets * l1_units * (2U * hidden_units) * sizeof(std::int8_t) +
+            output_buckets * l1_units * sizeof(std::int32_t) +
+            output_buckets * l1_units * sizeof(std::int16_t);
+    }
     if (detail::is_halfka_hm_v9(manifest)) {
         if (manifest.feature_set != kKoiNnueHalfkaHmV2FeatureSet) {
             return std::nullopt;
@@ -326,8 +342,33 @@ std::optional<NnueError> validate_nnue_manifest(const NnueManifest& manifest) {
         manifest.version != kKoiNnueHalfkaThreatV5FormatVersion &&
         manifest.version != kKoiNnueHalfkaThreatV6FormatVersion &&
         manifest.version != kKoiNnueHalfkaThreatV8FormatVersion &&
-        manifest.version != kKoiNnueHalfkaHmV9FormatVersion) {
+        manifest.version != kKoiNnueHalfkaHmV9FormatVersion &&
+        manifest.version != kKoiNnueHalfkaHmV10FormatVersion) {
         return make_error(NnueErrorCode::unsupported_version, "unsupported Koi NNUE container version");
+    }
+    if (is_halfka_hm_v10(manifest)) {
+        if (manifest.feature_set != kKoiNnueHalfkaHmV2FeatureSet) {
+            return make_error(NnueErrorCode::unsupported_feature_set,
+                              "NNUE v10 requires the halfka-hm-v2 feature set");
+        }
+        const std::uint32_t hidden_units = manifest.layer_sizes[1];
+        const std::uint32_t l1_units = manifest.layer_sizes[3];
+        if (manifest.layer_sizes[0] != kKoiNnueHalfkaHmV2FeatureCount ||
+            manifest.layer_sizes[2] != kKoiNnueOutputBucketCount ||
+            hidden_units < kKoiNnueMinimumHiddenUnits ||
+            hidden_units > kKoiNnueMaximumHiddenUnits || hidden_units % 2U != 0 ||
+            l1_units < kKoiNnueMinimumL1Units || l1_units > kKoiNnueMaximumL1Units ||
+            l1_units % 4U != 0) {
+            return make_error(
+                NnueErrorCode::invalid_dimensions,
+                "NNUE v10 layer manifest must be 7680 inputs, even hidden units in [32, 8192], "
+                "8 output buckets, and L1 units in [8, 128] divisible by 4");
+        }
+        if (manifest.quantization != kKoiNnueQuantization) {
+            return make_error(NnueErrorCode::unsupported_quantization,
+                              "only int16/int8 Koi NNUE quantization is supported");
+        }
+        return std::nullopt;
     }
     if (is_halfka_hm_v9(manifest)) {
         if (manifest.feature_set != kKoiNnueHalfkaHmV2FeatureSet) {
@@ -423,6 +464,23 @@ std::optional<NnueError> validate_nnue_manifest(const NnueManifest& manifest) {
 
 bool nnue_arrays_match_manifest(const NnueNetwork& network) noexcept {
     const auto& sizes = network.manifest.layer_sizes;
+    if (is_halfka_hm_v10(network.manifest)) {
+        const std::size_t output_buckets = sizes[2];
+        const std::size_t l1_units = sizes[3];
+        return network.qa >= 1U && network.qb >= 1U &&
+            network.eval_scale >= 1U && network.eval_scale <= kKoiNnueMaximumEvalScale &&
+            network.feature_weights.size() ==
+                static_cast<std::size_t>(sizes[0]) * sizes[1] &&
+            network.hidden_bias.size() == sizes[1] &&
+            network.bottleneck_weights.size() ==
+                output_buckets * (2U * sizes[1]) &&
+            network.bottleneck_bias.size() == output_buckets &&
+            network.l1_weights.size() ==
+                output_buckets * l1_units * (2U * sizes[1]) &&
+            network.l1_bias.size() == output_buckets * l1_units &&
+            network.res_out_weights.size() == output_buckets * l1_units &&
+            network.l1_diff_weights.empty() && network.output_weights.empty();
+    }
     if (is_halfka_hm_v9(network.manifest)) {
         return network.qa >= 1U && network.qb >= 1U &&
             network.eval_scale >= 1U && network.eval_scale <= kKoiNnueMaximumEvalScale &&
@@ -433,7 +491,8 @@ bool nnue_arrays_match_manifest(const NnueNetwork& network) noexcept {
                 static_cast<std::size_t>(sizes[2]) * (2U * sizes[1]) &&
             network.bottleneck_bias.size() == sizes[2] &&
             network.l1_weights.empty() && network.l1_diff_weights.empty() &&
-            network.l1_bias.empty() && network.output_weights.empty();
+            network.l1_bias.empty() && network.output_weights.empty() &&
+            network.res_out_weights.empty();
     }
     if (uses_halfka_threat_features(network.manifest)) {
         // v6 and v8 both carry the threat-input diff head; v8 only changes the
@@ -487,14 +546,14 @@ std::expected<std::vector<std::uint8_t>, NnueError> NnueLoader::serialize(
             NnueErrorCode::malformed_manifest,
             "NNUE v1/v2 containers cannot carry nonzero shifts"));
     }
-    if (detail::is_halfka_hm_v9(network.manifest)) {
+    if (detail::uses_halfka_hm_v2(network.manifest)) {
         if (network.qa == 0 || network.qb == 0 ||
             network.eval_scale == 0 || network.eval_scale > kKoiNnueMaximumEvalScale ||
             network.hidden_shift != 0 || network.bottleneck_shift != 0 ||
             network.output_shift != 0 || network.l1_shift != 0 || network.l1_diff_shift != 0) {
             return std::unexpected(make_error(
                 NnueErrorCode::malformed_manifest,
-                "NNUE v9 must carry valid qa/qb/eval_scale and zero shift fields"));
+                "NNUE v9/v10 must carry valid qa/qb/eval_scale and zero shift fields"));
         }
     } else if (detail::uses_halfka_threat_features(network.manifest)) {
         if (network.hidden_shift > kKoiNnueMaximumShift ||
@@ -548,9 +607,13 @@ std::expected<std::vector<std::uint8_t>, NnueError> NnueLoader::serialize(
     }
     append_little_endian_span<std::int8_t>(payload, network.bottleneck_weights);
     append_little_endian_span<std::int32_t>(payload, network.bottleneck_bias);
-    if (!detail::is_halfka_king_bucket_v1(network.manifest) &&
-        !detail::uses_halfka_threat_features(network.manifest) &&
-        !detail::is_halfka_hm_v9(network.manifest)) {
+    if (detail::is_halfka_hm_v10(network.manifest)) {
+        append_little_endian_span<std::int8_t>(payload, network.l1_weights);
+        append_little_endian_span<std::int32_t>(payload, network.l1_bias);
+        append_little_endian_span<std::int16_t>(payload, network.res_out_weights);
+    } else if (!detail::is_halfka_king_bucket_v1(network.manifest) &&
+               !detail::uses_halfka_threat_features(network.manifest) &&
+               !detail::is_halfka_hm_v9(network.manifest)) {
         append_little_endian_span<std::int8_t>(payload, network.output_weights);
         append_little_endian(payload, network.output_bias);
     }
@@ -567,7 +630,7 @@ std::expected<std::vector<std::uint8_t>, NnueError> NnueLoader::serialize(
     for (const std::uint32_t layer_size : network.manifest.layer_sizes) {
         append_little_endian(container, layer_size);
     }
-    if (detail::is_halfka_hm_v9(network.manifest)) {
+    if (detail::uses_halfka_hm_v2(network.manifest)) {
         container.push_back(network.qa);
         container.push_back(network.qb);
         append_little_endian(container, network.eval_scale);
@@ -628,10 +691,10 @@ std::expected<NnueNetwork, NnueError> NnueLoader::load(
     std::uint8_t v9_qa = 0;
     std::uint8_t v9_qb = 0;
     std::uint16_t v9_eval_scale = 0;
-    if (detail::is_halfka_hm_v9(manifest)) {
+    if (detail::uses_halfka_hm_v2(manifest)) {
         if (container.size() - offset < 4) {
             return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
-                                               "NNUE v9 scale metadata is truncated"));
+                                               "NNUE v9/v10 scale metadata is truncated"));
         }
         v9_qa = container[offset++];
         v9_qb = container[offset++];
@@ -639,7 +702,7 @@ std::expected<NnueNetwork, NnueError> NnueLoader::load(
             v9_qa == 0 || v9_qb == 0 || v9_eval_scale == 0 ||
             v9_eval_scale > kKoiNnueMaximumEvalScale) {
             return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
-                                               "NNUE v9 qa/qb/eval_scale is invalid"));
+                                               "NNUE v9/v10 qa/qb/eval_scale is invalid"));
         }
     } else if (detail::uses_halfka_threat_features(manifest)) {
         if (container.size() - offset < 4) {
@@ -749,6 +812,8 @@ std::expected<NnueNetwork, NnueError> NnueLoader::load(
     const bool threat = detail::uses_halfka_threat_features(network.manifest);
     const bool halfka_v4 = detail::is_halfka_king_bucket_v1(network.manifest);
     const bool halfka_v9 = detail::is_halfka_hm_v9(network.manifest);
+    const bool halfka_v10 = detail::is_halfka_hm_v10(network.manifest);
+    const bool halfka_hm = halfka_v9 || halfka_v10;
     const std::size_t feature_weight_count = input_units * hidden_units;
     std::size_t payload_offset = 0;
     network.feature_weights.resize(feature_weight_count);
@@ -780,7 +845,7 @@ std::expected<NnueNetwork, NnueError> NnueLoader::load(
     const std::size_t v4_head_inputs = detail::halfka_v4_head_inputs(network.manifest);
     network.bottleneck_weights.resize(
         threat ? output_units * l1_units :
-        (halfka_v9 ? output_units * (2U * hidden_units) :
+        (halfka_hm ? output_units * (2U * hidden_units) :
         (halfka_v4 ? output_units * v4_head_inputs : hidden_units * output_units)));
     if (!read_little_endian_span<std::int8_t>(payload, payload_offset, network.bottleneck_weights)) {
         return std::unexpected(invalid_file_size_error());
@@ -789,7 +854,20 @@ std::expected<NnueNetwork, NnueError> NnueLoader::load(
     if (!read_little_endian_span<std::int32_t>(payload, payload_offset, network.bottleneck_bias)) {
         return std::unexpected(invalid_file_size_error());
     }
-    if (!halfka_v4 && !halfka_v9 && !threat) {
+    if (halfka_v10) {
+        network.l1_weights.resize(output_units * l1_units * (2U * hidden_units));
+        if (!read_little_endian_span<std::int8_t>(payload, payload_offset, network.l1_weights)) {
+            return std::unexpected(invalid_file_size_error());
+        }
+        network.l1_bias.resize(output_units * l1_units);
+        if (!read_little_endian_span<std::int32_t>(payload, payload_offset, network.l1_bias)) {
+            return std::unexpected(invalid_file_size_error());
+        }
+        network.res_out_weights.resize(output_units * l1_units);
+        if (!read_little_endian_span<std::int16_t>(payload, payload_offset, network.res_out_weights)) {
+            return std::unexpected(invalid_file_size_error());
+        }
+    } else if (!halfka_v4 && !halfka_hm && !threat) {
         network.output_weights.resize(output_units);
         if (!read_little_endian_span<std::int8_t>(payload, payload_offset, network.output_weights)) {
             return std::unexpected(invalid_file_size_error());

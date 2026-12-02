@@ -880,10 +880,15 @@ std::string format_eval_summary(const GameState& position,
         const NnueManifest& m = nnue->network()->manifest;
         const bool dual =
             (m.version == kKoiNnueHalfkaHmV9FormatVersion) ||
+            (m.version == kKoiNnueHalfkaHmV10FormatVersion) ||
             (m.version == kKoiNnueHalfkaKingBucketV1FormatVersion && m.layer_sizes[3] == 2U);
         buffer << "NNUE (v" << m.version << ' ' << m.feature_set << ", "
                << m.layer_sizes[0] << "->" << m.layer_sizes[1]
-               << (dual ? "x2->" : "->") << m.layer_sizes[2] << ')';
+               << (dual ? "x2->" : "->") << m.layer_sizes[2];
+        if (m.version == kKoiNnueHalfkaHmV10FormatVersion) {
+            buffer << " + res L1=" << m.layer_sizes[3];
+        }
+        buffer << ')';
     } else {
         buffer << "NNUE";
     }
@@ -907,7 +912,8 @@ std::string format_eval_summary(const GameState& position,
             buffer << "Output bucket  : " << bucket << " (of 8)\n";
         }
         buffer << "Quantization   : " << m.quantization;
-        if (m.version == kKoiNnueHalfkaHmV9FormatVersion) {
+        if (m.version == kKoiNnueHalfkaHmV9FormatVersion ||
+            m.version == kKoiNnueHalfkaHmV10FormatVersion) {
             buffer << " (QA=" << static_cast<unsigned>(net.qa)
                    << ", QB=" << static_cast<unsigned>(net.qb)
                    << ", scale=" << net.eval_scale << ')';
@@ -1071,10 +1077,16 @@ std::string format_nnue_info(const std::string_view display_path, const NnueNetw
     append_int(buffer, manifest.layer_sizes[0]);
     buffer += " -> ";
     append_int(buffer, manifest.layer_sizes[1]);
-    if (manifest.version == kKoiNnueHalfkaHmV9FormatVersion ||
-        manifest.version == kKoiNnueHalfkaKingBucketV1FormatVersion ||
-        (manifest.version == kKoiNnueHalfkaThreatV8FormatVersion &&
-         manifest.layer_sizes[0] == kKoiNnueHalfkaKingBucketV1FeatureCount)) {
+    if (manifest.version == kKoiNnueHalfkaHmV10FormatVersion) {
+        buffer += " x 2 -> ";
+        append_int(buffer, manifest.layer_sizes[2]);
+        buffer += " (+ residual L1=";
+        append_int(buffer, manifest.layer_sizes[3]);
+        buffer.push_back(')');
+    } else if (manifest.version == kKoiNnueHalfkaHmV9FormatVersion ||
+               manifest.version == kKoiNnueHalfkaKingBucketV1FormatVersion ||
+               (manifest.version == kKoiNnueHalfkaThreatV8FormatVersion &&
+                manifest.layer_sizes[0] == kKoiNnueHalfkaKingBucketV1FeatureCount)) {
         buffer += " x 2 -> ";
         append_int(buffer, manifest.layer_sizes[2]);
     } else if (manifest.version == kKoiNnueHalfkaThreatV5FormatVersion ||
@@ -1092,7 +1104,8 @@ std::string format_nnue_info(const std::string_view display_path, const NnueNetw
     }
     buffer += "\nQuantization   : ";
     buffer += manifest.quantization;
-    if (manifest.version == kKoiNnueHalfkaHmV9FormatVersion) {
+    if (manifest.version == kKoiNnueHalfkaHmV9FormatVersion ||
+        manifest.version == kKoiNnueHalfkaHmV10FormatVersion) {
         buffer += " (QA=";
         append_int(buffer, static_cast<unsigned>(network.qa));
         buffer += ", QB=";

@@ -3,7 +3,7 @@
 Usage:
     python tools/measurement/nnue_info.py artifacts/networks/koi-v9-hm10-h256-official.nnue [--json] [--verify]
 
-Supports the v4/v5/v6/v8/v9 container layouts (magic, version, four layer sizes,
+Supports the v4/v5/v6/v8/v9/v10 container layouts (magic, version, four layer sizes,
 quantization/scale metadata, quantization/feature-set strings, payload SHA-256
 hash, size, and checksum verification). Older v2/v3 layouts print the magic,
 version, and raw header length.
@@ -49,7 +49,7 @@ def read_container(path: pathlib.Path) -> dict[str, object]:
         "payload_size": payload_size,
         "header_bytes": HEADER.size,
     }
-    if version == 9:
+    if version in {9, 10}:
         qa, qb, eval_scale = SCALE_U8_U8_U16.unpack_from(data, 28)
         info["qa"] = qa
         info["qb"] = qb

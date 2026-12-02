@@ -2587,6 +2587,10 @@ void test_evaluate_score_only_all_versions_and_v9_lazy_accumulator() {
     for (std::int32_t& bias : v9_int32.hidden_bias) {
         bias += 50'000;
     }
+    koi::NnueNetwork v10_int32 = koi::test::synthetic_network_v10(64U, 16U);
+    for (std::int32_t& bias : v10_int32.hidden_bias) {
+        bias += 50'000;
+    }
 
     std::vector<Variant> variants;
     variants.push_back({"v4 single", koi::test::synthetic_network_v4(), false});
@@ -2595,6 +2599,8 @@ void test_evaluate_score_only_all_versions_and_v9_lazy_accumulator() {
     variants.push_back({"v6 diff", koi::test::synthetic_network_v6(), false});
     variants.push_back({"v9 int16", koi::test::synthetic_network_v9(64U), true});
     variants.push_back({"v9 int32", std::move(v9_int32), true});
+    variants.push_back({"v10 int16", koi::test::synthetic_network_v10(64U, 16U), true});
+    variants.push_back({"v10 int32", std::move(v10_int32), true});
 
     const std::array<koi::GameState, 2> states{{
         koi::GameState::startpos(),
@@ -2628,9 +2634,278 @@ void test_evaluate_score_only_all_versions_and_v9_lazy_accumulator() {
                             score_auto.accumulator().bottleneck_values.empty() &&
                             score_avx2.accumulator().values.empty() &&
                             score_avx2.accumulator().bottleneck_values.empty(),
-                        "v9 evaluate_score_only must keep worker accumulator buffers unallocated");
+                        "v9/v10 evaluate_score_only must keep worker accumulator buffers unallocated");
             }
         }
+    }
+}
+
+[[nodiscard]] int reference_v10_score(const koi::NnueNetwork& network,
+                                      const koi::EvaluationFeatures& features,
+                                      const koi::Color perspective) {
+    const koi::Color mover = features.position.side_to_move;
+    const koi::NnueSparseFeaturesV4 own =
+        koi::EvaluationFeatureExtractor::encode_sparse_v9(features, mover);
+    const koi::NnueSparseFeaturesV4 opp =
+        koi::EvaluationFeatureExtractor::encode_sparse_v9(features, koi::opposite(mover));
+    const std::size_t hidden_units = network.manifest.layer_sizes[1];
+    const std::size_t two_h = 2U * hidden_units;
+    const std::size_t l1_units = network.manifest.layer_sizes[3];
+    std::vector<std::int32_t> own_sums(hidden_units, 0);
+    std::vector<std::int32_t> opp_sums(hidden_units, 0);
+    for (std::size_t h = 0; h < hidden_units; ++h) {
+        std::int64_t os = network.hidden_bias[h];
+        for (std::size_t idx = 0; idx < own.count; ++idx) {
+            os += network.feature_weights[static_cast<std::size_t>(own.indices[idx]) * hidden_units + h];
+        }
+        std::int64_t ps = network.hidden_bias[h];
+        for (std::size_t idx = 0; idx < opp.count; ++idx) {
+            ps += network.feature_weights[static_cast<std::size_t>(opp.indices[idx]) * hidden_units + h];
+        }
+        own_sums[h] = static_cast<std::int32_t>(std::clamp<std::int64_t>(
+            os, std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::max()));
+        opp_sums[h] = static_cast<std::int32_t>(std::clamp<std::int64_t>(
+            ps, std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::max()));
+    }
+    std::size_t piece_count = 0;
+    for (const koi::Piece& pc : features.position.board) {
+        if (!pc.empty()) {
+            ++piece_count;
+        }
+    }
+    const std::size_t missing = 32U - std::min<std::size_t>(32U, piece_count);
+    const std::size_t bucket = std::min<std::size_t>(7U, missing / 4U);
+    const std::int32_t qa = static_cast<std::int32_t>(network.qa);
+    const auto* const skip_w = network.bottleneck_weights.data() + bucket * two_h;
+    std::vector<std::int64_t> x_q(two_h, 0);
+    std::int64_t skip_dot = 0;
+    for (std::size_t h = 0; h < hidden_units; ++h) {
+        const std::int64_t a = std::clamp<std::int32_t>(own_sums[h], 0, qa);
+        const std::int64_t a_sq = a * a;
+        skip_dot += a_sq * skip_w[h];
+        x_q[h] = a_sq >> 9;
+    }
+    for (std::size_t h = 0; h < hidden_units; ++h) {
+        const std::int64_t a = std::clamp<std::int32_t>(opp_sums[h], 0, qa);
+        const std::int64_t a_sq = a * a;
+        skip_dot += a_sq * skip_w[h + hidden_units];
+        x_q[h + hidden_units] = a_sq >> 9;
+    }
+    const auto* const l1_w = network.l1_weights.data() + bucket * l1_units * two_h;
+    const auto* const l1_b = network.l1_bias.data() + bucket * l1_units;
+    const auto* const res_w = network.res_out_weights.data() + bucket * l1_units;
+    const std::int64_t denom_l1 = static_cast<std::int64_t>(network.qa) * network.qb;
+    std::int64_t res_dot = 0;
+    for (std::size_t u = 0; u < l1_units; ++u) {
+        std::int64_t acc = l1_b[u];
+        for (std::size_t k = 0; k < two_h; ++k) {
+            acc += x_q[k] * static_cast<std::int64_t>(l1_w[u * two_h + k]);
+        }
+        if (acc > 0) {
+            const std::int64_t c = std::min<std::int64_t>((acc * 512) / denom_l1, qa);
+            res_dot += c * c * static_cast<std::int64_t>(res_w[u]);
+        }
+    }
+    const std::int64_t total =
+        static_cast<std::int64_t>(network.bottleneck_bias[bucket]) + skip_dot + res_dot;
+    const std::int64_t denom =
+        static_cast<std::int64_t>(network.qa) * network.qa * network.qb;
+    const int mover_score = static_cast<int>(std::clamp<std::int64_t>(
+        (total * static_cast<std::int64_t>(network.eval_scale)) / denom,
+        std::numeric_limits<int>::min(), std::numeric_limits<int>::max()));
+    return perspective == mover ? mover_score : -mover_score;
+}
+
+void test_v10_container_round_trip_and_validation() {
+    const koi::NnueNetwork network = koi::test::synthetic_network_v10(64U, 16U);
+    const auto encoded = koi::NnueLoader::serialize(network);
+    require(encoded.has_value(), "synthetic v10 NNUE network must serialize");
+    const auto repeated = koi::NnueLoader::serialize(network);
+    require(repeated.has_value() && *encoded == *repeated,
+            "v10 NNUE serialization must be byte deterministic");
+
+    constexpr std::size_t kInputUnits = 7680;
+    constexpr std::size_t kHiddenUnits = 64;
+    constexpr std::size_t kOutputBuckets = 8;
+    constexpr std::size_t kL1Units = 16;
+    constexpr std::size_t kPayloadSize =
+        kInputUnits * kHiddenUnits * 2 +
+        kHiddenUnits * 4 +
+        kOutputBuckets * (2U * kHiddenUnits) +
+        kOutputBuckets * 4 +
+        kOutputBuckets * kL1Units * (2U * kHiddenUnits) +
+        kOutputBuckets * kL1Units * 4 +
+        kOutputBuckets * kL1Units * 2;
+    const std::size_t strings = koi::kKoiNnueQuantization.size() +
+        koi::kKoiNnueHalfkaHmV2FeatureSet.size();
+    require(encoded->size() == 76 + strings + kPayloadSize,
+            "v10 container size must match manifest, strings and payload formula");
+    require((*encoded)[8] == 10 && (*encoded)[28] == 255 && (*encoded)[29] == 64 &&
+                (*encoded)[30] == 0x90U && (*encoded)[31] == 0x01U,
+            "v10 header must pack version=10, qa=255, qb=64, eval_scale=400");
+
+    const auto decoded = koi::NnueLoader::load(*encoded);
+    require(decoded.has_value(), "serialized v10 NNUE network must load");
+    require(decoded->manifest.version == koi::kKoiNnueHalfkaHmV10FormatVersion &&
+                decoded->manifest.layer_sizes == koi::NnueLayerSizes{7680, 64, 8, 16} &&
+                decoded->manifest.feature_set == "halfka-hm-v2" &&
+                decoded->qa == 255 && decoded->qb == 64 && decoded->eval_scale == 400 &&
+                decoded->feature_weights == network.feature_weights &&
+                decoded->hidden_bias == network.hidden_bias &&
+                decoded->bottleneck_weights == network.bottleneck_weights &&
+                decoded->bottleneck_bias == network.bottleneck_bias &&
+                decoded->l1_weights == network.l1_weights &&
+                decoded->l1_bias == network.l1_bias &&
+                decoded->res_out_weights == network.res_out_weights &&
+                decoded->output_weights.empty() && decoded->l1_diff_weights.empty(),
+            "v10 manifest, scale metadata and residual arrays must survive a round trip");
+
+    for (const std::uint32_t bad_l1 : {4U, 14U, 132U}) {
+        koi::NnueNetwork bad = koi::test::synthetic_network_v10(64U, bad_l1);
+        require(!koi::NnueLoader::serialize(bad).has_value(),
+                "v10 must reject L1 width outside [8, 128] or not divisible by 4");
+    }
+    for (const std::size_t bad_offset : {std::size_t{28}, std::size_t{29}}) {
+        std::vector<std::uint8_t> bad = *encoded;
+        bad[bad_offset] = 0;
+        const auto res = koi::NnueLoader::load(bad);
+        require(!res.has_value() && res.error().code == koi::NnueErrorCode::malformed_manifest,
+                "v10 must reject zero qa/qb");
+    }
+    std::vector<std::uint8_t> corrupt_crc = *encoded;
+    corrupt_crc.back() ^= 1U;
+    const auto crc_res = koi::NnueLoader::load(corrupt_crc);
+    require(!crc_res.has_value() && crc_res.error().code == koi::NnueErrorCode::checksum_mismatch,
+            "v10 must reject checksum mismatch");
+
+    koi::NnueNetwork bad_shift = network;
+    bad_shift.l1_shift = 1;
+    require(!koi::NnueLoader::serialize(bad_shift).has_value(),
+            "v10 serialization must reject nonzero shift fields");
+    koi::NnueNetwork bad_fset = network;
+    bad_fset.manifest.feature_set = "halfka-king-bucket-v1";
+    require(!koi::NnueLoader::serialize(bad_fset).has_value(),
+            "v10 must reject non-halfka-hm-v2 feature set");
+    koi::NnueNetwork v9_with_res = koi::test::synthetic_network_v9(64U);
+    v9_with_res.res_out_weights.push_back(1);
+    require(!koi::NnueLoader::serialize(v9_with_res).has_value(),
+            "v9 serialization must reject non-empty res_out_weights");
+}
+
+void test_v10_zero_residual_identity_and_mirror_invariance() {
+    const koi::NnueNetwork net_v9 = koi::test::synthetic_network_v9(64U);
+    koi::NnueNetwork net_v10_zero = koi::test::synthetic_network_v10(64U, 16U);
+    std::fill(net_v10_zero.l1_weights.begin(), net_v10_zero.l1_weights.end(), 0);
+    std::fill(net_v10_zero.l1_bias.begin(), net_v10_zero.l1_bias.end(), 0);
+    std::fill(net_v10_zero.res_out_weights.begin(), net_v10_zero.res_out_weights.end(), 0);
+    const auto w_v9 = std::make_shared<const koi::NnueNetwork>(net_v9);
+    const auto w_v10z = std::make_shared<const koi::NnueNetwork>(net_v10_zero);
+    const auto w_v10 = std::make_shared<const koi::NnueNetwork>(
+        koi::test::synthetic_network_v10(64U, 16U));
+    koi::NnueWorker wk_v9(w_v9);
+    koi::NnueWorker wk_v10z(w_v10z);
+    koi::NnueWorker wk_v10(w_v10);
+
+    const std::array<std::pair<std::string_view, std::string_view>, 4> mirror_pairs{{
+        {"rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b - - 0 1",
+         "rnbkqbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBKQBNR b - - 0 1"},
+        {"r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+         "1kr4r/pppq1pp1/2n1pn1p/1B1p1b2/1b1P1B2/2N1PN1P/PPPQ1PP1/1KR4R w - - 0 10"},
+        {"6k1/5ppp/8/8/8/8/5PPP/2Q3K1 w - - 0 40",
+         "1k6/ppp5/8/8/8/8/PPP5/1K3Q2 w - - 0 40"},
+        {"3k4/8/8/3P4/8/8/8/4K3 w - - 0 1",
+         "4k3/8/8/4P3/8/8/8/3K4 w - - 0 1"},
+    }};
+    bool residual_changed_any = false;
+    for (const auto& [fen_a, fen_b] : mirror_pairs) {
+        const koi::GameState sa = require_state(fen_a);
+        const koi::GameState sb = require_state(fen_b);
+        const koi::EvaluationFeatures fa = koi::EvaluationFeatureExtractor::extract(sa);
+        const koi::EvaluationFeatures fb = koi::EvaluationFeatureExtractor::extract(sb);
+        const int v9_a = wk_v9.evaluate(fa, fa.position.side_to_move, koi::NnueInferencePath::automatic);
+        const int v10z_a = wk_v10z.evaluate(fa, fa.position.side_to_move, koi::NnueInferencePath::automatic);
+        require(v10z_a == v9_a,
+                "v10 with zero residual head must evaluate bit-identically to v9");
+        const int ref_a = reference_v10_score(*w_v10, fa, fa.position.side_to_move);
+        const int eval_a = wk_v10.evaluate(fa, fa.position.side_to_move, koi::NnueInferencePath::scalar);
+        const int eval_b = wk_v10.evaluate(fb, fb.position.side_to_move, koi::NnueInferencePath::scalar);
+        require(eval_a == ref_a && eval_b == eval_a,
+                "v10 scalar eval must match reference and be horizontally mirror-invariant");
+        require(wk_v10.evaluate(fa, koi::opposite(fa.position.side_to_move),
+                                koi::NnueInferencePath::scalar) == -eval_a,
+                "v10 perspective flip must negate mover score");
+        if (eval_a != v9_a) {
+            residual_changed_any = true;
+        }
+    }
+    require(residual_changed_any, "non-zero v10 residual head must affect score");
+}
+
+void test_v10_inference_paths_agree() {
+    for (const std::uint32_t hl : {34U, 48U, 256U}) {
+        koi::NnueNetwork net = koi::test::synthetic_network_v10(hl, 16U);
+        for (std::size_t idx = 0; idx < net.feature_weights.size(); ++idx) {
+            net.feature_weights[idx] =
+                static_cast<std::int16_t>(static_cast<int>((idx * 73U) % 1101U) - 550);
+        }
+        // Stress worst-case signed int8=-128 weights paired with max x_q=127.
+        for (std::size_t idx = 0; idx < net.l1_weights.size(); ++idx) {
+            net.l1_weights[idx] = (idx % 7U == 0U) ? static_cast<std::int8_t>(-128) :
+                ((idx % 7U == 1U) ? static_cast<std::int8_t>(127) : net.l1_weights[idx]);
+        }
+        for (const std::int32_t bias_offset : {0, -50'000, 50'000}) {
+            koi::NnueNetwork variant = net;
+            for (std::int32_t& b : variant.hidden_bias) {
+                b += bias_offset;
+            }
+            const auto weights = std::make_shared<const koi::NnueNetwork>(std::move(variant));
+            koi::NnueWorker w_scalar(weights);
+            koi::NnueWorker w_auto(weights);
+            koi::NnueWorker w_avx2(weights);
+            const std::array<std::string_view, 3> fens{{
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R b KQkq - 0 1",
+                "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+            }};
+            for (const std::string_view fen : fens) {
+                const koi::GameState state = require_state(fen);
+                const koi::EvaluationFeatures features = koi::EvaluationFeatureExtractor::extract(state);
+                const int expected = reference_v10_score(*weights, features, state.side_to_move());
+                const int s_stateless = w_scalar.evaluate(features, state.side_to_move(), koi::NnueInferencePath::scalar);
+                const int a_stateless = w_auto.evaluate(features, state.side_to_move(), koi::NnueInferencePath::automatic);
+                const int x_stateless = w_avx2.evaluate(features, state.side_to_move(), koi::NnueInferencePath::avx2_compatible);
+                const int s_state = w_scalar.evaluate(state, state.side_to_move(), koi::NnueInferencePath::scalar);
+                const int a_state = w_auto.evaluate(state, state.side_to_move(), koi::NnueInferencePath::automatic);
+                const int a_score_only = w_auto.evaluate_score_only(state, state.side_to_move(), koi::NnueInferencePath::automatic);
+                require(s_stateless == expected && a_stateless == expected &&
+                            x_stateless == expected && s_state == expected &&
+                            a_state == expected && a_score_only == expected &&
+                            w_auto.accumulator().values == w_scalar.accumulator().values &&
+                            w_avx2.accumulator().values == w_scalar.accumulator().values,
+                        "v10 scalar/NEON/AVX2 paths must agree bit-identically");
+            }
+        }
+    }
+}
+
+void test_v10_incremental_and_hm_finny_parity() {
+    for (const std::int32_t bias_offset : {0, 45'000}) {
+        koi::NnueNetwork net = koi::test::synthetic_network_v10(64U, 16U);
+        for (std::int32_t& b : net.hidden_bias) {
+            b += bias_offset;
+        }
+        const auto weights = std::make_shared<const koi::NnueNetwork>(std::move(net));
+        walk_incremental_game("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 28,
+                              0xA1A1A1A1ULL, weights);
+        walk_incremental_game("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", 16, 0xA2A2A2A2ULL, weights);
+        play_scripted_incremental("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+                                  {"e1d1", "e8d8", "d1e1", "d8e8", "e1d2", "e8d7", "d2d3", "d7d6", "d3e3"},
+                                  weights);
+        play_scripted_incremental("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", {"e1g1", "e8c8"}, weights);
+        play_scripted_incremental("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", {"e1c1", "e8g8"}, weights);
+        play_scripted_incremental("rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3",
+                                  {"e5f6"}, weights);
+        play_scripted_incremental("n3k3/1P6/8/8/8/8/8/4K3 w - - 0 1", {"b7a8q"}, weights);
     }
 }
 
@@ -2992,6 +3267,13 @@ int main(int argc, char** argv) {
          test_v9_incremental_and_hm_finny_parity},
         {"NNUE score-only parity and v9 lazy accumulator",
          test_evaluate_score_only_all_versions_and_v9_lazy_accumulator},
+        {"NNUE v10 container round trip and validation",
+         test_v10_container_round_trip_and_validation},
+        {"NNUE v10 zero residual identity and mirror invariance",
+         test_v10_zero_residual_identity_and_mirror_invariance},
+        {"NNUE v10 inference paths agree", test_v10_inference_paths_agree},
+        {"NNUE v10 incremental and HM Finny parity",
+         test_v10_incremental_and_hm_finny_parity},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

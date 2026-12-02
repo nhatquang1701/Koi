@@ -60,6 +60,16 @@ namespace koi::detail {
     return manifest.version == kKoiNnueHalfkaHmV9FormatVersion;
 }
 
+[[nodiscard]] constexpr bool is_halfka_hm_v10(
+    const NnueManifest& manifest) noexcept {
+    return manifest.version == kKoiNnueHalfkaHmV10FormatVersion;
+}
+
+[[nodiscard]] constexpr bool uses_halfka_hm_v2(
+    const NnueManifest& manifest) noexcept {
+    return is_halfka_hm_v9(manifest) || is_halfka_hm_v10(manifest);
+}
+
 // Versions 5 and 6 share the feature set, the header skeleton, and the
 // incremental path; only the L1 stage and the payload size differ.
 [[nodiscard]] constexpr bool uses_halfka_threat_features(

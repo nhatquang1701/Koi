@@ -51,6 +51,11 @@ inline constexpr std::uint32_t kKoiNnueHalfkaThreatV8FormatVersion = 8;
 // buckets), dual-perspective SCReLU (QA=255, QB=64, EVAL_SCALE=400 packed in
 // header bytes 28..31), and 8 piece-count output buckets.
 inline constexpr std::uint32_t kKoiNnueHalfkaHmV9FormatVersion = 9;
+// Version 10 extends v9 (`halfka-hm-v2`, 7680 inputs, exact 2*H SCReLU linear
+// skip) with a bucketed quantized non-linear residual head
+// (`2*H SCReLU -> L1 SCReLU -> 1`, with L1 in [8, 128] divisible by 4, int8 L1
+// weights, int32 L1 biases, and int16 residual output weights).
+inline constexpr std::uint32_t kKoiNnueHalfkaHmV10FormatVersion = 10;
 inline constexpr std::uint32_t kKoiNnueHalfkaKingBucketV1FeatureCount =
     static_cast<std::uint32_t>(kNnueHalfkaKingBucketV1FeatureCount);
 inline constexpr std::uint32_t kKoiNnueHalfkaThreatV5FeatureCount =
@@ -149,11 +154,15 @@ struct NnueNetwork {
     // bias is stored at the plain 127 scale.  Versions 2-5 leave it at zero.
     std::uint8_t l1_diff_shift = 0;
 
-    // Version 9 SCReLU quantization & scaling parameters stored in header bytes
-    // 28..31 (`qa`, `qb`, `eval_scale` u16 LE); versions 2-8 leave them zero.
+    // Version 9/10 SCReLU quantization & scaling parameters stored in header
+    // bytes 28..31 (`qa`, `qb`, `eval_scale` u16 LE); versions 2-8 leave them zero.
     std::uint8_t qa = 0;
     std::uint8_t qb = 0;
     std::uint16_t eval_scale = 0;
+    // Version 10 bucketed residual head output weights: bucket-major
+    // (output_buckets x l1_units) int16 values at scale `qb`. Versions 2-9
+    // leave this empty.
+    std::vector<std::int16_t> res_out_weights;
 
 };
 
@@ -356,6 +365,7 @@ private:
     bool threat_features_ = false;
     bool dual_v4_ = false;
     bool halfka_hm_v9_ = false;
+    bool halfka_hm_v10_ = false;
     bool overflow_safe_known_ = false;
     bool overflow_safe_ = false;
     bool int16_safe_known_ = false;

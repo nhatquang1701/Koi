@@ -17,6 +17,7 @@ using detail::accumulate_hidden_sparse_scalar;
 using detail::avx2_available;
 using detail::compute_int16_accumulator_safe;
 using detail::dispatch_finish_inference_v9_t;
+using detail::dispatch_finish_inference_v10_t;
 using detail::finish_inference_v4_dual_scalar;
 using detail::finish_inference_v4_dual_scalar_t;
 using detail::finish_inference_v4_scalar;
@@ -29,13 +30,16 @@ using detail::infer_network_sparse_v4;
 using detail::infer_network_sparse_v4_dual;
 using detail::infer_network_sparse_v5;
 using detail::infer_network_sparse_v9;
+using detail::infer_network_sparse_v10;
 using detail::is_halfka_dual_v4;
 using detail::is_halfka_hm_v9;
+using detail::is_halfka_hm_v10;
 using detail::is_halfka_king_bucket_v1;
 using detail::output_bucket_for_pieces;
 using detail::piece_count_bucket;
 using detail::piece_count_of;
 using detail::promotion_piece_type;
+using detail::uses_halfka_hm_v2;
 using detail::uses_halfka_threat_features;
 
 #if KOI_NNUE_COMPILED_AVX2
@@ -100,10 +104,12 @@ NnueWorker::NnueWorker(std::shared_ptr<const NnueNetwork> weights,
         const bool halfka_v4 = is_halfka_king_bucket_v1(weights_->manifest);
         const bool dual_v4 = is_halfka_dual_v4(weights_->manifest);
         const bool hm_v9 = is_halfka_hm_v9(weights_->manifest);
-        supports_incremental_ = halfka_v4 || hm_v9 || threat;
+        const bool hm_v10 = is_halfka_hm_v10(weights_->manifest);
+        supports_incremental_ = halfka_v4 || hm_v9 || hm_v10 || threat;
         threat_features_ = threat;
         dual_v4_ = dual_v4;
         halfka_hm_v9_ = hm_v9;
+        halfka_hm_v10_ = hm_v10;
     }
 }
 
@@ -115,11 +121,11 @@ void NnueWorker::ensure_accumulator_storage() {
     const bool threat = uses_halfka_threat_features(weights_->manifest);
     const bool halfka_v4 = is_halfka_king_bucket_v1(weights_->manifest);
     const bool dual_v4 = is_halfka_dual_v4(weights_->manifest);
-    const bool hm_v9 = is_halfka_hm_v9(weights_->manifest);
-    accumulator_.values.resize((dual_v4 || hm_v9) ? hidden_units * 2U : hidden_units);
+    const bool hm_v2 = uses_halfka_hm_v2(weights_->manifest);
+    accumulator_.values.resize((dual_v4 || hm_v2) ? hidden_units * 2U : hidden_units);
     accumulator_.bottleneck_values.resize(threat ? hidden_units :
         (halfka_v4 ? halfka_v4_head_inputs(weights_->manifest) :
-        (hm_v9 ? std::size_t{0} : weights_->manifest.layer_sizes[2])));
+        (hm_v2 ? std::size_t{0} : weights_->manifest.layer_sizes[2])));
 }
 
 int NnueWorker::evaluate(const EvaluationFeatures& features, const Color perspective,
@@ -129,6 +135,7 @@ int NnueWorker::evaluate(const EvaluationFeatures& features, const Color perspec
     }
     ensure_accumulator_storage();
     const bool use_hm_v9 = is_halfka_hm_v9(weights_->manifest);
+    const bool use_hm_v10 = is_halfka_hm_v10(weights_->manifest);
     const bool use_halfka = is_halfka_king_bucket_v1(weights_->manifest);
     const bool use_dual_halfka = is_halfka_dual_v4(weights_->manifest);
     const bool use_threat = uses_halfka_threat_features(weights_->manifest);
@@ -138,16 +145,21 @@ int NnueWorker::evaluate(const EvaluationFeatures& features, const Color perspec
         (path == NnueInferencePath::automatic && avx2_available());
     const bool use_simd = path != NnueInferencePath::scalar;
     int score = 0;
-    if (use_hm_v9) {
+    if (use_hm_v9 || use_hm_v10) {
         const Color mover = features.position.side_to_move;
         const NnueSparseFeaturesV4 own =
             EvaluationFeatureExtractor::encode_sparse_v9(features, mover);
         const NnueSparseFeaturesV4 opp =
             EvaluationFeatureExtractor::encode_sparse_v9(features, opposite(mover));
-        score = infer_network_sparse_v9(
-            *weights_, std::span<const std::uint16_t>(own.indices.data(), own.count),
-            std::span<const std::uint16_t>(opp.indices.data(), opp.count),
-            piece_count_bucket(features), accumulator_, use_avx2, use_simd);
+        score = use_hm_v10 ?
+            infer_network_sparse_v10(
+                *weights_, std::span<const std::uint16_t>(own.indices.data(), own.count),
+                std::span<const std::uint16_t>(opp.indices.data(), opp.count),
+                piece_count_bucket(features), accumulator_, use_avx2, use_simd) :
+            infer_network_sparse_v9(
+                *weights_, std::span<const std::uint16_t>(own.indices.data(), own.count),
+                std::span<const std::uint16_t>(opp.indices.data(), opp.count),
+                piece_count_bucket(features), accumulator_, use_avx2, use_simd);
     } else if (use_threat) {
         // Both perspectives feed the head: own is the side to move, opponent
         // is the other side.  The sign flip below keeps the documented
@@ -244,7 +256,7 @@ KOI_NNUE_NOINLINE int NnueWorker::evaluate_state_fallback_impl(
         const std::size_t slot = static_cast<std::size_t>(slot_cursor_);
         if (!threat) {
             materialize_slot_perspective_v4(state, mover_index, slot);
-            if (dual_v4_ || halfka_hm_v9_) {
+            if (dual_v4_ || halfka_hm_v9_ || halfka_hm_v10_) {
                 materialize_slot_perspective_v4(state, opponent_index, slot);
             }
         }
@@ -261,6 +273,7 @@ KOI_NNUE_NOINLINE int NnueWorker::evaluate_state_fallback_impl(
         if (!threat) {
             const ExchangeSnapshot snap = state.exchange_snapshot();
             const auto& bbs = *snap.piece_bitboards;
+            const bool hm_v2 = halfka_hm_v9_ || halfka_hm_v10_;
             for (std::size_t index = 0; index < kIncrementalPerspectives; ++index) {
                 const Color real = index == 0U ? Color::white : Color::black;
                 const std::size_t color_idx = real == Color::white ? 0U : 1U;
@@ -269,7 +282,7 @@ KOI_NNUE_NOINLINE int NnueWorker::evaluate_state_fallback_impl(
                 const Square king_sq = king_bb != 0 ?
                     Square::from_index(static_cast<std::uint8_t>(std::countr_zero(king_bb))) :
                     Square{};
-                const std::size_t bucket = halfka_hm_v9_ ?
+                const std::size_t bucket = hm_v2 ?
                     EvaluationFeatureExtractor::halfka_hm_v2_finny_slot_for_square(king_sq, real) :
                     EvaluationFeatureExtractor::halfka_king_bucket_for_square(king_sq, real);
                 refresh_finny_bucket_v4(bbs, real, bucket, scratch_values_[index].data());
@@ -325,6 +338,9 @@ KOI_NNUE_NOINLINE int NnueWorker::evaluate_state_fallback_impl(
             score = finish_inference_v5_scalar(*weights_, mover_sums, opponent_sums,
                                                bucket, accumulator_);
         }
+    } else if (halfka_hm_v10_) {
+        score = dispatch_finish_inference_v10_t<std::int32_t, WriteAccumulator>(
+            *weights_, mover_sums, opponent_sums, bucket, accumulator_, use_avx2, use_simd);
     } else if (halfka_hm_v9_) {
         score = dispatch_finish_inference_v9_t<std::int32_t, WriteAccumulator>(
             *weights_, mover_sums, opponent_sums, bucket, accumulator_, use_avx2, use_simd);
@@ -397,7 +413,8 @@ int NnueWorker::evaluate_state_impl(const GameState& state, const Color perspect
         if (slot_computed_[mover_index][slot] == 0) {
             materialize_slot_perspective_v4_impl<std::int16_t>(state, mover_index, slot);
         }
-        if ((dual_v4_ || halfka_hm_v9_) && slot_computed_[opponent_index][slot] == 0) {
+        if ((dual_v4_ || halfka_hm_v9_ || halfka_hm_v10_) &&
+            slot_computed_[opponent_index][slot] == 0) {
             materialize_slot_perspective_v4_impl<std::int16_t>(state, opponent_index, slot);
         }
         mover_sums_16 = std::span<const std::int16_t>(
@@ -414,6 +431,7 @@ int NnueWorker::evaluate_state_impl(const GameState& state, const Color perspect
     } else {
         const ExchangeSnapshot snap = state.exchange_snapshot();
         const auto& bbs = *snap.piece_bitboards;
+        const bool hm_v2 = halfka_hm_v9_ || halfka_hm_v10_;
         for (std::size_t index = 0; index < kIncrementalPerspectives; ++index) {
             const Color real = index == 0U ? Color::white : Color::black;
             const std::size_t color_idx = real == Color::white ? 0U : 1U;
@@ -422,7 +440,7 @@ int NnueWorker::evaluate_state_impl(const GameState& state, const Color perspect
             const Square king_sq = king_bb != 0 ?
                 Square::from_index(static_cast<std::uint8_t>(std::countr_zero(king_bb))) :
                 Square{};
-            const std::size_t bucket_idx = halfka_hm_v9_ ?
+            const std::size_t bucket_idx = hm_v2 ?
                 EvaluationFeatureExtractor::halfka_hm_v2_finny_slot_for_square(king_sq, real) :
                 EvaluationFeatureExtractor::halfka_king_bucket_for_square(king_sq, real);
             refresh_finny_bucket_v4_impl<std::int16_t>(
@@ -441,7 +459,10 @@ int NnueWorker::evaluate_state_impl(const GameState& state, const Color perspect
     }
     const std::size_t bucket = output_bucket_for_pieces(pieces);
     int score = 0;
-    if (halfka_hm_v9_) {
+    if (halfka_hm_v10_) {
+        score = dispatch_finish_inference_v10_t<std::int16_t, WriteAccumulator>(
+            *weights_, mover_sums_16, opponent_sums_16, bucket, accumulator_, use_avx2, use_simd);
+    } else if (halfka_hm_v9_) {
         score = dispatch_finish_inference_v9_t<std::int16_t, WriteAccumulator>(
             *weights_, mover_sums_16, opponent_sums_16, bucket, accumulator_, use_avx2, use_simd);
     } else if (dual_v4_) {
@@ -511,6 +532,7 @@ void NnueWorker::ensure_incremental_storage() {
     threat_features_ = uses_halfka_threat_features(weights_->manifest);
     dual_v4_ = is_halfka_dual_v4(weights_->manifest);
     halfka_hm_v9_ = is_halfka_hm_v9(weights_->manifest);
+    halfka_hm_v10_ = is_halfka_hm_v10(weights_->manifest);
     if (!int16_safe_known_) {
         int16_safe_ = compute_int16_accumulator_safe(*weights_);
         int16_safe_known_ = true;
@@ -518,7 +540,7 @@ void NnueWorker::ensure_incremental_storage() {
         int16_safe_ = false;
     }
     const std::size_t finny_slots =
-        halfka_hm_v9_ ? kNnueFinnyBucketCapacity : kNnueKingBucketCount;
+        (halfka_hm_v9_ || halfka_hm_v10_) ? kNnueFinnyBucketCapacity : kNnueKingBucketCount;
     const std::size_t slot_entries = kIncrementalSlotCount * hidden_units_;
     if (int16_safe_) {
         int16_slot_stride_ = slot_entries;
@@ -646,10 +668,11 @@ void NnueWorker::refresh_finny_bucket_v4_impl(
         cached_sums = finny_values_[index].data() + bucket * hidden_units_;
     }
 
-    const std::size_t feat_bucket = halfka_hm_v9_ ? (bucket >> 1U) : bucket;
+    const bool hm_v2 = halfka_hm_v9_ || halfka_hm_v10_;
+    const std::size_t feat_bucket = hm_v2 ? (bucket >> 1U) : bucket;
     const std::size_t base = feat_bucket * kNnuePieceSquareV1FeatureCount;
     const std::size_t sq_xor = (perspective == Color::white ? 0U : 56U) ^
-        (halfka_hm_v9_ && (bucket & 1U) != 0U ? 7U : 0U);
+        (hm_v2 && (bucket & 1U) != 0U ? 7U : 0U);
 
     if (finny_valid_[index][bucket] == 0) {
         std::array<std::uint16_t, kNnueSparseFeatureCapacityV4> active_buf;
@@ -825,7 +848,7 @@ void NnueWorker::refresh_slot_perspective_v4_finny(const GameState& state,
     const Square king_sq = king_bb != 0 ?
         Square::from_index(static_cast<std::uint8_t>(std::countr_zero(king_bb))) :
         Square{};
-    const std::size_t bucket = halfka_hm_v9_ ?
+    const std::size_t bucket = (halfka_hm_v9_ || halfka_hm_v10_) ?
         EvaluationFeatureExtractor::halfka_hm_v2_finny_slot_for_square(king_sq, perspective) :
         EvaluationFeatureExtractor::halfka_king_bucket_for_square(king_sq, perspective);
     refresh_finny_bucket_v4(
@@ -1721,10 +1744,11 @@ void NnueWorker::materialize_slot_perspective_v4_impl(const GameState& state,
     const std::int16_t* const weight_base = weights_->feature_weights.data();
     const std::size_t count = hidden_units_;
     const std::size_t bucket = slot_buckets_[index][slot];
-    const std::size_t feat_bucket = halfka_hm_v9_ ? (bucket >> 1U) : bucket;
+    const bool hm_v2 = halfka_hm_v9_ || halfka_hm_v10_;
+    const std::size_t feat_bucket = hm_v2 ? (bucket >> 1U) : bucket;
     const std::size_t base = feat_bucket * kNnuePieceSquareV1FeatureCount;
     const std::size_t sq_xor = (real == Color::white ? 0U : 56U) ^
-        (halfka_hm_v9_ && (bucket & 1U) != 0U ? 7U : 0U);
+        (hm_v2 && (bucket & 1U) != 0U ? 7U : 0U);
     const auto feature_idx = [&](const Piece pc, const Square sq) noexcept -> std::uint16_t {
         const std::size_t type = static_cast<std::size_t>(pc.type);
         const std::size_t plane = pc.color == real ? (type - 1U) : (type + 5U);
@@ -1857,7 +1881,7 @@ void NnueWorker::on_make_move_with_key(const GameState& child, const MoveMetadat
         if (moving == PieceType::king) {
             const std::size_t mover_idx = mover == Color::white ? 0U : 1U;
             slot_buckets_[mover_idx][child_idx] = static_cast<std::uint8_t>(
-                halfka_hm_v9_ ?
+                (halfka_hm_v9_ || halfka_hm_v10_) ?
                     EvaluationFeatureExtractor::halfka_hm_v2_finny_slot_for_square(
                         metadata.move.to(), mover) :
                     EvaluationFeatureExtractor::halfka_king_bucket_for_square(
