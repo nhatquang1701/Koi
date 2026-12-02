@@ -1544,7 +1544,14 @@ void test_short_search_rejects_the_c5b4_queen_check_trap() {
             "the c5b4 fixture must contain both reviewed legal moves");
 
     koi::SearchLimits limits;
+#if defined(__SANITIZE_THREAD__)
+    // ThreadSanitizer slows the instrumented ClassicalEvaluator search by
+    // roughly an order of magnitude, so 250 ms can stop at depth 3 (~500 nodes)
+    // before the queen-check trap is refuted.
+    limits.movetime = 3000ms;
+#else
     limits.movetime = 250ms;
+#endif
     koi::SearchOptions options;
     // Keep the 250 ms short-search contract free of cold 512 MiB page-fault
     // stalls and Lazy SMP helper-TT races, and use ClassicalEvaluator since
