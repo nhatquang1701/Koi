@@ -409,6 +409,9 @@ class EloEstimateTests(unittest.TestCase):
             eval_file_v10 = make_eval_file(directory, version=10, name="net-v10.nnue").resolve()
             evaluator_v10 = elo_estimate.load_koi_evaluator(eval_file_v10)
             self.assertEqual((evaluator_v10.mode, evaluator_v10.container_version), ("nnue-v10", 10))
+            eval_file_v11 = make_eval_file(directory, version=11, name="net-v11.nnue").resolve()
+            evaluator_v11 = elo_estimate.load_koi_evaluator(eval_file_v11)
+            self.assertEqual((evaluator_v11.mode, evaluator_v11.container_version), ("nnue-v11", 11))
             self.assertEqual(evaluator.size_bytes, eval_file.stat().st_size)
             self.assertEqual(evaluator.sha256, hashlib.sha256(eval_file.read_bytes()).hexdigest())
             anchor = elo_estimate.Anchor("stockfish-1600", paths["stockfish.exe"], 1600, "test", 1600)
@@ -431,6 +434,12 @@ class EloEstimateTests(unittest.TestCase):
             )
             self.assertEqual(command_v10[command_v10.index("-KoiEvalFile") + 1], str(eval_file_v10))
             self.assertEqual(command_v10[command_v10.index("-KoiEvaluatorMode") + 1], "nnue-v10")
+            command_v11 = elo_estimate._harness_command(
+                "powershell-test", paths["koi.exe"], paths["replay.exe"], anchor, paths["openings"],
+                directory / "out", "white", "1+0", None, classical_options, evaluator=evaluator_v11,
+            )
+            self.assertEqual(command_v11[command_v11.index("-KoiEvalFile") + 1], str(eval_file_v11))
+            self.assertEqual(command_v11[command_v11.index("-KoiEvaluatorMode") + 1], "nnue-v11")
             classical = elo_estimate._harness_command(
                 "powershell-test", paths["koi.exe"], paths["replay.exe"], anchor, paths["openings"],
                 directory / "out", "white", "1+0", None, classical_options,

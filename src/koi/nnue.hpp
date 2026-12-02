@@ -56,6 +56,11 @@ inline constexpr std::uint32_t kKoiNnueHalfkaHmV9FormatVersion = 9;
 // (`2*H SCReLU -> L1 SCReLU -> 1`, with L1 in [8, 128] divisible by 4, int8 L1
 // weights, int32 L1 biases, and int16 residual output weights).
 inline constexpr std::uint32_t kKoiNnueHalfkaHmV10FormatVersion = 10;
+// Version 11 extends v10 with a second bucketed dual-activation residual layer
+// (`L1 -> [SCReLU, CReLU] 2*L1 -> L2 SCReLU -> 1`, with `layer_sizes[3]`
+// packing `(L2 << 16) | L1`, both in [8, 128] divisible by 4, int8 L2 weights,
+// int32 L2 biases, and int16 L2 residual output weights).
+inline constexpr std::uint32_t kKoiNnueHalfkaHmV11FormatVersion = 11;
 inline constexpr std::uint32_t kKoiNnueHalfkaKingBucketV1FeatureCount =
     static_cast<std::uint32_t>(kNnueHalfkaKingBucketV1FeatureCount);
 inline constexpr std::uint32_t kKoiNnueHalfkaThreatV5FeatureCount =
@@ -67,6 +72,8 @@ inline constexpr std::uint32_t kKoiNnueMinimumHiddenUnits = 32;
 inline constexpr std::uint32_t kKoiNnueMaximumHiddenUnits = 8192;
 inline constexpr std::uint32_t kKoiNnueMinimumL1Units = 8;
 inline constexpr std::uint32_t kKoiNnueMaximumL1Units = 128;
+inline constexpr std::uint32_t kKoiNnueMinimumL2Units = 8;
+inline constexpr std::uint32_t kKoiNnueMaximumL2Units = 128;
 // Upper bound for every explicit fixed-point right shift stored in a v3/v4
 // header.  Values beyond this cannot be expressed meaningfully by the integer
 // pipelines the containers target.
@@ -154,16 +161,25 @@ struct NnueNetwork {
     // bias is stored at the plain 127 scale.  Versions 2-5 leave it at zero.
     std::uint8_t l1_diff_shift = 0;
 
-    // Version 9/10 SCReLU quantization & scaling parameters stored in header
+    // Version 9/10/11 SCReLU quantization & scaling parameters stored in header
     // bytes 28..31 (`qa`, `qb`, `eval_scale` u16 LE); versions 2-8 leave them zero.
     std::uint8_t qa = 0;
     std::uint8_t qb = 0;
     std::uint16_t eval_scale = 0;
-    // Version 10 bucketed residual head output weights: bucket-major
+    // Version 10/11 bucketed residual L1 output weights: bucket-major
     // (output_buckets x l1_units) int16 values at scale `qb`. Versions 2-9
     // leave this empty.
     std::vector<std::int16_t> res_out_weights;
-    // Derived load-time cache for v10 transposed 4-byte-chunk L1 weights
+    // Version 11 bucketed dual-activation L2 residual head:
+    // `l2_weights` is bucket-major, unit-major (output_buckets x l2_units x 2*l1_units)
+    // int8 weights at scale `qb` applied to `[SCReLU(L1), CReLU(L1)]` (both scaled to
+    // `qa^2 / 512` in `[0, 127]`); `l2_bias` is (output_buckets x l2_units) int32 biases
+    // at scale `qa^2 * qb / 512`; `res2_out_weights` is (output_buckets x l2_units)
+    // int16 weights at scale `qb`. Versions 2-10 leave all three empty.
+    std::vector<std::int8_t> l2_weights;
+    std::vector<std::int32_t> l2_bias;
+    std::vector<std::int16_t> res2_out_weights;
+    // Derived load-time cache for v10/v11 transposed 4-byte-chunk L1 weights
     // (`[bucket][chunk][unit][4]` when `(2 * hidden_units) % 4 == 0`).
     // Not serialized; populated automatically by `NnueLoader::load()`.
     std::vector<std::int8_t> l1_weights_transposed;

@@ -25,7 +25,7 @@ OPENING_LINE = re.compile(
 )
 RESULTS = {"1-0", "0-1", "1/2-1/2"}
 UCI_MOVE = re.compile(r"^[a-h][1-8][a-h][1-8][nbrq]?$")
-NNUE_EVALUATOR_MODES = frozenset({"nnue-v4", "nnue-v5", "nnue-v6", "nnue-v8", "nnue-v9", "nnue-v10"})
+NNUE_EVALUATOR_MODES = frozenset({"nnue-v4", "nnue-v5", "nnue-v6", "nnue-v8", "nnue-v9", "nnue-v10", "nnue-v11"})
 EVALUATOR_MODES = frozenset({"classical"}) | NNUE_EVALUATOR_MODES
 SHA256_HEX = re.compile(r"^[0-9a-fA-F]{64}$")
 GIT_SHA_HEX = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")

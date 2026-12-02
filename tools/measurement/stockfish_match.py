@@ -93,7 +93,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--koi-eval-file", type=Path, help="Explicit Koi NNUE file forwarded as -KoiEvalFile")
     parser.add_argument(
         "--koi-evaluator-mode",
-        choices=("classical", "nnue-v4", "nnue-v5", "nnue-v6", "nnue-v8", "nnue-v9", "nnue-v10"),
+        choices=("classical", "nnue-v4", "nnue-v5", "nnue-v6", "nnue-v8", "nnue-v9", "nnue-v10", "nnue-v11"),
         help="Optional Koi evaluator attestation mode forwarded as -KoiEvaluatorMode",
     )
     parser.add_argument(

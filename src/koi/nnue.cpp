@@ -33,12 +33,12 @@ using detail::infer_network_sparse_v9;
 using detail::infer_network_sparse_v10;
 using detail::is_halfka_dual_v4;
 using detail::is_halfka_hm_v9;
-using detail::is_halfka_hm_v10;
 using detail::is_halfka_king_bucket_v1;
 using detail::output_bucket_for_pieces;
 using detail::piece_count_bucket;
 using detail::piece_count_of;
 using detail::promotion_piece_type;
+using detail::uses_halfka_hm_residual;
 using detail::uses_halfka_hm_v2;
 using detail::uses_halfka_threat_features;
 
@@ -103,7 +103,7 @@ NnueWorker::NnueWorker(std::shared_ptr<const NnueNetwork> weights,
         const bool halfka_v4 = is_halfka_king_bucket_v1(weights_->manifest);
         const bool dual_v4 = is_halfka_dual_v4(weights_->manifest);
         const bool hm_v9 = is_halfka_hm_v9(weights_->manifest);
-        const bool hm_v10 = is_halfka_hm_v10(weights_->manifest);
+        const bool hm_v10 = uses_halfka_hm_residual(weights_->manifest);
         supports_incremental_ = halfka_v4 || hm_v9 || hm_v10 || threat;
         threat_features_ = threat;
         dual_v4_ = dual_v4;
@@ -134,7 +134,7 @@ int NnueWorker::evaluate(const EvaluationFeatures& features, const Color perspec
     }
     ensure_accumulator_storage();
     const bool use_hm_v9 = is_halfka_hm_v9(weights_->manifest);
-    const bool use_hm_v10 = is_halfka_hm_v10(weights_->manifest);
+    const bool use_hm_v10 = uses_halfka_hm_residual(weights_->manifest);
     const bool use_halfka = is_halfka_king_bucket_v1(weights_->manifest);
     const bool use_dual_halfka = is_halfka_dual_v4(weights_->manifest);
     const bool use_threat = uses_halfka_threat_features(weights_->manifest);
@@ -531,7 +531,7 @@ void NnueWorker::ensure_incremental_storage() {
     threat_features_ = uses_halfka_threat_features(weights_->manifest);
     dual_v4_ = is_halfka_dual_v4(weights_->manifest);
     halfka_hm_v9_ = is_halfka_hm_v9(weights_->manifest);
-    halfka_hm_v10_ = is_halfka_hm_v10(weights_->manifest);
+    halfka_hm_v10_ = uses_halfka_hm_residual(weights_->manifest);
     if (!int16_safe_known_) {
         int16_safe_ = compute_int16_accumulator_safe(*weights_);
         int16_safe_known_ = true;

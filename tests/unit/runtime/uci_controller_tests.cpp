@@ -3819,6 +3819,22 @@ void test_uci_support_helpers_direct() {
                 std::string::npos,
             "format_nnue_info must format v10 residual L1 width");
 
+    koi::NnueNetwork v11_sample = net_info_sample;
+    v11_sample.manifest.version = 11;
+    v11_sample.manifest.layer_sizes = {7680, 256, 8, (16U << 16U) | 16U};
+    require(format_nnue_info("v11.nnue", v11_sample)
+                    .find("Architecture   : 7680 -> 256 x 2 -> 8 (+ residual L1=16, L2=16)\n") !=
+                std::string::npos,
+            "format_nnue_info must format v11 residual L1 and L2 widths");
+    const koi::NnueEvaluator v11_eval(
+        std::make_shared<const koi::NnueNetwork>(koi::test::synthetic_network_v11(64U, 16U, 16U)));
+    const std::string v11_eval_summary = format_eval_summary(startpos, &v11_eval, false);
+    require(v11_eval_summary.find("NNUE (v11 halfka-hm-v2, 7680->64x2->8 + res L1=16 L2=16)") !=
+                    std::string::npos &&
+                v11_eval_summary.find("(QA=255, QB=64, scale=400)") != std::string::npos,
+            "format_eval_summary must format v11 residual L1/L2 and QA/QB/scale; got:\n" +
+                v11_eval_summary);
+
     const koi::NnueEvaluator v5_eval(
         std::make_shared<const koi::NnueNetwork>(koi::test::synthetic_network_v5()));
     const std::string v5_eval_summary = format_eval_summary(startpos, &v5_eval, false);

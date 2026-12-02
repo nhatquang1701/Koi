@@ -101,6 +101,32 @@ class NnueInfoTest(unittest.TestCase):
             self.assertTrue(parsed["checksum_valid"])
             self.assertNotIn("hidden_shift", parsed)
 
+    def test_reads_v11_halfka_hm_dual_l2_residual_container(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "v11.nnue"
+            payload = b"\x09\x0a\x0b\x0c" * 16
+            container = _build_container(
+                11,
+                (7680, 256, 8, (16 << 16) | 16),
+                struct.pack("<BBH", 255, 64, 400),
+                b"halfka-hm-v2",
+                payload,
+            )
+            path.write_bytes(container)
+            parsed = self.info.read_container(path)
+            self.assertEqual(parsed["version"], 11)
+            self.assertEqual(parsed["input_units"], 7680)
+            self.assertEqual(parsed["hidden"], 256)
+            self.assertEqual(parsed["output_buckets"], 8)
+            self.assertEqual(parsed["l1"], 16)
+            self.assertEqual(parsed["l2"], 16)
+            self.assertEqual(parsed["qa"], 255)
+            self.assertEqual(parsed["qb"], 64)
+            self.assertEqual(parsed["eval_scale"], 400)
+            self.assertEqual(parsed["feature_set"], "halfka-hm-v2")
+            self.assertTrue(parsed["checksum_valid"])
+            self.assertNotIn("hidden_shift", parsed)
+
     def test_reads_v4_dual_perspective_container(self):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "v4.nnue"

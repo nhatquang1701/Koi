@@ -1585,12 +1585,15 @@ template <typename SumT, bool WriteAccumulator = true>
         network, own_sums, opp_sums, bucket, accumulator, use_avx2, use_simd);
 }
 
-// v10 inference (`halfka-hm-v2` + bucketed SCReLU residual L1 head):
-// Extends v9's exact dual-perspective SCReLU linear skip (`2*H -> 1`) with a
-// quantized bucketed residual head (`2*H SCReLU -> L1 SCReLU -> 1`).
-// Input to L1 is `x_q[k] = (a[k] * a[k]) >> 9` in `[0, 127]` (valid as both
-// signed int8 and unsigned uint8), so AVX2 `_mm256_maddubs_epi16` never
-// saturates (`2 * 127 * 128 = 32512 <= 32767`) and NEON `SDOT` is exact.
+// v10/v11 inference (`halfka-hm-v2` + bucketed SCReLU residual head):
+// v10 extends v9's exact dual-perspective SCReLU linear skip (`2*H -> 1`) with
+// a quantized bucketed residual head (`2*H SCReLU -> L1 SCReLU -> 1`).
+// v11 adds a second bucketed dual-activation residual layer consuming
+// `[SCReLU(L1), CReLU(L1)]` (both scaled to `qa^2 / 512` in `[0, 127]`) into
+// `L2 SCReLU -> 1`, accumulated into `res_dot` at the exact same `qa^2 * qb`
+// scale. Inputs `x_q` and `l2_in` stay in `[0, 127]` (valid as both signed int8
+// and unsigned uint8), so AVX2 `_mm256_maddubs_epi16` never saturates
+// (`2 * 127 * 128 = 32512 <= 32767`) and NEON `SDOT` is exact.
 [[nodiscard]] inline int scale_v10_output(const NnueNetwork& network,
                                           const std::size_t bucket,
                                           const std::int64_t skip_dot,
@@ -1602,6 +1605,162 @@ template <typename SumT, bool WriteAccumulator = true>
     return clamp_score((total * static_cast<std::int64_t>(network.eval_scale)) / denom);
 }
 
+inline void build_v11_dual_l2_inputs(const std::size_t l1_units,
+                                     const std::uint32_t qa,
+                                     const std::int32_t* const c_vals,
+                                     std::int8_t* const l2_in) noexcept {
+    for (std::size_t u = 0; u < l1_units; ++u) {
+        const std::uint32_t cu = static_cast<std::uint32_t>(c_vals[u]);
+        l2_in[u] = static_cast<std::int8_t>((cu * cu) >> 9U);
+        l2_in[l1_units + u] = static_cast<std::int8_t>((cu * qa) >> 9U);
+    }
+}
+
+[[nodiscard]] inline std::int64_t finish_v11_dual_l2_scalar(
+    const NnueNetwork& network,
+    const std::size_t bucket,
+    const std::size_t l1_units,
+    const std::int32_t* const c_vals) noexcept {
+    const std::size_t l2_units = halfka_v11_l2_units(network.manifest);
+    const std::size_t two_l1 = 2U * l1_units;
+    const std::int64_t qa = static_cast<std::int64_t>(network.qa);
+    const std::int64_t denom_l2 = qa * static_cast<std::int64_t>(network.qb);
+    const bool fast_qa255_qb64 = network.qa == 255U && network.qb == 64U;
+
+    alignas(32) std::int8_t l2_in[2U * kKoiNnueMaximumL1Units];
+    build_v11_dual_l2_inputs(l1_units, static_cast<std::uint32_t>(network.qa), c_vals, l2_in);
+
+    const std::int8_t* const l2_w_bucket =
+        network.l2_weights.data() + bucket * l2_units * two_l1;
+    const std::int32_t* const l2_b_bucket =
+        network.l2_bias.data() + bucket * l2_units;
+    const std::int16_t* const res2_w_bucket =
+        network.res2_out_weights.data() + bucket * l2_units;
+    std::int64_t res2_dot = 0;
+    for (std::size_t v = 0; v < l2_units; ++v) {
+        const std::int8_t* const row = l2_w_bucket + v * two_l1;
+        std::int64_t acc = l2_b_bucket[v];
+        for (std::size_t k = 0; k < two_l1; ++k) {
+            acc += static_cast<std::int64_t>(l2_in[k]) * row[k];
+        }
+        if (acc > 0) {
+            const std::int64_t c2 = fast_qa255_qb64
+                ? std::min<std::int64_t>((acc * 8) / 255, 255)
+                : std::min<std::int64_t>((acc * 512) / denom_l2, qa);
+            res2_dot += c2 * c2 * static_cast<std::int64_t>(res2_w_bucket[v]);
+        }
+    }
+    return res2_dot;
+}
+
+#if KOI_NNUE_COMPILED_NEON
+[[nodiscard]] inline std::int64_t finish_v11_dual_l2_neon(
+    const NnueNetwork& network,
+    const std::size_t bucket,
+    const std::size_t l1_units,
+    const std::int32_t* const c_vals) noexcept {
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+    if (l1_units == 16U) {
+        const std::size_t l2_units = halfka_v11_l2_units(network.manifest);
+        const std::int64_t qa = static_cast<std::int64_t>(network.qa);
+        const std::int64_t denom_l2 = qa * static_cast<std::int64_t>(network.qb);
+        const bool fast_qa255_qb64 = network.qa == 255U && network.qb == 64U;
+
+        alignas(16) std::int8_t l2_in[32];
+        build_v11_dual_l2_inputs(16U, static_cast<std::uint32_t>(network.qa), c_vals, l2_in);
+
+        const int8x16_t in0 = vld1q_s8(l2_in);
+        const int8x16_t in1 = vld1q_s8(l2_in + 16U);
+        const int32x4_t zero = vdupq_n_s32(0);
+        const std::int8_t* const l2_w_bucket =
+            network.l2_weights.data() + bucket * l2_units * 32U;
+        const std::int32_t* const l2_b_bucket =
+            network.l2_bias.data() + bucket * l2_units;
+        const std::int16_t* const res2_w_bucket =
+            network.res2_out_weights.data() + bucket * l2_units;
+        std::int64_t res2_dot = 0;
+
+        for (std::size_t v = 0; v + 4U <= l2_units; v += 4U) {
+            const std::int8_t* const w0 = l2_w_bucket + (v + 0U) * 32U;
+            const std::int8_t* const w1 = l2_w_bucket + (v + 1U) * 32U;
+            const std::int8_t* const w2 = l2_w_bucket + (v + 2U) * 32U;
+            const std::int8_t* const w3 = l2_w_bucket + (v + 3U) * 32U;
+            int32x4_t s0 = vdotq_s32(zero, in0, vld1q_s8(w0));
+            int32x4_t s1 = vdotq_s32(zero, in0, vld1q_s8(w1));
+            int32x4_t s2 = vdotq_s32(zero, in0, vld1q_s8(w2));
+            int32x4_t s3 = vdotq_s32(zero, in0, vld1q_s8(w3));
+            s0 = vdotq_s32(s0, in1, vld1q_s8(w0 + 16U));
+            s1 = vdotq_s32(s1, in1, vld1q_s8(w1 + 16U));
+            s2 = vdotq_s32(s2, in1, vld1q_s8(w2 + 16U));
+            s3 = vdotq_s32(s3, in1, vld1q_s8(w3 + 16U));
+            const int32x4_t sums = vpaddq_s32(vpaddq_s32(s0, s1), vpaddq_s32(s2, s3));
+            alignas(16) std::int32_t d[4];
+            vst1q_s32(d, sums);
+            for (std::size_t j = 0; j < 4U; ++j) {
+                const std::int64_t acc = static_cast<std::int64_t>(l2_b_bucket[v + j]) + d[j];
+                if (acc > 0) {
+                    const std::int64_t c2 = fast_qa255_qb64
+                        ? std::min<std::int64_t>((acc * 8) / 255, 255)
+                        : std::min<std::int64_t>((acc * 512) / denom_l2, qa);
+                    res2_dot += c2 * c2 * static_cast<std::int64_t>(res2_w_bucket[v + j]);
+                }
+            }
+        }
+        return res2_dot;
+    }
+#endif
+    return finish_v11_dual_l2_scalar(network, bucket, l1_units, c_vals);
+}
+#endif
+
+#if KOI_NNUE_COMPILED_AVX2
+[[nodiscard]] inline std::int64_t finish_v11_dual_l2_avx2(
+    const NnueNetwork& network,
+    const std::size_t bucket,
+    const std::size_t l1_units,
+    const std::int32_t* const c_vals) noexcept {
+    if (l1_units == 16U) {
+        const std::size_t l2_units = halfka_v11_l2_units(network.manifest);
+        const std::int64_t qa = static_cast<std::int64_t>(network.qa);
+        const std::int64_t denom_l2 = qa * static_cast<std::int64_t>(network.qb);
+        const bool fast_qa255_qb64 = network.qa == 255U && network.qb == 64U;
+
+        alignas(32) std::int8_t l2_in[32];
+        build_v11_dual_l2_inputs(16U, static_cast<std::uint32_t>(network.qa), c_vals, l2_in);
+
+        const __m256i vx = _mm256_load_si256(reinterpret_cast<const __m256i*>(l2_in));
+        const __m256i ones16 = _mm256_set1_epi16(1);
+        const std::int8_t* const l2_w_bucket =
+            network.l2_weights.data() + bucket * l2_units * 32U;
+        const std::int32_t* const l2_b_bucket =
+            network.l2_bias.data() + bucket * l2_units;
+        const std::int16_t* const res2_w_bucket =
+            network.res2_out_weights.data() + bucket * l2_units;
+        std::int64_t res2_dot = 0;
+
+        for (std::size_t v = 0; v < l2_units; ++v) {
+            const __m256i vw = _mm256_loadu_si256(
+                reinterpret_cast<const __m256i*>(l2_w_bucket + v * 32U));
+            const __m256i p = _mm256_madd_epi16(_mm256_maddubs_epi16(vx, vw), ones16);
+            __m128i s128 = _mm_add_epi32(
+                _mm256_castsi256_si128(p), _mm256_extracti128_si256(p, 1));
+            s128 = _mm_add_epi32(s128, _mm_shuffle_epi32(s128, _MM_SHUFFLE(1, 0, 3, 2)));
+            s128 = _mm_add_epi32(s128, _mm_shuffle_epi32(s128, _MM_SHUFFLE(2, 3, 0, 1)));
+            const std::int64_t acc =
+                static_cast<std::int64_t>(l2_b_bucket[v]) + _mm_cvtsi128_si32(s128);
+            if (acc > 0) {
+                const std::int64_t c2 = fast_qa255_qb64
+                    ? std::min<std::int64_t>((acc * 8) / 255, 255)
+                    : std::min<std::int64_t>((acc * 512) / denom_l2, qa);
+                res2_dot += c2 * c2 * static_cast<std::int64_t>(res2_w_bucket[v]);
+            }
+        }
+        return res2_dot;
+    }
+    return finish_v11_dual_l2_scalar(network, bucket, l1_units, c_vals);
+}
+#endif
+
 template <typename SumT, bool WriteAccumulator = true>
 [[nodiscard]] int finish_inference_v10_scalar_t(const NnueNetwork& network,
                                                 std::span<const SumT> own_sums,
@@ -1610,7 +1769,8 @@ template <typename SumT, bool WriteAccumulator = true>
                                                 NnueAccumulator& accumulator) noexcept {
     const std::size_t hidden_units = network.manifest.layer_sizes[1];
     const std::size_t two_h = 2U * hidden_units;
-    const std::size_t l1_units = network.manifest.layer_sizes[3];
+    const std::size_t l1_units = halfka_hm_l1_units(network.manifest);
+    const bool has_v11_l2 = is_halfka_hm_v11(network.manifest);
     const std::int32_t qa = static_cast<std::int32_t>(network.qa);
     const std::int64_t denom_l1 = static_cast<std::int64_t>(network.qa) * network.qb;
     const auto* const own_skip = network.bottleneck_weights.data() + bucket * two_h;
@@ -1652,6 +1812,7 @@ template <typename SumT, bool WriteAccumulator = true>
         network.l1_bias.data() + bucket * l1_units;
     const std::int16_t* const res_w_bucket =
         network.res_out_weights.data() + bucket * l1_units;
+    std::array<std::int32_t, kKoiNnueMaximumL1Units> c_vals{};
     std::int64_t res_dot = 0;
     for (std::size_t u = 0; u < l1_units; ++u) {
         const std::int8_t* const row = l1_w_bucket + u * two_h;
@@ -1662,24 +1823,31 @@ template <typename SumT, bool WriteAccumulator = true>
         if (l1_acc > 0) {
             const std::int64_t c = std::min<std::int64_t>(
                 (l1_acc * 512) / denom_l1, static_cast<std::int64_t>(qa));
+            c_vals[u] = static_cast<std::int32_t>(c);
             res_dot += c * c * static_cast<std::int64_t>(res_w_bucket[u]);
         }
+    }
+    if (has_v11_l2) {
+        res_dot += finish_v11_dual_l2_scalar(network, bucket, l1_units, c_vals.data());
     }
     return scale_v10_output(network, bucket, skip_dot, res_dot);
 }
 
+template <int SimdMode = 0>
 [[nodiscard]] inline std::int64_t finish_v10_l1_16_dots(
     const NnueNetwork& network,
     const std::size_t bucket,
     const std::int32_t* const dots) noexcept {
     const std::int32_t* const l1_b = network.l1_bias.data() + bucket * 16U;
     const std::int16_t* const res_w = network.res_out_weights.data() + bucket * 16U;
+    std::int32_t c_vals[16];
     std::int64_t res_dot = 0;
     if (network.qa == 255U && network.qb == 64U) {
         for (std::size_t u = 0; u < 16U; ++u) {
             const std::int64_t acc = static_cast<std::int64_t>(l1_b[u]) + dots[u];
             const std::int64_t pos = acc > 0 ? acc : 0;
             const std::int64_t c = std::min<std::int64_t>((pos * 8) / 255, 255);
+            c_vals[u] = static_cast<std::int32_t>(c);
             res_dot += c * c * static_cast<std::int64_t>(res_w[u]);
         }
     } else {
@@ -1689,8 +1857,24 @@ template <typename SumT, bool WriteAccumulator = true>
             const std::int64_t acc = static_cast<std::int64_t>(l1_b[u]) + dots[u];
             const std::int64_t pos = acc > 0 ? acc : 0;
             const std::int64_t c = std::min<std::int64_t>((pos * 512) / denom_l1, qa);
+            c_vals[u] = static_cast<std::int32_t>(c);
             res_dot += c * c * static_cast<std::int64_t>(res_w[u]);
         }
+    }
+    if (is_halfka_hm_v11(network.manifest)) {
+#if KOI_NNUE_COMPILED_NEON
+        if constexpr (SimdMode == 1) {
+            res_dot += finish_v11_dual_l2_neon(network, bucket, 16U, c_vals);
+            return res_dot;
+        }
+#endif
+#if KOI_NNUE_COMPILED_AVX2
+        if constexpr (SimdMode == 2) {
+            res_dot += finish_v11_dual_l2_avx2(network, bucket, 16U, c_vals);
+            return res_dot;
+        }
+#endif
+        res_dot += finish_v11_dual_l2_scalar(network, bucket, 16U, c_vals);
     }
     return res_dot;
 }
@@ -1797,7 +1981,7 @@ template <typename SumT, bool WriteAccumulator = true>
     vst1q_s32(dots + 8, vaddq_s32(vaddq_s32(a2_l1, b2_l1), vaddq_s32(c2_l1, d2_l1)));
     vst1q_s32(dots + 12, vaddq_s32(vaddq_s32(a3_l1, b3_l1), vaddq_s32(c3_l1, d3_l1)));
     return scale_v10_output(
-        network, bucket, skip_dot, finish_v10_l1_16_dots(network, bucket, dots));
+        network, bucket, skip_dot, finish_v10_l1_16_dots<1>(network, bucket, dots));
 }
 #endif
 
@@ -1885,7 +2069,8 @@ template <typename SumT, bool WriteAccumulator = true>
                                               NnueAccumulator& accumulator) noexcept {
     const std::size_t hidden_units = network.manifest.layer_sizes[1];
     const std::size_t two_h = 2U * hidden_units;
-    const std::size_t l1_units = network.manifest.layer_sizes[3];
+    const std::size_t l1_units = halfka_hm_l1_units(network.manifest);
+    const bool has_v11_l2 = is_halfka_hm_v11(network.manifest);
     const std::int32_t qa_i32 = static_cast<std::int32_t>(network.qa);
     const std::int64_t terms_per_lane =
         static_cast<std::int64_t>((two_h + 15U) / 16U);
@@ -1953,6 +2138,7 @@ template <typename SumT, bool WriteAccumulator = true>
     const std::int16_t* const res_w_bucket =
         network.res_out_weights.data() + bucket * l1_units;
     const std::int64_t denom_l1 = static_cast<std::int64_t>(network.qa) * network.qb;
+    std::array<std::int32_t, kKoiNnueMaximumL1Units> c_vals{};
     std::int64_t res_dot = 0;
 
     const bool fast_qa255_qb64 = network.qa == 255U && network.qb == 64U;
@@ -1962,6 +2148,7 @@ template <typename SumT, bool WriteAccumulator = true>
         const std::int64_t c = fast_qa255_qb64
             ? std::min<std::int64_t>((pos * 8) / 255, 255)
             : std::min<std::int64_t>((pos * 512) / denom_l1, static_cast<std::int64_t>(qa_i32));
+        c_vals[row_idx] = static_cast<std::int32_t>(c);
         res_dot += c * c * static_cast<std::int64_t>(res_w_bucket[row_idx]);
     };
 
@@ -2039,6 +2226,9 @@ template <typename SumT, bool WriteAccumulator = true>
         }
         finish_l1_unit(u, l1_acc);
     }
+    if (has_v11_l2) {
+        res_dot += finish_v11_dual_l2_neon(network, bucket, l1_units, c_vals.data());
+    }
     return scale_v10_output(network, bucket, skip_dot, res_dot);
 }
 #undef KOI_V10_NEON_ALWAYS_INLINE
@@ -2053,7 +2243,8 @@ template <typename SumT, bool WriteAccumulator = true>
                                               NnueAccumulator& accumulator) noexcept {
     const std::size_t hidden_units = network.manifest.layer_sizes[1];
     const std::size_t two_h = 2U * hidden_units;
-    const std::size_t l1_units = network.manifest.layer_sizes[3];
+    const std::size_t l1_units = halfka_hm_l1_units(network.manifest);
+    const bool has_v11_l2 = is_halfka_hm_v11(network.manifest);
     const std::int32_t qa_i32 = static_cast<std::int32_t>(network.qa);
     const std::int64_t terms_per_lane =
         static_cast<std::int64_t>((two_h + 15U) / 16U) * 2;
@@ -2215,7 +2406,7 @@ template <typename SumT, bool WriteAccumulator = true>
         _mm256_store_si256(reinterpret_cast<__m256i*>(dots), a0);
         _mm256_store_si256(reinterpret_cast<__m256i*>(dots + 8), a1);
         return scale_v10_output(
-            network, bucket, skip_dot, finish_v10_l1_16_dots(network, bucket, dots));
+            network, bucket, skip_dot, finish_v10_l1_16_dots<2>(network, bucket, dots));
     }
 
     const std::int8_t* const l1_w_bucket =
@@ -2225,6 +2416,7 @@ template <typename SumT, bool WriteAccumulator = true>
     const std::int16_t* const res_w_bucket =
         network.res_out_weights.data() + bucket * l1_units;
     const std::int64_t denom_l1 = static_cast<std::int64_t>(network.qa) * network.qb;
+    std::array<std::int32_t, kKoiNnueMaximumL1Units> c_vals{};
     std::int64_t res_dot = 0;
 
     const bool fast_qa255_qb64 = network.qa == 255U && network.qb == 64U;
@@ -2234,6 +2426,7 @@ template <typename SumT, bool WriteAccumulator = true>
         const std::int64_t c = fast_qa255_qb64
             ? std::min<std::int64_t>((pos * 8) / 255, 255)
             : std::min<std::int64_t>((pos * 512) / denom_l1, static_cast<std::int64_t>(qa_i32));
+        c_vals[row_idx] = static_cast<std::int32_t>(c);
         res_dot += c * c * static_cast<std::int64_t>(res_w_bucket[row_idx]);
     };
 
@@ -2287,6 +2480,9 @@ template <typename SumT, bool WriteAccumulator = true>
             l1_acc += static_cast<std::int64_t>(x_q[k]) * row[k];
         }
         finish_l1_unit(u, l1_acc);
+    }
+    if (has_v11_l2) {
+        res_dot += finish_v11_dual_l2_avx2(network, bucket, l1_units, c_vals.data());
     }
     return scale_v10_output(network, bucket, skip_dot, res_dot);
 }

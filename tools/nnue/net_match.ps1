@@ -18,12 +18,12 @@ target reports 'accepted-below-target' instead of 'candidate-stronger'.
 
 .PARAMETER NnueNet
 Path to the `.nnue` file used by the candidate side. The container must be a
-Koi v4, v5, v6, v8, v9, or v10 NNUE file; it is attested through uci_match.ps1's
+Koi v4, v5, v6, v8, v9, v10, or v11 NNUE file; it is attested through uci_match.ps1's
 -KoiEvalFile/-KoiEvaluatorMode path and its SHA-256 is recorded.
 
 .PARAMETER OpponentNet
 Path to the `.nnue` file used by the reference side. The container must be a
-Koi v4, v5, v6, v8, v9, or v10 NNUE file; its SHA-256 is recorded (the reference side has no
+Koi v4, v5, v6, v8, v9, v10, or v11 NNUE file; its SHA-256 is recorded (the reference side has no
 harness attestation path).
 
 .PARAMETER EnginePath
@@ -151,11 +151,12 @@ function Read-NnueContainerInfo {
         8 { 'nnue-v8' }
         9 { 'nnue-v9' }
         10 { 'nnue-v10' }
+        11 { 'nnue-v11' }
         default { $null }
     }
     if ($null -eq $evaluatorMode) {
         throw ("$Label uses NNUE container version $containerVersion, but net_match.ps1 only attests " +
-            'v4, v5, v6, v8, v9, and v10 containers through uci_match.ps1 -KoiEvaluatorMode.')
+            'v4, v5, v6, v8, v9, v10, and v11 containers through uci_match.ps1 -KoiEvaluatorMode.')
     }
     return [pscustomobject]@{
         ContainerVersion = $containerVersion

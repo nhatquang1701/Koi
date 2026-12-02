@@ -593,7 +593,7 @@ no-book result. Use a separate output path and licensed external book:
     ```
 
 To measure a Koi NNUE network, pass `--koi-eval-file` with the network path. The
-tool reads the container header, selects the matching `nnue-v4`/`nnue-v5`/`nnue-v6`/`nnue-v8`/`nnue-v9`/`nnue-v10`
+tool reads the container header, selects the matching `nnue-v4`/`nnue-v5`/`nnue-v6`/`nnue-v8`/`nnue-v9`/`nnue-v10`/`nnue-v11`
 attestation, and requires the match harness to confirm that the engine enabled
 that exact file; the report records the absolute path, SHA-256, byte size,
 container version, and attestation under `configuration.koi_evaluator`. Missing, malformed, or rejected networks fail with a nonzero exit.

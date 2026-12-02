@@ -119,6 +119,8 @@ void test_architectures_generate_deterministic_loadable_distinct_containers() {
     const auto v9_second = scratch.file("v9-second.nnue");
     const auto v10 = scratch.file("v10.nnue");
     const auto v10_second = scratch.file("v10-second.nnue");
+    const auto v11 = scratch.file("v11.nnue");
+    const auto v11_second = scratch.file("v11-second.nnue");
 
     koi::test::require(run_fixture("v4", &v4_first) == 0,
                        "v4 fixture generation should succeed");
@@ -136,6 +138,10 @@ void test_architectures_generate_deterministic_loadable_distinct_containers() {
                        "v10 fixture generation should succeed");
     koi::test::require(run_fixture("v10", &v10_second) == 0,
                        "repeated v10 fixture generation should succeed");
+    koi::test::require(run_fixture("v11", &v11) == 0,
+                       "v11 fixture generation should succeed");
+    koi::test::require(run_fixture("v11", &v11_second) == 0,
+                       "repeated v11 fixture generation should succeed");
 
     const auto v4_first_bytes = read_bytes(v4_first);
     const auto v4_second_bytes = read_bytes(v4_second);
@@ -145,6 +151,8 @@ void test_architectures_generate_deterministic_loadable_distinct_containers() {
     const auto v9_second_bytes = read_bytes(v9_second);
     const auto v10_bytes = read_bytes(v10);
     const auto v10_second_bytes = read_bytes(v10_second);
+    const auto v11_bytes = read_bytes(v11);
+    const auto v11_second_bytes = read_bytes(v11_second);
     koi::test::require(!v4_first_bytes.empty() && v4_first_bytes == v4_second_bytes,
                        "repeated v4 generation must produce identical bytes");
     koi::test::require(!v5_bytes.empty(), "v5 generation must produce bytes");
@@ -154,14 +162,18 @@ void test_architectures_generate_deterministic_loadable_distinct_containers() {
                        "repeated v9 generation must produce identical bytes");
     koi::test::require(!v10_bytes.empty() && v10_bytes == v10_second_bytes,
                        "repeated v10 generation must produce identical bytes");
+    koi::test::require(!v11_bytes.empty() && v11_bytes == v11_second_bytes,
+                       "repeated v11 generation must produce identical bytes");
     koi::test::require(v4_first_bytes != v5_bytes && v4_first_bytes != v9_bytes &&
-                           v5_bytes != v9_bytes && v9_bytes != v10_bytes,
-                       "v4, v5, v9, and v10 fixture containers must have distinct identities");
+                           v5_bytes != v9_bytes && v9_bytes != v10_bytes &&
+                           v10_bytes != v11_bytes,
+                       "v4, v5, v9, v10, and v11 fixture containers must have distinct identities");
 
     const auto loaded_v4 = koi::NnueLoader::load_file(v4_first);
     const auto loaded_v5 = koi::NnueLoader::load_file(v5);
     const auto loaded_v9 = koi::NnueLoader::load_file(v9);
     const auto loaded_v10 = koi::NnueLoader::load_file(v10);
+    const auto loaded_v11 = koi::NnueLoader::load_file(v11);
     koi::test::require(loaded_v4.has_value() && loaded_v4->manifest.version == 4,
                        "generated v4 fixture must be accepted as NNUE v4");
     koi::test::require(loaded_v5.has_value() && loaded_v5->manifest.version == 5,
@@ -176,6 +188,11 @@ void test_architectures_generate_deterministic_loadable_distinct_containers() {
                            loaded_v10->manifest.feature_set == "halfka-hm-v2" &&
                            loaded_v10->manifest.layer_sizes[3] > 0,
                        "generated v10 fixture must be accepted as NNUE v10 (halfka-hm-v2 residual)");
+    koi::test::require(loaded_v11.has_value() && loaded_v11->manifest.version == 11 &&
+                           loaded_v11->manifest.feature_set == "halfka-hm-v2" &&
+                           (loaded_v11->manifest.layer_sizes[3] & 0xFFFFU) > 0 &&
+                           ((loaded_v11->manifest.layer_sizes[3] >> 16U) & 0xFFFFU) > 0,
+                       "generated v11 fixture must be accepted as NNUE v11 (halfka-hm-v2 dual L2 residual)");
 }
 
 void test_invalid_architecture_and_missing_arguments_are_rejected() {
