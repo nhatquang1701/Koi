@@ -303,8 +303,9 @@ private:
     std::optional<int> xboard_fixed_depth_;
     // Set by the worker inside output_mutex_ when emitting an XBoard `move`
     // and consumed lazily on the main protocol thread so `position_` stays
-    // exclusively single-thread owned (no TSan data race).
-    std::uint64_t xboard_pending_move_generation_ = 0;
+    // exclusively single-thread owned (no TSan data race). Cleared whenever
+    // the position or protocol is reset (`new`, `setboard`, `position`, `flip`,
+    // protocol switches).
     std::optional<Move> xboard_pending_move_;
     ControllerState state_ = ControllerState::Idle;
 };

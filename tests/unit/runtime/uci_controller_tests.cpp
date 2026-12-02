@@ -4410,6 +4410,178 @@ void test_bootstrap_hash_materialization_utf8_initial_paths_and_relative_syzygy_
     }
 }
 
+void test_xboard_multimove_without_ping_evalfile_reapply_after_hce_and_readyok_reap() {
+    // 1. Multi-move XBoard game without intervening `ping`, including an option
+    //    change between moves, `remove` (two plies), and `force` + `undo`.
+    {
+        class ReleaseOnXboardMoveCountBuffer final : public std::stringbuf {
+        public:
+            ReleaseOnXboardMoveCountBuffer(StagedGatedInputBuffer& input, std::size_t expected)
+                : input_(input), expected_(expected) {}
+
+            int sync() override {
+                const std::size_t seen =
+                    lines_starting_with(output_lines(str()), "move ").size();
+                while (released_ < seen && released_ < expected_) {
+                    ++released_;
+                    input_.release_stage();
+                }
+                return std::stringbuf::sync();
+            }
+
+        private:
+            StagedGatedInputBuffer& input_;
+            std::size_t expected_;
+            std::size_t released_ = 0;
+        };
+
+        StagedGatedInputBuffer input({
+            "xboard\n"
+            "protover 2\n"
+            "new\n"
+            "option OwnBook=false\n"
+            "sd 1\n"
+            "usermove e2e4\n",
+            "option Hash=16\n"
+            "usermove g1f3\n",
+            "remove\n"
+            "usermove d2d4\n",
+            "force\n"
+            "undo\n"
+            "uci\n"
+            "fen\n"
+            "quit\n",
+        });
+        std::istream input_stream(&input);
+        ReleaseOnXboardMoveCountBuffer output_buffer(input, 3);
+        std::ostream output(&output_buffer);
+        std::ostringstream diagnostics;
+        int exit_code = -1;
+        std::thread controller_thread([&] {
+            UciController controller(
+                input_stream, output, diagnostics,
+                koi::SearchService{std::make_shared<koi::test::MaterialEvaluator>(), {}, 1});
+            exit_code = controller.run();
+        });
+        const bool all_moves_seen =
+            input.wait_for_release_count(4, std::chrono::seconds(10));
+        if (!all_moves_seen) {
+            input.release_all();
+        }
+        controller_thread.join();
+
+        const std::string text = output_buffer.str();
+        const std::vector<std::string> lines = output_lines(text);
+        const std::vector<std::string> moves = lines_starting_with(lines, "move ");
+        require(all_moves_seen && exit_code == 0 && diagnostics.str().empty(),
+                "multi-move XBoard game without ping must finish cleanly; got:\n" + text);
+        require(text.find("Illegal move:") == std::string::npos,
+                "multi-move XBoard game must apply pending engine moves before usermove/remove/force; got:\n" +
+                    text);
+        require(moves.size() == 3,
+                "expected 3 engine moves across usermove/remove/usermove; got:\n" + text);
+        koi::GameState expected = koi::GameState::startpos();
+        require(expected.make_move(*koi::Move::parse_uci("e2e4")), "e2e4 must be legal");
+        const auto b1 = koi::Move::parse_uci(moves[0].substr(5));
+        require(b1.has_value() && expected.make_move(*b1),
+                "first XBoard reply must be legal; got " + moves[0]);
+        koi::GameState after_nf3 = expected;
+        require(after_nf3.make_move(*koi::Move::parse_uci("g1f3")), "g1f3 must be legal");
+        const auto b2 = koi::Move::parse_uci(moves[1].substr(5));
+        require(b2.has_value() && after_nf3.is_legal(*b2),
+                "second XBoard reply after option Hash + usermove g1f3 must be legal; got " + moves[1]);
+        // `remove` rewinds both b2 and g1f3; then `d2d4` + `b3`, followed by
+        // `force` + `undo` which rewinds only `b3`, leaving Black to move after `d2d4`.
+        require(expected.make_move(*koi::Move::parse_uci("d2d4")), "d2d4 must be legal after remove");
+        const auto b3 = koi::Move::parse_uci(moves[2].substr(5));
+        require(b3.has_value() && expected.is_legal(*b3),
+                "third XBoard reply after remove + d2d4 must be legal; got " + moves[2]);
+        require(text.find(expected.fen()) != std::string::npos,
+                "force + undo after third reply must leave exact post-d2d4 FEN '" + expected.fen() +
+                    "'; got:\n" + text);
+    }
+
+    // 2. Re-sending the same EvalFile path after switching to EvalMode=hce
+    //    must reload NNUE instead of being treated as an unchanged no-op.
+    {
+        koi::test::TempDirectory temp;
+        const std::filesystem::path net_path = temp.file("reapply-v10.nnue");
+        const auto serialized =
+            koi::NnueLoader::serialize(koi::test::synthetic_network_v10(64, 16));
+        require(serialized.has_value(), "synthetic v10 fixture serialize must succeed");
+        {
+            std::ofstream out(net_path, std::ios::binary);
+            out.write(reinterpret_cast<const char*>(serialized->data()),
+                      static_cast<std::streamsize>(serialized->size()));
+            require(static_cast<bool>(out), "synthetic v10 fixture file write must succeed");
+        }
+        const std::u8string u8 = net_path.u8string();
+        const std::string net_utf8(reinterpret_cast<const char*>(u8.data()), u8.size());
+
+        const std::string transcript =
+            "uci\n"
+            "setoption name EvalFile value " + net_utf8 + "\n"
+            "setoption name EvalMode value hce\n"
+            "setoption name EvalFile value " + net_utf8 + "\n"
+            "options\n"
+            "quit\n";
+        const ControllerResult result = run_controller(transcript);
+        require(result.exit_code == 0 && result.diagnostics.empty(),
+                "EvalFile -> EvalMode hce -> same EvalFile must stay clean");
+        const std::size_t hce_pos = result.output.find("info string evaluator hce");
+        require(hce_pos != std::string::npos,
+                "EvalMode hce transition must be announced; got:\n" + result.output);
+        require(result.output.find("info string evaluator nnue", hce_pos) != std::string::npos &&
+                    result.output.find("Evaluator       : NNUE") != std::string::npos,
+                "re-sending the same EvalFile after EvalMode=hce must restore NNUE; got:\n" +
+                    result.output);
+    }
+
+    // 3. Deferred `isready` hash materialization must still run after a natural
+    //    `go depth 1` completion that was not followed by `stop` or `wait`.
+    {
+        koi::HashMemoryPolicy capped_policy;
+        capped_policy.memory_provider = [] {
+            return koi::HashMemorySnapshot{
+                128ULL * 1024ULL * 1024ULL,
+                96ULL * 1024ULL * 1024ULL,
+                16ULL * 1024ULL * 1024ULL};
+        };
+
+        GatedInputBuffer input(
+            "position startpos\n"
+            "go depth 1\n",
+            "isready\n"
+            "options\n"
+            "quit\n");
+        std::istream input_stream(&input);
+        ReleaseOnSubstringBuffer output_buffer(input, "bestmove ");
+        std::ostream output(&output_buffer);
+        std::ostringstream diagnostics;
+        int exit_code = -1;
+        std::thread controller_thread([&] {
+            UciController controller(
+                input_stream, output, diagnostics,
+                koi::SearchService{std::make_shared<koi::test::MaterialEvaluator>(),
+                                   capped_policy, 1});
+            exit_code = controller.run();
+        });
+        const bool bestmove_seen = input.wait_for_marker(std::chrono::seconds(5));
+        if (!bestmove_seen) {
+            input.release();
+        }
+        controller_thread.join();
+
+        const std::string text = output_buffer.str();
+        require(bestmove_seen && exit_code == 0 && diagnostics.str().empty(),
+                "post-search isready hash materialization must exit cleanly; got:\n" + text);
+        require(text.find("readyok\n") != std::string::npos &&
+                    text.find("Hash            : 512 MB") == std::string::npos,
+                "isready after natural search completion must reap the completed search and materialize/cap bootstrap hash; got:\n" +
+                    text);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -4508,6 +4680,8 @@ int main(int argc, char** argv) {
          test_xboard_time_and_otim_assign_engine_and_opponent_clocks},
         {"Bootstrap Hash, UTF-8 initial paths, and relative SyzygyPath no-op",
          test_bootstrap_hash_materialization_utf8_initial_paths_and_relative_syzygy_noop},
+        {"XBoard multi-move without ping, EvalFile reload after HCE, and readyok reap",
+         test_xboard_multimove_without_ping_evalfile_reapply_after_hce_and_readyok_reap},
     };
 
     return koi::test::run_tests(tests, argc, argv);

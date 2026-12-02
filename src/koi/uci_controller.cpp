@@ -380,10 +380,7 @@ void UciController::apply_pending_xboard_move() {
     std::optional<Move> pending;
     {
         std::lock_guard lock(output_mutex_);
-        if (xboard_pending_move_.has_value() &&
-            xboard_pending_move_generation_ == generation_) {
-            pending = xboard_pending_move_;
-        }
+        pending = xboard_pending_move_;
         xboard_pending_move_.reset();
     }
     if (pending.has_value() && position_.make_move(*pending)) {
@@ -538,25 +535,30 @@ bool UciController::handle_xboard_command(const std::string_view name, std::stri
     }
     if (name == "?") {
         stop_active_search();
+        apply_pending_xboard_move();
         return true;
     }
     if (name == "ping") {
         if (const std::optional<std::string_view> token = next_ascii_token(args);
             token.has_value()) {
             bool can_wait = false;
+            bool can_apply_pending = false;
             {
                 std::lock_guard lock(output_mutex_);
-                can_wait = active_search_.has_value() && !xboard_analyze_ && !active_ponder_;
+                can_apply_pending = !xboard_analyze_ && !active_ponder_;
+                can_wait = active_search_.has_value() && can_apply_pending;
             }
             if (can_wait && active_search_.has_value()) {
                 active_search_->wait();
                 active_search_.reset();
-                apply_pending_xboard_move();
                 std::lock_guard lock(output_mutex_);
                 active_search_unbounded_ = false;
                 if (state_ != ControllerState::ShuttingDown) {
                     state_ = ControllerState::Idle;
                 }
+            }
+            if (can_apply_pending) {
+                apply_pending_xboard_move();
             }
             ensure_auto_syzygy_loaded();
             std::lock_guard lock(output_mutex_);
@@ -970,6 +972,10 @@ void UciController::handle_position(const std::string_view args, const std::stri
     position_origin_ = std::move(origin);
     position_moves_ = std::move(parsed_moves);
     position_ = std::move(candidate);
+    {
+        std::lock_guard lock(output_mutex_);
+        xboard_pending_move_.reset();
+    }
     if (debug_logging_enabled()) {
         std::array<Move, kMaximumLegalMoves> legal{};
         const std::size_t legal_count =
@@ -1021,7 +1027,8 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
         (option->id == UciOptionId::book_file && value == book_file_) ||
         (option->id == UciOptionId::syzygy_path &&
          resolve_syzygy_option_path(value) == syzygy_path_) ||
-        (option->id == UciOptionId::eval_file && value == path_to_utf8(eval_file_));
+        (option->id == UciOptionId::eval_file && !hce_active_ &&
+         value == path_to_utf8(eval_file_));
     if (unchanged_resource_option) {
         if (option->id == UciOptionId::syzygy_path) {
             // The GUI re-sent the auto-detected path explicitly: record the
@@ -1591,6 +1598,10 @@ void UciController::handle_flip() {
     position_ = *parsed;
     position_origin_ = *parsed;
     position_moves_.clear();
+    {
+        std::lock_guard lock(output_mutex_);
+        xboard_pending_move_.reset();
+    }
     write_uci_info_string(position_.side_to_move() == Color::white
                               ? "flipped side to move (white)"
                               : "flipped side to move (black)");
@@ -2638,6 +2649,18 @@ bool UciController::book_is_available() const {
 }
 
 void UciController::write_readyok() {
+    // Reap a search whose worker already finished naturally so deferred hash
+    // materialization and lazy Syzygy discovery do not stay blocked after a
+    // self-completed search without an intervening `stop` or `wait`.
+    if (active_search_.has_value() && !active_search_->running()) {
+        active_search_->wait();
+        active_search_.reset();
+        std::lock_guard lock(output_mutex_);
+        active_search_unbounded_ = false;
+        if (state_ != ControllerState::ShuttingDown) {
+            state_ = ControllerState::Idle;
+        }
+    }
     ensure_auto_syzygy_loaded();
     // The production UCI controller starts with a one-megabyte bootstrap table
     // so a large default hash cannot consume a fast game's clock before the
@@ -2875,14 +2898,22 @@ void UciController::write_search_completion(const std::uint64_t generation,
         if (is_ponder_search || xboard_analyze) {
             return;
         }
+        active_search_unbounded_ = false;
+        if (state_ != ControllerState::ShuttingDown) {
+            state_ = ControllerState::Idle;
+        }
         if (result.best_move.has_value()) {
             xboard_pending_move_ = result.best_move;
-            xboard_pending_move_generation_ = generation;
             output_ << "move " << result.best_move->format_uci(move_buffer) << '\n' << std::flush;
         } else {
             output_ << xboard_terminal_result_line(search_root) << '\n' << std::flush;
         }
         return;
+    }
+
+    active_search_unbounded_ = false;
+    if (state_ != ControllerState::ShuttingDown) {
+        state_ = ControllerState::Idle;
     }
 
     if (!result.best_move.has_value()) {
@@ -3011,7 +3042,6 @@ void UciController::write_book_completion(const std::uint64_t generation, const 
     const std::string_view best_uci = validation.best_move->format_uci(move_buffer);
     if (protocol == ProtocolMode::xboard) {
         xboard_pending_move_ = validation.best_move;
-        xboard_pending_move_generation_ = generation;
         output_ << "move " << best_uci << '\n' << std::flush;
         return;
     }

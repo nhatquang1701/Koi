@@ -43,7 +43,7 @@ public:
     void wait_until_stopped();
     void wait_until_stopped_or_ponderhit();
     [[nodiscard]] bool running() const noexcept {
-        return running_.load(std::memory_order_relaxed);
+        return running_.load(std::memory_order_acquire);
     }
     [[nodiscard]] bool publish_completion(const SearchEventSink& sink,
                                           const SearchResult& result) noexcept;
