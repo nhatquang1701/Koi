@@ -308,7 +308,7 @@ install_engine() {
     fi
     chmod +x "$ENGINE_DIR"/koi 2>/dev/null || true
 
-    local net_url net_digest
+    local net_url net_digest installed_net=""
     net_url="$(asset_url ".nnue" "$json")"
     net_digest="$(asset_digest ".nnue" "$json")"
     if [ -n "$net_url" ]; then
@@ -316,7 +316,12 @@ install_engine() {
         if [ -n "$net_digest" ]; then
             verify_sha256 "$tmp/net.nnue" "$net_digest" "$tag (.nnue)"
         fi
-        mv "$tmp/net.nnue" "$NET"
+        mv -f "$tmp/net.nnue" "$NET"
+        installed_net="$NET"
+    elif [ -f "$ENGINE_DIR/nnue/koi.nnue" ]; then
+        cp "$ENGINE_DIR/nnue/koi.nnue" "$tmp/net.nnue"
+        mv -f "$tmp/net.nnue" "$NET"
+        installed_net="$NET"
     fi
 
     if [ -x "$ENGINE" ] && [ -f "$NET" ] && "$ENGINE" --help 2>/dev/null | grep -q 'nnue \[path\]'; then
@@ -325,7 +330,7 @@ install_engine() {
     fi
 
     printf '%s' "$tag" > "$VERSION_FILE"
-    log "installed engine $tag${net_url:+ with $(basename "$NET")}"
+    log "installed engine $tag${installed_net:+ with $(basename "$NET")}"
     return 0
 }
 
@@ -524,7 +529,7 @@ cmd_autostart() {
     if [ -f "$SPRT_HOLD_FILE" ]; then
         heavy=1
     fi
-    if pgrep -f "koi-bench|ctest|ninja|cmake --build|python.*train|elo_estimate|uci_match|net_match|parallel_gate|bullet_train|run_nnue_gate|run_code_gate|release_verify|koi_search_tests|koi_strength_tests" >/dev/null 2>&1; then
+    if pgrep -f "koi-bench|ctest|ninja|cmake --build|python.*train|extract_.*fens|label_sf19|prepare_v|pipeline_|elo_estimate|uci_match|net_match|parallel_gate|bullet_train|run_nnue_gate|run_code_gate|release_verify|koi_search_tests|koi_strength_tests" >/dev/null 2>&1; then
         heavy=1
     fi
     if ! awk -v l="$load1" -v c="$ncpu" 'BEGIN { exit !(l < 0.6 * c) }'; then

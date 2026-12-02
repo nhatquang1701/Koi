@@ -296,8 +296,8 @@ if ($MaxMoves -lt 1) {
 if ($Hash -lt 1 -or $Hash -gt 4096) {
     throw 'Hash must be between 1 and 4096 MB.'
 }
-if ($Threads -lt 1 -or $Threads -gt 64) {
-    throw 'Threads must be between 1 and 64.'
+if ($Threads -lt 1 -or $Threads -gt 256) {
+    throw 'Threads must be between 1 and 256.'
 }
 if ($BookDepth -lt 0 -or $BookDepth -gt 40) {
     throw 'BookDepth must be between 0 and 40.'

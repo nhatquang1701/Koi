@@ -333,6 +333,28 @@ foreach ($wf in @(
 if ($releaseVerifyContent -notmatch '(?s)''--optional'',\s*''--nnue'',\s*\$NnuePath') {
     throw 'tools/build/release_verify.ps1 must pass --nnue $NnuePath to optional koi-bench.'
 }
+if ($releaseVerifyContent -notmatch '(?s)''go depth 2'',\s*''wait'',\s*''quit''') {
+    throw 'tools/build/release_verify.ps1 UCI smoke must wait for go depth 2 completion instead of aborting early.'
+}
+if ($releaseVerifyContent -notmatch 'ponder \[a-h\]\[1-8\]\[a-h\]\[1-8\]\[nbrq\]\?') {
+    throw 'tools/build/release_verify.ps1 UCI smoke must accept optional ponder moves in bestmove output.'
+}
+$koiBotScript = Join-Path $repositoryRoot 'tools/bot/koi-bot.sh'
+if (-not (Test-Path -LiteralPath $koiBotScript -PathType Leaf)) {
+    throw "Bot management script is missing: $koiBotScript"
+}
+$koiBotContent = Get-Content -LiteralPath $koiBotScript -Raw
+if ($koiBotContent -notmatch 'elif \[ -f "\$ENGINE_DIR/nnue/koi\.nnue" \]; then') {
+    throw 'tools/bot/koi-bot.sh must sync bundled nnue/koi.nnue into $NET when no standalone .nnue release asset exists.'
+}
+$makefilePath = Join-Path $repositoryRoot 'Makefile'
+if (-not (Test-Path -LiteralPath $makefilePath -PathType Leaf)) {
+    throw "Makefile is missing: $makefilePath"
+}
+$makefileContent = Get-Content -LiteralPath $makefilePath -Raw
+if ($makefileContent -notmatch 'artifacts/networks/koi-v11-\*\.nnue') {
+    throw 'Makefile EVALFILE auto-detection must include koi-v11-*.nnue networks.'
+}
 
 # The Windows no-retry flake gate must run repeated serial CTest selections
 # independently so timing failures remain visible instead of being retried away.
