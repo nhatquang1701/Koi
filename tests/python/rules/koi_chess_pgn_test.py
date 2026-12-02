@@ -174,6 +174,20 @@ class MovetextTests(unittest.TestCase):
         game = read_games("1. e4 {a\n\nb} e5 *\n")[0]
         self.assertEqual(list(game.mainline())[0].comment, "a\n\nb")
 
+    def test_multiline_comment_with_semicolon_or_brace_closes_cleanly(self):
+        text = (
+            '[Event "A"]\n\n'
+            "1. e4 {first line\n; semicolon and { brace before close} e5 *\n\n"
+            '[Event "B"]\n\n'
+            "1. d4 d5 *\n"
+        )
+        games = read_games(text)
+        self.assertEqual(len(games), 2)
+        self.assertEqual(games[0].headers["Event"], "A")
+        self.assertEqual(mainline_ucis(games[0]), ["e2e4", "e7e5"])
+        self.assertEqual(games[1].headers["Event"], "B")
+        self.assertEqual(mainline_ucis(games[1]), ["d2d4", "d7d5"])
+
     def test_blank_line_inside_variation_ends_the_game(self):
         game = read_games("1. e4 (1. d4\n\nd5) e5 *\n")[0]
         self.assertEqual(mainline_ucis(game), ["e2e4"])

@@ -88,6 +88,16 @@ for line in sys.stdin:
             print("info currmove d2d4 currmovenumber 2", flush=True)
             print("info string search complete", flush=True)
             print("bestmove e2e4", flush=True)
+        elif scenario == "malformed_info":
+            print("info depth bad nodes nan score cp inf pv e2e4", flush=True)
+            print("info depth 2 score mate 1.5 pv d2d4", flush=True)
+            print("info depth 4 score cp 17 nodes 321 pv g1f3", flush=True)
+            print("bestmove g1f3", flush=True)
+        elif scenario == "flood_go":
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                print("info string fast flood", flush=True)
+            print("bestmove e2e4", flush=True)
         else:
             print("info depth 3 seldepth 5 score cp 42 nodes 1234 pv e2e4 e7e5 g1f3", flush=True)
             print("bestmove e2e4 ponder e7e5", flush=True)
@@ -324,6 +334,40 @@ class EngineSessionTests(FakeEngineMixin):
         started = time.monotonic()
         with self.assertRaises(engine.EngineError):
             session.legal_moves(chess.Board(), timeout=0.15)
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 1.5)
+
+    def test_malformed_info_tokens_do_not_crash_analyse(self):
+        session = self.spawn("malformed_info")
+        info = session.analyse(chess.Board(), engine.Limit(depth=4))
+        self.assertEqual(info["depth"], 4)
+        self.assertEqual(info["nodes"], 321)
+        self.assertEqual(info["score"].pov(chess.WHITE).score(), 17)
+        self.assertEqual([move.uci() for move in info["pv"]], ["g1f3"])
+
+    def test_nonfinite_timeouts_are_rejected(self):
+        session = self.spawn()
+        for bad_timeout in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(timeout=bad_timeout):
+                with self.assertRaises(engine.EngineError):
+                    engine.SimpleEngine.popen_uci(
+                        [sys.executable, str(self.script_path)],
+                        timeout=bad_timeout,
+                    )
+                with self.assertRaises(engine.EngineError):
+                    session.configure({"Hash": 16}, timeout=bad_timeout)
+                with self.assertRaises(engine.EngineError):
+                    session.analyse(chess.Board(), engine.Limit(depth=1), timeout=bad_timeout)
+                with self.assertRaises(engine.EngineError):
+                    session.play(chess.Board(), engine.Limit(depth=1), timeout=bad_timeout)
+                with self.assertRaises(engine.EngineError):
+                    session.legal_moves(chess.Board(), timeout=bad_timeout)
+
+    def test_unthrottled_stdout_flood_respects_deadline(self):
+        session = self.spawn("flood_go")
+        started = time.monotonic()
+        with self.assertRaises(engine.EngineError):
+            session.analyse(chess.Board(), engine.Limit(depth=2), timeout=0.15)
         elapsed = time.monotonic() - started
         self.assertLess(elapsed, 1.5)
 

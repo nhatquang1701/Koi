@@ -139,7 +139,10 @@ class Labeler:
             info = self.engine.analyse(board, self.limit)
         except chess.engine.EngineTerminatedError:
             raise
-        score = info["score"].pov(board.turn)
+        raw_score = info.get("score")
+        if raw_score is None:
+            return None
+        score = raw_score.pov(board.turn)
         if score.is_mate():
             return None
         cp = score.score()
@@ -164,8 +167,14 @@ class Labeler:
             pass
 
 
-def play_games(args: argparse.Namespace, positions_fh, seen: set[str], counters: dict) -> None:
-    rng = random.Random(args.seed + threading.get_ident())
+def play_games(
+    args: argparse.Namespace,
+    positions_fh,
+    seen: set[str],
+    counters: dict,
+    worker_index: int = 0,
+) -> None:
+    rng = random.Random(args.seed + worker_index)
     labeler = Labeler(args.stockfish, depth=args.game_depth, hash_mb=args.game_hash, threads=1)
     try:
         while True:
@@ -185,6 +194,15 @@ def play_games(args: argparse.Namespace, positions_fh, seen: set[str], counters:
             while not board.is_game_over(claim_draw=False) and plies < MAX_PLIES:
                 try:
                     move = labeler.best_move(board, args.game_depth)
+                except chess.engine.EngineTerminatedError:
+                    labeler.close()
+                    labeler = Labeler(
+                        args.stockfish,
+                        depth=args.game_depth,
+                        hash_mb=args.game_hash,
+                        threads=1,
+                    )
+                    break
                 except chess.engine.EngineError:
                     break
                 board.push(move)
@@ -213,9 +231,15 @@ def play_games(args: argparse.Namespace, positions_fh, seen: set[str], counters:
         labeler.close()
 
 
-def noise_games(args: argparse.Namespace, positions_fh, seen: set[str], counters: dict) -> None:
+def noise_games(
+    args: argparse.Namespace,
+    positions_fh,
+    seen: set[str],
+    counters: dict,
+    worker_index: int = 0,
+) -> None:
     """Random-ish playouts biased towards captures and checks for tactical coverage."""
-    rng = random.Random(args.seed ^ 0x5F3759DF ^ threading.get_ident())
+    rng = random.Random(args.seed ^ 0x5F3759DF ^ worker_index)
     while True:
         with counters["lock"]:
             if counters["games_done"] >= counters["games_target"]:
@@ -262,6 +286,15 @@ def run_games_stage(args: argparse.Namespace) -> int:
         "start": time.time(),
         "lock": threading.Lock(),
     }
+    errors: list[BaseException] = []
+
+    def _run_worker(fn, worker_index: int, positions_fh) -> None:
+        try:
+            fn(args, positions_fh, seen, counters, worker_index)
+        except BaseException as exc:  # pragma: no cover - surfaced via return code
+            with counters["lock"]:
+                errors.append(exc)
+
     noise_target = int(args.games * args.noise_fraction)
     engine_target = args.games - noise_target
     with path.open("a", encoding="utf-8") as positions_fh:
@@ -270,30 +303,44 @@ def run_games_stage(args: argparse.Namespace) -> int:
             counters["games_target"] = engine_target
             workers = max(1, min(args.workers, engine_target))
             engine_threads = [
-                threading.Thread(target=play_games, args=(args, positions_fh, seen, counters), daemon=False)
-                for _ in range(workers)
+                threading.Thread(
+                    target=_run_worker,
+                    args=(play_games, worker_index, positions_fh),
+                    daemon=False,
+                )
+                for worker_index in range(workers)
             ]
             for thread in engine_threads:
                 thread.start()
             for thread in engine_threads:
                 thread.join()
-        if noise_target > 0:
+        if noise_target > 0 and not errors:
             counters["games_done"] = 0
             counters["games_target"] = noise_target
             noise_threads = [
-                threading.Thread(target=noise_games, args=(args, positions_fh, seen, counters), daemon=False)
-                for _ in range(max(1, min(args.workers, noise_target)))
+                threading.Thread(
+                    target=_run_worker,
+                    args=(noise_games, worker_index, positions_fh),
+                    daemon=False,
+                )
+                for worker_index in range(max(1, min(args.workers, noise_target)))
             ]
             for thread in noise_threads:
                 thread.start()
             for thread in noise_threads:
                 thread.join()
+    if errors:
+        print(f"gen_training_data: games worker failed: {errors[0]}", file=sys.stderr)
+        return 1
     log(f"positions written to {path} (total {counters['positions']})")
     return 0
 
 
 def run_label_stage(args: argparse.Namespace) -> int:
     positions_path = Path(args.positions)
+    if not positions_path.is_file():
+        print(f"Positions file not found: {positions_path}", file=sys.stderr)
+        return 2
     output_path = Path(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     rows: list[tuple[str, str | None]] = []
@@ -326,17 +373,21 @@ def run_label_stage(args: argparse.Namespace) -> int:
         work.put(None)
 
     counters = {"labeled": 0, "skipped": 0, "start": time.time(), "lock": threading.Lock()}
+    errors: list[BaseException] = []
+    abort_event = threading.Event()
     writer_lock = threading.Lock()
     target = args.limit if args.limit > 0 else len(rows)
     label_target = min(target, pending)
 
     with output_path.open("a", encoding="utf-8", buffering=1) as output_fh:
         def worker() -> None:
-            labeler = Labeler(
-                args.stockfish, depth=args.label_depth, hash_mb=args.label_hash, threads=1
-            )
+            labeler: Labeler | None = None
             try:
-                while True:
+                labeler = Labeler(
+                    args.stockfish, depth=args.label_depth, hash_mb=args.label_hash, threads=1
+                )
+                consecutive_crashes = 0
+                while not abort_event.is_set():
                     item = work.get()
                     if item is None:
                         break
@@ -347,9 +398,27 @@ def run_label_stage(args: argparse.Namespace) -> int:
                             continue
                     try:
                         board = chess.Board(fen)
-                        result = labeler.label(board)
-                    except (ValueError, chess.engine.EngineTerminatedError):
+                    except ValueError:
                         result = None
+                    else:
+                        try:
+                            result = labeler.label(board)
+                            consecutive_crashes = 0
+                        except chess.engine.EngineTerminatedError as exc:
+                            consecutive_crashes += 1
+                            labeler.close()
+                            labeler = None
+                            if consecutive_crashes >= 3:
+                                raise chess.engine.EngineTerminatedError(
+                                    f"labeler engine terminated repeatedly: {exc}"
+                                ) from exc
+                            labeler = Labeler(
+                                args.stockfish,
+                                depth=args.label_depth,
+                                hash_mb=args.label_hash,
+                                threads=1,
+                            )
+                            result = None
                     if result is None:
                         with counters["lock"]:
                             counters["skipped"] += 1
@@ -371,14 +440,22 @@ def run_label_stage(args: argparse.Namespace) -> int:
                                     f"({rate:.0f}/s) | {eta}"
                                 )
                     work.task_done()
+            except BaseException as exc:
+                with counters["lock"]:
+                    errors.append(exc)
+                abort_event.set()
             finally:
-                labeler.close()
+                if labeler is not None:
+                    labeler.close()
 
         threads = [threading.Thread(target=worker, daemon=False) for _ in range(args.workers)]
         for thread in threads:
             thread.start()
         for thread in threads:
             thread.join()
+    if errors:
+        print(f"gen_training_data: label worker failed: {errors[0]}", file=sys.stderr)
+        return 1
     log(f"labeled {counters['labeled']} positions ({counters['skipped']} skipped); wrote {output_path}")
     return 0
 

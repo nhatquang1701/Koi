@@ -116,13 +116,13 @@ def _strip_eol(line: str) -> str:
 def _brace_depth_change(text: str, depth: int) -> int:
     """Return the comment-nesting depth after scanning one movetext line."""
     index = 0
-    in_comment = False
+    in_comment = depth > 0
     while index < len(text):
         char = text[index]
         if in_comment:
             if char == "}":
                 in_comment = False
-                depth -= 1
+                depth = max(0, depth - 1)
         elif char == "{":
             in_comment = True
             depth += 1

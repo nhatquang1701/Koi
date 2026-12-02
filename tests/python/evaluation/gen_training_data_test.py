@@ -122,6 +122,104 @@ class GenTrainingDataTest(unittest.TestCase):
                 gen_training_data.main(argv)
             self.assertEqual(ctx.exception.code, 2)
 
+    def test_label_handles_missing_score_without_key_error(self):
+        class _DummyEngine:
+            def analyse(self, _board, _limit):
+                return {"pv": []}
+
+        labeler = object.__new__(gen_training_data.Labeler)
+        labeler.engine = _DummyEngine()
+        labeler.limit = chess.engine.Limit(depth=1)
+        self.assertIsNone(labeler.label(chess.Board()))
+
+    def test_run_label_stage_returns_error_on_missing_positions_file(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            args = gen_training_data.build_parser().parse_args(
+                [
+                    "label",
+                    "--positions",
+                    str(Path(temporary) / "does-not-exist.txt"),
+                    "--output",
+                    str(Path(temporary) / "labels.txt"),
+                ]
+            )
+            self.assertEqual(gen_training_data.run_label_stage(args), 2)
+
+    def test_run_label_stage_restarts_after_transient_crash_and_fails_on_repeated_crashes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            positions = Path(temporary) / "positions.txt"
+            output = Path(temporary) / "labels.txt"
+            fens = [
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+                "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+                "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2",
+            ]
+            positions.write_text("\n".join(f"{fen};0.5" for fen in fens) + "\n", encoding="utf-8")
+
+            # Transient crash on first call, healthy after restart.
+            calls = {"count": 0, "inits": 0}
+
+            class _TransientCrashLabeler:
+                def __init__(self, *_a, **_kw):
+                    calls["inits"] += 1
+
+                def label(self, _board):
+                    calls["count"] += 1
+                    if calls["count"] == 1:
+                        raise chess.engine.EngineTerminatedError("transient crash")
+                    return (15, "e2e4")
+
+                def close(self):
+                    pass
+
+            original = gen_training_data.Labeler
+            try:
+                gen_training_data.Labeler = _TransientCrashLabeler
+                args = gen_training_data.build_parser().parse_args(
+                    [
+                        "label",
+                        "--positions",
+                        str(positions),
+                        "--output",
+                        str(output),
+                        "--workers",
+                        "1",
+                    ]
+                )
+                self.assertEqual(gen_training_data.run_label_stage(args), 0)
+                self.assertEqual(calls["inits"], 2)
+                lines = [ln for ln in output.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                self.assertEqual(len(lines), 3)
+
+                # Repeated crashes fail cleanly with exit code 1 instead of silently succeeding.
+                class _AlwaysCrashLabeler:
+                    def __init__(self, *_a, **_kw):
+                        pass
+
+                    def label(self, _board):
+                        raise chess.engine.EngineTerminatedError("persistent crash")
+
+                    def close(self):
+                        pass
+
+                gen_training_data.Labeler = _AlwaysCrashLabeler
+                output_fail = Path(temporary) / "labels_fail.txt"
+                args_fail = gen_training_data.build_parser().parse_args(
+                    [
+                        "label",
+                        "--positions",
+                        str(positions),
+                        "--output",
+                        str(output_fail),
+                        "--workers",
+                        "1",
+                    ]
+                )
+                self.assertEqual(gen_training_data.run_label_stage(args_fail), 1)
+            finally:
+                gen_training_data.Labeler = original
+
 
 if __name__ == "__main__":
     unittest.main()

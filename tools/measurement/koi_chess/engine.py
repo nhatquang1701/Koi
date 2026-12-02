@@ -10,6 +10,7 @@ path. Scores are reported relative to the side to move and wrapped in
 
 from __future__ import annotations
 
+import math
 import queue
 import subprocess
 import sys
@@ -249,21 +250,36 @@ def _format_option_value(value) -> str | None:
     return str(value)
 
 
-def _parse_int(token):
+def _parse_number(token):
     try:
         return int(token)
     except ValueError:
-        return float(token)
+        try:
+            parsed = float(token)
+        except ValueError:
+            return None
+        return parsed if math.isfinite(parsed) else None
+
+
+def _validate_timeout(timeout: float | None, message: str) -> float | None:
+    if timeout is None:
+        return None
+    try:
+        parsed = float(timeout)
+    except (TypeError, ValueError) as error:
+        raise EngineError(message) from error
+    if not math.isfinite(parsed) or parsed <= 0.0:
+        raise EngineError(message)
+    return parsed
 
 
 class SimpleEngine:
     """A blocking UCI engine session."""
 
     def __init__(self, process, *, timeout: float | None = 10.0):
-        if timeout is not None and timeout <= 0:
-            raise EngineError("engine timeout must be positive")
+        validated_timeout = _validate_timeout(timeout, "engine timeout must be positive")
         self._process = process
-        self._timeout = None if timeout is None else float(timeout)
+        self._timeout = validated_timeout
         self._stdout: queue.Queue = queue.Queue()
         self._stderr: deque = deque(maxlen=200)
         self._closed = False
@@ -281,8 +297,7 @@ class SimpleEngine:
 
     @classmethod
     def popen_uci(cls, command, *, timeout: float = 10.0, debug: bool = False, **popen_kwargs):
-        if timeout is not None and timeout <= 0:
-            raise EngineError("engine timeout must be positive")
+        validated_timeout = _validate_timeout(timeout, "engine timeout must be positive")
         if isinstance(command, (str, bytes)) or hasattr(command, "__fspath__"):
             args = [str(command)]
         else:
@@ -302,12 +317,12 @@ class SimpleEngine:
             )
         except OSError as error:
             raise EngineError(f"failed to start the engine: {error}") from error
-        engine = cls(process, timeout=timeout)
+        engine = cls(process, timeout=validated_timeout)
         try:
             engine._send("uci")
-            engine._wait_for_line(lambda line: line.strip() == "uciok", timeout=timeout)
+            engine._wait_for_line(lambda line: line.strip() == "uciok", timeout=validated_timeout)
             engine._send("isready")
-            engine._wait_for_line(lambda line: line.strip() == "readyok", timeout=timeout)
+            engine._wait_for_line(lambda line: line.strip() == "readyok", timeout=validated_timeout)
         except Exception:
             engine.quit()
             raise
@@ -358,10 +373,20 @@ class SimpleEngine:
             raise EngineTerminatedError(message)
         return line
 
+    def _remaining_timeout(self, deadline: float | None) -> float | None:
+        if deadline is None:
+            return None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            raise EngineError(
+                f"timed out waiting for the engine, diagnostics: {self._diagnostics()}"
+            )
+        return remaining
+
     def _wait_for_line(self, predicate, *, timeout: float | None = None) -> str:
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
-            remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+            remaining = self._remaining_timeout(deadline)
             line = self._read_line(timeout=remaining)
             if predicate(line):
                 return line
@@ -372,8 +397,9 @@ class SimpleEngine:
         if not options:
             return
         effective_timeout = self._timeout if timeout is _UNSET else timeout
-        if effective_timeout is not None and effective_timeout <= 0:
-            raise EngineError("configure timeout must be positive")
+        effective_timeout = _validate_timeout(
+            effective_timeout, "configure timeout must be positive"
+        )
         with self._lock:
             for name, value in options.items():
                 formatted = _format_option_value(value)
@@ -396,16 +422,17 @@ class SimpleEngine:
 
     def legal_moves(self, board, *, timeout: float = 10.0):
         """Read the ordered legal root actions from Koi's native ``go perft 1`` path."""
-        if timeout <= 0:
+        validated_timeout = _validate_timeout(timeout, "legal-move timeout must be positive")
+        if validated_timeout is None:
             raise EngineError("legal-move timeout must be positive")
         with self._lock:
             self._send_position(board)
             self._send("go perft 1")
             moves = []
             total = None
-            deadline = time.monotonic() + timeout
+            deadline = time.monotonic() + validated_timeout
             while total is None:
-                remaining = max(0.0, deadline - time.monotonic())
+                remaining = self._remaining_timeout(deadline)
                 line = self._read_line(timeout=remaining)
                 prefix = "info string "
                 if not line.startswith(prefix):
@@ -435,23 +462,25 @@ class SimpleEngine:
             return moves
 
     def analyse(self, board, limit: Limit, multipv=None, *, timeout: float | None = None) -> dict:
-        if timeout is not None and timeout <= 0:
-            raise EngineError("analyse timeout must be positive")
+        validated_timeout = _validate_timeout(timeout, "analyse timeout must be positive")
         with self._lock:
             if multipv is not None:
-                self.setoption("MultiPV", multipv, timeout=timeout if timeout is not None else self._timeout)
+                self.setoption(
+                    "MultiPV",
+                    multipv,
+                    timeout=validated_timeout if validated_timeout is not None else self._timeout,
+                )
             self._send_position(board)
             self._send(limit.go_command())
-            return self._read_search_result(board, timeout=timeout)
+            return self._read_search_result(board, timeout=validated_timeout)
 
     def play(self, board, limit: Limit, *, timeout: float | None = None) -> PlayResult:
-        if timeout is not None and timeout <= 0:
-            raise EngineError("play timeout must be positive")
+        validated_timeout = _validate_timeout(timeout, "play timeout must be positive")
         with self._lock:
             self._send_position(board)
             self._send(limit.go_command())
             info, bestmove, ponder = self._read_search_result(
-                board, return_bestmove=True, timeout=timeout
+                board, return_bestmove=True, timeout=validated_timeout
             )
         return PlayResult(move=bestmove, ponder=ponder)
 
@@ -461,7 +490,7 @@ class SimpleEngine:
         ponder_token = None
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
-            remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+            remaining = self._remaining_timeout(deadline)
             line = self._read_line(timeout=remaining)
             tokens = line.split()
             if not tokens:
@@ -562,13 +591,16 @@ def _parse_info_line(tokens):
             index = len(tokens)
         elif token == "score" and index + 2 < len(tokens):
             kind = tokens[index + 1]
-            if kind == "cp":
-                score = Cp(_parse_int(tokens[index + 2]))
-            elif kind == "mate":
-                score = Mate(_parse_int(tokens[index + 2]))
+            parsed_value = _parse_number(tokens[index + 2])
+            if kind == "cp" and parsed_value is not None:
+                score = Cp(parsed_value)
+            elif kind == "mate" and isinstance(parsed_value, int):
+                score = Mate(parsed_value)
             index += 3
         elif token in _INFO_INTEGER_KEYS and index + 1 < len(tokens):
-            info[token] = _parse_int(tokens[index + 1])
+            parsed_value = _parse_number(tokens[index + 1])
+            if parsed_value is not None:
+                info[token] = parsed_value
             index += 2
         elif token in _INFO_FLAG_KEYS:
             info[token] = True

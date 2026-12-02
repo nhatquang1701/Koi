@@ -354,7 +354,9 @@ def torch_nnue_payload(
     activations: list[list[int]] = []
     for active in sample_features:
         hidden_sums = list(hidden_bias)
-        for feature in active:
+        for feature, is_active in enumerate(active):
+            if not is_active:
+                continue
             base = feature * 256
             for hidden in range(256):
                 hidden_sums[hidden] += feature_weights[base + hidden]
