@@ -12,9 +12,25 @@
 
 #include <tbprobe.h>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace koi {
 
 namespace {
+
+using NativeString = std::filesystem::path::string_type;
+using NativeChar = std::filesystem::path::value_type;
+using NativeStringView = std::basic_string_view<NativeChar>;
+
+constexpr NativeChar kNativeSyzygySeparator = static_cast<NativeChar>(kSyzygyPathSeparator);
 
 std::mutex& fathom_mutex() {
     static std::mutex mutex;
@@ -24,6 +40,7 @@ std::mutex& fathom_mutex() {
 struct FathomOwnership {
     std::filesystem::path path;
     std::size_t users = 0;
+    int largest_table = 0;
 };
 
 FathomOwnership& fathom_ownership() {
@@ -37,6 +54,60 @@ std::filesystem::path normalized_path(const std::filesystem::path& path) {
     return error ? path.lexically_normal() : normalized;
 }
 
+#if defined(_WIN32)
+std::optional<std::string> try_wide_to_acp_lossless(const std::wstring& wide) {
+    if (wide.empty()) {
+        return std::string{};
+    }
+    if (wide.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        return std::nullopt;
+    }
+    BOOL used_default = FALSE;
+    const int needed = ::WideCharToMultiByte(
+        CP_ACP, WC_NO_BEST_FIT_CHARS, wide.data(), static_cast<int>(wide.size()),
+        nullptr, 0, nullptr, &used_default);
+    if (needed <= 0 || used_default != FALSE) {
+        return std::nullopt;
+    }
+    std::string out(static_cast<std::size_t>(needed), '\0');
+    used_default = FALSE;
+    const int written = ::WideCharToMultiByte(
+        CP_ACP, WC_NO_BEST_FIT_CHARS, wide.data(), static_cast<int>(wide.size()),
+        out.data(), needed, nullptr, &used_default);
+    if (written != needed || used_default != FALSE) {
+        return std::nullopt;
+    }
+    return out;
+}
+#endif
+
+// Fathom's tb_init takes a narrow C string and passes it to ANSI/POSIX open
+// APIs. On Windows, std::filesystem::path::string() throws std::system_error
+// for characters outside the active code page. Convert losslessly to the
+// narrow encoding (falling back to the NTFS 8.3 short path on Windows when
+// available), or return nullopt so the caller fails closed without throwing.
+std::optional<std::string> try_narrow_fathom_component(const std::filesystem::path& path) {
+#if defined(_WIN32)
+    const std::wstring& wide = path.native();
+    if (auto direct = try_wide_to_acp_lossless(wide); direct.has_value()) {
+        return direct;
+    }
+    const DWORD short_len = ::GetShortPathNameW(wide.c_str(), nullptr, 0);
+    if (short_len == 0) {
+        return std::nullopt;
+    }
+    std::wstring short_path(static_cast<std::size_t>(short_len), L'\0');
+    const DWORD written = ::GetShortPathNameW(wide.c_str(), short_path.data(), short_len);
+    if (written == 0 || written >= short_len) {
+        return std::nullopt;
+    }
+    short_path.resize(static_cast<std::size_t>(written));
+    return try_wide_to_acp_lossless(short_path);
+#else
+    return path.string();
+#endif
+}
+
 // Fathom's tb_init has an out-of-bounds read in its path-list splitter when the
 // list ends with a separator (or contains only separators): it allocates
 // strlen+1 bytes, overwrites every separator with NUL, then scans for a
@@ -45,20 +116,20 @@ std::filesystem::path normalized_path(const std::filesystem::path& path) {
 // components are dropped and a list with no components becomes empty (which
 // Fathom treats as "no tables").  This is fail-closed and does not change the
 // meaning of any valid component.
-std::string sanitized_path_list(std::string_view text) {
-    std::string result;
+NativeString sanitized_native_path_list(NativeStringView text) {
+    NativeString result;
     std::size_t begin = 0;
     while (begin <= text.size()) {
-        const std::size_t end = text.find(kSyzygyPathSeparator, begin);
+        const std::size_t end = text.find(kNativeSyzygySeparator, begin);
         const std::size_t length =
-            (end == std::string_view::npos ? text.size() : end) - begin;
+            (end == NativeStringView::npos ? text.size() : end) - begin;
         if (length != 0) {
             if (!result.empty()) {
-                result.push_back(kSyzygyPathSeparator);
+                result.push_back(kNativeSyzygySeparator);
             }
             result.append(text.substr(begin, length));
         }
-        if (end == std::string_view::npos) {
+        if (end == NativeStringView::npos) {
             break;
         }
         begin = end + 1;
@@ -66,41 +137,81 @@ std::string sanitized_path_list(std::string_view text) {
     return result;
 }
 
-bool is_path_list(std::string_view text) {
-    return text.find(kSyzygyPathSeparator) != std::string_view::npos;
+bool is_native_path_list(NativeStringView text) {
+    return text.find(kNativeSyzygySeparator) != NativeStringView::npos;
 }
 
-SyzygyLoadStatus acquire_fathom(const std::string& raw_path) {
-    const std::string path_text = sanitized_path_list(raw_path);
-    if (path_text.empty()) {
-        return SyzygyLoadStatus::empty_path;
+std::optional<std::string> build_fathom_narrow_list(NativeStringView sanitized_list) {
+    std::string narrow;
+    std::size_t begin = 0;
+    while (begin <= sanitized_list.size()) {
+        const std::size_t end = sanitized_list.find(kNativeSyzygySeparator, begin);
+        const std::size_t length =
+            (end == NativeStringView::npos ? sanitized_list.size() : end) - begin;
+        if (length != 0) {
+            const std::filesystem::path component(sanitized_list.substr(begin, length));
+            const auto encoded = try_narrow_fathom_component(component);
+            if (!encoded.has_value()) {
+                return std::nullopt;
+            }
+            if (!narrow.empty()) {
+                narrow.push_back(kSyzygyPathSeparator);
+            }
+            narrow.append(*encoded);
+        }
+        if (end == NativeStringView::npos) {
+            break;
+        }
+        begin = end + 1;
+    }
+    return narrow;
+}
+
+struct FathomAcquireResult {
+    SyzygyLoadStatus status = SyzygyLoadStatus::disabled;
+    int largest_table = 0;
+};
+
+FathomAcquireResult acquire_fathom(const std::filesystem::path& raw_path) {
+    const NativeString sanitized = sanitized_native_path_list(raw_path.native());
+    if (sanitized.empty()) {
+        return {SyzygyLoadStatus::empty_path, 0};
     }
     std::lock_guard lock(fathom_mutex());
     FathomOwnership& ownership = fathom_ownership();
     // A path list is not a directory: canonicalising the whole string would
     // mangle it before Fathom's own splitter sees it.
-    const bool path_list = is_path_list(path_text);
+    const bool path_list = is_native_path_list(sanitized);
     const std::filesystem::path normalized =
-        path_list ? std::filesystem::path(path_text) : normalized_path(path_text);
+        path_list ? std::filesystem::path(sanitized)
+                  : normalized_path(std::filesystem::path(sanitized));
     if (ownership.users != 0) {
         if (ownership.path != normalized) {
-            return SyzygyLoadStatus::path_conflict;
+            return {SyzygyLoadStatus::path_conflict, 0};
         }
         ++ownership.users;
-        return SyzygyLoadStatus::loaded;
+        return {SyzygyLoadStatus::loaded, ownership.largest_table};
     }
 
-    const bool initialized = tb_init(normalized.string().c_str());
-    if (!initialized) {
-        return SyzygyLoadStatus::init_failed;
+    const std::optional<std::string> narrow_path = path_list
+        ? build_fathom_narrow_list(sanitized)
+        : try_narrow_fathom_component(normalized);
+    if (!narrow_path.has_value() || narrow_path->empty()) {
+        return {SyzygyLoadStatus::init_failed, 0};
     }
-    if (TB_LARGEST == 0) {
+    const bool initialized = tb_init(narrow_path->c_str());
+    if (!initialized) {
+        return {SyzygyLoadStatus::init_failed, 0};
+    }
+    const int largest = static_cast<int>(TB_LARGEST);
+    if (largest == 0) {
         tb_free();
-        return SyzygyLoadStatus::no_tables;
+        return {SyzygyLoadStatus::no_tables, 0};
     }
     ownership.path = normalized;
     ownership.users = 1;
-    return SyzygyLoadStatus::loaded;
+    ownership.largest_table = largest;
+    return {SyzygyLoadStatus::loaded, largest};
 }
 
 void release_fathom() noexcept {
@@ -113,6 +224,7 @@ void release_fathom() noexcept {
     if (ownership.users == 0) {
         tb_free();
         ownership.path.clear();
+        ownership.largest_table = 0;
     }
 }
 
@@ -230,6 +342,7 @@ public:
     std::atomic<std::uint8_t> probe_depth{1};
     std::atomic_bool fifty_move_rule{true};
     bool enabled = false;
+    int largest_table = 0;
     SyzygyLoadStatus status = SyzygyLoadStatus::disabled;
     std::atomic<std::uint64_t> hits = 0;
 };
@@ -315,15 +428,16 @@ SyzygyTablebase::SyzygyTablebase(std::filesystem::path path, const std::uint8_t 
     // Fathom accepts a platform path list and splits it itself (SEP_CHAR:
     // ';' on Windows, ':' elsewhere).  A list is not a directory, so the
     // single-directory readability gate must not reject it up front.
-    const std::string raw_path = impl_->path.string();
-    const bool path_list = is_path_list(raw_path);
+    const bool path_list = is_native_path_list(impl_->path.native());
     const bool readable_directory =
         path_list || std::filesystem::is_directory(impl_->path, path_error);
     if (path_error || !readable_directory) {
         impl_->status = SyzygyLoadStatus::path_not_directory;
         return;
     }
-    impl_->status = acquire_fathom(raw_path);
+    const FathomAcquireResult acquired = acquire_fathom(impl_->path);
+    impl_->status = acquired.status;
+    impl_->largest_table = acquired.largest_table;
     impl_->enabled = impl_->status == SyzygyLoadStatus::loaded;
 }
 
@@ -338,7 +452,7 @@ bool SyzygyTablebase::enabled() const noexcept { return impl_->enabled; }
 SyzygyLoadStatus SyzygyTablebase::load_status() const noexcept { return impl_->status; }
 
 int SyzygyTablebase::large_table_limit() const noexcept {
-    return impl_->enabled ? static_cast<int>(TB_LARGEST) : 0;
+    return impl_->enabled ? impl_->largest_table : 0;
 }
 
 bool SyzygyTablebase::probe_eligible(const GameState& state) const noexcept {
@@ -935,14 +1049,15 @@ SyzygyDirectoryStatus syzygy_directory_status(const std::filesystem::path& direc
         }
         std::error_code size_error;
         const std::uintmax_t file_size = entry.file_size(size_error);
-        if (!size_error) {
-            if (const std::optional<std::string> filename = ascii_path_text(entry.path().filename());
-                filename.has_value()) {
-                const auto expected = expected_standard_syzygy_size(*filename);
-                if (expected.has_value() &&
-                    static_cast<std::uint64_t>(file_size) != *expected) {
-                    return SyzygyDirectoryStatus::corrupt;
-                }
+        if (size_error) {
+            return SyzygyDirectoryStatus::unreadable;
+        }
+        if (const std::optional<std::string> filename = ascii_path_text(entry.path().filename());
+            filename.has_value()) {
+            const auto expected = expected_standard_syzygy_size(*filename);
+            if (expected.has_value() &&
+                static_cast<std::uint64_t>(file_size) != *expected) {
+                return SyzygyDirectoryStatus::corrupt;
             }
         }
     }

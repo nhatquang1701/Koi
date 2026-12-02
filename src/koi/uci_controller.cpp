@@ -99,8 +99,13 @@ bool parse_bounded_uint64(const std::string_view token, const std::uint64_t min_
     return parse_uint64(token, out) && out >= min_value && out <= max_value;
 }
 
+std::string path_to_utf8(const std::filesystem::path& path) {
+    const std::u8string utf8 = path.u8string();
+    return std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size());
+}
+
 std::string display_filename(const std::filesystem::path& path) {
-    return path.filename().empty() ? path.string() : path.filename().string();
+    return path.filename().empty() ? path_to_utf8(path) : path_to_utf8(path.filename());
 }
 
 std::optional<UciController::ProtocolMode> parse_protocol_mode(std::string_view value) noexcept {
@@ -274,7 +279,7 @@ void UciController::set_initial_book_path(const std::string_view path) {
     }
     own_book_explicit_ = true;
     own_book_ = true;
-    book_file_ = resolved.string();
+    book_file_ = path_to_utf8(resolved);
     opening_book_.set_file(book_file_);
 }
 
@@ -967,8 +972,8 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
         (option->id == UciOptionId::hash && value == std::to_string(hash_mb_)) ||
         (option->id == UciOptionId::random_seed && value == std::to_string(random_seed_)) ||
         (option->id == UciOptionId::book_file && value == book_file_) ||
-        (option->id == UciOptionId::syzygy_path && value == syzygy_path_.string()) ||
-        (option->id == UciOptionId::eval_file && value == eval_file_.string()) ||
+        (option->id == UciOptionId::syzygy_path && value == path_to_utf8(syzygy_path_)) ||
+        (option->id == UciOptionId::eval_file && value == path_to_utf8(eval_file_)) ||
         (option->id == UciOptionId::analysis_engine &&
          detail::trim_ascii(value) == analysis_engine_);
     if (unchanged_resource_option) {
@@ -1165,7 +1170,7 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
         // Any explicit SyzygyPath (including an empty one) disables automatic
         // table discovery; the GUI is then the single authority for the path.
         syzygy_path_explicit_ = true;
-        if (value == syzygy_path_.string() && syzygy_configured_) {
+        if (value == path_to_utf8(syzygy_path_) && syzygy_configured_) {
             break;
         }
         stop_and_suppress_active_search();
@@ -1272,12 +1277,12 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
         }
         eval_file_ = value;
         if (debug_logging_enabled()) {
-            debug_json_event("eval_file", "\"path\":" + debug_quoted(resolved.string()) +
+            debug_json_event("eval_file", "\"path\":" + debug_quoted(path_to_utf8(resolved)) +
                                                ",\"enabled\":true");
         }
         std::lock_guard lock(output_mutex_);
         write_uci_info_string_locked("evaluator nnue");
-        write_uci_info_string_locked("NNUE enabled from " + resolved.string());
+        write_uci_info_string_locked("NNUE enabled from " + path_to_utf8(resolved));
         break;
     }
 
@@ -1565,7 +1570,7 @@ void UciController::handle_book() {
     } else {
         const std::filesystem::path book_path = resolved_book_path();
         const std::vector<BookChoice> entries = opening_book_.probe_all(position_);
-        text = detail::format_book_entries(book_path.filename().string(), entries);
+        text = detail::format_book_entries(path_to_utf8(book_path.filename()), entries);
     }
     write_plain_output(text);
 }
@@ -1822,7 +1827,7 @@ void UciController::handle_options() {
     detail::LiveOptionsSnapshot snapshot;
     snapshot.evaluator_name = hce_active_ ? "HCE" : "NNUE";
     if (!eval_file_.empty()) {
-        snapshot.eval_file = eval_file_.string();
+        snapshot.eval_file = path_to_utf8(eval_file_);
     } else if (!boot_nnue_path_.empty()) {
         snapshot.eval_file =
             display_filename(boot_nnue_path_) + (nnue_autodiscovered_ ? " (autodiscovered)" : " (boot)");
@@ -1847,7 +1852,7 @@ void UciController::handle_options() {
     snapshot.book_random = book_random_;
     snapshot.book_safety = book_safety_;
     snapshot.book_safety_depth = book_safety_depth_;
-    snapshot.syzygy_path = syzygy_path_.string();
+    snapshot.syzygy_path = path_to_utf8(syzygy_path_);
     snapshot.syzygy_auto_detected = syzygy_auto_detected_;
     snapshot.syzygy_probe_depth = syzygy_probe_depth_;
     snapshot.syzygy_probe_limit = syzygy_probe_limit_;
@@ -2328,7 +2333,7 @@ void UciController::start_search(GameState root, SearchLimits limits, bool skip_
         const bool book_auto = !own_book_explicit_ && book_is_available();
         if (book_auto && !book_auto_reported_) {
             book_auto_reported_ = true;
-            write_uci_info_string("book detected: " + resolved_book_path().string() +
+            write_uci_info_string("book detected: " + path_to_utf8(resolved_book_path()) +
                                   " (OwnBook not set, using it)");
         }
         book_choice = opening_book_.choose(root, ply, own_book_ || book_auto, book_depth_,
@@ -2927,7 +2932,7 @@ void UciController::ensure_auto_syzygy_loaded() {
         }
     }
     syzygy_auto_loaded_ = true;
-    write_uci_info_string("syzygy detected: " + syzygy_path_.string() +
+    write_uci_info_string("syzygy detected: " + path_to_utf8(syzygy_path_) +
                           " (SyzygyPath not set, using it)");
     rebuild_syzygy();
 }
@@ -2939,8 +2944,11 @@ void UciController::rebuild_syzygy(const bool emit_diagnostics) {
     // registers tables by filename and would otherwise report a corrupt file
     // only at probe time (on stderr).  This applies to single directories and
     // to every component of a platform path list.
-    const std::string raw_path = syzygy_path_.string();
-    const bool path_list = raw_path.find(kSyzygyPathSeparator) != std::string::npos;
+    using NativeChar = std::filesystem::path::value_type;
+    using NativeStringView = std::basic_string_view<NativeChar>;
+    const NativeStringView raw_path = syzygy_path_.native();
+    const NativeChar native_separator = static_cast<NativeChar>(kSyzygyPathSeparator);
+    const bool path_list = raw_path.find(native_separator) != NativeStringView::npos;
     if (!syzygy_path_.empty()) {
         const auto reject_unusable = [this, emit_diagnostics](const std::filesystem::path& bad,
                                                               SyzygyDirectoryStatus status) {
@@ -2948,7 +2956,7 @@ void UciController::rebuild_syzygy(const bool emit_diagnostics) {
                 write_uci_info_string(
                     std::string("Syzygy: ") +
                     (status == SyzygyDirectoryStatus::unreadable ? "unreadable" : "corrupt") +
-                    " tables at " + bad.string() + " (probing disabled)");
+                    " tables at " + path_to_utf8(bad) + " (probing disabled)");
             }
             syzygy_ = std::make_shared<SyzygyTablebase>();
         };
@@ -2965,19 +2973,18 @@ void UciController::rebuild_syzygy(const bool emit_diagnostics) {
         } else {
             std::size_t begin = 0;
             while (begin <= raw_path.size()) {
-                const std::size_t end = raw_path.find(kSyzygyPathSeparator, begin);
+                const std::size_t end = raw_path.find(native_separator, begin);
                 const std::size_t length =
-                    (end == std::string::npos ? raw_path.size() : end) - begin;
+                    (end == NativeStringView::npos ? raw_path.size() : end) - begin;
                 if (length != 0) {
-                    const std::filesystem::path component =
-                        std::filesystem::path(raw_path.substr(begin, length));
+                    const std::filesystem::path component(raw_path.substr(begin, length));
                     const SyzygyDirectoryStatus status = syzygy_directory_status(component);
                     if (unusable(status)) {
                         reject_unusable(component, status);
                         return;
                     }
                 }
-                if (end == std::string::npos) {
+                if (end == NativeStringView::npos) {
                     break;
                 }
                 begin = end + 1;
@@ -2991,10 +2998,11 @@ void UciController::rebuild_syzygy(const bool emit_diagnostics) {
     }
     // Surface load diagnostics and the largest registered table so a GUI can
     // tell an empty/mismatched directory apart from a working install.
+    const std::string display_path = path_to_utf8(syzygy_path_);
     switch (syzygy_->load_status()) {
     case SyzygyLoadStatus::loaded:
         write_uci_info_string("Syzygy: " + std::to_string(syzygy_->large_table_limit()) +
-                              "-man tables at " + syzygy_path_.string());
+                              "-man tables at " + display_path);
         break;
     case SyzygyLoadStatus::path_conflict:
         // Fathom is process-global and already owns a different path.  Report
@@ -3003,14 +3011,14 @@ void UciController::rebuild_syzygy(const bool emit_diagnostics) {
             "Syzygy: path conflicts with an already-loaded tablebase (probing disabled)");
         break;
     case SyzygyLoadStatus::init_failed:
-        write_uci_info_string("Syzygy: failed to initialize tables at " + syzygy_path_.string() +
+        write_uci_info_string("Syzygy: failed to initialize tables at " + display_path +
                               " (probing disabled)");
         break;
     case SyzygyLoadStatus::disabled:
     case SyzygyLoadStatus::empty_path:
     case SyzygyLoadStatus::path_not_directory:
     case SyzygyLoadStatus::no_tables:
-        write_uci_info_string("Syzygy: no usable tables at " + syzygy_path_.string());
+        write_uci_info_string("Syzygy: no usable tables at " + display_path);
         break;
     }
 }
@@ -3181,7 +3189,7 @@ bool UciController::try_install_nnue_file(const std::filesystem::path& path,
     }
     std::expected<NnueNetwork, NnueError> network = NnueLoader::load_file(resolved);
     if (!network.has_value()) {
-        debug_event(std::string(option_label) + " rejected " + resolved.string() + ": " +
+        debug_event(std::string(option_label) + " rejected " + path_to_utf8(resolved) + ": " +
                     network.error().message);
         write_uci_info_string(std::string(option_label) + " rejected: " +
                               network.error().message);
@@ -3194,7 +3202,7 @@ bool UciController::try_install_nnue_file(const std::filesystem::path& path,
     } catch (const std::exception& install_error) {
         // Installing a network allocates; a failure here must keep the previous
         // evaluator and keep the protocol loop alive.
-        debug_event(std::string(option_label) + " installation failed " + resolved.string() +
+        debug_event(std::string(option_label) + " installation failed " + path_to_utf8(resolved) +
                     ": " + install_error.what());
         write_uci_info_string(std::string(option_label) + " rejected: " + install_error.what());
         return false;

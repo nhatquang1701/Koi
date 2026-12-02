@@ -613,6 +613,44 @@ void test_syzygy_case_insensitive_extensions_and_non_table_files() {
             "unrelated non-ASCII files beside valid tables must not break Syzygy validation");
 }
 
+void test_unicode_syzygy_directory_does_not_throw() {
+    const koi::test::TempDirectory root;
+    const std::filesystem::path unicode_dir =
+        root.path() / std::filesystem::path(u8"syzygy-\u00e9-\u65e5\u672c-\U0001F600");
+    std::filesystem::create_directories(unicode_dir);
+    write_syzygy_magic_table(unicode_dir, "KQvK.rtbw");
+
+    require(koi::syzygy_directory_status(unicode_dir) == koi::SyzygyDirectoryStatus::usable,
+            "Unicode Syzygy directory validation must succeed without throwing");
+
+    // Constructing SyzygyTablebase on a non-ACP Unicode directory must never
+    // throw std::system_error on Windows: it either loads cleanly (POSIX UTF-8
+    // or Windows 8.3 alias) or fails closed with init_failed.
+    {
+        const koi::SyzygyTablebase single(unicode_dir, 5, 1, true);
+        require(single.load_status() == koi::SyzygyLoadStatus::loaded ||
+                    single.load_status() == koi::SyzygyLoadStatus::init_failed,
+                "Unicode Syzygy directory must either load cleanly or report init_failed");
+    }
+
+    const std::filesystem::path missing_unicode =
+        root.path() / std::filesystem::path(u8"missing-\u65e5\u672c-\U0001F600");
+    const koi::SyzygyTablebase missing(missing_unicode, 5, 1, true);
+    require(!missing.enabled() &&
+                missing.load_status() == koi::SyzygyLoadStatus::path_not_directory,
+            "missing Unicode Syzygy path must report path_not_directory without throwing");
+
+    // A path list with a Unicode component must also never throw.
+    std::filesystem::path::string_type list_text = missing_unicode.native();
+    list_text.push_back(static_cast<std::filesystem::path::value_type>(koi::kSyzygyPathSeparator));
+    list_text.append(unicode_dir.native());
+    const koi::SyzygyTablebase list_tb(std::filesystem::path(std::move(list_text)), 5, 1, true);
+    require(list_tb.load_status() == koi::SyzygyLoadStatus::loaded ||
+                list_tb.load_status() == koi::SyzygyLoadStatus::init_failed ||
+                list_tb.load_status() == koi::SyzygyLoadStatus::no_tables,
+            "Unicode Syzygy path list must never throw and must classify cleanly");
+}
+
 void test_expected_standard_syzygy_size_case_insensitive_lookup() {
     require(koi::expected_standard_syzygy_size("KBBBvK.rtbw") == 739600U &&
                 koi::expected_standard_syzygy_size("kbbbvk.rtbw") == 739600U,
@@ -670,6 +708,8 @@ int main(int argc, char** argv) {
         {"concurrent enabled WDL probes agree", test_concurrent_enabled_wdl_probes_agree},
         {"case-insensitive Syzygy validation and unrelated files",
          test_syzygy_case_insensitive_extensions_and_non_table_files},
+        {"Unicode Syzygy directories and path lists do not throw",
+         test_unicode_syzygy_directory_does_not_throw},
     };
     return koi::test::run_tests(tests, argc, argv);
 }
