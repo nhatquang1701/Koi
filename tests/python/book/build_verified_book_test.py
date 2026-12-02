@@ -166,6 +166,7 @@ class VerifiedBookBuilderTest(unittest.TestCase):
 
     def test_scored_info_parser_ignores_trailing_strings_and_caps_bounds(self):
         self.assertIsNone(builder._parse_scored_info("info string NNUE evaluation using foo"))
+        self.assertIsNone(builder._parse_scored_info("info string score cp 45 upperbound pv e2e4"))
         self.assertIsNone(builder._parse_scored_info("info depth 14 currmove e2e4 currmovenumber 1"))
         self.assertEqual(
             builder._parse_scored_info("info depth 14 seldepth 20 multipv 1 score cp 28 nodes 50000 pv e2e4 e7e5"),
@@ -174,6 +175,10 @@ class VerifiedBookBuilderTest(unittest.TestCase):
         self.assertEqual(
             builder._parse_scored_info("info depth 15 score cp 120 upperbound pv d2d4"),
             (120, "d2d4", True),
+        )
+        self.assertEqual(
+            builder._parse_scored_info("info depth 15 score cp 30 string lowerbound score cp -999"),
+            (30, None, False),
         )
 
     def test_seed_openings_loads_eco_tsv_and_uci_lines(self):
@@ -272,6 +277,37 @@ class VerifiedBookBuilderTest(unittest.TestCase):
                     ("fake-engine", [(1, chess.Board().fen())], 1000, 0, 16)
                 )
         self.assertEqual(popen_mock.call_args.kwargs["stderr"], builder.subprocess.DEVNULL)
+
+    def test_eval_worker_chunk_keeps_results_when_quit_times_out(self):
+        class SlowQuitEngineProc:
+            def __init__(self):
+                self.stdin = io.StringIO()
+                self.stdout = io.StringIO(
+                    "uciok\nreadyok\ninfo depth 8 score cp 42 pv e2e4\nbestmove e2e4\n"
+                )
+                self.stderr = None
+                self.returncode = None
+                self.killed = False
+
+            def poll(self):
+                return self.returncode
+
+            def kill(self):
+                self.killed = True
+                self.returncode = -9
+
+            def wait(self, timeout=None):
+                if not self.killed and timeout is not None:
+                    raise builder.subprocess.TimeoutExpired("fake-engine", timeout)
+                return self.returncode
+
+        proc = SlowQuitEngineProc()
+        with mock.patch.object(builder.subprocess, "Popen", return_value=proc):
+            out = builder._eval_worker_chunk(
+                ("fake-engine", [(123, chess.Board().fen())], 1000, 0, 16)
+            )
+        self.assertEqual(out, [(123, 42, "e2e4")])
+        self.assertTrue(proc.killed)
 
 
 if __name__ == "__main__":

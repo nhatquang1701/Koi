@@ -78,7 +78,11 @@ def parse_annotate_move_line(line: str) -> dict[str, Any] | None:
             if index + 2 >= len(tokens):
                 break
             score_type = tokens[index + 1]
-            score_val = int(tokens[index + 2])
+            try:
+                score_val = int(tokens[index + 2])
+            except ValueError:
+                index += 3
+                continue
             if score_type == "mate":
                 record[f"{key}_mate"] = score_val
                 record[f"{key}_cp"] = (
@@ -93,12 +97,15 @@ def parse_annotate_move_line(line: str) -> dict[str, Any] | None:
         if index + 1 >= len(tokens):
             break
         val = tokens[index + 1]
-        if key in {"ply", "cpl", "depth", "nag"}:
-            record[key] = int(val)
-        elif key in {"accuracy", "wp_before", "wp_after"}:
-            record[key] = float(val)
-        elif key in {"side", "best", "classification", "glyph"}:
-            record[key] = val
+        try:
+            if key in {"ply", "cpl", "depth", "nag"}:
+                record[key] = int(val)
+            elif key in {"accuracy", "wp_before", "wp_after"}:
+                record[key] = float(val)
+            elif key in {"side", "best", "classification", "glyph"}:
+                record[key] = val
+        except ValueError:
+            pass
         index += 2
 
     return record
@@ -120,10 +127,13 @@ def parse_annotate_summary_line(line: str) -> dict[str, Any] | None:
     while index + 1 < len(tokens):
         key = tokens[index]
         val = tokens[index + 1]
-        if key in {"accuracy", "avg_cpl"}:
-            summary[key] = float(val)
-        elif key == "moves" or key in ANNOTATION_CATEGORIES:
-            summary[key] = int(val)
+        try:
+            if key in {"accuracy", "avg_cpl"}:
+                summary[key] = float(val)
+            elif key == "moves" or key in ANNOTATION_CATEGORIES:
+                summary[key] = int(val)
+        except ValueError:
+            pass
         index += 2
     return summary
 
@@ -276,8 +286,13 @@ def _annotate_game_with_engine(
         "black": empty_summary("black"),
     }
     elo_estimates: dict[str, dict[str, Any] | None] = {"white": None, "black": None}
+    read_timeout = (
+        max(elo_oracle.DEFAULT_ENGINE_TIMEOUT_SECONDS, (max(0, int(movetime_ms)) / 1000.0) + 30.0)
+        if movetime_ms is not None
+        else max(elo_oracle.DEFAULT_ENGINE_TIMEOUT_SECONDS, 120.0)
+    )
     while True:
-        line = engine._read_line("annotate game")
+        line = engine._read_line("annotate game", timeout_seconds=read_timeout)
         if line == "readyok":
             break
         if line.startswith(ANNOTATE_ERROR_PREFIX):
@@ -400,7 +415,7 @@ def _format_annotated_pgn(
     tokens.append(headers.get("Result", "*"))
 
     header_lines = [
-        f'[{key} "{str(value).replace(chr(34), chr(39))}"]'
+        f'[{key} "{str(value).replace(chr(92), chr(92) * 2).replace(chr(34), chr(39)).replace(chr(13), " ").replace(chr(10), " ")}"]'
         for key, value in headers.items()
     ]
     pgn_text = "\n".join(header_lines) + "\n\n" + _wrap_pgn_tokens(tokens) + "\n"

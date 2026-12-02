@@ -412,19 +412,61 @@ def format_pgn_move_annotation(
 def parse_info_line(line: str, root_side: str) -> ParsedInfo | None:
     """Parse a scored UCI info line and ignore non-scored info lines."""
 
-    if not INFO_RE.match(line) or BOOK_INFO_RE.fullmatch(line):
+    tokens = line.split()
+    if not tokens or tokens[0] != "info" or BOOK_INFO_RE.fullmatch(line):
         return None
-    score_match = SCORE_RE.search(line)
-    if score_match is None:
+    if len(tokens) > 1 and tokens[1] == "string":
         return None
 
-    def integer_field(name: str) -> int | None:
-        match = re.search(rf"(?:^|\s){name}\s+(-?\d+)(?=\s|$)", line)
-        return int(match.group(1)) if match else None
+    score_type: str | None = None
+    score_value: int | None = None
+    bound: str | None = None
+    fields: dict[str, int | None] = {
+        "depth": None,
+        "seldepth": None,
+        "nodes": None,
+        "nps": None,
+        "time": None,
+        "multipv": None,
+    }
+    pv: list[str] = []
 
-    pv_match = re.search(r"(?:^|\s)pv\s+(.+)$", line)
-    score_type = score_match.group("type")
-    score_value = int(score_match.group("value"))
+    index = 1
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "string":
+            break
+        if token == "pv":
+            pv = tokens[index + 1 :]
+            break
+        if token == "score" and index + 2 < len(tokens):
+            kind = tokens[index + 1]
+            if kind in {"cp", "mate"}:
+                try:
+                    parsed_score = int(tokens[index + 2])
+                except ValueError:
+                    index += 1
+                    continue
+                score_type = kind
+                score_value = parsed_score
+                bound = None
+                index += 3
+                if index < len(tokens) and tokens[index] in {"lowerbound", "upperbound"}:
+                    bound = tokens[index]
+                    index += 1
+                continue
+        if token in fields and index + 1 < len(tokens):
+            try:
+                fields[token] = int(tokens[index + 1])
+                index += 2
+                continue
+            except ValueError:
+                pass
+        index += 1
+
+    if score_type is None or score_value is None:
+        return None
+
     return ParsedInfo(
         score=UciScore(
             score_type=score_type,
@@ -432,14 +474,14 @@ def parse_info_line(line: str, root_side: str) -> ParsedInfo | None:
             normalized_cp=normalize_score(score_type, score_value, root_side),
             root_side=root_side,
         ),
-        depth=integer_field("depth"),
-        seldepth=integer_field("seldepth"),
-        nodes=integer_field("nodes"),
-        nps=integer_field("nps"),
-        time_ms=integer_field("time"),
-        multipv=integer_field("multipv"),
-        bound=score_match.group("bound"),
-        pv=pv_match.group(1).strip().split() if pv_match else [],
+        depth=fields["depth"],
+        seldepth=fields["seldepth"],
+        nodes=fields["nodes"],
+        nps=fields["nps"],
+        time_ms=fields["time"],
+        multipv=fields["multipv"],
+        bound=bound,
+        pv=pv,
         raw=line,
     )
 
@@ -786,19 +828,23 @@ class UciEngine:
         self._stdout_thread.start()
         self._stderr_thread.start()
 
-        self._send("uci")
-        while True:
-            line = self._read_line("uciok")
-            self.handshake_lines.append(line)
-            if line == "uciok":
-                break
-            if line.startswith("id name ") and len(line) > 8:
-                self.id_name = line[8:].strip()
-            elif line.startswith("id author ") and len(line) > 10:
-                self.id_author = line[10:].strip()
-            elif line.startswith("option "):
-                self.option_lines.append(line)
-        self._wait_ready()
+        try:
+            self._send("uci")
+            while True:
+                line = self._read_line("uciok")
+                self.handshake_lines.append(line)
+                if line == "uciok":
+                    break
+                if line.startswith("id name ") and len(line) > 8:
+                    self.id_name = line[8:].strip()
+                elif line.startswith("id author ") and len(line) > 10:
+                    self.id_author = line[10:].strip()
+                elif line.startswith("option "):
+                    self.option_lines.append(line)
+            self._wait_ready()
+        except Exception:
+            self.close()
+            raise
 
     def _pump_stdout(self) -> None:
         assert self.process is not None
@@ -813,9 +859,14 @@ class UciEngine:
         for line in iter(self.process.stderr.readline, ""):
             self._stderr_lines.append(line.rstrip("\r\n"))
 
-    def _read_line(self, description: str) -> str:
+    def _read_line(self, description: str, timeout_seconds: float | None = None) -> str:
+        timeout = (
+            DEFAULT_ENGINE_TIMEOUT_SECONDS
+            if timeout_seconds is None
+            else max(0.001, float(timeout_seconds))
+        )
         try:
-            line = self._stdout_queue.get(timeout=DEFAULT_ENGINE_TIMEOUT_SECONDS)
+            line = self._stdout_queue.get(timeout=timeout)
         except queue.Empty as error:
             raise OracleError(
                 f"Timed out waiting for {self.label} {description} from '{self.path}'."
@@ -878,8 +929,9 @@ class UciEngine:
         book_ply: int | None = None
         bestmove: str | None = None
         ponder: str | None = None
+        read_timeout = max(DEFAULT_ENGINE_TIMEOUT_SECONDS, (max(0, int(movetime_ms)) / 1000.0) + 30.0)
         while bestmove is None:
-            line = self._read_line("bestmove")
+            line = self._read_line("bestmove", timeout_seconds=read_timeout)
             book_marker = parse_book_info_line(line)
             if book_marker is not None:
                 if book_used:

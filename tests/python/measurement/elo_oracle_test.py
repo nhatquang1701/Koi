@@ -1052,6 +1052,60 @@ for raw in sys.stdin:
                     {"KOI_NNUE_PATH": str(eval_file.resolve()), "KOI_EVALUATOR": "nnue"},
                 )
 
+    def test_parse_info_line_ignores_info_string_and_tokens_after_pv(self):
+        self.assertIsNone(
+            elo_oracle.parse_info_line(
+                "info string score cp 42 depth 12 nodes 5000 pv e2e4", "white"
+            )
+        )
+        parsed = elo_oracle.parse_info_line(
+            "info depth 10 score cp 35 lowerbound nodes 1234 pv e2e4 e7e5 string score cp -999 depth 99",
+            "white",
+        )
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed.depth, 10)
+        self.assertEqual(parsed.nodes, 1234)
+        self.assertEqual(parsed.score.value, 35)
+        self.assertEqual(parsed.bound, "lowerbound")
+        self.assertEqual(parsed.pv[:2], ["e2e4", "e7e5"])
+
+    def test_uci_engine_start_closes_process_on_handshake_failure(self):
+        with tempfile.TemporaryDirectory(prefix="koi oracle failstart ") as temporary_directory:
+            tmp = Path(temporary_directory)
+            script = tmp / "early_exit.py"
+            script.write_text("import sys\nsys.exit(1)\n", encoding="utf-8")
+            if os.name == "nt":
+                engine_cmd = tmp / "early_exit.cmd"
+                engine_cmd.write_text(f'@"{sys.executable}" "{script}"\n', encoding="utf-8")
+            else:
+                engine_cmd = tmp / "early_exit.sh"
+                engine_cmd.write_text(
+                    f'#!/bin/sh\nexec "{sys.executable}" "{script}"\n',
+                    encoding="utf-8",
+                )
+                engine_cmd.chmod(0o755)
+            engine = elo_oracle.UciEngine(engine_cmd, "Broken")
+            with self.assertRaises(elo_oracle.OracleError):
+                engine.start()
+            self.assertIsNone(engine.process)
+
+    def test_annotate_parsers_tolerate_malformed_numeric_tokens(self):
+        move = annotate_pgn.parse_annotate_move_line(
+            "info string annotate move e2e4 ply oops cpl bad accuracy nanval eval cp notanint depth 5"
+        )
+        self.assertIsNotNone(move)
+        assert move is not None
+        self.assertEqual(move["move"], "e2e4")
+        self.assertEqual(move["depth"], 5)
+        summary = annotate_pgn.parse_annotate_summary_line(
+            "info string annotate summary white moves bad accuracy 88.5 blunder 2"
+        )
+        self.assertIsNotNone(summary)
+        assert summary is not None
+        self.assertEqual(summary["accuracy"], 88.5)
+        self.assertEqual(summary["blunder"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -449,16 +449,18 @@ def extract_candidate_tree(
 
 
 def _parse_scored_info(line: str) -> tuple[int, str | None, bool] | None:
-    """Extract (eval_cp, pv0, exact_bound) from a UCI info line containing ``score``."""
+    """Extract (eval_cp, pv0, is_bound) from a UCI info line containing ``score``."""
     tokens = line.split()
-    if not tokens or tokens[0] != "info" or "score" not in tokens:
+    if len(tokens) < 2 or tokens[0] != "info" or tokens[1] == "string":
         return None
     cp_val: int | None = None
     pv0: str | None = None
-    is_bound = "upperbound" in tokens or "lowerbound" in tokens
+    is_bound = False
     idx = 1
     while idx < len(tokens):
         tok = tokens[idx]
+        if tok == "string":
+            break
         if tok == "score" and idx + 2 < len(tokens):
             kind = tokens[idx + 1]
             raw_score = tokens[idx + 2]
@@ -470,7 +472,15 @@ def _parse_scored_info(line: str) -> tuple[int, str | None, bool] | None:
                 cp_val = num
             elif kind == "mate":
                 cp_val = (10000 - num) if num > 0 else (-10000 - num)
+            else:
+                idx += 1
+                continue
             idx += 3
+            if idx < len(tokens) and tokens[idx] in ("upperbound", "lowerbound"):
+                is_bound = True
+                idx += 1
+            else:
+                is_bound = False
         elif tok == "pv" and idx + 1 < len(tokens):
             cand = tokens[idx + 1]
             if cand not in ("0000", "(none)", "none"):
@@ -548,8 +558,11 @@ def _eval_worker_chunk(
             if not saw_bestmove:
                 raise RuntimeError(f"UCI engine exited before bestmove for {fen}")
             results.append((key, best_eval, best_pv0 or bestmove_tok))
-        send("quit")
-        proc.wait(timeout=5)
+        try:
+            send("quit")
+            proc.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     finally:
         for stream in (proc.stdin, proc.stdout, proc.stderr):
             try:
