@@ -23,11 +23,12 @@ namespace {
 #ifdef _WIN32
 
 // Launches `variant` with the parent's standard handles and waits for it. The
-// child is placed in a job object that dies with the parent so a GUI that kills
-// `koi.exe` cannot leave an orphaned search process behind. Returns the
-// child's exit code, or -1 when the child could not be started at all.
-int launch_variant(const std::filesystem::path& directory, CpuVariant variant,
-                   bool explicit_choice) noexcept {
+// child is started suspended, placed in a job object that dies with the parent
+// so a GUI that kills `koi.exe` cannot leave an orphaned search process behind,
+// and then resumed. Returns the child's exit code, or std::nullopt when the
+// child could not be started at all.
+std::optional<int> launch_variant(const std::filesystem::path& directory, CpuVariant variant,
+                                  bool explicit_choice) noexcept {
     try {
         const std::filesystem::path child_path =
             directory / std::filesystem::path(cpu_variant_executable_name(variant));
@@ -76,10 +77,11 @@ int launch_variant(const std::filesystem::path& directory, CpuVariant variant,
         PROCESS_INFORMATION process{};
         // Inherit the parent's current working directory (nullptr), matching
         // POSIX execv() so relative CLI paths (--pgn, --book, --nnue) resolve
-        // identically after re-execing an optimized sibling.
+        // identically after re-execing an optimized sibling. Start suspended so
+        // the job object is attached before the child executes any code.
         const BOOL created =
-            ::CreateProcessW(child_path.c_str(), command_line.data(), nullptr, nullptr, TRUE, 0,
-                             nullptr, nullptr, &startup, &process);
+            ::CreateProcessW(child_path.c_str(), command_line.data(), nullptr, nullptr, TRUE,
+                             CREATE_SUSPENDED, nullptr, nullptr, &startup, &process);
 
         for (HANDLE& handle : duplicates) {
             if (handle != nullptr) {
@@ -102,12 +104,13 @@ int launch_variant(const std::filesystem::path& directory, CpuVariant variant,
                 std::fprintf(stderr, "koi: could not start %s (error %lu).\n",
                              display_path.c_str(), static_cast<unsigned long>(error));
             }
-            return -1;
+            return std::nullopt;
         }
 
         if (job != nullptr) {
             (void)::AssignProcessToJobObject(job, process.hProcess);
         }
+        (void)::ResumeThread(process.hThread);
 
         (void)::WaitForSingleObject(process.hProcess, INFINITE);
         DWORD exit_code = 0;
@@ -123,7 +126,7 @@ int launch_variant(const std::filesystem::path& directory, CpuVariant variant,
         }
         return static_cast<int>(exit_code);
     } catch (...) {
-        return -1;
+        return std::nullopt;
     }
 }
 
@@ -134,8 +137,8 @@ int launch_variant(const std::filesystem::path& directory, CpuVariant variant,
 // tournament sees exactly one engine process. execv returns only when the child
 // could not be started; the caller then keeps running the baseline build unless
 // the variant was requested explicitly.
-int launch_variant(const std::filesystem::path& directory, CpuVariant variant,
-                   bool explicit_choice) noexcept {
+std::optional<int> launch_variant(const std::filesystem::path& directory, CpuVariant variant,
+                                  bool explicit_choice) noexcept {
     try {
         const std::filesystem::path child_path =
             directory / std::filesystem::path(cpu_variant_executable_name(variant));
@@ -145,27 +148,27 @@ int launch_variant(const std::filesystem::path& directory, CpuVariant variant,
         if (explicit_choice) {
             std::fprintf(stderr, "koi: could not start %s.\n", path_text.c_str());
         }
-        return -1;
+        return std::nullopt;
     } catch (...) {
-        return -1;
+        return std::nullopt;
     }
 }
 
 #else
 
-int launch_variant(const std::filesystem::path&, CpuVariant, bool) noexcept {
-    return -1;
+std::optional<int> launch_variant(const std::filesystem::path&, CpuVariant, bool) noexcept {
+    return std::nullopt;
 }
 
 #endif // platform launch
 
 } // namespace
 
-int run_cpu_selector() noexcept {
+std::optional<int> run_cpu_selector() noexcept {
     try {
         const std::filesystem::path executable = current_executable_path();
         if (executable.empty()) {
-            return -1;
+            return std::nullopt;
         }
         const std::filesystem::path directory = executable.parent_path();
 
@@ -187,11 +190,11 @@ int run_cpu_selector() noexcept {
                                                      avx512_available, avx2_available, forced,
                                                      cpu_supports_fast_pext());
         if (chosen == CpuVariant::generic) {
-            return -1;
+            return std::nullopt;
         }
         return launch_variant(directory, chosen, forced.has_value());
     } catch (...) {
-        return -1;
+        return std::nullopt;
     }
 }
 

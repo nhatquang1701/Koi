@@ -30,11 +30,12 @@ enum class CpuVariant {
                                             std::optional<CpuVariant> forced,
                                             bool fast_pext = true) noexcept;
 
-// Startup selector for the baseline engine. Returns -1 when the caller must
-// continue in-process (the generic build is the right choice, the faster
-// sibling is missing, or launching it failed) or the child's exit code after a
-// successful re-exec. Windows launches the sibling with CreateProcessW; Linux
-// and macOS replace the process with execv; unsupported platforms return -1.
-[[nodiscard]] int run_cpu_selector() noexcept;
+// Startup selector for the baseline engine. Returns std::nullopt when the
+// caller must continue in-process (the generic build is the right choice, the
+// faster sibling is missing, or launching it failed) or the child's exit code
+// after a successful re-exec. Windows launches the sibling with CreateProcessW;
+// Linux and macOS replace the process with execv; unsupported platforms return
+// std::nullopt.
+[[nodiscard]] std::optional<int> run_cpu_selector() noexcept;
 
 } // namespace koi
