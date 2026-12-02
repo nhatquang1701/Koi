@@ -4206,6 +4206,179 @@ void test_utf8_uci_asset_paths_and_book_completion_idle_state() {
             "UTF-8 DebugFile path must create debug log at exact Unicode path");
 }
 
+void test_xboard_time_and_otim_assign_engine_and_opponent_clocks() {
+    koi::test::TempDirectory temp;
+    const std::filesystem::path log_path = temp.file("xboard-clocks.log");
+    const auto to_utf8 = [](const std::filesystem::path& path) {
+        const std::u8string u8 = path.u8string();
+        return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+    };
+    const std::string transcript =
+        "xboard\n"
+        "protover 2\n"
+        "option OwnBook=false\n"
+        "option DebugFile=" + to_utf8(log_path) + "\n"
+        "option Debug=true\n"
+        "new\n"
+        "sd 1\n"
+        "time 12000\n"
+        "otim 4500\n"
+        "usermove e2e4\n"
+        "ping 1\n"
+        "force\n"
+        "setboard rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2\n"
+        "time 7000\n"
+        "otim 3000\n"
+        "go\n"
+        "ping 2\n"
+        "quit\n";
+    const ControllerResult result = run_controller(transcript);
+    require(result.exit_code == 0 && result.diagnostics.empty(),
+            "XBoard clock assignment session must exit cleanly");
+    require(result.output.find("pong 1") != std::string::npos &&
+                result.output.find("pong 2") != std::string::npos,
+            "XBoard clock assignment session must finish both searches");
+
+    std::ifstream log_stream(log_path);
+    const std::string log_text((std::istreambuf_iterator<char>(log_stream)),
+                               std::istreambuf_iterator<char>());
+    require(log_text.find("wtime_ms=45000,btime_ms=120000") != std::string::npos,
+            "XBoard time/otim before usermove must assign time to engine (Black) and otim to opponent (White); log:\n" +
+                log_text);
+    require(log_text.find("wtime_ms=70000,btime_ms=30000") != std::string::npos,
+            "XBoard time/otim before go must assign time to engine (White) and otim to opponent (Black); log:\n" +
+                log_text);
+}
+
+void test_bootstrap_hash_materialization_utf8_initial_paths_and_relative_syzygy_noop() {
+    const auto make_capped_policy = [] {
+        koi::HashMemoryPolicy policy;
+        policy.memory_provider = [] {
+            return koi::HashMemorySnapshot{
+                128ULL * 1024ULL * 1024ULL,
+                96ULL * 1024ULL * 1024ULL,
+                16ULL * 1024ULL * 1024ULL};
+        };
+        return policy;
+    };
+
+    // 1. Explicit `setoption name Hash value 512` before `isready` must not be
+    // treated as a no-op while the table is still at its 1 MB bootstrap size.
+    {
+        std::istringstream input(
+            "setoption name Hash value 512\n"
+            "options\n"
+            "quit\n");
+        std::ostringstream output;
+        std::ostringstream diagnostics;
+        UciController controller(
+            input, output, diagnostics,
+            koi::SearchService{std::make_shared<koi::test::MaterialEvaluator>(),
+                               make_capped_policy(), 1});
+        require(controller.run() == 0 && diagnostics.str().empty(),
+                "explicit default Hash before isready must exit cleanly");
+        const std::string text = output.str();
+        require(text.find("info string hash requested 512 MB effective ") != std::string::npos,
+                "explicit Hash=512 on 1 MB bootstrap table must perform resize; got:\n" + text);
+        require(text.find("Hash            : 512 MB") == std::string::npos,
+                "capped Hash=512 must report effective size rather than 512 MB; got:\n" + text);
+    }
+
+    // 2. Deferred `isready` materialization must update hash_mb_ to effective_mb.
+    {
+        std::istringstream input(
+            "isready\n"
+            "options\n"
+            "quit\n");
+        std::ostringstream output;
+        std::ostringstream diagnostics;
+        UciController controller(
+            input, output, diagnostics,
+            koi::SearchService{std::make_shared<koi::test::MaterialEvaluator>(),
+                               make_capped_policy(), 1});
+        require(controller.run() == 0 && diagnostics.str().empty(),
+                "capped deferred isready hash materialization must exit cleanly");
+        const std::string text = output.str();
+        require(text.find("readyok\n") != std::string::npos &&
+                    text.find("Hash            : 512 MB") == std::string::npos,
+                "deferred isready materialization must record capped effective Hash; got:\n" + text);
+    }
+
+    // 3. UTF-8 set_initial_book_path & set_initial_syzygy_path.
+    {
+        koi::test::TempDirectory temp;
+        const auto to_utf8 = [](const std::filesystem::path& path) {
+            const std::u8string u8 = path.u8string();
+            return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+        };
+        const std::filesystem::path unicode_dir =
+            temp.path() / std::filesystem::path(std::u8string_view(u8"caf\u00e9-\u03b1\u03b2"));
+        std::filesystem::create_directories(unicode_dir);
+        const std::filesystem::path unicode_book = unicode_dir / "book.bin";
+        write_book(unicode_book, {
+            {koi::GameState::startpos().polyglot_key(), polyglot_move("e2", "e4"), 100, 0},
+        });
+        const std::filesystem::path unicode_tb = unicode_dir / "tb";
+        std::filesystem::create_directories(unicode_tb);
+
+        std::istringstream input;
+        std::ostringstream output;
+        std::ostringstream diagnostics;
+        auto controller = koi::test::make_uci_controller(input, output, diagnostics);
+        controller->set_initial_book_path(to_utf8(unicode_book));
+        controller->set_initial_syzygy_path(to_utf8(unicode_tb));
+        require(controller->run_options() == 0 && diagnostics.str().empty(),
+                "UTF-8 initial book/syzygy paths must run options cleanly");
+        const std::string printed = output.str();
+        require(printed.find("OwnBook         : true (explicit: true, available: true") !=
+                        std::string::npos &&
+                    printed.find(to_utf8(unicode_book)) != std::string::npos &&
+                    printed.find("SyzygyPath      : " + to_utf8(unicode_tb)) != std::string::npos,
+                "UTF-8 initial book/syzygy paths must remain available and intact; got:\n" + printed);
+    }
+
+    // 4. Re-applying an unchanged relative SyzygyPath must not abort an active search.
+    {
+        koi::test::TempDirectory temp;
+        std::filesystem::create_directories(temp.path() / "rel-tb");
+        GatedInputBuffer input(
+            "setoption name Hash value 1\n"
+            "setoption name SyzygyPath value rel-tb\n"
+            "position startpos\n"
+            "go infinite\n",
+            "setoption name SyzygyPath value rel-tb\n"
+            "stop\n"
+            "quit\n");
+        std::istream input_stream(&input);
+        ReleaseOnDepthBuffer output_buffer(input, 1);
+        std::ostream output(&output_buffer);
+        std::ostringstream diagnostics;
+        int exit_code = -1;
+        std::thread controller_thread([&] {
+            UciController controller(
+                input_stream, output, diagnostics,
+                koi::SearchService{std::make_shared<koi::test::MaterialEvaluator>(), {}, 1},
+                temp.path());
+            exit_code = controller.run();
+        });
+        const bool marker_seen = input.wait_for_marker(std::chrono::seconds(5));
+        if (!marker_seen) {
+            input.release();
+        }
+        controller_thread.join();
+
+        const std::vector<std::string> lines = output_lines(output_buffer.str());
+        const std::vector<std::string> bestmoves = lines_starting_with(lines, "bestmove ");
+        const std::vector<std::string> syzygy_infos =
+            lines_starting_with(lines, "info string Syzygy:");
+        require(marker_seen && exit_code == 0 && diagnostics.str().empty(),
+                "re-applying relative SyzygyPath during search must stay clean");
+        require(bestmoves.size() == 1 && syzygy_infos.size() == 1,
+                "re-applying unchanged relative SyzygyPath must keep active search alive and avoid duplicate diagnostics; got:\n" +
+                    output_buffer.str());
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -4300,6 +4473,10 @@ int main(int argc, char** argv) {
         {"detail/uci_support direct helpers", test_uci_support_helpers_direct},
         {"UTF-8 UCI asset paths and book completion idle state",
          test_utf8_uci_asset_paths_and_book_completion_idle_state},
+        {"XBoard time and otim clock assignment",
+         test_xboard_time_and_otim_assign_engine_and_opponent_clocks},
+        {"Bootstrap Hash, UTF-8 initial paths, and relative SyzygyPath no-op",
+         test_bootstrap_hash_materialization_utf8_initial_paths_and_relative_syzygy_noop},
     };
 
     return koi::test::run_tests(tests, argc, argv);

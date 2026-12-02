@@ -309,8 +309,8 @@ void UciController::set_initial_book_path(const std::string_view path) {
     if (path.empty()) {
         return;
     }
-    std::filesystem::path resolved(path);
-    if (resolved.is_relative()) {
+    std::filesystem::path resolved = path_from_utf8(path);
+    if (resolved.is_relative() && !resolved.has_root_name()) {
         std::error_code ec;
         if (std::filesystem::exists(resolved, ec) && !ec) {
             const std::filesystem::path abs = std::filesystem::absolute(resolved, ec);
@@ -332,8 +332,8 @@ void UciController::set_initial_syzygy_path(const std::string_view path) {
     syzygy_path_explicit_ = true;
     syzygy_auto_detected_ = false;
     const bool path_list = path.find(kSyzygyPathSeparator) != std::string_view::npos;
-    std::filesystem::path resolved(path);
-    if (!path_list && resolved.is_relative()) {
+    std::filesystem::path resolved = path_from_utf8(path);
+    if (!path_list && resolved.is_relative() && !resolved.has_root_name()) {
         std::error_code ec;
         if (std::filesystem::exists(resolved, ec) && !ec) {
             const std::filesystem::path abs = std::filesystem::absolute(resolved, ec);
@@ -411,8 +411,13 @@ void UciController::start_xboard_search(const bool analyze_mode) {
         if (xboard_fixed_movetime_.has_value()) {
             limits.movetime = *xboard_fixed_movetime_;
         } else if (xboard_clock_configured_) {
-            limits.white_clock = ClockLimit{xboard_white_time_, xboard_increment_};
-            limits.black_clock = ClockLimit{xboard_black_time_, xboard_increment_};
+            const bool engine_is_white = (position_.side_to_move() == Color::white);
+            limits.white_clock = ClockLimit{
+                engine_is_white ? xboard_engine_time_ : xboard_opponent_time_,
+                xboard_increment_};
+            limits.black_clock = ClockLimit{
+                engine_is_white ? xboard_opponent_time_ : xboard_engine_time_,
+                xboard_increment_};
             if (xboard_moves_to_go_.has_value() && *xboard_moves_to_go_ > 0) {
                 limits.moves_to_go = static_cast<std::uint32_t>(*xboard_moves_to_go_);
             }
@@ -461,8 +466,8 @@ bool UciController::handle_xboard_command(const std::string_view name, std::stri
         xboard_clock_configured_ = false;
         xboard_fixed_movetime_.reset();
         xboard_fixed_depth_.reset();
-        xboard_white_time_ = std::chrono::milliseconds{300'000};
-        xboard_black_time_ = std::chrono::milliseconds{300'000};
+        xboard_engine_time_ = std::chrono::milliseconds{300'000};
+        xboard_opponent_time_ = std::chrono::milliseconds{300'000};
         xboard_increment_ = std::chrono::milliseconds{0};
         xboard_moves_to_go_.reset();
         return true;
@@ -620,8 +625,8 @@ bool UciController::handle_xboard_command(const std::string_view name, std::stri
                     : std::nullopt;
                 xboard_base_time_ = base;
                 xboard_increment_ = inc;
-                xboard_white_time_ = base;
-                xboard_black_time_ = base;
+                xboard_engine_time_ = base;
+                xboard_opponent_time_ = base;
                 xboard_fixed_movetime_.reset();
                 xboard_clock_configured_ = true;
             }
@@ -649,12 +654,13 @@ bool UciController::handle_xboard_command(const std::string_view name, std::stri
         if (const std::optional<std::string_view> cs_tok = next_ascii_token(args);
             cs_tok.has_value()) {
             if (const auto ms = parse_xboard_centiseconds_ms(*cs_tok); ms.has_value()) {
-                const bool engine_is_white = (position_.side_to_move() == Color::white);
-                const bool target_white = (name == "time") ? engine_is_white : !engine_is_white;
-                if (target_white) {
-                    xboard_white_time_ = *ms;
+                // Per CECP v2, `time` always belongs to the engine and `otim`
+                // always belongs to the opponent (both typically arrive before
+                // `usermove`, while the opponent is still to move).
+                if (name == "time") {
+                    xboard_engine_time_ = *ms;
                 } else {
-                    xboard_black_time_ = *ms;
+                    xboard_opponent_time_ = *ms;
                 }
                 xboard_clock_configured_ = true;
             }
@@ -1009,10 +1015,12 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
     // an unchanged value desynchronises them.  Their handlers below assume the
     // generic helpers' changed-only contract, so filter here before dispatch.
     const bool unchanged_resource_option =
-        (option->id == UciOptionId::hash && value == std::to_string(hash_mb_)) ||
+        (option->id == UciOptionId::hash && value == std::to_string(hash_mb_) &&
+         search_service_.hash_size_mb() == hash_mb_) ||
         (option->id == UciOptionId::random_seed && value == std::to_string(random_seed_)) ||
         (option->id == UciOptionId::book_file && value == book_file_) ||
-        (option->id == UciOptionId::syzygy_path && value == path_to_utf8(syzygy_path_)) ||
+        (option->id == UciOptionId::syzygy_path &&
+         resolve_syzygy_option_path(value) == syzygy_path_) ||
         (option->id == UciOptionId::eval_file && value == path_to_utf8(eval_file_));
     if (unchanged_resource_option) {
         if (option->id == UciOptionId::syzygy_path) {
@@ -1064,7 +1072,8 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
     case UciOptionId::hash: {
         std::uint64_t megabytes = 0;
         if (parse_uint64(value, megabytes) && megabytes >= option->minimum &&
-            megabytes <= option->maximum && megabytes != hash_mb_) {
+            megabytes <= option->maximum &&
+            (megabytes != hash_mb_ || search_service_.hash_size_mb() != hash_mb_)) {
             stop_and_suppress_active_search();
             try {
                 const HashResizeResult result =
@@ -1208,20 +1217,11 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
         // Any explicit SyzygyPath (including an empty one) disables automatic
         // table discovery; the GUI is then the single authority for the path.
         syzygy_path_explicit_ = true;
-        if (value == path_to_utf8(syzygy_path_) && syzygy_configured_) {
+        const std::filesystem::path resolved = resolve_syzygy_option_path(value);
+        if (resolved == syzygy_path_ && syzygy_configured_) {
             break;
         }
         stop_and_suppress_active_search();
-        // A single relative path resolves against the engine directory, like
-        // EvalFile and BookFile.  A path list is left untouched because its
-        // separators belong to Fathom's platform policy.
-        std::filesystem::path resolved = path_from_utf8(value);
-        const bool path_list = value.find(';') != std::string::npos ||
-            value.find(':') != std::string::npos;
-        if (!value.empty() && !path_list && resolved.is_relative() &&
-            !executable_directory_.empty()) {
-            resolved = executable_directory_ / resolved;
-        }
         syzygy_path_ = resolved;
         rebuild_syzygy();
         break;
@@ -2644,9 +2644,11 @@ void UciController::write_readyok() {
     // GUI has delivered its options. Materialize the requested table while the
     // engine is idle; explicit Hash options have already resized it here.
     if (!active_search_.has_value() &&
-        !perft_running_.load(std::memory_order_acquire)) {
+        !perft_running_.load(std::memory_order_acquire) &&
+        search_service_.hash_size_mb() != hash_mb_) {
         try {
-            (void)search_service_.set_hash_size_mb(hash_mb_);
+            const HashResizeResult result = search_service_.set_hash_size_mb(hash_mb_);
+            hash_mb_ = result.effective_mb;
         } catch (...) {
             debug_event("deferred hash materialization failed; existing table preserved");
         }
@@ -2766,6 +2768,23 @@ void UciController::write_search_info(const std::uint64_t generation, const Sear
         output_ << " tbhits " << info.tbhits;
     }
     output_ << '\n' << std::flush;
+}
+
+std::filesystem::path UciController::resolve_syzygy_option_path(
+    const std::string_view value) const {
+    if (value.empty()) {
+        return {};
+    }
+    // A single relative path resolves against the engine directory, like
+    // EvalFile and BookFile.  A path list is left untouched because its
+    // separators belong to Fathom's platform policy.
+    std::filesystem::path resolved = path_from_utf8(value);
+    const bool path_list = value.find(kSyzygyPathSeparator) != std::string_view::npos;
+    if (!path_list && resolved.is_relative() && !resolved.has_root_name() &&
+        !executable_directory_.empty()) {
+        resolved = executable_directory_ / resolved;
+    }
+    return resolved;
 }
 
 void UciController::ensure_auto_syzygy_loaded() {

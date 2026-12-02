@@ -192,6 +192,7 @@ private:
                              std::uint64_t generation);
     void debug_event(std::string message) noexcept;
     void debug_json_event(std::string event, std::string fields) noexcept;
+    [[nodiscard]] std::filesystem::path resolve_syzygy_option_path(std::string_view value) const;
     void rebuild_syzygy(bool emit_diagnostics = true);
     void ensure_auto_syzygy_loaded();
 
@@ -296,8 +297,8 @@ private:
     std::optional<int> xboard_moves_to_go_;
     std::chrono::milliseconds xboard_base_time_{300'000};
     std::chrono::milliseconds xboard_increment_{0};
-    std::chrono::milliseconds xboard_white_time_{300'000};
-    std::chrono::milliseconds xboard_black_time_{300'000};
+    std::chrono::milliseconds xboard_engine_time_{300'000};
+    std::chrono::milliseconds xboard_opponent_time_{300'000};
     std::optional<std::chrono::milliseconds> xboard_fixed_movetime_;
     std::optional<int> xboard_fixed_depth_;
     // Set by the worker inside output_mutex_ when emitting an XBoard `move`
