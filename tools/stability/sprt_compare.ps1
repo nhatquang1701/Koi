@@ -61,6 +61,19 @@ function Get-CombinedSprtResult([double]$WhiteLlr, [double]$BlackLlr,
     return [pscustomobject]@{ llr = $llr; decision = $decision }
 }
 
+function Get-CombinedElo([double]$ScoreRate, [int]$Games) {
+    if ($Games -le 0) {
+        return 0.0
+    }
+    if ($ScoreRate -le 0.0) {
+        return -3000.0
+    }
+    if ($ScoreRate -ge 1.0) {
+        return 3000.0
+    }
+    return 400.0 / [Math]::Log(10.0) * [Math]::Log($ScoreRate / (1.0 - $ScoreRate))
+}
+
 function Get-MoveSequenceHash {
     param(
         [string]$KoiColor,
@@ -443,7 +456,7 @@ if ($duplicateAnalysis.duplicate_games_detected) {
 $decision = [string]$combined.decision
 
 $score = if ($combinedGames -gt 0) { ([double]$wins + 0.5 * [double]$draws) / [double]$combinedGames } else { 0.0 }
-$combinedElo = ([double]$white.sprt.elo + [double]$black.sprt.elo) / 2.0
+$combinedElo = Get-CombinedElo -ScoreRate $score -Games $combinedGames
 Write-Output ("combined: {0} games {1}W/{2}D/{3}L score {4} elo {5} llr {6} decision {7}" -f `
     $combinedGames, $wins, $draws, $losses,
     [Math]::Round($score, 4), [Math]::Round($combinedElo, 1), [Math]::Round($combinedLlr, 3), $decision)

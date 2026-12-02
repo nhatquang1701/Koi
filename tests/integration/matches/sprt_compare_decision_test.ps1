@@ -44,6 +44,23 @@ Assert-CombinedResult 3.2 -6.3 'reject' 'opposed color decisions with combined r
 # Positive combined evidence still accepts when the aggregate crosses its bound.
 Assert-CombinedResult 1.6 1.5 'accept' 'combined acceptance'
 
+$eloFunction = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq 'Get-CombinedElo'
+    }, $true)
+if ($null -eq $eloFunction) {
+    throw 'sprt_compare.ps1 must expose Get-CombinedElo for combined logistic Elo reporting.'
+}
+. ([scriptblock]::Create($eloFunction.Extent.Text))
+if ([Math]::Abs((Get-CombinedElo -ScoreRate 0.5 -Games 40) - 0.0) -gt 1e-6 -or
+    [Math]::Abs((Get-CombinedElo -ScoreRate 0.75 -Games 40) - 190.8485) -gt 0.01 -or
+    (Get-CombinedElo -ScoreRate 1.0 -Games 10) -ne 3000.0 -or
+    (Get-CombinedElo -ScoreRate 0.0 -Games 10) -ne -3000.0 -or
+    (Get-CombinedElo -ScoreRate 0.5 -Games 0) -ne 0.0) {
+    throw 'Get-CombinedElo must compute logistic Elo from aggregate score rate rather than averaging per-color Elo.'
+}
+
 Write-Output '[2/5] verify Start-ColorRun deterministic seed and disabled-book arguments'
 # Capture the real per-color command construction without starting a match.
 $startFunction = $ast.Find({
