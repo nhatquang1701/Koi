@@ -1730,9 +1730,13 @@ KOI_V10_NEON_ALWAYS_INLINE void accum_v10_persp_neon(
 #endif
         const uint16x8_t a_lo_u = vreinterpretq_u16_s16(a_lo);
         const uint16x8_t a_hi_u = vreinterpretq_u16_s16(a_hi);
-        const uint8x8_t xq_lo = vshrn_n_u16(vmulq_u16(a_lo_u, a_lo_u), 9);
-        const uint8x8_t xq_hi = vshrn_n_u16(vmulq_u16(a_hi_u, a_hi_u), 9);
-        vst1q_s8(out_xq + hidden, vreinterpretq_s8_u8(vcombine_u8(xq_lo, xq_hi)));
+        // vshrn_n_u16 accepts shifts in [1, 8]; shift by 8 while narrowing
+        // (a*a <= 65025, so (a*a)>>8 <= 254 fits uint8) then shift right by 1
+        // across all 16 bytes for exact (a*a)>>9 in [0, 127].
+        const uint8x8_t xq_lo = vshrn_n_u16(vmulq_u16(a_lo_u, a_lo_u), 8);
+        const uint8x8_t xq_hi = vshrn_n_u16(vmulq_u16(a_hi_u, a_hi_u), 8);
+        const uint8x16_t xq_u8 = vshrq_n_u8(vcombine_u8(xq_lo, xq_hi), 1);
+        vst1q_s8(out_xq + hidden, vreinterpretq_s8_u8(xq_u8));
     }
     for (; hidden < hidden_units; ++hidden) {
         const std::int32_t a = std::clamp<std::int32_t>(sums[hidden], 0, qa_i32);
