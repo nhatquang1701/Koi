@@ -574,8 +574,10 @@ std::expected<ExternalUciEngine, std::string> ExternalUciEngine::launch(
             ::CloseHandle(stderr_nul);
         }
         delete handle;
+        const std::u8string utf8 = executable.u8string();
+        const std::string display_path(reinterpret_cast<const char*>(utf8.data()), utf8.size());
         return std::unexpected(
-            "failed to launch external UCI engine '" + executable.string() +
+            "failed to launch external UCI engine '" + display_path +
             "' (win32 error " + std::to_string(err) + ")");
     }
 
@@ -709,11 +711,15 @@ std::expected<ExternalUciEngine, std::string> ExternalUciEngine::launch(
     handle->stdout_read = out_sv[0];
 #endif
 
+    const auto to_utf8 = [](const std::filesystem::path& path) {
+        const std::u8string utf8 = path.u8string();
+        return std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size());
+    };
     ExternalUciEngine engine;
     engine.handle_ = handle;
     engine.engine_name_ = executable.filename().empty()
-        ? executable.string()
-        : executable.filename().string();
+        ? to_utf8(executable)
+        : to_utf8(executable.filename());
 
     if (auto sent = engine.write_command("uci"); !sent) {
         return std::unexpected(sent.error());
@@ -729,7 +735,7 @@ std::expected<ExternalUciEngine, std::string> ExternalUciEngine::launch(
         auto line = engine.read_line_with_timeout(deadline - now);
         if (!line) {
             return std::unexpected(
-                "failed reading UCI handshake from '" + executable.string() + "': " +
+                "failed reading UCI handshake from '" + to_utf8(executable) + "': " +
                 line.error());
         }
         const std::string_view trimmed = trim_ascii(*line);

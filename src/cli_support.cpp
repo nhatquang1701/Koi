@@ -30,9 +30,14 @@ namespace koi::cli {
 
 namespace {
 
+std::string path_to_utf8(const std::filesystem::path& path) {
+    const std::u8string utf8 = path.u8string();
+    return std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size());
+}
+
 void write_engine_json(int argc, char* argv[], std::string_view version,
                        std::size_t threads, std::size_t hash_mb) {
-    const std::string exe_path = resolved_executable_path(argc, argv).string();
+    const std::string exe_path = path_to_utf8(resolved_executable_path(argc, argv));
     std::cout << "{\n"
               << "  \"type\": \"local\",\n"
               << "  \"name\": \"Koi\",\n"
@@ -868,13 +873,13 @@ std::optional<int> run_zero_network_cli_command(
         }
         const auto loaded = NnueLoader::load_file(target_path);
         if (!loaded.has_value()) {
-            std::cerr << "koi: invalid NNUE network '" << target_path.string() << "' ("
+            std::cerr << "koi: invalid NNUE network '" << path_to_utf8(target_path) << "' ("
                       << loaded.error().message << ").\n";
             return 2;
         }
         const std::string display_name = target_path.filename().empty()
-            ? target_path.string()
-            : target_path.filename().string();
+            ? path_to_utf8(target_path)
+            : path_to_utf8(target_path.filename());
         std::cout << detail::format_nnue_info(display_name, *loaded) << std::flush;
         return 0;
     }
@@ -963,7 +968,7 @@ std::optional<int> run_zero_network_cli_command(
         if (book_usable) {
             OpeningBook book(engine_directory);
             book.set_file(book_path);
-            std::cout << detail::format_book_entries(book_path.filename().string(),
+            std::cout << detail::format_book_entries(path_to_utf8(book_path.filename()),
                                                      book.probe_all(*root))
                       << std::flush;
         } else {

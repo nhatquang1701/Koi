@@ -306,29 +306,39 @@ std::expected<std::vector<ParsedPgnGame>, std::string> parse_pgn_text(
     return games;
 }
 
+namespace {
+
+std::string path_to_utf8(const std::filesystem::path& path) {
+    const std::u8string utf8 = path.u8string();
+    return std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size());
+}
+
+} // namespace
+
 std::expected<std::vector<ParsedPgnGame>, std::string> parse_pgn_file(
     const std::filesystem::path& path) {
     if (path.empty()) {
         return std::unexpected("missing PGN file path");
     }
+    const std::string display_path = path_to_utf8(path);
     std::error_code ec;
     const auto status = std::filesystem::status(path, ec);
     if (ec || !std::filesystem::exists(status) || !std::filesystem::is_regular_file(status)) {
-        return std::unexpected("PGN file not found: '" + path.string() + "'");
+        return std::unexpected("PGN file not found: '" + display_path + "'");
     }
     const std::uintmax_t file_size = std::filesystem::file_size(path, ec);
     if (ec || file_size > kMaxPgnFileBytes) {
         return std::unexpected("PGN file exceeds 16 MiB limit or cannot be sized: '" +
-                               path.string() + "'");
+                               display_path + "'");
     }
     std::ifstream input(path, std::ios::binary);
     if (!input) {
-        return std::unexpected("unable to open PGN file: '" + path.string() + "'");
+        return std::unexpected("unable to open PGN file: '" + display_path + "'");
     }
     std::string content(static_cast<std::size_t>(file_size), '\0');
     if (file_size > 0 &&
         !input.read(content.data(), static_cast<std::streamsize>(file_size))) {
-        return std::unexpected("failed reading PGN file: '" + path.string() + "'");
+        return std::unexpected("failed reading PGN file: '" + display_path + "'");
     }
     return parse_pgn_text(content);
 }

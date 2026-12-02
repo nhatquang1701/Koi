@@ -223,6 +223,12 @@ void test_pgn_reader_and_elo_arg_parser() {
     require(!koi::detail::parse_pgn_text("").has_value(),
             "empty PGN input must be rejected");
 
+    const auto missing_unicode_pgn = koi::detail::parse_pgn_file(
+        std::filesystem::path(u8"missing-\u00e9-\u65e5\u672c-\U0001F600.pgn"));
+    require(!missing_unicode_pgn.has_value() &&
+                missing_unicode_pgn.error().find("PGN file not found") != std::string::npos,
+            "missing non-ASCII Unicode PGN path must return an error without throwing");
+
     koi::detail::ParsedEloArgs elo_args;
     std::string err;
     require(koi::detail::parse_elo_command_args(
