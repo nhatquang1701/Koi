@@ -287,6 +287,19 @@ if ($releaseContent -notmatch '(?i)softprops/action-gh-release@v2') {
 if ($releaseContent -notmatch 'valid \\\(checksum verified\\\)') {
     throw 'Release workflow must verify packaged koi nnue checksum.'
 }
+if ($candidateContent -notmatch '(?i)-NnuePath\s+artifacts/release-nnue/koi\.nnue') {
+    throw 'Release-candidate games workflow must bundle a verified NNUE network into the packaged engine.'
+}
+foreach ($pinKey in @('DEFAULT_NNUE_URL', 'DEFAULT_NNUE_SHA256')) {
+    $relMatch = [regex]::Match($releaseContent, "(?m)^\s*${pinKey}:\s*'([^']+)'\s*$")
+    $candMatch = [regex]::Match($candidateContent, "(?m)^\s*${pinKey}:\s*'([^']+)'\s*$")
+    if (-not $relMatch.Success -or -not $candMatch.Success) {
+        throw "Both release.yml and release-candidate-games.yml must define $pinKey."
+    }
+    if ($relMatch.Groups[1].Value -cne $candMatch.Groups[1].Value) {
+        throw "$pinKey drifted between release.yml and release-candidate-games.yml."
+    }
+}
 foreach ($workflowPair in @(
     @{ Name = 'linux.yml'; Content = $linuxContent },
     @{ Name = 'release.yml'; Content = $releaseContent },

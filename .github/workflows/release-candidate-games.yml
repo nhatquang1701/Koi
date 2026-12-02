@@ -5,9 +5,22 @@ on:
     branches:
       - codex/v1-release-candidate
   workflow_dispatch:
+    inputs:
+      nnue_url:
+        description: 'URL to the koi.nnue network (defaults to the verified official v10 net)'
+        required: false
+        default: ''
+      nnue_sha256:
+        description: 'Expected SHA-256 of koi.nnue (64 hex chars)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
+
+env:
+  DEFAULT_NNUE_SHA256: '177840d7ba07f888c57b584661760615934534d4a29c584c51702f6d344c0bf4'
+  DEFAULT_NNUE_URL: 'https://github.com/nhatquang1701/Koi/releases/download/koi-nnues/koi-v10-hm10-h256-l16-res-58m-sf19.nnue'
 
 jobs:
   package:
@@ -15,6 +28,23 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+      - name: Fetch and verify promoted NNUE network
+        env:
+          INPUT_URL: ${{ inputs.nnue_url }}
+          INPUT_SHA: ${{ inputs.nnue_sha256 }}
+          VAR_URL: ${{ vars.KOI_NNUE_URL }}
+          VAR_SHA: ${{ vars.KOI_NNUE_SHA256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/release-nnue
+          url="${INPUT_URL:-${VAR_URL:-$DEFAULT_NNUE_URL}}"
+          expected_sha="${INPUT_SHA:-${VAR_SHA:-$DEFAULT_NNUE_SHA256}}"
+          curl -fsSL -o artifacts/release-nnue/koi.nnue "$url"
+          actual_sha=$(sha256sum artifacts/release-nnue/koi.nnue | awk '{print $1}')
+          if [ "$actual_sha" != "$expected_sha" ]; then
+            echo "NNUE SHA-256 mismatch: expected $expected_sha, got $actual_sha" >&2
+            exit 1
+          fi
       - name: Build and package the portable v1.2.0 Linux release
         run: |
           docker run --rm -e GITHUB_SHA -e GITHUB_REF -v "$PWD":/work -w /work ubuntu:22.04 bash -euxo pipefail -c '
@@ -30,7 +60,7 @@ jobs:
           python3 -m pip install --disable-pip-version-check --quiet --upgrade cmake ninja
           cmake -S . -B build/ci-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DKOI_BUILD_MODULES=OFF
           cmake --build build/ci-release --config Release -j 4
-          pwsh -NoProfile -File tools/build/package_release.ps1 -BuildDirectory build/ci-release -OutputDirectory artifacts/packages
+          pwsh -NoProfile -File tools/build/package_release.ps1 -BuildDirectory build/ci-release -OutputDirectory artifacts/packages -NnuePath artifacts/release-nnue/koi.nnue
           pwsh -NoProfile -File tests/integration/packaging/package_release_test.ps1 -BuildDirectory build/ci-release -PackageScript tools/build/package_release.ps1
           (cd artifacts/packages && sha256sum -c koi-v1.2.0-linux-x86_64.tar.gz.sha256)
           '
@@ -116,6 +146,8 @@ jobs:
           tar -xzf "$archive" -C artifacts/release-candidate/${{ matrix.leg }}/engine
           extracted="$PWD/artifacts/release-candidate/${{ matrix.leg }}/engine"
           test -x "$extracted/koi"
+          test -f "$extracted/koi.nnue"
+          "$extracted/koi" --nnue "$extracted/koi.nnue" nnue | grep -q 'valid (checksum verified)'
       - name: Record the game cell contract
         env:
           GAMES: ${{ matrix.games }}
