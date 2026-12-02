@@ -606,7 +606,9 @@ function Get-EngineStderrDetail($Engine) {
         if (-not $Engine.Process.HasExited) {
             Stop-ProcessTree $Engine.Process
         }
-        $stderr = $Engine.StderrTask.GetAwaiter().GetResult()
+        if ($Engine.StderrTask.Wait(5000)) {
+            $stderr = $Engine.StderrTask.GetAwaiter().GetResult()
+        }
     } catch {
     }
     if ([string]::IsNullOrWhiteSpace($stderr)) {
@@ -622,7 +624,7 @@ function Get-EngineStderrDetail($Engine) {
 function Send-UciLine($Engine, [string]$Command) {
     if ($Engine.Process.HasExited) {
         $detail = Get-EngineStderrDetail $Engine
-        throw "${Engine.Label} engine exited before '$Command'.${detail}"
+        throw "$($Engine.Label) engine exited before '$Command'.${detail}"
     }
     try {
         $Engine.Process.StandardInput.WriteLine($Command)
@@ -631,7 +633,7 @@ function Send-UciLine($Engine, [string]$Command) {
         # A boot-time rejection can close the pipe between the HasExited check
         # and the write; surface the engine stderr rather than the pipe error.
         $detail = Get-EngineStderrDetail $Engine
-        throw "${Engine.Label} engine stopped accepting input for '$Command'.${detail}"
+        throw "$($Engine.Label) engine stopped accepting input for '$Command'.${detail}"
     }
 }
 
@@ -672,7 +674,9 @@ function Stop-UciEngine($Engine, [bool]$KillImmediately = $false) {
             $status = 'process exit'
         }
         try {
-            $stderr = $Engine.StderrTask.GetAwaiter().GetResult()
+            if ($Engine.StderrTask.Wait(5000)) {
+                $stderr = $Engine.StderrTask.GetAwaiter().GetResult()
+            }
         } catch {
         }
     } finally {
@@ -686,11 +690,11 @@ function Stop-UciEngine($Engine, [bool]$KillImmediately = $false) {
 
 function Read-UciLine($Engine, [string]$Description, [int]$WaitMilliseconds = $TimeoutMilliseconds) {
     if ($WaitMilliseconds -le 0) {
-        throw [System.TimeoutException]::new("Timed out waiting for ${Engine.Label} ${Description}.")
+        throw [System.TimeoutException]::new("Timed out waiting for $($Engine.Label) ${Description}.")
     }
     $readTask = $Engine.Process.StandardOutput.ReadLineAsync()
     if (-not $readTask.Wait($WaitMilliseconds)) {
-        throw [System.TimeoutException]::new("Timed out waiting for ${Engine.Label} ${Description}.")
+        throw [System.TimeoutException]::new("Timed out waiting for $($Engine.Label) ${Description}.")
     }
 
     $line = $readTask.GetAwaiter().GetResult()
@@ -699,7 +703,7 @@ function Read-UciLine($Engine, [string]$Description, [int]$WaitMilliseconds = $T
         # is unusable) exits before the handshake; surface its stderr so the
         # caller can distinguish the cause instead of a generic pipe error.
         $detail = Get-EngineStderrDetail $Engine
-        throw "${Engine.Label} closed stdout while waiting for ${Description}.${detail}"
+        throw "$($Engine.Label) closed stdout while waiting for ${Description}.${detail}"
     }
     if ($line -match '^info string(?:\s|$)') {
         $Engine.Output.Add($line)
@@ -943,7 +947,7 @@ function Search-UciEngine($Engine, $Position, $Moves, $Clock, [string]$Side) {
         if ($null -ne $clockDeadlineMilliseconds) {
             $remainingMilliseconds = $clockDeadlineMilliseconds - [int64]$started.ElapsedMilliseconds
             if ($remainingMilliseconds -le 0) {
-                throw [System.TimeoutException]::new("${Engine.Label} exceeded its chess clock before bestmove.")
+                throw [System.TimeoutException]::new("$($Engine.Label) exceeded its chess clock before bestmove.")
             }
             $waitMilliseconds = [int][Math]::Min([int64][int]::MaxValue, $remainingMilliseconds)
         }
@@ -976,7 +980,7 @@ function Search-UciEngine($Engine, $Position, $Moves, $Clock, [string]$Side) {
         if ($bestMatch.Success) {
             $bestMove = $bestMatch.Groups[1].Value.ToLowerInvariant()
             if ($null -ne $clockDeadlineMilliseconds -and [int64]$started.ElapsedMilliseconds -gt $clockDeadlineMilliseconds) {
-                throw [System.TimeoutException]::new("${Engine.Label} exceeded its chess clock before bestmove.")
+                throw [System.TimeoutException]::new("$($Engine.Label) exceeded its chess clock before bestmove.")
             }
             if ($bookUsed -and $bestMove -ne $bookMove) {
                 throw "Book marker '$bookMove' does not match bestmove '$bestMove'."
@@ -1390,6 +1394,7 @@ try {
                 result = $result
                 winner = Get-Winner $result
                 termination = $termination
+                book_used = (@($moveRecords | Where-Object { $_.book_used }).Count -gt 0)
                 process_status = $processStatus
                 moves = @($moveRecords)
             }
@@ -1544,15 +1549,17 @@ $packageBinding = if ($null -eq $packageBindingInput) {
 }
 
 # Book policy is a configuration claim; observed usage is the evidence.
-$bookGames = @($Games | Where-Object { $_.book_used }).Count
+$koiBookGames = @($gameRecords | Where-Object {
+    @($_.moves | Where-Object { $_.engine_label -ceq 'Koi' -and $_.book_used }).Count -gt 0
+}).Count
 $book = [ordered]@{
     enabled = $KoiOwnBookEnabled
     state = if ($KoiOwnBookEnabled) {
-        if ($bookGames -gt 0) { 'active-observed' } else { 'configured-not-observed' }
+        if ($koiBookGames -gt 0) { 'active-observed' } else { 'configured-not-observed' }
     } else { 'disabled' }
     path = if ($KoiOwnBookEnabled) { $KoiBookFile } else { $null }
     random = $KoiBookRandomEnabled
-    games_with_book = $bookGames
+    games_with_book = $koiBookGames
 }
 
 $measurement = [ordered]@{
@@ -1585,7 +1592,7 @@ $sprtSummary = if ($Sprt) {
         llr = $finalState.llr
         lower = $finalState.lower
         upper = $finalState.upper
-        decision = if ($finalState.decision -eq 'running') { 'inconclusive' } else { $finalState.decision }
+        decision = if ($finalState.decision -eq 'running' -or $finalState.games -lt $SprtMinGames) { 'inconclusive' } else { $finalState.decision }
         games = $finalState.games
         wins = $finalState.wins
         draws = $finalState.draws

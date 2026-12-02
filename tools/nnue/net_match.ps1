@@ -331,13 +331,14 @@ function Get-NetMatchVerdict {
         [int]$RequestedGames,
         [bool]$DuplicateGamesDetected,
         [string]$SprtDecision,
-        [bool]$TargetMet
+        [bool]$TargetMet,
+        [bool]$BookUsedDetected = $false
     )
 
     if ($Aborted -gt 0 -or $Decided -lt $RequestedGames) {
         return 'incomplete'
     }
-    if ($DuplicateGamesDetected) {
+    if ($DuplicateGamesDetected -or $BookUsedDetected) {
         return 'invalid'
     }
     if ($SprtDecision -eq 'accept') {
@@ -485,6 +486,8 @@ function Add-Games {
             $script:aborted++
         }
         $moves = @($game.moves | ForEach-Object { [string]$_.move })
+        $gameBookUsed = ([bool]$game.book_used) -or
+            (@($game.moves | Where-Object { $_.book_used }).Count -gt 0)
         $gameRecords.Add([ordered]@{
             leg = $Leg.Tag
             candidate_color = $Leg.KoiColor
@@ -494,7 +497,7 @@ function Add-Games {
             outcome = $outcome
             termination = $game.termination
             moves = $moves.Count
-            book_used = [bool]$game.book_used
+            book_used = $gameBookUsed
             move_hash = Get-MoveSequenceHash -KoiColor $Leg.KoiColor -Moves $moves
         })
     }
@@ -522,10 +525,12 @@ $sprtDecision = if ($sprtState.decision -eq 'running') { 'inconclusive' } else {
 $duplicateAnalysis = Get-DuplicateGameAnalysis -Games @($gameRecords)
 $effectiveGames = $duplicateAnalysis.effective_games
 $duplicateGamesDetected = $duplicateAnalysis.duplicate_games_detected
+$gamesWithBook = @($gameRecords | Where-Object { $_.book_used }).Count
 $sprtTargetMet = ($effectiveGames -ge $sprtTargetEffectiveGames)
 
 $verdict = Get-NetMatchVerdict -Aborted $aborted -Decided $decided -RequestedGames $Games `
-    -DuplicateGamesDetected $duplicateGamesDetected -SprtDecision $sprtDecision -TargetMet $sprtTargetMet
+    -DuplicateGamesDetected $duplicateGamesDetected -SprtDecision $sprtDecision `
+    -TargetMet $sprtTargetMet -BookUsedDetected ($gamesWithBook -gt 0)
 
 $report = [ordered]@{
     schema = 'koi-nnue-net-match-v1'
@@ -559,9 +564,8 @@ $report = [ordered]@{
     # makes the net-vs-net comparison invalid.
     candidate_own_book = $false
     opponent_own_book = $false
-    games_with_book = @($gameRecords | Where-Object { $_.book_used }).Count
-    report_valid = (-not $duplicateGamesDetected) -and
-        (@($gameRecords | Where-Object { $_.book_used }).Count -eq 0)
+    games_with_book = $gamesWithBook
+    report_valid = (-not $duplicateGamesDetected) -and ($gamesWithBook -eq 0)
     duplicate_games_detected = $duplicateGamesDetected
     duplicate_game_groups = @($duplicateAnalysis.duplicate_groups)
     sprt = [ordered]@{

@@ -575,9 +575,21 @@ try {
         throw 'Explicit baseline book setting must be sent to the opponent.'
     }
     if ($e4Game.moves[1].book_used -ne $true -or $e4Game.moves[1].book_move -ne 'e7e5' -or
+        $e4Game.book_used -ne $true -or
         $e4Game.moves[1].final_info -ne $null -or
-        $e4Game.moves[1].all_info_lines -notcontains 'info string book move e7e5 depth 1') {
-        throw 'Book diagnostics must be recorded separately from search PV information.'
+        $e4Game.moves[1].all_info_lines -notcontains 'info string book move e7e5 depth 1' -or
+        $openingReport.measurement.book.state -ne 'disabled' -or
+        $openingReport.measurement.book.games_with_book -ne 4) {
+        throw 'Book diagnostics must be recorded at move, game, and measurement levels separately from search PV information.'
+    }
+    $activeBookDirectory = Join-Path $outputDirectory 'active-book-observed'
+    New-Item -ItemType Directory -Path $activeBookDirectory -Force | Out-Null
+    $activeBookMatch = Invoke-ScriptedMatch $bookKoi.path $openingOpponent.path $activeBookDirectory `
+        1 1 5000 $openingFile '1+0' 'black' 29 $true 'fixtures\elo-book.bin' 7
+    if ($activeBookMatch.report.measurement.book.enabled -ne $true -or
+        $activeBookMatch.report.measurement.book.state -ne 'active-observed' -or
+        $activeBookMatch.report.measurement.book.games_with_book -ne 4) {
+        throw 'Observed Koi book moves with OwnBook enabled must report active-observed and exact games_with_book.'
     }
 
     $clockDirectory = Join-Path $outputDirectory 'five-plus-three-clock'
@@ -647,6 +659,18 @@ try {
         $sprtWinReport.sprt.wins -ne $sprtWinReport.sprt.games -or
         $sprtWinReport.games.Count -ne $sprtWinReport.sprt.games) {
         throw 'An always-winning candidate must accept the SPRT alternative at the first legal stop.'
+    }
+
+    $sprtBelowMinDirectory = Join-Path $outputDirectory 'sprt-below-min-games'
+    New-Item -ItemType Directory -Path $sprtBelowMinDirectory -Force | Out-Null
+    $sprtBelowMinMatch = Invoke-ScriptedMatch $mateWhite.path $passiveBlack.path $sprtBelowMinDirectory `
+        8 16 5000 '' '' 'white' 1 $false 'book.bin' 16 -Sprt -SprtMinGames 12 -SprtMaxGames 100 `
+        -SprtElo1 200
+    $sprtBelowMinReport = $sprtBelowMinMatch.report
+    if ($sprtBelowMinReport.sprt.games -ne 8 -or
+        $sprtBelowMinReport.sprt.llr -lt $sprtBelowMinReport.sprt.upper -or
+        $sprtBelowMinReport.sprt.decision -ne 'inconclusive') {
+        throw 'An SPRT run finishing below SprtMinGames must remain inconclusive even when LLR crosses a bound.'
     }
 
     $sprtLoseDirectory = Join-Path $outputDirectory 'sprt-lose'
@@ -876,13 +900,16 @@ try {
         -DuplicateGamesDetected $true -SprtDecision 'accept' -TargetMet $false
     $incompleteVerdict = Get-NetMatchVerdict -Aborted 1 -Decided 3 -RequestedGames 4 `
         -DuplicateGamesDetected $false -SprtDecision 'accept' -TargetMet $false
+    $bookUsedVerdict = Get-NetMatchVerdict -Aborted 0 -Decided 200 -RequestedGames 200 `
+        -DuplicateGamesDetected $false -SprtDecision 'accept' -TargetMet $true -BookUsedDetected $true
     if ($belowTargetVerdict -ne 'accepted-below-target' -or
         $promotionVerdict -ne 'candidate-stronger' -or
         $rejectVerdict -ne 'candidate-weaker' -or
         $runningVerdict -ne 'inconclusive' -or
         $duplicateVerdict -ne 'invalid' -or
-        $incompleteVerdict -ne 'incomplete') {
-        throw 'An SPRT accept below the effective-games target must not report candidate-stronger.'
+        $incompleteVerdict -ne 'incomplete' -or
+        $bookUsedVerdict -ne 'invalid') {
+        throw 'An SPRT accept below the effective-games target or with book usage must not report candidate-stronger.'
     }
 
     $sprtDuplicateDirectory = Join-Path $outputDirectory 'sprt-duplicate'
