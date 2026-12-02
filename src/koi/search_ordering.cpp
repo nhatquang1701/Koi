@@ -279,6 +279,7 @@ void SearchMoveOrdering::order(const GameState& state, std::vector<Move>& moves,
         }
     }
     order(state, metadata, tt_move, ply, previous_move);
+    moves.resize(metadata.size());
     for (std::size_t index = 0; index < metadata.size(); ++index) {
         moves[index] = metadata[index].move;
     }
@@ -293,7 +294,13 @@ void SearchMoveOrdering::order_with_priority(const GameState& state,
     // capture still needs SEE.  Ordering never mutates the position, so the
     // baseline stays valid for the whole loop.
     std::optional<ExchangeContext> exchange_context;
-    NoInitArray<ScoredMove, kMaximumLegalMoves> scored_moves;
+    NoInitArray<ScoredMove, kMaximumLegalMoves> stack_scored_moves;
+    std::vector<ScoredMove> heap_scored_moves;
+    ScoredMove* scored_moves = stack_scored_moves.data();
+    if (moves.size() > kMaximumLegalMoves) {
+        heap_scored_moves.resize(moves.size());
+        scored_moves = heap_scored_moves.data();
+    }
     for (std::size_t index = 0; index < moves.size(); ++index) {
         MoveMetadata& metadata = moves[index];
         if (!metadata.see_computed && metadata.is_capture()) {
@@ -313,7 +320,7 @@ void SearchMoveOrdering::order_with_priority(const GameState& state,
             scored_metadata, score, move_tie_break_key(metadata.move)};
     }
 
-    std::sort(scored_moves.data(), scored_moves.data() + moves.size(),
+    std::sort(scored_moves, scored_moves + moves.size(),
               [](const ScoredMove& lhs, const ScoredMove& rhs) {
                   return lhs.priority != rhs.priority ? lhs.priority > rhs.priority :
                       lhs.tie_break < rhs.tie_break;

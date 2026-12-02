@@ -861,6 +861,31 @@ void test_negative_ply_history_context_skips_low_ply_table_safely() {
             "move picker must emit moves safely for a negative-ply history context");
 }
 
+void test_vector_ordering_drops_illegal_moves_and_handles_oversized_inputs() {
+    const koi::GameState state = koi::GameState::startpos();
+    const koi::Move legal_a = require_move("e2e4");
+    const koi::Move legal_b = require_move("g1f3");
+    const koi::Move illegal = require_move("e2e5");
+    koi::detail::SearchMoveOrdering ordering;
+
+    std::vector<koi::Move> mixed{illegal, legal_a, koi::Move::no_move(), legal_b};
+    ordering.order(state, mixed, legal_b, 0);
+    require(mixed.size() == 2 && mixed[0] == legal_b && mixed[1] == legal_a,
+            "vector ordering must shrink to described legal moves without leaving stale tail entries");
+
+    const std::optional<koi::MoveMetadata> described_a = state.describe_move(legal_a);
+    const std::optional<koi::MoveMetadata> described_b = state.describe_move(legal_b);
+    require(described_a.has_value() && described_b.has_value(),
+            "oversized ordering fixture moves must describe cleanly");
+    std::vector<koi::MoveMetadata> oversized(koi::kMaximumLegalMoves + 16U, *described_a);
+    oversized.back() = *described_b;
+    ordering.order(state, oversized, legal_b, 0);
+    require(oversized.size() == koi::kMaximumLegalMoves + 16U &&
+                oversized.front().move == legal_b &&
+                oversized.back().move == legal_a,
+            "ordering more than kMaximumLegalMoves vector entries must spill safely off the stack");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -892,6 +917,8 @@ int main(int argc, char** argv) {
          test_saturated_capture_history_preserves_mvv_and_good_capture_staging},
         {"negative ply history context bounds",
          test_negative_ply_history_context_skips_low_ply_table_safely},
+        {"vector ordering bounds and illegal filtering",
+         test_vector_ordering_drops_illegal_moves_and_handles_oversized_inputs},
     };
 
     return koi::test::run_tests(tests, argc, argv);
