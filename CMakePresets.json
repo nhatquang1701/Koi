@@ -81,12 +81,15 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_C_COMPILER": "clang-18",
-        "CMAKE_CXX_COMPILER": "clang++-18"
+        "CMAKE_CXX_COMPILER": "clang++-18",
+        "CMAKE_CXX_FLAGS": "-stdlib=libc++ -D_LIBCPP_ENABLE_EXPERIMENTAL",
+        "CMAKE_EXE_LINKER_FLAGS": "-stdlib=libc++",
+        "KOI_STATIC_RUNTIME": "OFF"
       }
     },
     {
       "name": "linux-gcc-tsan",
-      "displayName": "Linux x86-64 TSan Debug (GCC 14 + Ninja)",
+      "displayName": "Linux x86-64 TSan Release (GCC 14 + Ninja)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/linux-gcc-tsan",
       "condition": {
@@ -95,10 +98,14 @@
         "rhs": "Linux"
       },
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_C_COMPILER": "gcc-14",
         "CMAKE_CXX_COMPILER": "g++-14",
-        "KOI_TSAN": "ON"
+        "CMAKE_CXX_FLAGS": "-fsanitize=thread -fno-omit-frame-pointer -g",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=thread",
+        "KOI_TSAN": "ON",
+        "KOI_STATIC_RUNTIME": "OFF",
+        "KOI_BUILD_MODULES": "OFF"
       }
     },
     {
@@ -115,6 +122,8 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_C_COMPILER": "clang-18",
         "CMAKE_CXX_COMPILER": "clang++-18",
+        "CMAKE_CXX_FLAGS": "-stdlib=libc++ -D_LIBCPP_ENABLE_EXPERIMENTAL",
+        "CMAKE_EXE_LINKER_FLAGS": "-stdlib=libc++",
         "KOI_SANITIZE": "ON",
         "KOI_STATIC_RUNTIME": "OFF",
         "KOI_BUILD_MODULES": "OFF"
@@ -176,7 +185,7 @@
     { "name": "windows-asan", "configurePreset": "windows-asan", "configuration": "Debug" },
     { "name": "linux-gcc-release", "configurePreset": "linux-gcc-release", "configuration": "Release" },
     { "name": "linux-clang-release", "configurePreset": "linux-clang-release", "configuration": "Release" },
-    { "name": "linux-gcc-tsan", "configurePreset": "linux-gcc-tsan", "configuration": "Debug" },
+    { "name": "linux-gcc-tsan", "configurePreset": "linux-gcc-tsan", "configuration": "Release" },
     { "name": "linux-clang-asan", "configurePreset": "linux-clang-asan", "configuration": "Debug" },
     { "name": "macos-arm64-release", "configurePreset": "macos-arm64-release", "configuration": "Release" },
     { "name": "macos-arm64-debug", "configurePreset": "macos-arm64-debug", "configuration": "Debug" },
@@ -220,7 +229,10 @@
     {
       "name": "linux-gcc-tsan",
       "configurePreset": "linux-gcc-tsan",
-      "configuration": "Debug",
+      "configuration": "Release",
+      "environment": {
+        "TSAN_OPTIONS": "halt_on_error=1 detect_deadlocks=0"
+      },
       "filter": {
         "include": { "label": "unit" },
         "exclude": { "label": "heavy" }

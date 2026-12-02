@@ -51,8 +51,12 @@ profile-build:
 	cmake --build "$(PGO_GEN_DIR)" --config Release --target koi -j "$(JOBS)" && \
 	LLVM_PROFILE_FILE="$$PGO_DATA_ABS/koi-%p.profraw" "$(PGO_GEN_DIR)/koi" $(EVAL_ARGS) bench "$(PGO_BENCH_DEPTH)" "$(BENCH_HASH)" "$(BENCH_THREADS)" && \
 	COMPILER_ID=$$(cat "$(PGO_GEN_DIR)"/CMakeFiles/*/CMakeCXXCompiler.cmake 2>/dev/null | sed -n 's/^set(CMAKE_CXX_COMPILER_ID "\([^"]*\)").*/\1/p' | head -n 1); \
+	COMPILER_BIN=$$(cat "$(PGO_GEN_DIR)"/CMakeFiles/*/CMakeCXXCompiler.cmake 2>/dev/null | sed -n 's/^set(CMAKE_CXX_COMPILER "\([^"]*\)").*/\1/p' | head -n 1); \
 	if echo "$$COMPILER_ID" | grep -q "Clang"; then \
-	  if [ "$(UNAME_S)" = "Darwin" ]; then \
+	  PROFDATA="$$(dirname "$$COMPILER_BIN")/llvm-profdata"; \
+	  if [ -x "$$PROFDATA" ]; then \
+	    "$$PROFDATA" merge -output="$$PGO_DATA_ABS/koi.profdata" "$$PGO_DATA_ABS"/*.profraw; \
+	  elif [ "$(UNAME_S)" = "Darwin" ]; then \
 	    xcrun llvm-profdata merge -output="$$PGO_DATA_ABS/koi.profdata" "$$PGO_DATA_ABS"/*.profraw; \
 	  else \
 	    llvm-profdata merge -output="$$PGO_DATA_ABS/koi.profdata" "$$PGO_DATA_ABS"/*.profraw; \
