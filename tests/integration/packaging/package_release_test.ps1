@@ -211,7 +211,7 @@ try {
     $fixtureNetPath = Join-Path $BuildDirectory 'koi.nnue'
     Assert-True (Test-Path -LiteralPath $fixtureNetPath -PathType Leaf) 'build tree must provide the generated fixture network'
     $fixtureNet = (Resolve-Path -LiteralPath $fixtureNetPath).Path
-    $uciTranscript = @('uci', 'isready', 'position startpos', 'go depth 2', 'stop', 'quit')
+    $uciTranscript = @('uci', 'isready', 'position startpos', 'go depth 2', 'wait', 'quit')
     foreach ($variant in @('', 'generic')) {
         $label = if ([string]::IsNullOrWhiteSpace($variant)) { 'automatic' } else { $variant }
         $smoke = Invoke-BoundedProcess -FilePath $enginePath -InputLines $uciTranscript -CpuVariant $variant -NnuePath $fixtureNet
@@ -222,7 +222,7 @@ try {
         Assert-True ($smokeLines -contains 'readyok') "$label extracted engine did not complete the readiness handshake"
         $bestmoveLines = @($smokeLines | Where-Object { $_ -match '^bestmove\s+' })
         Assert-True ($bestmoveLines.Count -eq 1) "$label extracted engine produced $($bestmoveLines.Count) bestmove lines"
-        Assert-True ($bestmoveLines[0] -match '^bestmove\s+([a-h][1-8][a-h][1-8][nbrq]?)$') "$label extracted engine produced an invalid bestmove line"
+        Assert-True ($bestmoveLines[0] -match '^bestmove\s+([a-h][1-8][a-h][1-8][nbrq]?)(?:\s+ponder\s+[a-h][1-8][a-h][1-8][nbrq]?)?$') "$label extracted engine produced an invalid bestmove line"
         $bestmove = $Matches[1]
         $replay = Invoke-BoundedProcess -FilePath $replayPath -Arguments @('startpos', 'moves', $bestmove) -TimeoutMilliseconds 5000
         Assert-True ($replay.ExitCode -eq 0) "$label extracted replay exited with $($replay.ExitCode)"

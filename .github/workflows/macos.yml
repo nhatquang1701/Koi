@@ -242,17 +242,18 @@ jobs:
           # Packages ship the gated network; the CI-built package has none, so
           # expose the build-tree fixture network to the packaged engine smoke.
           export KOI_NNUE_PATH="$PWD/build/ci-package/koi.nnue"
-          printf "uci\nisready\nposition startpos\ngo depth 2\nstop\nquit\n" | "$extracted/koi" > /tmp/koi-macos-auto.txt 2> /tmp/koi-macos-auto.err
+          printf "uci\nisready\nposition startpos\ngo depth 2\nwait\nquit\n" | "$extracted/koi" > /tmp/koi-macos-auto.txt 2> /tmp/koi-macos-auto.err
           test ! -s /tmp/koi-macos-auto.err
           grep -q "uciok" /tmp/koi-macos-auto.txt
           grep -q "readyok" /tmp/koi-macos-auto.txt
           test "$(grep -Ec "^bestmove " /tmp/koi-macos-auto.txt)" -eq 1
-          grep -Eq "^bestmove [a-h][1-8][a-h][1-8][nbrq]?$" /tmp/koi-macos-auto.txt
-          printf "uci\nisready\nposition startpos\ngo depth 2\nstop\nquit\n" | KOI_CPU_VARIANT=generic "$extracted/koi" > /tmp/koi-macos-generic.txt 2> /tmp/koi-macos-generic.err
+          grep -Eq "^bestmove [a-h][1-8][a-h][1-8][nbrq]?( ponder [a-h][1-8][a-h][1-8][nbrq]?)?$" /tmp/koi-macos-auto.txt
+          printf "uci\nisready\nposition startpos\ngo depth 2\nwait\nquit\n" | KOI_CPU_VARIANT=generic "$extracted/koi" > /tmp/koi-macos-generic.txt 2> /tmp/koi-macos-generic.err
           test ! -s /tmp/koi-macos-generic.err
           grep -q "uciok" /tmp/koi-macos-generic.txt
           grep -q "readyok" /tmp/koi-macos-generic.txt
           test "$(grep -Ec "^bestmove " /tmp/koi-macos-generic.txt)" -eq 1
+          grep -Eq "^bestmove [a-h][1-8][a-h][1-8][nbrq]?( ponder [a-h][1-8][a-h][1-8][nbrq]?)?$" /tmp/koi-macos-generic.txt
           tar -tzf "$archive"
       - name: Upload the macOS tarball
         if: always()

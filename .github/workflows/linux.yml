@@ -592,14 +592,14 @@ jobs:
           smoke() {
             label="$1"
             shift
-            printf "uci\nisready\nposition startpos\ngo depth 2\nstop\nquit\n" | timeout 15 "$@" > "/tmp/koi-$label.txt" 2> "/tmp/koi-$label.err"
+            printf "uci\nisready\nposition startpos\ngo depth 2\nwait\nquit\n" | timeout 15 "$@" > "/tmp/koi-$label.txt" 2> "/tmp/koi-$label.err"
             test ! -s "/tmp/koi-$label.err"
             grep -q "uciok" "/tmp/koi-$label.txt"
             grep -q "readyok" "/tmp/koi-$label.txt"
             bestmove_count=$(grep -Ec "^bestmove " "/tmp/koi-$label.txt" || true)
             test "$bestmove_count" -eq 1
-            bestmove_line=$(grep -E "^bestmove [a-h][1-8][a-h][1-8][nbrq]?$" "/tmp/koi-$label.txt")
-            bestmove=${bestmove_line#bestmove }
+            bestmove_line=$(grep -E "^bestmove [a-h][1-8][a-h][1-8][nbrq]?( ponder [a-h][1-8][a-h][1-8][nbrq]?)?$" "/tmp/koi-$label.txt")
+            bestmove=$(printf '%s\n' "$bestmove_line" | awk '{print $2}')
             timeout 5 "$replay" startpos moves "$bestmove" > "/tmp/koi-$label-replay.txt" 2> "/tmp/koi-$label-replay.err"
             test ! -s "/tmp/koi-$label-replay.err"
             grep -q "legal 1" "/tmp/koi-$label-replay.txt"
@@ -610,13 +610,14 @@ jobs:
           export KOI_NNUE_PATH=/work/build/ci-release/koi.nnue
           smoke package-auto "$extracted/koi"
           smoke package-generic env KOI_CPU_VARIANT=generic "$extracted/koi"
-          # `stop` is required before `quit`: quitting an active search suppresses
-          # its completion, so the transcript would never carry a bestmove.
-          printf "uci\nisready\nposition startpos\ngo depth 2\nstop\nquit\n" | ./build/ci-release/koi > /tmp/smoke-auto.txt 2> /tmp/smoke-auto.err
+          # `wait` lets `go depth 2` finish before `quit`; quitting an active
+          # search suppresses its completion, so the transcript would never carry
+          # a bestmove.
+          printf "uci\nisready\nposition startpos\ngo depth 2\nwait\nquit\n" | ./build/ci-release/koi > /tmp/smoke-auto.txt 2> /tmp/smoke-auto.err
           cat /tmp/smoke-auto.txt
           cat /tmp/smoke-auto.err
           grep -q "bestmove" /tmp/smoke-auto.txt
-          printf "uci\nisready\nposition startpos\ngo depth 2\nstop\nquit\n" | env KOI_CPU_VARIANT=generic ./build/ci-release/koi > /tmp/smoke-generic.txt 2> /tmp/smoke-generic.err
+          printf "uci\nisready\nposition startpos\ngo depth 2\nwait\nquit\n" | env KOI_CPU_VARIANT=generic ./build/ci-release/koi > /tmp/smoke-generic.txt 2> /tmp/smoke-generic.err
           cat /tmp/smoke-generic.txt
           cat /tmp/smoke-generic.err
           grep -q "bestmove" /tmp/smoke-generic.txt
