@@ -12,7 +12,7 @@ on:
         required: false
         default: ''
       nnue_url:
-        description: 'URL to the promoted koi.nnue network (defaults to the verified official v9 net)'
+        description: 'URL to the promoted koi.nnue network (defaults to the verified official v10 net)'
         required: false
         default: ''
       nnue_sha256:
@@ -29,8 +29,8 @@ permissions:
   contents: read
 
 env:
-  DEFAULT_NNUE_SHA256: 'bfb2470c87115af1b689802873608f14f15d087901b4adfca723184e985aec42'
-  DEFAULT_NNUE_URL: 'https://github.com/nhatquang1701/Koi/releases/download/koi-nnues/koi-v9-hm10-h256-official.nnue'
+  DEFAULT_NNUE_SHA256: '177840d7ba07f888c57b584661760615934534d4a29c584c51702f6d344c0bf4'
+  DEFAULT_NNUE_URL: 'https://github.com/nhatquang1701/Koi/releases/download/koi-nnues/koi-v10-hm10-h256-l16-res-58m-sf19.nnue'
 
 jobs:
   prepare-nnue:
