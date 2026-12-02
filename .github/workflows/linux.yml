@@ -599,7 +599,8 @@ jobs:
             bestmove_count=$(grep -Ec "^bestmove " "/tmp/koi-$label.txt" || true)
             test "$bestmove_count" -eq 1
             bestmove_line=$(grep -E "^bestmove [a-h][1-8][a-h][1-8][nbrq]?( ponder [a-h][1-8][a-h][1-8][nbrq]?)?$" "/tmp/koi-$label.txt")
-            bestmove=$(printf '%s\n' "$bestmove_line" | awk '{print $2}')
+            bestmove=${bestmove_line#bestmove }
+            bestmove=${bestmove%% *}
             timeout 5 "$replay" startpos moves "$bestmove" > "/tmp/koi-$label-replay.txt" 2> "/tmp/koi-$label-replay.err"
             test ! -s "/tmp/koi-$label-replay.err"
             grep -q "legal 1" "/tmp/koi-$label-replay.txt"

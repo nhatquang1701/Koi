@@ -355,6 +355,13 @@ $makefileContent = Get-Content -LiteralPath $makefilePath -Raw
 if ($makefileContent -notmatch 'artifacts/networks/koi-v11-\*\.nnue') {
     throw 'Makefile EVALFILE auto-detection must include koi-v11-*.nnue networks.'
 }
+$tarballBlock = [regex]::Match($linuxContent, "(?s)bash -euxo pipefail -c '\r?\n(.*?)\r?\n\s+'")
+if (-not $tarballBlock.Success) {
+    throw 'linux.yml must contain the linux-tarball single-quoted docker bash block.'
+}
+if ($tarballBlock.Groups[1].Value.Contains("'")) {
+    throw 'linux.yml linux-tarball bash -c single-quoted block must not contain embedded single quotes.'
+}
 
 # The Windows no-retry flake gate must run repeated serial CTest selections
 # independently so timing failures remain visible instead of being retried away.
