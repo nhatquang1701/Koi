@@ -165,9 +165,10 @@ private:
                       int eval) noexcept;
     void prefetch_pinned(Storage* storage, std::uint64_t key) const noexcept;
 
-    // Reclaims retired storages whose hazard references have drained.  Called
-    // with maintenance_mutex_ held.
-    void reap_deferred_storage_locked() noexcept;
+    // Reclaims retired storages whose hazard references have drained,
+    // destroying them outside maintenance_mutex_ so deallocating large tables
+    // cannot stall concurrent hashfull/size queries.
+    void reap_deferred_storage() noexcept;
 
     // Hazard-pointer lease for the store/probe hot paths.  A reader
     // publishes the storage pointer it is about to use in one hazard slot and

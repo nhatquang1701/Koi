@@ -424,6 +424,40 @@ void test_scoped_session_pin_refreshes_across_concurrent_resize() {
             "table must remain usable after pinned workers drain across resizes");
 }
 
+void test_clear_and_generation_wraparound_purge_stale_entries() {
+    TranspositionTable table(1);
+    const Move move = parse_move("e2e4");
+
+    // Populate entries in epoch 0 / generation 1, then wrap clear_epoch a full
+    // 8-bit cycle (256 clears) and verify no epoch-0 entry resurrects.
+    for (std::uint64_t key = 1; key <= 512; ++key) {
+        table.store(key, 4, static_cast<int>(key), TranspositionBound::exact, move);
+    }
+    for (int i = 0; i < 256; ++i) {
+        table.clear();
+    }
+    require(table.hashfull_permill() == 0,
+            "256 clears wrapping clear_epoch to 0 must keep hashfull at zero");
+    for (std::uint64_t key = 1; key <= 512; ++key) {
+        require(!table.probe(key).has_value(),
+                "clear_epoch wraparound must not resurrect stale epoch-0 entries");
+    }
+
+    // Wrap generation across 255 -> 1 and verify stale gen-1 entries are purged
+    // while new stores start fresh at generation_age == 0.
+    table.store(0xCAFEULL, 5, 77, TranspositionBound::exact, move);
+    for (int i = 0; i < 255; ++i) {
+        table.new_generation();
+    }
+    require(!table.probe(0xCAFEULL).has_value(),
+            "generation wraparound must sweep stale entries before resetting to 1");
+    table.store(0xBEEFULL, 6, 88, TranspositionBound::exact, move);
+    const auto fresh = koi::test::require_value(
+        table.probe(0xBEEFULL), "post-wraparound store must probe cleanly");
+    require(fresh.score == 88 && fresh.generation_age == 0,
+            "post-wraparound entry must report score and zero generation age");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -445,6 +479,8 @@ int main(int argc, char** argv) {
         {"default memory snapshot populates host RAM", test_default_memory_snapshot_populates_host_ram},
         {"transposition scoped session pin concurrent resize",
          test_scoped_session_pin_refreshes_across_concurrent_resize},
+        {"transposition clear and generation wraparound",
+         test_clear_and_generation_wraparound_purge_stale_entries},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

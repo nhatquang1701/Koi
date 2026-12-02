@@ -427,11 +427,11 @@ std::size_t TranspositionTable::normalized_size_mb(std::size_t megabytes) noexce
 }
 
 HashResizeResult TranspositionTable::set_size_mb(std::size_t megabytes) noexcept {
+    reap_deferred_storage();
     std::shared_ptr<Storage> retired;
     HashResizeResult result;
     {
         std::lock_guard lock(maintenance_mutex_);
-        reap_deferred_storage_locked();
         result = resize_locked(megabytes, &retired);
     }
     // Wait for readers of the retired storage *outside* the maintenance lock.
@@ -448,30 +448,43 @@ HashResizeResult TranspositionTable::set_size_mb(std::size_t megabytes) noexcept
     return result;
 }
 
-void TranspositionTable::reap_deferred_storage_locked() noexcept {
-    for (auto entry = deferred_retired_.begin(); entry != deferred_retired_.end();) {
-        Storage* const candidate = entry->get();
-        bool referenced = false;
-        for (const HazardSlot& hazard : hazards_) {
-            if (hazard.storage.load(std::memory_order_seq_cst) == candidate) {
-                referenced = true;
-                break;
+void TranspositionTable::reap_deferred_storage() noexcept {
+    for (;;) {
+        std::shared_ptr<Storage> drained;
+        {
+            std::lock_guard lock(maintenance_mutex_);
+            for (std::size_t index = 0; index < deferred_retired_.size(); ++index) {
+                Storage* const candidate = deferred_retired_[index].get();
+                bool referenced = false;
+                for (const HazardSlot& hazard : hazards_) {
+                    if (hazard.storage.load(std::memory_order_seq_cst) == candidate) {
+                        referenced = true;
+                        break;
+                    }
+                }
+                if (!referenced) {
+                    drained = std::move(deferred_retired_[index]);
+                    deferred_retired_[index] = std::move(deferred_retired_.back());
+                    deferred_retired_.pop_back();
+                    break;
+                }
             }
         }
-        if (referenced) {
-            ++entry;
-        } else {
-            entry = deferred_retired_.erase(entry);
+        if (!drained) {
+            return;
         }
+        // Drop outside maintenance_mutex_ so releasing multi-gigabyte storage
+        // never blocks concurrent hashfull_permill() or size_mb() readers.
+        drained.reset();
     }
 }
 
 HashResizeResult TranspositionTable::try_set_size_mb(std::size_t megabytes) noexcept {
+    reap_deferred_storage();
     std::shared_ptr<Storage> retired;
     HashResizeResult result;
     {
         std::lock_guard lock(maintenance_mutex_);
-        reap_deferred_storage_locked();
         result = resize_locked(megabytes, &retired);
     }
     if (retired != nullptr) {
@@ -486,9 +499,26 @@ HashResizeResult TranspositionTable::try_set_size_mb(std::size_t megabytes) noex
             // A reader still pins the old storage.  Keep the shared_ptr alive;
             // readers only dereference after revalidating the live pointer, so
             // a stale slot is safe, and reclamation waits for it to drain.
-            std::lock_guard lock(maintenance_mutex_);
-            deferred_retired_.push_back(std::move(retired));
-            result.reclamation_deferred = true;
+            bool queued = false;
+            try {
+                std::lock_guard lock(maintenance_mutex_);
+                deferred_retired_.emplace_back(retired);
+                queued = true;
+            } catch (...) {
+                // Under memory exhaustion, avoid std::terminate inside noexcept
+                // by draining the pin synchronously outside maintenance_mutex_.
+                queued = false;
+            }
+            if (queued) {
+                retired.reset();
+                result.reclamation_deferred = true;
+            } else {
+                for (const HazardSlot& hazard : hazards_) {
+                    while (hazard.storage.load(std::memory_order_seq_cst) == retired.get()) {
+                        std::this_thread::yield();
+                    }
+                }
+            }
         }
     }
     return result;
@@ -638,8 +668,8 @@ std::size_t TranspositionTable::hashfull_permill() const noexcept {
 }
 
 void TranspositionTable::clear() noexcept {
+    reap_deferred_storage();
     std::lock_guard maintenance_lock(maintenance_mutex_);
-    reap_deferred_storage_locked();
     const std::shared_ptr<Storage> storage = storage_;
     if (storage == nullptr || storage->total_slot_count == 0) {
         return;
@@ -647,12 +677,15 @@ void TranspositionTable::clear() noexcept {
 
     const std::uint8_t epoch = storage->clear_epoch.load(std::memory_order_relaxed);
     if (epoch == std::numeric_limits<std::uint8_t>::max()) {
-        storage->clear_epoch.store(0, std::memory_order_relaxed);
+        // Sweep all slots before wrapping clear_epoch back to 0 so untouched
+        // entries from 256 clears ago cannot briefly resurrect for concurrent
+        // probes, and any store racing behind the sweep is invalidated on flip.
         for (const auto& segment : storage->segments) {
             for (std::size_t index = 0; index < segment->entry_count; ++index) {
                 clear_slot(segment->entries[index]);
             }
         }
+        storage->clear_epoch.store(0, std::memory_order_release);
     } else {
         storage->clear_epoch.store(static_cast<std::uint8_t>(epoch + 1U),
                                    std::memory_order_relaxed);
@@ -663,8 +696,8 @@ void TranspositionTable::new_generation() noexcept {
     // Advance the per-search replacement epoch.  This counter is internal to
     // the table; it is neither the UCI protocol generation nor a search
     // request identity (see transposition_table.hpp).
+    reap_deferred_storage();
     std::lock_guard maintenance_lock(maintenance_mutex_);
-    reap_deferred_storage_locked();
     const std::shared_ptr<Storage> storage = storage_;
     if (storage == nullptr || storage->total_slot_count == 0) {
         return;
@@ -672,12 +705,14 @@ void TranspositionTable::new_generation() noexcept {
 
     const std::uint8_t gen = storage->generation.load(std::memory_order_relaxed);
     if (gen == std::numeric_limits<std::uint8_t>::max()) {
-        storage->generation.store(1, std::memory_order_relaxed);
+        // Sweep before wrapping generation back to 1 so stale gen-1 entries
+        // cannot momentarily appear current (generation_age == 0).
         for (const auto& segment : storage->segments) {
             for (std::size_t index = 0; index < segment->entry_count; ++index) {
                 clear_slot(segment->entries[index]);
             }
         }
+        storage->generation.store(1, std::memory_order_release);
     } else {
         storage->generation.store(static_cast<std::uint8_t>(gen + 1U),
                                   std::memory_order_relaxed);
