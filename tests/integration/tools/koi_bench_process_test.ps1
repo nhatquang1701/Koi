@@ -444,6 +444,25 @@ foreach ($position in $sweepJson.positions) {
         throw 'depth-sweep speed report rows must carry measured timing.'
     }
 }
+$terminalSweepFenFile = Join-Path $scratchDirectory 'terminal-sweep-corpus.txt'
+Set-Content -LiteralPath $terminalSweepFenFile -Value @(
+    'opening|rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
+    'checkmated|rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3'
+)
+$terminalSweepReport = Join-Path $scratchDirectory 'terminal-sweep-report.json'
+$terminalSweep = Invoke-Benchmark $BenchPath "--threads 1 --speed 100 --timed --fen-file `"$terminalSweepFenFile`" --depth-sweep 2..3 --report `"$terminalSweepReport`"" 'terminal-fen-sweep'
+if ($terminalSweep.ExitCode -ne 0 -or $terminalSweep.Stderr.Length -ne 0) {
+    throw "terminal depth-sweep FEN benchmark failed: $($terminalSweep.Stderr)"
+}
+$terminalSweepJson = Get-Content -LiteralPath $terminalSweepReport -Raw | ConvertFrom-Json
+if ($terminalSweepJson.positions.Count -ne 2 -or $terminalSweepJson.totals.samples -ne 2) {
+    throw "terminal depth-sweep must exclude out-of-range completed depth 0 samples: got $($terminalSweepJson.positions.Count) rows"
+}
+foreach ($position in $terminalSweepJson.positions) {
+    if ($position.depth -lt 2 -or $position.depth -gt 3) {
+        throw "terminal depth-sweep retained out-of-range depth sample: $($position.depth)"
+    }
+}
 
 # Opt-in iteration diagnostics retain completed depths and the interrupted
 # in-flight depth, with aggregate node counts reconciling exactly.

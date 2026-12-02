@@ -615,12 +615,16 @@ BenchmarkRun run_position(const BenchPosition& benchmark, const BenchmarkConfig&
         samples.clear();
     }
     const DepthSample completed = final_sample(*result, static_cast<std::uint64_t>(wall_time.count()));
-    const auto existing = std::find_if(samples.begin(), samples.end(),
-        [&completed](const DepthSample& candidate) { return candidate.depth == completed.depth; });
-    if (existing == samples.end()) {
-        samples.push_back(completed);
-    } else {
-        *existing = completed;
+    if (!sweep ||
+        (completed.depth >= config.depth_sweep->first &&
+         completed.depth <= config.depth_sweep->second)) {
+        const auto existing = std::find_if(samples.begin(), samples.end(),
+            [&completed](const DepthSample& candidate) { return candidate.depth == completed.depth; });
+        if (existing == samples.end()) {
+            samples.push_back(completed);
+        } else {
+            *existing = completed;
+        }
     }
     std::sort(samples.begin(), samples.end(), [](const DepthSample& left, const DepthSample& right) {
         return left.depth < right.depth;
