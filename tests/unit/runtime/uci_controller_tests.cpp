@@ -3789,6 +3789,36 @@ void test_uci_support_helpers_direct() {
                 nnue_summary.find("Status         : valid (checksum verified)") != std::string::npos,
             "format_nnue_info must format container metadata clearly; got:\n" + nnue_summary);
 
+    koi::NnueNetwork v4_single = net_info_sample;
+    v4_single.manifest.version = 4;
+    v4_single.manifest.feature_set = "halfka-king-bucket-v1";
+    v4_single.manifest.layer_sizes = {9216, 128, 8, 0};
+    require(format_nnue_info("v4s.nnue", v4_single).find("Architecture   : 9216 -> 128 -> 8\n") !=
+                std::string::npos,
+            "format_nnue_info must format single-perspective v4 without x 2");
+
+    koi::NnueNetwork v4_dual = v4_single;
+    v4_dual.manifest.layer_sizes[3] = 2;
+    require(format_nnue_info("v4d.nnue", v4_dual).find("Architecture   : 9216 -> 128 x 2 -> 8\n") !=
+                std::string::npos,
+            "format_nnue_info must format dual-perspective v4 with x 2");
+
+    koi::NnueNetwork v6_sample = net_info_sample;
+    v6_sample.manifest.version = 6;
+    v6_sample.manifest.feature_set = "halfka-king-bucket-v1+threat-pairs-v1";
+    v6_sample.manifest.layer_sizes = {36864, 256, 8, 16};
+    require(format_nnue_info("v6.nnue", v6_sample).find("Architecture   : 36864 -> 256 x 2 -> 16 -> 8\n") !=
+                std::string::npos,
+            "format_nnue_info must format threat networks as hidden x 2 -> L1 -> buckets");
+
+    koi::NnueNetwork v10_sample = net_info_sample;
+    v10_sample.manifest.version = 10;
+    v10_sample.manifest.layer_sizes = {7680, 256, 8, 16};
+    require(format_nnue_info("v10.nnue", v10_sample)
+                    .find("Architecture   : 7680 -> 256 x 2 -> 8 (+ residual L1=16)\n") !=
+                std::string::npos,
+            "format_nnue_info must format v10 residual L1 width");
+
     const std::string help_text = format_interactive_help();
     for (const char* cmd : {"bench", "speedtest", "options", "d", "fen", "epd", "key", "moves",
                             "book", "tb", "eval", "nnue", "flip", "makemove", "undo", "history",

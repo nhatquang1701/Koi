@@ -563,6 +563,8 @@ class MoveAnnotationTests(unittest.TestCase):
         self.assertEqual(elo_oracle.win_probability_from_eval(0, mate=-1), 0.0)
         self.assertEqual(elo_oracle.move_accuracy_percent(0.5, 0.5), 100.0)
         self.assertLess(elo_oracle.move_accuracy_percent(0.6, 0.4), 50.0)
+        self.assertEqual(elo_oracle.move_accuracy_percent(float("nan"), 0.5), 100.0)
+        self.assertEqual(elo_oracle.move_accuracy_percent(0.5, float("inf")), 100.0)
 
     def test_classify_move_annotation_covers_all_eleven_categories(self):
         self.assertEqual(

@@ -1082,18 +1082,20 @@ std::string format_nnue_info(const std::string_view display_path, const NnueNetw
         append_int(buffer, manifest.layer_sizes[3]);
         buffer.push_back(')');
     } else if (manifest.version == kKoiNnueHalfkaHmV9FormatVersion ||
-               manifest.version == kKoiNnueHalfkaKingBucketV1FormatVersion ||
-               (manifest.version == kKoiNnueHalfkaThreatV8FormatVersion &&
-                manifest.layer_sizes[0] == kKoiNnueHalfkaKingBucketV1FeatureCount)) {
+               (manifest.version == kKoiNnueHalfkaKingBucketV1FormatVersion &&
+                manifest.layer_sizes[3] == 2U)) {
         buffer += " x 2 -> ";
+        append_int(buffer, manifest.layer_sizes[2]);
+    } else if (manifest.version == kKoiNnueHalfkaKingBucketV1FormatVersion) {
+        buffer += " -> ";
         append_int(buffer, manifest.layer_sizes[2]);
     } else if (manifest.version == kKoiNnueHalfkaThreatV5FormatVersion ||
                manifest.version == kKoiNnueHalfkaThreatV6FormatVersion ||
                manifest.version == kKoiNnueHalfkaThreatV8FormatVersion) {
         buffer += " x 2 -> ";
-        append_int(buffer, manifest.layer_sizes[2]);
-        buffer += " -> ";
         append_int(buffer, manifest.layer_sizes[3]);
+        buffer += " -> ";
+        append_int(buffer, manifest.layer_sizes[2]);
     } else {
         buffer += " -> ";
         append_int(buffer, manifest.layer_sizes[2]);
@@ -1186,6 +1188,9 @@ std::string format_compiler_info(const std::string_view version, const std::stri
     buffer += "AVX2";
 #elif defined(__ARM_NEON)
     buffer += "NEON";
+#if defined(__ARM_FEATURE_DOTPROD)
+    buffer += " + SDOT";
+#endif
 #else
     buffer += "baseline";
 #endif

@@ -197,8 +197,10 @@ def win_probability_from_eval(score_cp: int, mate: int | None = None) -> float:
 def move_accuracy_percent(win_prob_before: float, win_prob_after: float) -> float:
     """Return Lichess/CAPS-style move accuracy in [0.0, 100.0] from win-probability drop."""
 
-    before = max(0.0, min(1.0, float(win_prob_before)))
-    after = max(0.0, min(1.0, float(win_prob_after)))
+    raw_before = float(win_prob_before)
+    raw_after = float(win_prob_after)
+    before = max(0.0, min(1.0, raw_before)) if math.isfinite(raw_before) else 0.5
+    after = max(0.0, min(1.0, raw_after)) if math.isfinite(raw_after) else before
     drop = max(0.0, before - after)
     if drop <= 1e-12:
         return 100.0
