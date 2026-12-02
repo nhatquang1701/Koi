@@ -227,7 +227,12 @@ function Invoke-Cutechess([string]$Executable, [string[]]$Arguments, [string]$Tr
             }
             Start-Sleep -Milliseconds 25
         }
-        $process.WaitForExit()
+        if ($timedOut) {
+            [void]$process.WaitForExit(5000)
+        } else {
+            $process.WaitForExit()
+        }
+        $drainDeadline = [DateTime]::UtcNow.AddSeconds(5)
         while ($stdoutOpen -or $stderrOpen) {
             if ($stdoutOpen -and $stdoutTask.IsCompleted) {
                 $line = $stdoutTask.GetAwaiter().GetResult()
@@ -248,10 +253,15 @@ function Invoke-Cutechess([string]$Executable, [string[]]$Arguments, [string]$Tr
                 }
             }
             if ($stdoutOpen -or $stderrOpen) {
+                if ($timedOut -and [DateTime]::UtcNow -ge $drainDeadline) {
+                    break
+                }
                 Start-Sleep -Milliseconds 10
             }
         }
-        $exitCode = $process.ExitCode
+        if ($process.HasExited) {
+            $exitCode = $process.ExitCode
+        }
     } catch {
         $startError = $_.Exception.ToString()
         if ($null -ne $process -and -not $process.HasExited) {
@@ -397,7 +407,7 @@ function Convert-UciOpeningFileToEpd([string]$SourcePath, [string]$DestinationPa
         if ($fenLine.Count -ne 1) {
             throw "Replay did not return a FEN for opening '$($match.Groups['name'].Value)'."
         }
-        $records.Add((Convert-FenToEpdRecord $match.Groups['name'].Value $fenLine.Substring(4)))
+        $records.Add((Convert-FenToEpdRecord $match.Groups['name'].Value ([string]$fenLine[0]).Substring(4)))
     }
     if ($records.Count -eq 0) {
         throw "Opening file contains no positions: $SourcePath"

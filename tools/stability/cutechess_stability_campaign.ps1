@@ -167,13 +167,16 @@ function New-Schedule([int]$RequestedGames, [int]$ScheduleSeed, $Allocation, $Op
         $sourceSlot = $index % 4
         if ($sourceSlot -eq 1 -and $OpeningEntries.Count -gt 0) {
             $sourceKind = 'opening'
-            $sourceEntry = $OpeningEntries[(($index * 17) + $ScheduleSeed) % $OpeningEntries.Count]
+            $openingIndex = (([int64]$index * 17 + [int64]$ScheduleSeed) % $OpeningEntries.Count + $OpeningEntries.Count) % $OpeningEntries.Count
+            $sourceEntry = $OpeningEntries[[int]$openingIndex]
         } elseif ($sourceSlot -eq 2 -and $FenEntries.Count -gt 0) {
             $sourceKind = 'fen'
-            $sourceEntry = $FenEntries[(($index * 13) + $ScheduleSeed) % $FenEntries.Count]
+            $fenIndex = (([int64]$index * 13 + [int64]$ScheduleSeed) % $FenEntries.Count + $FenEntries.Count) % $FenEntries.Count
+            $sourceEntry = $FenEntries[[int]$fenIndex]
         } elseif ($sourceSlot -eq 3 -and $OpeningEntries.Count -gt 0) {
             $sourceKind = 'opening'
-            $sourceEntry = $OpeningEntries[(($index * 19) + $ScheduleSeed) % $OpeningEntries.Count]
+            $openingIndex = (([int64]$index * 19 + [int64]$ScheduleSeed) % $OpeningEntries.Count + $OpeningEntries.Count) % $OpeningEntries.Count
+            $sourceEntry = $OpeningEntries[[int]$openingIndex]
         }
 
         $bookEnabled = $bookRequested -and $Allocation.book_available

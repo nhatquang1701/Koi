@@ -57,15 +57,18 @@ function Get-LinearEta {
         [double]$ElapsedSeconds
     )
 
-    $clampedElapsed = [Math]::Max(0.0, $ElapsedSeconds)
-    $elapsedText = Format-DurationSeconds $clampedElapsed
-    $ratePerHour = if ($Completed -gt 0.0 -and $clampedElapsed -gt 0.0) {
+    $finiteElapsed = -not ([double]::IsNaN($ElapsedSeconds) -or [double]::IsInfinity($ElapsedSeconds))
+    $clampedElapsed = if ($finiteElapsed) { [Math]::Max(0.0, $ElapsedSeconds) } else { 0.0 }
+    $elapsedText = if ($finiteElapsed) { Format-DurationSeconds $clampedElapsed } else { 'n/a' }
+    $finiteWork = (-not ([double]::IsNaN($Completed) -or [double]::IsInfinity($Completed))) -and
+        (-not ([double]::IsNaN($Total) -or [double]::IsInfinity($Total)))
+    $ratePerHour = if ($finiteWork -and $finiteElapsed -and $Completed -gt 0.0 -and $clampedElapsed -gt 0.0) {
         ($Completed / $clampedElapsed) * 3600.0
     } else {
         $null
     }
 
-    if ($Total -le 0.0) {
+    if (-not $finiteWork -or $Total -le 0.0) {
         return [pscustomobject]@{
             completed = $Completed
             total = $Total
@@ -87,7 +90,7 @@ function Get-LinearEta {
             rate_per_hour = $ratePerHour
         }
     }
-    if ($Completed -le 0.0 -or $clampedElapsed -le 0.0) {
+    if (-not $finiteElapsed -or $Completed -le 0.0 -or $clampedElapsed -le 0.0) {
         return [pscustomobject]@{
             completed = $Completed
             total = $Total
@@ -134,10 +137,11 @@ function Get-SprtEta {
         [string]$Decision = 'running'
     )
 
-    $clampedElapsed = [Math]::Max(0.0, $ElapsedSeconds)
-    $elapsedText = Format-DurationSeconds $clampedElapsed
+    $finiteElapsed = -not ([double]::IsNaN($ElapsedSeconds) -or [double]::IsInfinity($ElapsedSeconds))
+    $clampedElapsed = if ($finiteElapsed) { [Math]::Max(0.0, $ElapsedSeconds) } else { 0.0 }
+    $elapsedText = if ($finiteElapsed) { Format-DurationSeconds $clampedElapsed } else { 'n/a' }
     $remMaxGames = [Math]::Max(0, $MaxGames - $Games)
-    $gamesPerHour = if ($Games -gt 0 -and $clampedElapsed -gt 0.0) {
+    $gamesPerHour = if ($finiteElapsed -and $Games -gt 0 -and $clampedElapsed -gt 0.0) {
         ($Games / $clampedElapsed) * 3600.0
     } else {
         $null
@@ -155,7 +159,7 @@ function Get-SprtEta {
             eta_text = '0.0s (done)'
         }
     }
-    if ($Games -lt 1 -or $clampedElapsed -le 0.0) {
+    if (-not $finiteElapsed -or $Games -lt 1 -or $clampedElapsed -le 0.0) {
         return [pscustomobject]@{
             elapsed_seconds = $clampedElapsed
             elapsed_text = $elapsedText
@@ -173,8 +177,11 @@ function Get-SprtEta {
     $maxEtaText = Format-DurationSeconds $maxEtaSeconds
     $warmupGames = [Math]::Max(2, [Math]::Min(10, [Math]::Max(2, $MinGames)))
 
+    $finiteLlr = (-not ([double]::IsNaN($Llr) -or [double]::IsInfinity($Llr))) -and
+        (-not ([double]::IsNaN($Lower) -or [double]::IsInfinity($Lower))) -and
+        (-not ([double]::IsNaN($Upper) -or [double]::IsInfinity($Upper)))
     $expGames = $null
-    if ($Games -ge $warmupGames -and [Math]::Abs($Llr) -gt 1e-6) {
+    if ($finiteLlr -and $Games -ge $warmupGames -and [Math]::Abs($Llr) -gt 1e-6) {
         $drift = [Math]::Abs($Llr) / [double]$Games
         $remLlr = if ($Llr -gt 0.0) {
             [Math]::Max(0.0, $Upper - $Llr)

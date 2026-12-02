@@ -177,10 +177,15 @@ if ((Format-DurationSeconds 0) -ne '0.0s' -or
 $linWarm = Get-LinearEta -Completed 0 -Total 10 -ElapsedSeconds 5
 $linDone = Get-LinearEta -Completed 10 -Total 10 -ElapsedSeconds 5
 $linMid = Get-LinearEta -Completed 25 -Total 100 -ElapsedSeconds 10
+$linNan = Get-LinearEta -Completed ([double]::NaN) -Total 100 -ElapsedSeconds 10
+$linInfElapsed = Get-LinearEta -Completed 10 -Total 100 -ElapsedSeconds ([double]::PositiveInfinity)
 if ($linWarm.eta_text -ne 'calculating' -or
     $linDone.eta_text -ne '0.0s' -or
     $linMid.eta_text -ne '~30s' -or
-    [Math]::Abs([double]$linMid.remaining_seconds - 30.0) -gt 0.01) {
+    [Math]::Abs([double]$linMid.remaining_seconds - 30.0) -gt 0.01 -or
+    $linNan.eta_text -ne 'n/a' -or
+    $linInfElapsed.eta_text -ne 'calculating' -or
+    $linInfElapsed.elapsed_text -ne 'n/a') {
     throw "Get-LinearEta mismatch: $($linMid | ConvertTo-Json -Compress)"
 }
 
@@ -191,6 +196,8 @@ $sprtPos = Get-SprtEta -Llr 1.472 -Lower (-2.944) -Upper 2.944 -Games 100 -MinGa
 $sprtNeg = Get-SprtEta -Llr (-1.472) -Lower (-2.944) -Upper 2.944 -Games 100 -MinGames 50 -MaxGames 1000 -ElapsedSeconds 100
 $sprtFloor = Get-SprtEta -Llr 2.0 -Lower (-2.944) -Upper 2.944 -Games 50 -MinGames 200 -MaxGames 1000 -ElapsedSeconds 50
 $sprtCap = Get-SprtEta -Llr 0.05 -Lower (-2.944) -Upper 2.944 -Games 100 -MinGames 50 -MaxGames 200 -ElapsedSeconds 100
+$sprtNanLlr = Get-SprtEta -Llr ([double]::NaN) -Lower (-2.944) -Upper 2.944 -Games 100 -MinGames 50 -MaxGames 200 -ElapsedSeconds 100
+$sprtInfElapsed = Get-SprtEta -Llr 1.0 -Lower (-2.944) -Upper 2.944 -Games 100 -MinGames 50 -MaxGames 200 -ElapsedSeconds ([double]::PositiveInfinity)
 if ($sprtZero.eta_text -ne 'calculating' -or
     $null -ne $sprtWarm.expected_games_remaining -or
     $sprtWarm.eta_text -notlike '<=*' -or
@@ -199,7 +206,11 @@ if ($sprtZero.eta_text -ne 'calculating' -or
     $sprtNeg.expected_games_remaining -ne 100 -or
     $sprtFloor.expected_games_remaining -ne 150 -or
     $null -ne $sprtCap.expected_games_remaining -or
-    $sprtCap.eta_text -notlike '<=*') {
+    $sprtCap.eta_text -notlike '<=*' -or
+    $null -ne $sprtNanLlr.expected_games_remaining -or
+    $sprtNanLlr.eta_text -notlike '<=*' -or
+    $sprtInfElapsed.eta_text -ne 'calculating' -or
+    $sprtInfElapsed.elapsed_text -ne 'n/a') {
     throw 'Get-SprtEta failed boundary, floor, cap, or warmup contract.'
 }
 

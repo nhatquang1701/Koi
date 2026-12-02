@@ -39,7 +39,7 @@ Per-move node limit for both engines when neither -TimeControl nor -MovetimeMs
 is set (default 20000).
 
 .PARAMETER TimeControl
-Clock time control in `<base_sec>+<inc_sec>` format (mutually exclusive with
+Clock time control in `<minutes>+<inc_sec>` format (mutually exclusive with
 -MovetimeMs; takes precedence over -Nodes).
 
 .PARAMETER MovetimeMs
