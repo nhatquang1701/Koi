@@ -6,6 +6,7 @@ import argparse
 import ctypes
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -122,7 +123,13 @@ class _PeakRss:
     def _open_windows_handle(self) -> None:
         try:
             kernel32 = ctypes.windll.kernel32
+            kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
             kernel32.OpenProcess.restype = ctypes.c_void_p
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            kernel32.CloseHandle.restype = ctypes.c_int
+            psapi = ctypes.windll.psapi
+            psapi.GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32]
+            psapi.GetProcessMemoryInfo.restype = ctypes.c_int
             self._handle = kernel32.OpenProcess(0x1000 | 0x0010, False, self.pid)
         except (AttributeError, OSError):
             self.supported = False
@@ -275,12 +282,17 @@ def _ready(process: subprocess.Popen[str], lines: queue.Queue[Any], timeout: flo
 
 def _parse_info(line: str) -> dict[str, int | None] | None:
     parts = line.split()
-    if not parts or parts[0] != "info":
+    if len(parts) < 2 or parts[0] != "info" or parts[1] == "string":
         return None
+    scan: list[str] = []
+    for token in parts[1:]:
+        if token in ("string", "pv"):
+            break
+        scan.append(token)
     values: dict[str, int] = {}
     for key, field in (("depth", "depth"), ("nodes", "nodes"), ("nps", "nps"), ("time", "time_ms")):
         try:
-            values[field] = int(parts[parts.index(key) + 1])
+            values[field] = int(scan[scan.index(key) + 1])
         except (ValueError, IndexError):
             pass
     if "depth" not in values:
@@ -487,7 +499,8 @@ def run_benchmark(*, engines: list[tuple[str, list[str]]], corpus_path: Path | s
     if depth is not None and movetime_ms is not None:
         raise ValueError("specify either depth or movetime_ms, not both")
     if hash_mb <= 0 or (depth is not None and depth <= 0) or \
-            (movetime_ms is not None and movetime_ms <= 0) or timeout_seconds <= 0:
+            (movetime_ms is not None and movetime_ms <= 0) or \
+            not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise ValueError("Hash, search limit, and timeout must be positive")
     if any(not name or not command for name, command in engines):
         raise ValueError("each engine requires a name and command")

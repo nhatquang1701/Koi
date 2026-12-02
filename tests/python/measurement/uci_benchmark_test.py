@@ -520,6 +520,26 @@ for raw in sys.stdin:
             with mock.patch.object(uci_benchmark.subprocess, "run", side_effect=OSError("no sysctl")):
                 self.assertIsNone(uci_benchmark._ram_bytes())
 
+    def test_parse_info_ignores_info_string_and_rejects_nonfinite_timeout(self):
+        self.assertIsNone(
+            uci_benchmark._parse_info("info string book move e2e4 depth 1 nodes 50 nps 1000 time 1")
+        )
+        self.assertEqual(
+            uci_benchmark._parse_info("info depth 4 nodes 100 nps 2000 time 50 pv e2e4 e7e5"),
+            {"depth": 4, "nodes": 100, "nps": 2000, "time_ms": 50},
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            corpus_path = Path(temp_dir) / "one.fen"
+            corpus_path.write_text("8/8/8/8/8/8/8/K6k w - - 0 1\n", encoding="utf-8")
+            for bad_timeout in (float("nan"), float("inf"), -1.0):
+                with self.assertRaisesRegex(ValueError, "must be positive"):
+                    uci_benchmark.run_benchmark(
+                        engines=[("koi", [sys.executable, "unused.py"])],
+                        corpus_path=corpus_path,
+                        source_revision="abc1234",
+                        timeout_seconds=bad_timeout,
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()
