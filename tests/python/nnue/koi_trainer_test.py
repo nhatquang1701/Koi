@@ -660,7 +660,12 @@ class DatasetLoaderTests(unittest.TestCase):
                     ["--arch", "v5", "--dataset", str(missing)]
                 )
             self.assertEqual(exit_code, 2)
-            self.assertIn("dataset not found", stderr_capture.getvalue())
+            expected_error = (
+                "dataset not found"
+                if train_nnue_koi.torch is not None
+                else "PyTorch is required"
+            )
+            self.assertIn(expected_error, stderr_capture.getvalue())
 
 
 TRAINER_CORPUS = """\
