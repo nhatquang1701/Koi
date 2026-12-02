@@ -48,14 +48,18 @@ void DebugLog::set_requested_path(std::filesystem::path path) {
     requested_path_ = std::move(path);
 }
 
-bool DebugLog::enabled() const noexcept {
+std::filesystem::path DebugLog::requested_path() const {
     std::lock_guard lock(mutex_);
-    return enabled_;
+    return requested_path_;
+}
+
+bool DebugLog::enabled() const noexcept {
+    return enabled_.load(std::memory_order_acquire);
 }
 
 void DebugLog::set_enabled(bool enabled) noexcept {
     std::lock_guard lock(mutex_);
-    enabled_ = enabled;
+    enabled_.store(enabled, std::memory_order_release);
 }
 
 std::filesystem::path DebugLog::path_locked() const {
@@ -88,10 +92,13 @@ void DebugLog::configure_locked() {
     if (file_.is_open()) {
         file_.close();
     }
-    if (!enabled_) {
+    if (!enabled_.load(std::memory_order_relaxed)) {
         return;
     }
     const std::filesystem::path target = path_locked();
+    if (!is_openable_regular_file(target)) {
+        return;
+    }
     std::error_code error;
     const bool oversized = std::filesystem::exists(target, error) && !error &&
         std::filesystem::file_size(target, error) >= kDebugRotationBytes;
@@ -138,7 +145,7 @@ void DebugLog::rotate_if_needed_locked(const std::filesystem::path& target,
 void DebugLog::write_event(std::string_view event, std::string_view fields) noexcept {
     try {
         std::lock_guard lock(mutex_);
-        if (!enabled_) {
+        if (!enabled_.load(std::memory_order_relaxed)) {
             return;
         }
         const std::filesystem::path target = path_locked();

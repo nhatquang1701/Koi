@@ -509,7 +509,7 @@ hardware/options/time control” and must not be presented as a universal Elo
 claim.
 
 NNUE runs pass the network with `--koi-eval-file`: the container header selects
-the `nnue-v4`/`nnue-v5`/`nnue-v6`/`nnue-v8`/`nnue-v9` attestation mode, the match harness proves the engine
+the `nnue-v4`/`nnue-v5`/`nnue-v6`/`nnue-v8`/`nnue-v9`/`nnue-v10` attestation mode, the match harness proves the engine
 enabled that exact file, and the report records the absolute path, SHA-256, byte
 size, container version, and harness attestation under
 `configuration.koi_evaluator`. A missing, malformed, or rejected network exits

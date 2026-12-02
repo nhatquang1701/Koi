@@ -76,12 +76,17 @@ std::optional<int> launch_variant(const std::filesystem::path& directory, CpuVar
 
         PROCESS_INFORMATION process{};
         // Inherit the parent's current working directory (nullptr), matching
-        // POSIX execv() so relative CLI paths (--pgn, --book, --nnue) resolve
+        // POSIX execv() so relative CLI paths (--book, --nnue) resolve
         // identically after re-execing an optimized sibling. Start suspended so
-        // the job object is attached before the child executes any code.
+        // the job object is attached before the child executes any code. When
+        // launched without an attached console (GUI / service / detached mode),
+        // pass CREATE_NO_WINDOW so Windows does not pop up a console window or
+        // fail conhost initialization with STATUS_DLL_INIT_FAILED (0xC0000142).
+        const DWORD creation_flags =
+            CREATE_SUSPENDED | (::GetConsoleWindow() == nullptr ? CREATE_NO_WINDOW : 0UL);
         const BOOL created =
             ::CreateProcessW(child_path.c_str(), command_line.data(), nullptr, nullptr, TRUE,
-                             CREATE_SUSPENDED, nullptr, nullptr, &startup, &process);
+                             creation_flags, nullptr, nullptr, &startup, &process);
 
         for (HANDLE& handle : duplicates) {
             if (handle != nullptr) {

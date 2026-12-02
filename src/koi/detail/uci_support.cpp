@@ -567,10 +567,11 @@ std::uint64_t legal_move_digest(const std::span<const Move> legal_moves) {
 
 std::vector<Move> legal_pv_prefix(const GameState& root, const std::vector<Move>& pv) {
     GameState position = root;
+    position.detach_mirror();
     std::vector<Move> prefix;
     prefix.reserve(pv.size());
     for (const Move& move : pv) {
-        if (!position.is_legal(move) || !position.make_move(move)) {
+        if (!position.make_move(move)) {
             break;
         }
         prefix.push_back(move);

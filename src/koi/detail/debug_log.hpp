@@ -6,6 +6,7 @@
 // declaration + unique_ptr, so <fstream> and the rotation/JSON helpers do not
 // leak into the public controller header.
 
+#include <atomic>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
@@ -24,6 +25,7 @@ public:
 
     void set_executable_directory(std::filesystem::path directory);
     void set_requested_path(std::filesystem::path path);
+    [[nodiscard]] std::filesystem::path requested_path() const;
 
     [[nodiscard]] bool enabled() const noexcept;
     void set_enabled(bool enabled) noexcept;
@@ -45,7 +47,7 @@ private:
     std::ofstream file_;
     std::filesystem::path executable_directory_;
     std::filesystem::path requested_path_;
-    bool enabled_ = false;
+    std::atomic<bool> enabled_{false};
 };
 
 } // namespace koi::detail

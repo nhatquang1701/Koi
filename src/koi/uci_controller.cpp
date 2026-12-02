@@ -101,6 +101,51 @@ std::string path_to_utf8(const std::filesystem::path& path) {
     return std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size());
 }
 
+[[nodiscard]] bool is_valid_utf8(const std::string_view text) noexcept {
+    std::size_t index = 0;
+    while (index < text.size()) {
+        const unsigned char b0 = static_cast<unsigned char>(text[index]);
+        if (b0 <= 0x7FU) {
+            ++index;
+        } else if (b0 >= 0xC2U && b0 <= 0xDFU) {
+            if (index + 1 >= text.size()) return false;
+            const unsigned char b1 = static_cast<unsigned char>(text[index + 1]);
+            if ((b1 & 0xC0U) != 0x80U) return false;
+            index += 2;
+        } else if (b0 >= 0xE0U && b0 <= 0xEFU) {
+            if (index + 2 >= text.size()) return false;
+            const unsigned char b1 = static_cast<unsigned char>(text[index + 1]);
+            const unsigned char b2 = static_cast<unsigned char>(text[index + 2]);
+            if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U) return false;
+            if (b0 == 0xE0U && b1 < 0xA0U) return false;
+            if (b0 == 0xEDU && b1 >= 0xA0U) return false;
+            index += 3;
+        } else if (b0 >= 0xF0U && b0 <= 0xF4U) {
+            if (index + 3 >= text.size()) return false;
+            const unsigned char b1 = static_cast<unsigned char>(text[index + 1]);
+            const unsigned char b2 = static_cast<unsigned char>(text[index + 2]);
+            const unsigned char b3 = static_cast<unsigned char>(text[index + 3]);
+            if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U || (b3 & 0xC0U) != 0x80U) {
+                return false;
+            }
+            if (b0 == 0xF0U && b1 < 0x90U) return false;
+            if (b0 == 0xF4U && b1 >= 0x90U) return false;
+            index += 4;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::filesystem::path path_from_utf8(const std::string_view text) {
+    if (is_valid_utf8(text)) {
+        return std::filesystem::path(
+            std::u8string_view(reinterpret_cast<const char8_t*>(text.data()), text.size()));
+    }
+    return std::filesystem::path(text);
+}
+
 std::string display_filename(const std::filesystem::path& path) {
     return path.filename().empty() ? path_to_utf8(path) : path_to_utf8(path.filename());
 }
@@ -277,7 +322,7 @@ void UciController::set_initial_book_path(const std::string_view path) {
     own_book_explicit_ = true;
     own_book_ = true;
     book_file_ = path_to_utf8(resolved);
-    opening_book_.set_file(book_file_);
+    opening_book_.set_file(resolved);
 }
 
 void UciController::set_initial_syzygy_path(const std::string_view path) {
@@ -502,6 +547,11 @@ bool UciController::handle_xboard_command(const std::string_view name, std::stri
                 active_search_->wait();
                 active_search_.reset();
                 apply_pending_xboard_move();
+                std::lock_guard lock(output_mutex_);
+                active_search_unbounded_ = false;
+                if (state_ != ControllerState::ShuttingDown) {
+                    state_ = ControllerState::Idle;
+                }
             }
             ensure_auto_syzygy_loaded();
             std::lock_guard lock(output_mutex_);
@@ -1107,7 +1157,7 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
         if (!value.empty()) {
             stop_and_suppress_active_search();
             book_file_ = value;
-            opening_book_.set_file(value);
+            opening_book_.set_file(path_from_utf8(value));
         }
         break;
 
@@ -1165,7 +1215,7 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
         // A single relative path resolves against the engine directory, like
         // EvalFile and BookFile.  A path list is left untouched because its
         // separators belong to Fathom's platform policy.
-        std::filesystem::path resolved = value;
+        std::filesystem::path resolved = path_from_utf8(value);
         const bool path_list = value.find(';') != std::string::npos ||
             value.find(':') != std::string::npos;
         if (!value.empty() && !path_list && resolved.is_relative() &&
@@ -1259,11 +1309,12 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
             break;
         }
         stop_and_suppress_active_search();
+        const std::filesystem::path parsed_path = path_from_utf8(value);
         std::filesystem::path resolved;
-        if (!try_install_nnue_file(value, "EvalFile", &resolved)) {
+        if (!try_install_nnue_file(parsed_path, "EvalFile", &resolved)) {
             break;
         }
-        eval_file_ = value;
+        eval_file_ = parsed_path;
         if (debug_logging_enabled()) {
             debug_json_event("eval_file", "\"path\":" + debug_quoted(path_to_utf8(resolved)) +
                                                ",\"enabled\":true");
@@ -1302,13 +1353,18 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
         });
         break;
 
-    case UciOptionId::debug_file:
+    case UciOptionId::debug_file: {
+        const std::filesystem::path parsed_path = path_from_utf8(value);
+        if (parsed_path == debug_log_->requested_path()) {
+            break;
+        }
         stop_and_suppress_active_search();
-        debug_log_->set_requested_path(std::filesystem::path(value));
+        debug_log_->set_requested_path(parsed_path);
         if (debug_log_->enabled()) {
             debug_log_->configure();
         }
         break;
+    }
     }
 }
 
@@ -2560,7 +2616,7 @@ void UciController::write_xboard_features() {
 }
 
 std::filesystem::path UciController::resolved_book_path() const {
-    std::filesystem::path path{book_file_};
+    std::filesystem::path path = path_from_utf8(book_file_);
     if (path.is_relative() && !executable_directory_.empty()) {
         path = executable_directory_ / path;
     }
@@ -2920,6 +2976,9 @@ void UciController::write_book_completion(const std::uint64_t generation, const 
         if (generation != generation_) {
             return;
         }
+        if (state_ != ControllerState::ShuttingDown) {
+            state_ = ControllerState::Idle;
+        }
         if (protocol != ProtocolMode::xboard) {
             output_ << "info string no common legal move for the book root; answering 0000\n"
                     << std::flush;
@@ -2941,6 +3000,9 @@ void UciController::write_book_completion(const std::uint64_t generation, const 
         if (generation != generation_) {
             return;
         }
+        if (state_ != ControllerState::ShuttingDown) {
+            state_ = ControllerState::Idle;
+        }
         write_no_move_reply(output_, protocol, root);
         return;
     }
@@ -2952,6 +3014,9 @@ void UciController::write_book_completion(const std::uint64_t generation, const 
     std::lock_guard lock(output_mutex_);
     if (generation != generation_) {
         return;
+    }
+    if (state_ != ControllerState::ShuttingDown) {
+        state_ = ControllerState::Idle;
     }
 
     std::array<char, 5> move_buffer{};

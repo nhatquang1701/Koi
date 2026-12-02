@@ -4106,6 +4106,76 @@ void test_uci_support_helpers_direct() {
     }
 }
 
+void test_utf8_uci_asset_paths_and_book_completion_idle_state() {
+    koi::test::TempDirectory temp;
+    const auto to_utf8 = [](const std::filesystem::path& path) {
+        const std::u8string u8 = path.u8string();
+        return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+    };
+    const std::filesystem::path unicode_dir =
+        temp.path() / std::filesystem::path(std::u8string_view(u8"caf\u00e9-\u03b1\u03b2"));
+    std::filesystem::create_directories(unicode_dir);
+
+    const std::filesystem::path unicode_net = unicode_dir / "koi-v10.nnue";
+    const auto encoded_net = koi::NnueLoader::serialize(koi::test::synthetic_network_v10());
+    require(encoded_net.has_value(), "synthetic v10 network must serialize");
+    {
+        std::ofstream out(unicode_net, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(encoded_net->data()),
+                  static_cast<std::streamsize>(encoded_net->size()));
+    }
+
+    const std::filesystem::path unicode_book = unicode_dir / "book.bin";
+    const koi::GameState start = koi::GameState::startpos();
+    write_book(unicode_book, {
+        {start.polyglot_key(), polyglot_move("e2", "e4"), 100, 0},
+    });
+
+    const std::filesystem::path unicode_log = unicode_dir / "debug.log";
+    const std::filesystem::path auto_syzygy_dir = temp.path() / "syzygy";
+    std::filesystem::create_directories(auto_syzygy_dir);
+    {
+        std::ofstream tb(auto_syzygy_dir / "KQvK.rtbw", std::ios::binary | std::ios::trunc);
+        const std::array<unsigned char, 272> payload{0x71, 0xE8, 0x23, 0x5D, 0x01};
+        tb.write(reinterpret_cast<const char*>(payload.data()),
+                 static_cast<std::streamsize>(payload.size()));
+    }
+
+    const std::string transcript =
+        "setoption name EvalFile value " + to_utf8(unicode_net) + "\n"
+        "setoption name BookFile value " + to_utf8(unicode_book) + "\n"
+        "setoption name OwnBook value true\n"
+        "setoption name DebugFile value " + to_utf8(unicode_log) + "\n"
+        "setoption name DebugFile value " + to_utf8(unicode_log) + "\n"
+        "setoption name Debug value true\n"
+        "position startpos\n"
+        "go depth 2\n"
+        "isready\n"
+        "quit\n";
+
+    std::istringstream input(transcript);
+    std::ostringstream output;
+    std::ostringstream diagnostics;
+    koi::UciController controller(
+        input, output, diagnostics,
+        koi::SearchService(std::make_shared<koi::test::MaterialEvaluator>()), temp.path());
+    const int exit_code = controller.run();
+    const std::string text = output.str();
+    require(exit_code == 0 && diagnostics.str().empty(),
+            "UTF-8 UCI asset transcript must exit cleanly without diagnostics");
+    require(text.find("info string NNUE enabled from ") != std::string::npos &&
+                text.find("EvalFile rejected") == std::string::npos,
+            "UTF-8 EvalFile path must load NNUE cleanly; got:\n" + text);
+    require(text.find("info string book move e2e4") != std::string::npos &&
+                text.find("bestmove e2e4\n") != std::string::npos,
+            "UTF-8 BookFile path must serve book moves cleanly; got:\n" + text);
+    require(text.find("info string syzygy detected:") != std::string::npos,
+            "auto-Syzygy must load on isready after book completion returns controller to Idle; got:\n" +
+                text);
+    require(std::filesystem::exists(unicode_log),
+            "UTF-8 DebugFile path must create debug log at exact Unicode path");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -4198,6 +4268,8 @@ int main(int argc, char** argv) {
         {"interactive d eval compiler and bench commands",
          test_interactive_engine_commands_display_eval_compiler_and_bench},
         {"detail/uci_support direct helpers", test_uci_support_helpers_direct},
+        {"UTF-8 UCI asset paths and book completion idle state",
+         test_utf8_uci_asset_paths_and_book_completion_idle_state},
     };
 
     return koi::test::run_tests(tests, argc, argv);

@@ -185,6 +185,7 @@ int main(int argc, char** argv) {
 
     *output << (use_hce ? "fen,label_cp,hce_cp\n" : "fen,label_cp,nnue_cp\n");
     const koi::Evaluator& evaluator = *selection.evaluator;
+    const std::unique_ptr<koi::EvaluatorWorker> worker = evaluator.create_worker();
     std::string line;
     std::uint64_t emitted = 0;
     while ((!limit.has_value() || emitted < *limit) && std::getline(*input, line)) {
@@ -198,7 +199,7 @@ int main(int argc, char** argv) {
         if (trimmed.empty() || trimmed.front() == '#') {
             continue;
         }
-        const auto parsed = parse_fen_or_epd_line(line);
+        auto parsed = parse_fen_or_epd_line(line);
         if (!parsed.has_value()) {
             const std::size_t separator = line.find(';');
             const std::string_view raw_fen = koi::detail::trim_ascii(
@@ -209,9 +210,17 @@ int main(int argc, char** argv) {
             }
             continue;
         }
-        *output << parsed->fen << ',' << parsed->label << ','
-                << evaluator.evaluate(parsed->state, parsed->state.side_to_move()) << '\n';
+        parsed->state.detach_mirror();
+        const int score = worker
+            ? worker->evaluate(parsed->state, parsed->state.side_to_move())
+            : evaluator.evaluate(parsed->state, parsed->state.side_to_move());
+        *output << parsed->fen << ',' << parsed->label << ',' << score << '\n';
         ++emitted;
+    }
+    output->flush();
+    if (!*output) {
+        std::cerr << "koi-eval-features: failed writing CSV output\n";
+        return 1;
     }
     return 0;
 }
