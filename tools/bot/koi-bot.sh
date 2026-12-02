@@ -302,6 +302,8 @@ install_engine() {
         verify_sha256 "$tmp/package.tar.gz" "$digest" "$tag"
     fi
 
+    local tar_entries
+    tar_entries="$(tar -tzf "$tmp/package.tar.gz")"
     tar -xzf "$tmp/package.tar.gz" -C "$ENGINE_DIR"
     if [ ! -f "$ENGINE_DIR/koi" ] && [ -f "$ENGINE_DIR/koi-engine" ]; then
         mv "$ENGINE_DIR/koi-engine" "$ENGINE_DIR/koi"
@@ -318,7 +320,9 @@ install_engine() {
         fi
         mv -f "$tmp/net.nnue" "$NET"
         installed_net="$NET"
-    elif [ -f "$ENGINE_DIR/nnue/koi.nnue" ]; then
+    elif printf '%s\n' "$tar_entries" | grep -Eq '^(\./)?koi\.nnue$'; then
+        installed_net="$NET"
+    elif printf '%s\n' "$tar_entries" | grep -Eq '^(\./)?nnue/koi\.nnue$' && [ -f "$ENGINE_DIR/nnue/koi.nnue" ]; then
         cp "$ENGINE_DIR/nnue/koi.nnue" "$tmp/net.nnue"
         mv -f "$tmp/net.nnue" "$NET"
         installed_net="$NET"

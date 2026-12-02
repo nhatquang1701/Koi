@@ -344,8 +344,8 @@ if (-not (Test-Path -LiteralPath $koiBotScript -PathType Leaf)) {
     throw "Bot management script is missing: $koiBotScript"
 }
 $koiBotContent = Get-Content -LiteralPath $koiBotScript -Raw
-if ($koiBotContent -notmatch 'elif \[ -f "\$ENGINE_DIR/nnue/koi\.nnue" \]; then') {
-    throw 'tools/bot/koi-bot.sh must sync bundled nnue/koi.nnue into $NET when no standalone .nnue release asset exists.'
+if ($koiBotContent -notmatch 'koi\\\.nnue\$' -or $koiBotContent -notmatch 'nnue/koi\\\.nnue\$') {
+    throw 'tools/bot/koi-bot.sh must handle both flat koi.nnue and legacy nnue/koi.nnue tarball entries without overwriting newer flat networks.'
 }
 $makefilePath = Join-Path $repositoryRoot 'Makefile'
 if (-not (Test-Path -LiteralPath $makefilePath -PathType Leaf)) {
