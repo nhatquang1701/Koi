@@ -256,11 +256,15 @@ install_upstream() {
         git clone --depth 1 --quiet "$UPSTREAM" "$CLONE"
     fi
     if [ ! -d "$CLONE/.venv" ]; then
-        local python version
+        local python resolved_python version
         python="$(bot_python)"
+        resolved_python="$(command -v "$python" 2>/dev/null || true)"
+        if [ -n "$resolved_python" ]; then
+            python="$resolved_python"
+        fi
         [ -x "$python" ] || die "python interpreter not found: $python"
         version="$("$python" -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
-        python3 -c 'import sys; sys.exit(0 if tuple(map(int, sys.argv[1].split("."))) >= (3, 11) else 1)' \
+        "$python" -c 'import sys; sys.exit(0 if tuple(map(int, sys.argv[1].split("."))) >= (3, 11) else 1)' \
             "$version" || die "lichess-bot needs Python 3.11 or newer; $python is $version"
         "$python" -m venv "$CLONE/.venv"
         printf '%s' "$python" > "$PYTHON_PIN_FILE"
@@ -520,7 +524,7 @@ cmd_autostart() {
     if [ -f "$SPRT_HOLD_FILE" ]; then
         heavy=1
     fi
-    if pgrep -f "koi-bench|ctest|ninja|cmake --build|python.*train|elo_estimate|uci_match|net_match|run_nnue_gate|run_code_gate|release_verify|koi_search_tests|koi_strength_tests" >/dev/null 2>&1; then
+    if pgrep -f "koi-bench|ctest|ninja|cmake --build|python.*train|elo_estimate|uci_match|net_match|parallel_gate|bullet_train|run_nnue_gate|run_code_gate|release_verify|koi_search_tests|koi_strength_tests" >/dev/null 2>&1; then
         heavy=1
     fi
     if ! awk -v l="$load1" -v c="$ncpu" 'BEGIN { exit !(l < 0.6 * c) }'; then
@@ -701,6 +705,7 @@ cmd_stop() {
     pid="$(bot_pid)"
     pids="$(bot_processes)"
     if [ -z "$pid" ] && [ -z "$pids" ]; then
+        kill_orphan_workers
         rm -f "$PID_FILE"
         if [ "$was_loaded" = "1" ]; then
             log "bot stopped (launchd)"
@@ -716,6 +721,7 @@ cmd_stop() {
         sleep 1
     done
     for p in $(bot_processes); do kill -KILL "$p" 2>/dev/null || true; done
+    kill_orphan_workers
     if [ -n "$(bot_processes)" ]; then
         log "bot processes survived the grace period: $(bot_processes | tr '\n' ' ')"
     else

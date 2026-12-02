@@ -168,10 +168,10 @@ fn pawn_attacks(square: usize, white: bool) -> u64 {
     let file = square % 8;
     let mut attacks = 0u64;
     if white {
-        if file > 0 {
+        if file > 0 && square + 7 < 64 {
             attacks |= 1u64 << (square + 7);
         }
-        if file < 7 {
+        if file < 7 && square + 9 < 64 {
             attacks |= 1u64 << (square + 9);
         }
     } else {

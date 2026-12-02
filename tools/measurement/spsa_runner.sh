@@ -45,7 +45,7 @@ if [ -d "$dir/src" ]; then
 fi
 cmake --build build/release --target koi koi_replay -j 6 > "$dir/build.log" 2>&1
 
-head -n "$half" "$openings" > "$dir/openings.txt"
+awk '!/^[[:space:]]*(#|$)/' "$openings" | head -n "$half" > "$dir/openings.txt"
 
 match_args=()
 if [ -n "$eval_file" ]; then

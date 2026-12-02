@@ -75,7 +75,7 @@ nohup bash -c '
     caffeinate -i pwsh -NoProfile -File "$gate" "$@"
     echo "EXITCODE $?" > "$status"
 ' _ "$gate_script" "$status_file" "$@" \
-    > "$output_dir/gate.out.log" 2> "$output_dir/gate.err.log" &
+    </dev/null > "$output_dir/gate.out.log" 2> "$output_dir/gate.err.log" &
 gate_pid=$!
 printf '%s\n' "$gate_pid" > "$output_dir/gate.pid"
 
