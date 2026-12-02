@@ -13,7 +13,6 @@
 #include <vector>
 
 #include "koi/completion_gate.hpp"
-#include "koi/elo_estimator.hpp"
 #include "koi/game_state.hpp"
 #include "koi/hash_types.hpp"
 #include "koi/move.hpp"
@@ -77,7 +76,6 @@ struct LiveOptionsSnapshot {
     std::uint8_t syzygy_probe_limit = 7;
     std::uint8_t syzygy_interior_depth = 0;
     bool syzygy_50_move_rule = true;
-    std::string analysis_engine;
 };
 
 inline constexpr std::string_view kStartposFen =
@@ -193,22 +191,6 @@ struct PerftSuiteReport {
 [[nodiscard]] std::string format_annotate_move_line(const MoveAnnotationResult& result);
 [[nodiscard]] std::string format_annotate_summary_line(
     const char* side_name, const PlayerAnnotationSummary& summary);
-
-struct ParsedEloArgs {
-    SearchLimits limits;
-    std::optional<std::string> engine_path;
-};
-[[nodiscard]] bool parse_elo_command_args(
-    std::string_view raw_args, ParsedEloArgs& out, std::string& error);
-[[nodiscard]] std::string format_elo_header_line(
-    std::string_view engine_name, const GameEloEstimate& estimate);
-[[nodiscard]] std::string format_elo_player_line(
-    const char* side_name, const PlayerEloEstimate& estimate);
-[[nodiscard]] std::string format_elo_cli_report(
-    std::string_view engine_name, const GameEloEstimate& estimate,
-    std::optional<std::size_t> game_index = std::nullopt,
-    std::string_view white_label = {},
-    std::string_view black_label = {});
 [[nodiscard]] std::optional<std::string> flip_position_fen(std::string_view fen);
 struct ParsedCliPosition {
     GameState origin;

@@ -11,15 +11,11 @@
 #include <utility>
 #include <vector>
 
-#include "koi/detail/external_uci_engine.hpp"
-#include "koi/detail/pgn_reader.hpp"
 #include "koi/detail/static_exchange.hpp"
 #include "koi/detail/uci_support.hpp"
-#include "koi/elo_estimator.hpp"
 #include "koi/executable_path.hpp"
 #include "koi/game_state.hpp"
 #include "koi/move.hpp"
-#include "koi/move_annotation.hpp"
 #include "koi/nnue.hpp"
 #include "koi/opening_book.hpp"
 #include "koi/perft.hpp"
@@ -84,10 +80,8 @@ void write_help(std::string_view version, std::string_view commit) {
               << "  flip [fen]                               Toggle side to move if legal and print updated FEN\n"
               << "  book [fen]                               Probe Polyglot opening book entries for position\n"
               << "  tb [fen]                                 Probe Syzygy tablebases for root WDL and best moves\n"
-              << "  see <move> [fen]                         Compute static exchange evaluation gain in cp\n"
-              << "  elo [--pgn <f> | pos] [elo-opts]         Estimate pure-analysis Elo for White & Black\n"
-              << "                                           (elo opts: --engine <path>, --depth <n>, --movetime <ms>, --nodes <n>)\n\n"
-              << "Interactive UCI commands also include: d, fen, epd, key, moves [san], book, tb, eval, nnue, flip, makemove <move...>, undo [plies], history, pgn, elo [limits] [engine <path>], annotate <move|game>, see <move>, compiler, bench [depth [hash [threads]]], speedtest [threads [hash [seconds]]], options, perft <depth|suite>, wait, help\n";
+              << "  see <move> [fen]                         Compute static exchange evaluation gain in cp\n\n"
+              << "Interactive UCI commands also include: d, fen, epd, key, moves [san], book, tb, eval, nnue, flip, makemove <move...>, undo [plies], history, pgn, annotate <move|game>, see <move>, compiler, bench [depth [hash [threads]]], speedtest [threads [hash [seconds]]], options, perft <depth|suite>, wait, help\n";
 }
 
 std::optional<GameState> resolve_cli_position(const std::optional<std::string>& fen) {
@@ -324,101 +318,6 @@ std::optional<int> parse_cli_options(
             write_help(version, commit);
             return 0;
         }
-        if (out.elo) {
-            std::string_view elo_flag_value;
-            if (const auto status =
-                    consume_value_flag(arg, index, argc, argv, "--engine", "", elo_flag_value);
-                status != ValueFlagStatus::kNotMatched) {
-                if (status == ValueFlagStatus::kMissing) {
-                    std::cerr << "koi: missing path for --engine.\n";
-                    return 2;
-                }
-                out.elo_engine = std::string(elo_flag_value);
-                set_environment_value("KOI_CLI_ELO_ENGINE", *out.elo_engine);
-                continue;
-            }
-            if (const auto status =
-                    consume_value_flag(arg, index, argc, argv, "--pgn", "", elo_flag_value);
-                status != ValueFlagStatus::kNotMatched) {
-                if (status == ValueFlagStatus::kMissing) {
-                    std::cerr << "koi: missing path for --pgn.\n";
-                    return 2;
-                }
-                out.elo_pgn = std::string(elo_flag_value);
-                set_environment_value("KOI_CLI_ELO_PGN", *out.elo_pgn);
-                continue;
-            }
-            if (const auto status =
-                    consume_value_flag(arg, index, argc, argv, "--depth", "", elo_flag_value);
-                status != ValueFlagStatus::kNotMatched) {
-                if (status == ValueFlagStatus::kMissing) {
-                    std::cerr << "koi: missing depth for elo --depth.\n";
-                    return 2;
-                }
-                std::size_t parsed = 0;
-                if (!parse_bounded_uint(elo_flag_value, 1, 64, parsed)) {
-                    std::cerr << "koi: invalid elo depth '" << elo_flag_value
-                              << "' (expected integer 1..64).\n";
-                    return 2;
-                }
-                out.elo_depth = static_cast<int>(parsed);
-                set_environment_value("KOI_CLI_ELO_DEPTH", std::to_string(parsed));
-                continue;
-            }
-            if (const auto status =
-                    consume_value_flag(arg, index, argc, argv, "--movetime", "", elo_flag_value);
-                status != ValueFlagStatus::kNotMatched) {
-                if (status == ValueFlagStatus::kMissing) {
-                    std::cerr << "koi: missing value for elo --movetime.\n";
-                    return 2;
-                }
-                std::size_t parsed = 0;
-                if (!parse_bounded_uint(elo_flag_value, 1, 600'000, parsed)) {
-                    std::cerr << "koi: invalid elo movetime '" << elo_flag_value
-                              << "' (expected integer 1..600000 ms).\n";
-                    return 2;
-                }
-                out.elo_movetime_ms = static_cast<std::int64_t>(parsed);
-                set_environment_value("KOI_CLI_ELO_MOVETIME", std::to_string(parsed));
-                continue;
-            }
-            if (const auto status =
-                    consume_value_flag(arg, index, argc, argv, "--nodes", "", elo_flag_value);
-                status != ValueFlagStatus::kNotMatched) {
-                if (status == ValueFlagStatus::kMissing) {
-                    std::cerr << "koi: missing value for elo --nodes.\n";
-                    return 2;
-                }
-                std::uint64_t parsed = 0;
-                if (!detail::parse_uint64(elo_flag_value, parsed) ||
-                    parsed < 1ULL || parsed > 1'000'000'000ULL) {
-                    std::cerr << "koi: invalid elo nodes '" << elo_flag_value
-                              << "' (expected integer 1..1000000000).\n";
-                    return 2;
-                }
-                out.elo_nodes = parsed;
-                set_environment_value("KOI_CLI_ELO_NODES", std::to_string(parsed));
-                continue;
-            }
-            if (arg == "-" || !arg.starts_with('-')) {
-                std::string collected = out.elo_position.value_or(std::string{});
-                if (!collected.empty()) {
-                    collected.push_back(' ');
-                }
-                collected.append(arg);
-                while (index + 1 < argc) {
-                    const std::string_view next(argv[index + 1]);
-                    if (next != "-" && next.starts_with('-')) {
-                        break;
-                    }
-                    collected.push_back(' ');
-                    collected.append(argv[++index]);
-                }
-                out.elo_position = std::move(collected);
-                set_environment_value("KOI_CLI_ELO_POSITION", *out.elo_position);
-                continue;
-            }
-        }
         if (arg == "--engine-json") {
             emit_engine_json = true;
             continue;
@@ -496,11 +395,6 @@ std::optional<int> parse_cli_options(
             if (out.inspect_fen.has_value()) {
                 set_environment_value("KOI_CLI_FEN", *out.inspect_fen);
             }
-            continue;
-        }
-        if (arg == "elo" || arg == "--elo") {
-            out.elo = true;
-            set_environment_value("KOI_CLI_ELO", "1");
             continue;
         }
         if (arg == "eval" || arg == "--eval") {
@@ -726,7 +620,7 @@ std::optional<int> parse_cli_options(
                      "compiler, nnue [path], eval [fen], options, perft <depth|--suite> [fen], "
                      "d [fen], fen [fen], epd [fen], key [fen], moves [--san] [fen], "
                      "history [fen], pgn [fen], flip [fen], book [fen], "
-                     "tb [fen], see <move> [fen], elo [--pgn <f> | pos] [--engine <path>]).\n";
+                     "tb [fen], see <move> [fen]).\n";
         return 2;
     }
 
@@ -812,21 +706,6 @@ std::optional<int> parse_cli_options(
     restore_env_bounded_uint(out.perft_depth, "KOI_CLI_PERFT", 1ULL, 10ULL);
     restore_env_flag(out.perft_suite, "KOI_CLI_PERFT_SUITE");
     restore_env_string(out.perft_fen, "KOI_CLI_PERFT_FEN");
-    restore_env_flag(out.elo, "KOI_CLI_ELO");
-    restore_env_string(out.elo_engine, "KOI_CLI_ELO_ENGINE");
-    restore_env_string(out.elo_pgn, "KOI_CLI_ELO_PGN");
-    restore_env_string(out.elo_position, "KOI_CLI_ELO_POSITION");
-    restore_env_bounded_uint(out.elo_depth, "KOI_CLI_ELO_DEPTH", 1ULL, 64ULL);
-    restore_env_bounded_uint(out.elo_movetime_ms, "KOI_CLI_ELO_MOVETIME", 1ULL, 600'000ULL);
-    restore_env_bounded_uint(out.elo_nodes, "KOI_CLI_ELO_NODES", 1ULL, 1'000'000'000ULL);
-    if (out.elo && out.elo_pgn.has_value() && out.elo_position.has_value()) {
-        std::cerr << "koi: elo --pgn cannot be combined with a position or moves argument.\n";
-        return 2;
-    }
-    if (out.elo && !out.elo_pgn.has_value() && !out.elo_position.has_value()) {
-        std::cerr << "koi: elo requires --pgn <file> or [startpos|fen] moves <move...>.\n";
-        return 2;
-    }
     if (!out.bench_depth.has_value()) {
         restore_env_bounded_uint(out.bench_depth, "KOI_BENCH_DEPTH", 1ULL, 64ULL);
         restore_env_bounded_size(out.bench_hash_mb, "KOI_BENCH_HASH", 1, kMaximumBenchHashMb);
@@ -848,7 +727,7 @@ std::optional<int> parse_cli_options(
         (out.bench_depth.has_value() || out.speedtest || out.compiler || out.nnue_info ||
          out.display || out.fen || out.epd || out.key || out.moves || out.history || out.pgn ||
          out.flip || out.book || out.tb || out.see_move.has_value() || out.eval || out.options ||
-         out.perft_depth.has_value() || out.perft_suite || out.elo)) {
+         out.perft_depth.has_value() || out.perft_suite)) {
         std::cerr << "koi: --cmd cannot be combined with one-shot subcommands.\n";
         return 2;
     }
@@ -1036,121 +915,11 @@ std::optional<int> run_zero_network_cli_command(
         std::cout << std::flush;
         return 0;
     }
-    if (options.elo && options.elo_engine.has_value()) {
-        std::vector<detail::ParsedPgnGame> games;
-        if (options.elo_pgn.has_value()) {
-            auto parsed_pgn = detail::parse_pgn_file(std::filesystem::path(*options.elo_pgn));
-            if (!parsed_pgn) {
-                std::cerr << "koi: " << parsed_pgn.error() << '\n';
-                return 2;
-            }
-            for (detail::ParsedPgnGame& game : *parsed_pgn) {
-                if (!game.moves.empty()) {
-                    games.push_back(std::move(game));
-                }
-            }
-            if (games.empty()) {
-                std::cerr << "koi: PGN contains no playable moves to analyze.\n";
-                return 2;
-            }
-        } else if (options.elo_position.has_value()) {
-            std::string parse_error;
-            const auto parsed_pos =
-                detail::parse_cli_position_with_history(*options.elo_position, parse_error);
-            if (!parsed_pos.has_value()) {
-                std::cerr << "koi: " << parse_error << '\n';
-                return 2;
-            }
-            if (parsed_pos->moves.empty()) {
-                std::cerr << "koi: elo requires at least one move (pass --pgn <file> or moves ...).\n";
-                return 2;
-            }
-            detail::ParsedPgnGame single;
-            single.game_index = 1;
-            single.initial_position = parsed_pos->origin;
-            single.moves = parsed_pos->moves;
-            games.push_back(std::move(single));
-        } else {
-            std::cerr << "koi: elo requires --pgn <file> or [startpos|fen] moves <move...>.\n";
-            return 2;
-        }
-
-        const std::filesystem::path engine_directory = executable_directory(argc, argv);
-        std::filesystem::path engine_path(*options.elo_engine);
-        std::error_code ec;
-        if (engine_path.is_relative() && !engine_directory.empty() &&
-            (!std::filesystem::exists(engine_path, ec) || ec) &&
-            std::filesystem::exists(engine_directory / engine_path, ec) && !ec) {
-            engine_path = engine_directory / engine_path;
-        }
-
-        const std::size_t threads = options.initial_threads.value_or(1U);
-        const std::size_t hash_mb = options.initial_hash_mb.value_or(128U);
-        clear_cli_forwarding_environment();
-        auto ext = detail::ExternalUciEngine::launch(engine_path, threads, hash_mb);
-        if (!ext) {
-            std::cerr << "koi: " << ext.error() << '\n';
-            return 2;
-        }
-
-        OpeningBook book(engine_directory);
-        bool book_enabled = false;
-        if (options.book_path.has_value()) {
-            const std::filesystem::path book_path(*options.book_path);
-            if (OpeningBook::is_usable_file(book_path)) {
-                book.set_file(book_path);
-                book_enabled = true;
-            }
-        } else if (const auto discovered = discover_opening_book(engine_directory);
-                   discovered.has_value()) {
-            book.set_file(*discovered);
-            book_enabled = true;
-        }
-
-        MoveAnnotationOptions annot_opts;
-        annot_opts.depth = options.elo_depth;
-        if (options.elo_movetime_ms.has_value()) {
-            annot_opts.movetime = std::chrono::milliseconds{*options.elo_movetime_ms};
-        }
-        annot_opts.nodes = options.elo_nodes;
-        annot_opts.threads = threads;
-        annot_opts.opening_book = &book;
-        annot_opts.book_enabled = book_enabled;
-
-        const bool multi_game = games.size() > 1U;
-        for (std::size_t idx = 0; idx < games.size(); ++idx) {
-            const detail::ParsedPgnGame& game = games[idx];
-            if (idx > 0) {
-                if (auto ng = ext->new_game(); !ng) {
-                    std::cerr << "koi: " << ng.error() << '\n';
-                    return 2;
-                }
-            }
-            auto annotated = detail::annotate_game_with_external_engine(
-                *ext, game.initial_position, game.moves, annot_opts);
-            if (!annotated) {
-                std::cerr << "koi: " << annotated.error() << '\n';
-                return 2;
-            }
-            const std::vector<EloPlySample> samples =
-                build_elo_samples(game.initial_position, game.moves, annotated->moves);
-            const GameEloEstimate estimate = estimate_game_elo(samples);
-            const std::optional<std::size_t> game_num =
-                multi_game ? std::optional<std::size_t>(game.game_index) : std::nullopt;
-            if (idx > 0) {
-                std::cout << '\n';
-            }
-            std::cout << detail::format_elo_cli_report(
-                ext->engine_name(), estimate, game_num, game.white, game.black);
-        }
-        std::cout << std::flush;
-        return 0;
-    }
     return std::nullopt;
 }
 
 void clear_cli_forwarding_environment() noexcept {
-    static constexpr std::array<const char*, 42> kEnvNames{{
+    static constexpr std::array<const char*, 35> kEnvNames{{
         "KOI_PROTOCOL",
         "KOI_CLI_HASH",
         "KOI_CLI_THREADS",
@@ -1179,13 +948,6 @@ void clear_cli_forwarding_environment() noexcept {
         "KOI_CLI_PERFT",
         "KOI_CLI_PERFT_SUITE",
         "KOI_CLI_PERFT_FEN",
-        "KOI_CLI_ELO",
-        "KOI_CLI_ELO_ENGINE",
-        "KOI_CLI_ELO_PGN",
-        "KOI_CLI_ELO_POSITION",
-        "KOI_CLI_ELO_DEPTH",
-        "KOI_CLI_ELO_MOVETIME",
-        "KOI_CLI_ELO_NODES",
         "KOI_BENCH_DEPTH",
         "KOI_BENCH_HASH",
         "KOI_BENCH_THREADS",
@@ -1238,43 +1000,6 @@ std::string build_command_batch_script(const std::vector<std::string>& commands)
         script += "wait\nquit\n";
     }
     return script;
-}
-
-bool requires_baseline_process_launcher(const CliOptions& options) noexcept {
-    if (options.elo_engine.has_value()) {
-        return true;
-    }
-    const auto contains_ascii_ci = [](const std::string_view haystack,
-                                      const std::string_view needle) noexcept -> bool {
-        if (needle.empty() || haystack.size() < needle.size()) {
-            return false;
-        }
-        const auto fold = [](const char ch) noexcept -> char {
-            return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
-        };
-        for (std::size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
-            bool match = true;
-            for (std::size_t j = 0; j < needle.size(); ++j) {
-                if (fold(haystack[i + j]) != fold(needle[j])) {
-                    match = false;
-                    break;
-                }
-            }
-            if (match) {
-                return true;
-            }
-        }
-        return false;
-    };
-    for (const std::string& command : options.commands) {
-        if (contains_ascii_ci(command, "analysisengine")) {
-            return true;
-        }
-        if (contains_ascii_ci(command, "elo") && contains_ascii_ci(command, "engine")) {
-            return true;
-        }
-    }
-    return false;
 }
 
 } // namespace koi::cli

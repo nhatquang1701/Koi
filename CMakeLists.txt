@@ -333,7 +333,6 @@ set(KOI_CORE_SOURCES
     src/koi/detail/debug_log.cpp
     src/koi/detail/fen_validation.cpp
     src/koi/detail/nnue_io.cpp
-    src/koi/detail/pgn_reader.cpp
     src/koi/detail/root_fallback.cpp
     src/koi/detail/uci_support.cpp
     src/koi/detail/attack_tables.cpp
@@ -348,7 +347,6 @@ set(KOI_CORE_SOURCES
     src/koi/classical_evaluator.cpp
     src/koi/completion_gate.cpp
     src/koi/cpu_variant.cpp
-    src/koi/elo_estimator.cpp
     src/koi/executable_path.cpp
     src/koi/evaluation_features.cpp
     src/koi/game_state.cpp
@@ -540,7 +538,6 @@ koi_add_core_target(koi_core_generic "")
 add_library(koi_material_evaluator_test_support STATIC
     tests/support/uci_controller_test_constructor.cpp
     tests/support/nnue_synthetic.cpp
-    src/koi/detail/external_uci_engine.cpp
 )
 target_link_libraries(koi_material_evaluator_test_support PUBLIC koi_core)
 
@@ -628,12 +625,10 @@ koi_add_unit_test(uci_controller_tests tests/unit/runtime/uci_controller_tests.c
 add_executable(cli_support_tests
     tests/unit/runtime/cli_support_tests.cpp
     src/cli_support.cpp
-    src/koi/detail/external_uci_engine.cpp
 )
 target_include_directories(cli_support_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(cli_support_tests PRIVATE koi_core koi_test_support)
 add_test(NAME cli_support_tests COMMAND cli_support_tests)
-koi_add_unit_test(elo_estimator_tests tests/unit/runtime/elo_estimator_tests.cpp)
 koi_add_unit_test(completion_gate_tests tests/unit/runtime/completion_gate_tests.cpp)
 
 add_executable(koi_search_tests
@@ -761,7 +756,6 @@ add_executable(koi
     src/main.cpp
     src/cli_support.cpp
     src/koi/cpu_variant_selector.cpp
-    src/koi/detail/external_uci_engine.cpp
 )
 
 target_link_libraries(koi PRIVATE koi_core_generic)
@@ -773,7 +767,6 @@ if(KOI_TARGET_X86_64)
     add_executable(koi_avx2
         src/main.cpp
         src/cli_support.cpp
-        src/koi/detail/external_uci_engine_disabled.cpp
     )
 
     target_link_libraries(koi_avx2 PRIVATE koi_core)
@@ -789,7 +782,6 @@ if(KOI_TARGET_X86_64)
     add_executable(koi_avx512
         src/main.cpp
         src/cli_support.cpp
-        src/koi/detail/external_uci_engine_disabled.cpp
     )
 
     target_link_libraries(koi_avx512 PRIVATE koi_core_avx512)
@@ -1003,7 +995,7 @@ set_tests_properties(
 set_tests_properties(transposition_table_tests PROPERTIES LABELS "unit;runtime")
 set_tests_properties(search_service_tests PROPERTIES LABELS "unit;search")
 set_tests_properties(koi_soak_tests PROPERTIES LABELS "unit;runtime")
-set_tests_properties(cli_support_tests elo_estimator_tests uci_controller_tests PROPERTIES LABELS "unit;runtime")
+set_tests_properties(cli_support_tests uci_controller_tests PROPERTIES LABELS "unit;runtime")
 set_tests_properties(
     koi_search_tests_1of4 koi_search_tests_2of4 koi_search_tests_3of4 koi_search_tests_4of4
     PROPERTIES LABELS "unit;search;heavy"

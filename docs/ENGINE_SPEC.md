@@ -811,7 +811,7 @@ the search but cannot push it past the cap.
 checkout commit recorded at configure time, then every advertised option in the
 fixed `kUciOptions` order (`src/koi/detail/uci_option_table.hpp`), then `uciok`
 (`src/koi/uci_controller.cpp`). `Debug` and `DebugFile` are settable but
-intentionally not advertised, so 28 of the 30 entries are visible. There is no
+intentionally not advertised, so 27 of the 29 entries are visible. There is no
 `Speed` option: time allocation always uses the neutral 100 % factor.
 
 | Option | Type | Default | Range | Semantics |
@@ -842,7 +842,6 @@ intentionally not advertised, so 28 of the 30 entries are visible. There is no
 | `Syzygy50MoveRule` | check | true | true/false | Honors the 50-move rule in tablebase WDL results and requires a zero halfmove clock for cutoffs |
 | `EvalFile` | string | empty or `<autodiscovery>` | path | Loads a Koi NNUE network for subsequent searches; empty (or the informational `<autodiscovery>` marker) keeps the boot evaluator; rejected files fall back |
 | `EvalMode` | combo | `nnue` | `nnue`, `hce` | Selects the evaluator for later searches; HCE is the clean hand-crafted evaluator. `nnue` restores the current `EvalFile` or boot evaluator and reports if neither is available. |
-| `AnalysisEngine` | string | empty | path | Optional external UCI engine executable (such as Stockfish 19) used by interactive `elo` analysis; empty or `<empty>` clears delegation back to Koi. |
 | `Protocol` | combo | `uci` | `uci`, `usi`, `ucci`, `ucicyclone`, `xboard` | Selects the wire protocol dialect (`uci` default, full XBoard/CECP v2 via `xboard` or `protover 2`, plus Standard 8x8 Chess compatibility for `usi`, `ucci`, and `ucicyclone`). Also selectable at launch with `--protocol <name>` or `KOI_PROTOCOL=<name>`. |
 | `Debug` (hidden) | check | false | true/false | Enables the debug log; changing it stops and joins the active search |
 | `DebugFile` (hidden) | string | `koi-debug.log` | path | Log path; relative paths resolve beside the executable; rotates at 8 MiB with 3 backups |
@@ -856,7 +855,7 @@ Rules for `setoption`:
   active search before the new value is committed, so the next `go` uses a coherent
   snapshot. This includes `Hash`, `Threads`, `MultiPV`, `Slow Mover`,
   `Move Overhead`, `Contempt`, `OwnBook`, book options, `Syzygy*`, `EvalFile`,
-  `EvalMode`, `AnalysisEngine`, and `Debug`.
+  `EvalMode`, and `Debug`.
 - `Threads` is clamped by `maximum_search_threads()` = `max(1, min(64,
   hardware_concurrency))`; an unavailable hardware count is treated as 1.
 - `Hash` requests outside 1..4096 MB are ignored. A successful resize may be
@@ -902,8 +901,7 @@ Rules for `setoption`:
 | `undo [plies]` | Reverts `N` plies (default `1`) from `position_moves_` when sufficient move history is available. |
 | `history` | Prints the position origin (`startpos` or FEN), ply count, UCI moves, FIDE SAN movetext (`SAN :`), and full `position ...` command (also zero-network CLI `history [pos]`). |
 | `pgn` | Exports the current position and move history as FIDE PGN (Seven Tag Roster, `[SetUp]`/`[FEN]` when non-startpos, SAN movetext, and game result; also zero-network CLI `pgn [pos]`). |
-| `annotate <move\|game> [limits]` | Evaluates a single UCI/SAN move or replays and scores the recorded game history with win-probability accuracy, centipawn loss, NAG glyphs, and pure-analysis `elo white`/`elo black` summaries. |
-| `elo [limits] [engine <path>]` | Estimates pure-analysis White and Black playing-strength Elo and uncertainty intervals strictly from engine evaluation precision (`depth`/`movetime`/`nodes` limits; delegates to `AnalysisEngine` or inline `engine <path>` such as Stockfish 19 when configured; also CLI `koi elo [--pgn <f> \| pos] [--engine <path>]`). |
+| `annotate <move\|game> [limits]` | Evaluates a single UCI/SAN move or replays and scores the recorded game history with win-probability accuracy, centipawn loss, and NAG glyphs. |
 | `see <move>` | Evaluates bitboard static exchange gain for a legal UCI or FIDE SAN move in centipawns (also zero-network CLI `see <move> [fen]`). |
 | `perft <depth\|suite>` | Runs an interruptible perft divide (`1..10`) with elapsed time and NPS from the current position, or runs the 6-position CPW verification suite (`suite` / `--suite`; also CLI `perft <depth\|--suite> [fen]`). |
 | `bench [depth [hash [threads]]]` | Runs the 16-position deterministic benchmark (defaults `10 16 1`; also invocable from CLI as `bench` or `--bench`; see [CLI Reference](CLI.md) for full flags and batch `-c`/`--cmd` mode). |

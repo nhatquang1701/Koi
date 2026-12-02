@@ -89,7 +89,6 @@ public:
     void set_initial_threads(std::size_t threads) noexcept;
     void set_initial_book_path(std::string_view path);
     void set_initial_syzygy_path(std::string_view path);
-    void set_initial_analysis_engine(std::string_view path);
     [[nodiscard]] static bool is_valid_protocol(std::string_view name) noexcept;
 
     int run();
@@ -101,10 +100,6 @@ public:
                       int runtime_seconds = kDefaultSpeedtestSeconds);
     int run_eval(std::optional<std::string_view> fen = std::nullopt);
     int run_options();
-    int run_elo(const std::optional<std::string>& pgn_path,
-                const std::optional<std::string>& position_spec,
-                const std::optional<std::string>& engine_override,
-                const SearchLimits& limits);
 
 private:
     enum class ControllerState : std::uint8_t {
@@ -121,7 +116,6 @@ private:
     void handle_go(std::string_view args);
     void handle_ponderhit();
     void handle_annotate(std::string_view args);
-    void handle_elo(std::string_view args);
     [[nodiscard]] MoveAnnotationOptions build_annotation_options(const SearchLimits& limits) const;
     void handle_display();
     void handle_fen();
@@ -272,7 +266,6 @@ private:
     bool syzygy_auto_loaded_ = false;
     bool syzygy_configured_ = false;
     std::filesystem::path eval_file_;
-    std::string analysis_engine_;
     std::filesystem::path boot_nnue_path_;
     std::shared_ptr<const Evaluator> boot_evaluator_;
     bool hce_active_ = false;

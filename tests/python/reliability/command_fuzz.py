@@ -144,7 +144,6 @@ def _is_valid_options_line(line: str) -> bool:
         "Protocol        : ",
         "Evaluator       : ",
         "EvalFile        : ",
-        "AnalysisEngine  : ",
         "Hash            : ",
         "Threads         : ",
         "MultiPV         : ",

@@ -94,16 +94,9 @@ int main(int argc, char* argv[]) {
     // any engaged value is a child exit code (including negative/crash codes on
     // Windows, even -1 / 0xFFFFFFFF), which must stop this process instead of
     // booting a second engine session.
-    //
-    // External AnalysisEngine delegation (`koi elo --engine ...` or `-c` scripts
-    // specifying `AnalysisEngine` / `elo ... engine ...`) intentionally stays in
-    // the baseline `koi` process because the SIMD siblings exclude OS subprocess
-    // creation imports.
-    if (!koi::cli::requires_baseline_process_launcher(cli_options)) {
-        if (const std::optional<int> selector_exit = koi::run_cpu_selector();
-            selector_exit.has_value()) {
-            return *selector_exit;
-        }
+    if (const std::optional<int> selector_exit = koi::run_cpu_selector();
+        selector_exit.has_value()) {
+        return *selector_exit;
     }
 #endif
     koi::cli::clear_cli_forwarding_environment();
@@ -191,16 +184,6 @@ int main(int argc, char* argv[]) {
     }
     if (cli_options.options) {
         return controller.run_options();
-    }
-    if (cli_options.elo) {
-        koi::SearchLimits limits;
-        limits.depth = cli_options.elo_depth;
-        if (cli_options.elo_movetime_ms.has_value()) {
-            limits.movetime = std::chrono::milliseconds{*cli_options.elo_movetime_ms};
-        }
-        limits.nodes = cli_options.elo_nodes;
-        return controller.run_elo(cli_options.elo_pgn, cli_options.elo_position,
-                                  cli_options.elo_engine, limits);
     }
     return controller.run();
 }

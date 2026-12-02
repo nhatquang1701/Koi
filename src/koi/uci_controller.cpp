@@ -1,8 +1,6 @@
 #include "koi/uci_controller.hpp"
 
 #include "koi/detail/debug_log.hpp"
-#include "koi/detail/external_uci_engine.hpp"
-#include "koi/detail/pgn_reader.hpp"
 #include "koi/detail/static_exchange.hpp"
 #include "koi/detail/uci_option_table.hpp"
 #include "koi/detail/uci_support.hpp"
@@ -22,7 +20,6 @@
 #include <vector>
 
 #include "koi/classical_evaluator.hpp"
-#include "koi/elo_estimator.hpp"
 #include "koi/move_annotation.hpp"
 #include "koi/nnue.hpp"
 #include "koi/perft.hpp"
@@ -304,11 +301,6 @@ void UciController::set_initial_syzygy_path(const std::string_view path) {
     }
     syzygy_path_ = std::move(resolved);
     rebuild_syzygy(false);
-}
-
-void UciController::set_initial_analysis_engine(const std::string_view path) {
-    const std::string_view trimmed = detail::trim_ascii(path);
-    analysis_engine_ = std::string(trimmed);
 }
 
 void UciController::reset_new_game() {
@@ -769,8 +761,6 @@ int UciController::run() {
             handle_go(remaining);
         } else if (name == "annotate") {
             handle_annotate(remaining);
-        } else if (name == "elo") {
-            handle_elo(remaining);
         } else if (name == "d") {
             handle_display();
         } else if (name == "fen") {
@@ -973,9 +963,7 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
         (option->id == UciOptionId::random_seed && value == std::to_string(random_seed_)) ||
         (option->id == UciOptionId::book_file && value == book_file_) ||
         (option->id == UciOptionId::syzygy_path && value == path_to_utf8(syzygy_path_)) ||
-        (option->id == UciOptionId::eval_file && value == path_to_utf8(eval_file_)) ||
-        (option->id == UciOptionId::analysis_engine &&
-         detail::trim_ascii(value) == analysis_engine_);
+        (option->id == UciOptionId::eval_file && value == path_to_utf8(eval_file_));
     if (unchanged_resource_option) {
         if (option->id == UciOptionId::syzygy_path) {
             // The GUI re-sent the auto-detected path explicitly: record the
@@ -1286,17 +1274,6 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
         break;
     }
 
-    case UciOptionId::analysis_engine: {
-        const std::string_view trimmed = detail::trim_ascii(value);
-        stop_and_suppress_active_search();
-        if (trimmed.empty() || equals_ignore_case(trimmed, "<empty>")) {
-            analysis_engine_.clear();
-        } else {
-            analysis_engine_ = std::string(trimmed);
-        }
-        break;
-    }
-
     case UciOptionId::protocol: {
         const std::optional<ProtocolMode> requested_mode = parse_protocol_mode(value);
         if (!requested_mode.has_value()) {
@@ -1376,24 +1353,6 @@ void UciController::handle_go(const std::string_view args) {
     start_search(position_, std::move(limits), false, false, go_received);
 }
 
-namespace {
-
-[[nodiscard]] std::filesystem::path resolve_external_engine_path(
-    const std::string_view raw_path, const std::filesystem::path& exe_dir) {
-    std::filesystem::path candidate(raw_path);
-    std::error_code ec;
-    if (candidate.is_relative() && !exe_dir.empty() &&
-        (!std::filesystem::exists(candidate, ec) || ec)) {
-        const std::filesystem::path beside_exe = exe_dir / candidate;
-        if (std::filesystem::exists(beside_exe, ec) && !ec) {
-            return beside_exe;
-        }
-    }
-    return candidate;
-}
-
-} // namespace
-
 MoveAnnotationOptions UciController::build_annotation_options(const SearchLimits& limits) const {
     MoveAnnotationOptions options;
     options.depth = limits.depth;
@@ -1451,17 +1410,12 @@ void UciController::handle_annotate(const std::string_view args) {
             write_uci_info_string("annotate error: " + annotated.error());
             return;
         }
-        const std::vector<EloPlySample> elo_samples =
-            build_elo_samples(position_origin_, position_moves_, annotated->moves);
-        const GameEloEstimate elo_estimate = estimate_game_elo(elo_samples);
         std::lock_guard lock(output_mutex_);
         for (const MoveAnnotationResult& entry : annotated->moves) {
             write_uci_info_string_locked(format_annotate_move_line(entry));
         }
         write_uci_info_string_locked(format_annotate_summary_line("white", annotated->white));
         write_uci_info_string_locked(format_annotate_summary_line("black", annotated->black));
-        write_uci_info_string_locked(detail::format_elo_player_line("white", elo_estimate.white));
-        write_uci_info_string_locked(detail::format_elo_player_line("black", elo_estimate.black));
         return;
     }
 
@@ -1478,66 +1432,6 @@ void UciController::handle_annotate(const std::string_view args) {
         return;
     }
     write_uci_info_string(format_annotate_move_line(*annotated));
-}
-
-void UciController::handle_elo(const std::string_view args) {
-    {
-        std::lock_guard lock(output_mutex_);
-        if (protocol_mode_ == ProtocolMode::xboard) {
-            return;
-        }
-    }
-    stop_and_suppress_active_search();
-    ensure_auto_syzygy_loaded();
-
-    detail::ParsedEloArgs parsed_args;
-    std::string parse_error;
-    if (!detail::parse_elo_command_args(args, parsed_args, parse_error)) {
-        write_uci_info_string("elo error: " + parse_error);
-        return;
-    }
-    if (position_moves_.empty()) {
-        write_uci_info_string("elo error: no moves in current position");
-        return;
-    }
-
-    const MoveAnnotationOptions options = build_annotation_options(parsed_args.limits);
-
-    const std::string effective_engine =
-        parsed_args.engine_path.has_value() ? *parsed_args.engine_path : analysis_engine_;
-
-    std::string engine_label = std::string("Koi ") + KOI_ENGINE_BUILD_VERSION;
-    std::expected<GameAnnotationResult, std::string> annotated =
-        std::unexpected(std::string("uninitialized"));
-
-    if (!effective_engine.empty()) {
-        const std::filesystem::path resolved =
-            resolve_external_engine_path(effective_engine, executable_directory_);
-        auto ext = detail::ExternalUciEngine::launch(resolved, threads_, hash_mb_);
-        if (!ext) {
-            write_uci_info_string("elo error: " + ext.error());
-            return;
-        }
-        engine_label = ext->engine_name();
-        annotated = detail::annotate_game_with_external_engine(
-            *ext, position_origin_, position_moves_, options);
-    } else {
-        annotated = annotate_game(search_service_, position_origin_, position_moves_, options);
-    }
-
-    if (!annotated) {
-        write_uci_info_string("elo error: " + annotated.error());
-        return;
-    }
-
-    const std::vector<EloPlySample> samples =
-        build_elo_samples(position_origin_, position_moves_, annotated->moves);
-    const GameEloEstimate estimate = estimate_game_elo(samples);
-
-    std::lock_guard lock(output_mutex_);
-    write_uci_info_string_locked(detail::format_elo_header_line(engine_label, estimate));
-    write_uci_info_string_locked(detail::format_elo_player_line("white", estimate.white));
-    write_uci_info_string_locked(detail::format_elo_player_line("black", estimate.black));
 }
 
 void UciController::handle_display() {
@@ -1858,7 +1752,6 @@ void UciController::handle_options() {
     snapshot.syzygy_probe_limit = syzygy_probe_limit_;
     snapshot.syzygy_interior_depth = syzygy_interior_depth_;
     snapshot.syzygy_50_move_rule = syzygy_50_move_rule_;
-    snapshot.analysis_engine = analysis_engine_;
 
     std::lock_guard lock(output_mutex_);
     snapshot.protocol_name = protocol_mode_name(protocol_mode_);
@@ -2001,106 +1894,6 @@ int UciController::run_eval(const std::optional<std::string_view> fen) {
 int UciController::run_options() {
     ensure_auto_syzygy_loaded();
     handle_options();
-    return 0;
-}
-
-int UciController::run_elo(const std::optional<std::string>& pgn_path,
-                           const std::optional<std::string>& position_spec,
-                           const std::optional<std::string>& engine_override,
-                           const SearchLimits& limits) {
-    ensure_auto_syzygy_loaded();
-
-    std::vector<detail::ParsedPgnGame> games;
-    if (pgn_path.has_value()) {
-        auto parsed_pgn = detail::parse_pgn_file(std::filesystem::path(*pgn_path));
-        if (!parsed_pgn) {
-            diagnostics_ << "koi: " << parsed_pgn.error() << '\n' << std::flush;
-            return 2;
-        }
-        for (detail::ParsedPgnGame& game : *parsed_pgn) {
-            if (!game.moves.empty()) {
-                games.push_back(std::move(game));
-            }
-        }
-        if (games.empty()) {
-            diagnostics_ << "koi: PGN contains no playable moves to analyze.\n" << std::flush;
-            return 2;
-        }
-    } else if (position_spec.has_value()) {
-        std::string parse_error;
-        const auto parsed_pos = detail::parse_cli_position_with_history(*position_spec, parse_error);
-        if (!parsed_pos.has_value()) {
-            diagnostics_ << "koi: " << parse_error << '\n' << std::flush;
-            return 2;
-        }
-        if (parsed_pos->moves.empty()) {
-            diagnostics_ << "koi: elo requires at least one move (pass --pgn <file> or moves ...).\n"
-                         << std::flush;
-            return 2;
-        }
-        detail::ParsedPgnGame single;
-        single.game_index = 1;
-        single.initial_position = parsed_pos->origin;
-        single.moves = parsed_pos->moves;
-        games.push_back(std::move(single));
-    } else {
-        diagnostics_ << "koi: elo requires --pgn <file> or [startpos|fen] moves <move...>.\n"
-                     << std::flush;
-        return 2;
-    }
-
-    const MoveAnnotationOptions options = build_annotation_options(limits);
-
-    const std::string effective_engine =
-        engine_override.has_value() ? *engine_override : analysis_engine_;
-
-    std::optional<detail::ExternalUciEngine> ext_engine;
-    std::string engine_label = std::string("Koi ") + KOI_ENGINE_BUILD_VERSION;
-    if (!effective_engine.empty()) {
-        const std::filesystem::path resolved =
-            resolve_external_engine_path(effective_engine, executable_directory_);
-        auto launched = detail::ExternalUciEngine::launch(resolved, threads_, hash_mb_);
-        if (!launched) {
-            diagnostics_ << "koi: " << launched.error() << '\n' << std::flush;
-            return 2;
-        }
-        ext_engine.emplace(std::move(*launched));
-        engine_label = ext_engine->engine_name();
-    }
-
-    const bool multi_game = games.size() > 1;
-    for (std::size_t idx = 0; idx < games.size(); ++idx) {
-        const detail::ParsedPgnGame& game = games[idx];
-        std::expected<GameAnnotationResult, std::string> annotated =
-            std::unexpected(std::string("uninitialized"));
-        if (ext_engine.has_value()) {
-            if (idx > 0) {
-                if (auto ng = ext_engine->new_game(); !ng) {
-                    diagnostics_ << "koi: " << ng.error() << '\n' << std::flush;
-                    return 2;
-                }
-            }
-            annotated = detail::annotate_game_with_external_engine(
-                *ext_engine, game.initial_position, game.moves, options);
-        } else {
-            annotated = annotate_game(
-                search_service_, game.initial_position, game.moves, options);
-        }
-        if (!annotated) {
-            diagnostics_ << "koi: " << annotated.error() << '\n' << std::flush;
-            return 2;
-        }
-        const std::vector<EloPlySample> samples =
-            build_elo_samples(game.initial_position, game.moves, annotated->moves);
-        const GameEloEstimate estimate = estimate_game_elo(samples);
-        const std::optional<std::size_t> game_num =
-            multi_game ? std::optional<std::size_t>(game.game_index) : std::nullopt;
-        if (idx > 0) {
-            write_plain_output("\n");
-        }
-        write_plain_output(detail::format_elo_cli_report(
-            engine_label, estimate, game_num, game.white, game.black));
-    }
     return 0;
 }
 

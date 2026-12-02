@@ -10,9 +10,6 @@ JOBS ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 EXE ?=
 EVALFILE ?= $(firstword $(wildcard artifacts/networks/koi-v9-*.nnue))
 FEN ?=
-PGN ?=
-ELO_ENGINE ?=
-ELO_DEPTH ?= 10
 HASH ?=
 THREADS ?=
 BENCH_DEPTH ?= 10
@@ -33,7 +30,7 @@ else
   CMAKE_FLAGS := -DCMAKE_BUILD_TYPE=Release -DKOI_BUILD_MODULES=OFF
 endif
 
-.PHONY: all release tools profile-build bench speedtest eval nnue options engine-json version compiler perft perft-suite d epd history pgn elo smoke test asan docs clean help
+.PHONY: all release tools profile-build bench speedtest eval nnue options engine-json version compiler perft perft-suite d epd history pgn smoke test asan docs clean help
 
 all: release
 
@@ -118,15 +115,6 @@ history: release
 pgn: release
 	@"$(BUILD_DIR)/koi" pgn $(FEN_ARG)
 
-elo: release
-	@if [ -n "$(ELO_ENGINE)" ]; then \
-	  if [ -n "$(PGN)" ]; then "$(BUILD_DIR)/koi" elo --depth "$(ELO_DEPTH)" --engine "$(ELO_ENGINE)" --pgn "$(PGN)"; \
-	  else "$(BUILD_DIR)/koi" elo --depth "$(ELO_DEPTH)" --engine "$(ELO_ENGINE)" $(FEN_ARG); fi; \
-	else \
-	  if [ -n "$(PGN)" ]; then "$(BUILD_DIR)/koi" $(EVAL_ARGS) elo --depth "$(ELO_DEPTH)" --pgn "$(PGN)"; \
-	  else "$(BUILD_DIR)/koi" $(EVAL_ARGS) elo --depth "$(ELO_DEPTH)" $(FEN_ARG); fi; \
-	fi
-
 smoke: release
 	@"$(BUILD_DIR)/koi" $(EVAL_ARGS) -c "uci" -c "isready" -c "position startpos" -c "go depth 2"
 
@@ -166,7 +154,6 @@ help:
 	@echo "  make epd [FEN=...]                     Build and print standard EPD (hmvc/fmvn) for position"
 	@echo "  make history [FEN=...]                 Build and print move history and reconstructed position command"
 	@echo "  make pgn [FEN=...]                     Build and export position/moves as FIDE PGN"
-	@echo "  make elo [PGN=...|FEN=...] [ELO_ENGINE=...] Estimate pure-analysis White & Black Elo"
 	@echo "  make smoke [EVALFILE=...]              Run one-shot UCI handshake + depth-2 search smoke check"
 	@echo "  make test                              Build full suite and run CTest"
 	@echo "  make asan                              Build Debug ASan+UBSan and run fast unit tests"

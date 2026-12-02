@@ -55,7 +55,6 @@ enum class UciOptionId {
     syzygy_50_move_rule,
     eval_file,
     eval_mode,
-    analysis_engine,
     protocol,
     debug,
     debug_file,
@@ -73,7 +72,7 @@ struct UciOptionDescriptor {
     std::string_view combo_values;
 };
 
-inline constexpr std::array<UciOptionDescriptor, 30> kUciOptions{{
+inline constexpr std::array<UciOptionDescriptor, 29> kUciOptions{{
     {"RandomSeed", UciOptionKind::spin, UciOptionId::random_seed, "0", 0,
      kMaximumRandomSeed, false, true, ""},
     {"Hash", UciOptionKind::spin, UciOptionId::hash, "512", kMinimumHashMegabytes,
@@ -116,8 +115,6 @@ inline constexpr std::array<UciOptionDescriptor, 30> kUciOptions{{
     {"EvalFile", UciOptionKind::string, UciOptionId::eval_file, "", 0, 0, false, true, ""},
     {"EvalMode", UciOptionKind::combo, UciOptionId::eval_mode, "nnue", 0, 0, false, true,
      "var nnue var hce"},
-    {"AnalysisEngine", UciOptionKind::string, UciOptionId::analysis_engine, "", 0, 0, false, true,
-     ""},
     {"Protocol", UciOptionKind::combo, UciOptionId::protocol, "uci", 0, 0, false, true,
      "var uci var usi var ucci var ucicyclone var xboard"},
     {"Debug", UciOptionKind::check, UciOptionId::debug, "false", 0, 0, false, false, ""},

@@ -7,7 +7,6 @@
 #include <mutex>
 #include <utility>
 
-#include "koi/detail/annotation_backend.hpp"
 #include "koi/game_state.hpp"
 #include "koi/opening_book.hpp"
 #include "koi/piece_values.hpp"
@@ -346,15 +345,25 @@ void finalize_player_summary(PlayerAnnotationSummary& summary,
     summary.average_cpl = cpl_sum / count;
 }
 
-struct KoiServiceRootContext {
-    SearchService* service = nullptr;
+struct RootAnalysisOutput {
+    Move best_move{};
+    MoveScoreEval best_eval{};
+    std::optional<Move> second_best_move;
+    std::optional<MoveScoreEval> second_best_eval;
+    int completed_depth = 0;
+    std::vector<Move> best_pv;
+    std::vector<Move> second_pv;
 };
 
-[[nodiscard]] std::expected<detail::RootAnalysisOutput, std::string> koi_analyze_root(
-    void* context, const GameState& root, const Move played_move,
+struct PlayedMoveAnalysisOutput {
+    MoveScoreEval eval{};
+    std::vector<Move> pv;
+};
+
+[[nodiscard]] std::expected<RootAnalysisOutput, std::string> koi_analyze_root(
+    SearchService& service, const GameState& root, const Move played_move,
     const SearchLimits& base_limits, const std::size_t legal_count,
     const MoveAnnotationOptions& options) {
-    auto* service = static_cast<KoiServiceRootContext*>(context)->service;
     CapturedMultiPv root_capture;
     SearchEventSink sink;
     sink.on_info = [&root_capture](const SearchInfo& info) {
@@ -390,7 +399,7 @@ struct KoiServiceRootContext {
     };
 
     const std::size_t requested_multipv = std::min<std::size_t>(2, legal_count);
-    SearchHandle handle = service->start(
+    SearchHandle handle = service.start(
         root, base_limits, std::move(sink), build_search_options(options, requested_multipv));
     handle.wait();
 
@@ -398,7 +407,7 @@ struct KoiServiceRootContext {
         return std::unexpected("search failed while annotating position");
     }
 
-    detail::RootAnalysisOutput out;
+    RootAnalysisOutput out;
     out.best_move = root_capture.result.best_move.value_or(
         root_capture.primary && !root_capture.primary->pv.empty()
             ? root_capture.primary->pv.front()
@@ -445,19 +454,18 @@ struct KoiServiceRootContext {
     return out;
 }
 
-[[nodiscard]] std::expected<detail::PlayedMoveAnalysisOutput, std::string> koi_analyze_played(
-    void* context, const GameState& root, const Move played_move,
+[[nodiscard]] std::expected<PlayedMoveAnalysisOutput, std::string> koi_analyze_played(
+    SearchService& service, const GameState& root, const Move played_move,
     const SearchLimits& base_limits, const MoveAnnotationOptions& options) {
-    auto* service = static_cast<KoiServiceRootContext*>(context)->service;
     SearchLimits restricted_limits = base_limits;
     restricted_limits.search_moves_specified = true;
     restricted_limits.search_moves = {played_move};
     const SearchResult played_result = run_single_line_search(
-        *service, root, std::move(restricted_limits), build_search_options(options, 1));
+        service, root, std::move(restricted_limits), build_search_options(options, 1));
     if (played_result.failed && !played_result.best_move.has_value()) {
         return std::unexpected("search failed while evaluating played move");
     }
-    detail::PlayedMoveAnalysisOutput out;
+    PlayedMoveAnalysisOutput out;
     out.eval = MoveScoreEval{played_result.score_cp, played_result.mate};
     out.pv = played_result.pv;
     return out;
@@ -620,18 +628,17 @@ MoveAnnotation classify_move_annotation(const MoveClassificationInput& input) no
     return MoveAnnotation::good;
 }
 
-namespace detail {
+namespace {
 
-std::expected<MoveAnnotationResult, std::string> analyze_move_with_backend(
-    void* context, AnalyzeRootFn root_fn, AnalyzePlayedMoveFn played_fn,
-    const GameState& root, const Move played_move,
+std::expected<MoveAnnotationResult, std::string> analyze_move_impl(
+    SearchService& service, const GameState& root, const Move played_move,
     const SearchLimits& base_limits, const MoveAnnotationOptions& options) {
     if (played_move.is_no_move() || !root.is_legal(played_move)) {
         return std::unexpected("move is illegal in the current position");
     }
 
     const std::size_t legal_count = root.legal_moves_into({});
-    auto root_expected = root_fn(context, root, played_move, base_limits, legal_count, options);
+    auto root_expected = koi_analyze_root(service, root, played_move, base_limits, legal_count, options);
     if (!root_expected) {
         return std::unexpected(root_expected.error());
     }
@@ -647,7 +654,7 @@ std::expected<MoveAnnotationResult, std::string> analyze_move_with_backend(
         played_eval = *root_expected->second_best_eval;
         played_pv = std::move(root_expected->second_pv);
     } else {
-        auto played_expected = played_fn(context, root, played_move, base_limits, options);
+        auto played_expected = koi_analyze_played(service, root, played_move, base_limits, options);
         if (!played_expected) {
             return std::unexpected(played_expected.error());
         }
@@ -714,9 +721,20 @@ std::expected<MoveAnnotationResult, std::string> analyze_move_with_backend(
     return output;
 }
 
-std::expected<GameAnnotationResult, std::string> annotate_game_with_backend(
-    void* context, AnalyzeRootFn root_fn, AnalyzePlayedMoveFn played_fn,
-    const GameState& initial_position, const std::span<const Move> moves,
+} // namespace
+
+std::expected<MoveAnnotationResult, std::string> analyze_and_annotate_move(
+    SearchService& service, const GameState& root, const Move played_move,
+    const MoveAnnotationOptions& options) {
+    const auto limits_expected = build_base_limits(options);
+    if (!limits_expected) {
+        return std::unexpected(limits_expected.error());
+    }
+    return analyze_move_impl(service, root, played_move, *limits_expected, options);
+}
+
+std::expected<GameAnnotationResult, std::string> annotate_game(
+    SearchService& service, const GameState& initial_position, const std::span<const Move> moves,
     const MoveAnnotationOptions& options) {
     const auto limits_expected = build_base_limits(options);
     if (!limits_expected) {
@@ -743,8 +761,7 @@ std::expected<GameAnnotationResult, std::string> annotate_game_with_backend(
             return std::unexpected(
                 "illegal move at ply " + std::to_string(index) + ": " + move.uci());
         }
-        auto annotated = analyze_move_with_backend(
-            context, root_fn, played_fn, cursor, move, *limits_expected, ply_options);
+        auto annotated = analyze_move_impl(service, cursor, move, *limits_expected, ply_options);
         if (!annotated) {
             return std::unexpected(annotated.error());
         }
@@ -775,29 +792,6 @@ std::expected<GameAnnotationResult, std::string> annotate_game_with_backend(
     finalize_player_summary(game_result.white, white_accuracy_sum, white_cpl_sum);
     finalize_player_summary(game_result.black, black_accuracy_sum, black_cpl_sum);
     return game_result;
-}
-
-} // namespace detail
-
-std::expected<MoveAnnotationResult, std::string> analyze_and_annotate_move(
-    SearchService& service, const GameState& root, const Move played_move,
-    const MoveAnnotationOptions& options) {
-    const auto limits_expected = build_base_limits(options);
-    if (!limits_expected) {
-        return std::unexpected(limits_expected.error());
-    }
-    KoiServiceRootContext ctx{&service};
-    return detail::analyze_move_with_backend(
-        &ctx, &koi_analyze_root, &koi_analyze_played, root, played_move,
-        *limits_expected, options);
-}
-
-std::expected<GameAnnotationResult, std::string> annotate_game(
-    SearchService& service, const GameState& initial_position, const std::span<const Move> moves,
-    const MoveAnnotationOptions& options) {
-    KoiServiceRootContext ctx{&service};
-    return detail::annotate_game_with_backend(
-        &ctx, &koi_analyze_root, &koi_analyze_played, initial_position, moves, options);
 }
 
 } // namespace koi

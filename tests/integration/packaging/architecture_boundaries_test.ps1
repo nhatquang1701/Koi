@@ -49,14 +49,6 @@ foreach ($source in $engineSources) {
     $relative = [System.IO.Path]::GetRelativePath($repositoryRoot, $source.FullName).Replace('\', '/')
     if ($relative -eq 'src/koi/uci_controller.cpp') { continue }
     $content = Get-Content -LiteralPath $source.FullName -Raw
-    # external_uci_engine.cpp is the outbound UCI client parser reading a child
-    # engine's stdout (never a wire protocol writer on Koi's own stdout).
-    if ($relative -eq 'src/koi/detail/external_uci_engine.cpp') {
-        if ($content -match '#include\s*<iostream>|\bstd::cout\b') {
-            Fail "$relative must not include <iostream> or write to std::cout"
-        }
-        continue
-    }
     foreach ($literal in $protocolLiterals) {
         if ($content.Contains($literal)) {
             Fail "protocol literal $literal found outside uci_controller.cpp in $relative"
@@ -151,8 +143,8 @@ if (-not (Test-Path -LiteralPath $optionTablePath)) {
     Fail 'src/koi/detail/uci_option_table.hpp is missing'
 } else {
     $optionTable = Get-Content -LiteralPath $optionTablePath -Raw
-    if ($optionTable -notmatch 'array<UciOptionDescriptor, 30>') {
-        Fail 'the option catalog must declare the 30-entry table'
+    if ($optionTable -notmatch 'array<UciOptionDescriptor, 29>') {
+        Fail 'the option catalog must declare the 29-entry table'
     }
     $controllerSource = Read-RepositoryFile 'src/koi/uci_controller.cpp'
     if ($controllerSource -match 'enum class UciOptionKind') {
@@ -271,13 +263,6 @@ if (-not $statsHeader.Contains('inline void accumulate_stats(')) {
 # from controller orchestration and SIMD inference kernels.
 foreach ($required in @('src/koi/detail/uci_support.hpp',
                         'src/koi/detail/uci_support.cpp',
-                        'src/koi/detail/annotation_backend.hpp',
-                        'src/koi/detail/external_uci_engine.hpp',
-                        'src/koi/detail/external_uci_engine.cpp',
-                        'src/koi/detail/pgn_reader.hpp',
-                        'src/koi/detail/pgn_reader.cpp',
-                        'src/koi/elo_estimator.hpp',
-                        'src/koi/elo_estimator.cpp',
                         'src/koi/detail/nnue_manifest.hpp',
                         'src/koi/detail/nnue_io.cpp',
                         'src/koi/detail/nnue_kernels.hpp')) {
@@ -291,10 +276,6 @@ if (-not $controllerImpl.Contains('#include "koi/detail/uci_support.hpp"')) {
 }
 if ($controllerImpl -match '#include\s*<sstream>|\bstd::[io]?stringstream\b') {
     Fail 'uci_controller.cpp must parse commands via zero-copy detail/uci_support tokenizers instead of <sstream>'
-}
-$externalUciImpl = Read-RepositoryFile 'src/koi/detail/external_uci_engine.cpp'
-if ($externalUciImpl -match '#include\s*<sstream>|\bstd::[io]?stringstream\b') {
-    Fail 'detail/external_uci_engine.cpp must not depend on <sstream>'
 }
 if ($controllerImpl -match 'BoundedLineRead read_bounded_protocol_line\(|std::string format_ascii_board\(|std::string format_key_info\(|std::string format_legal_moves\(|std::string format_legal_moves_san\(|std::string format_book_entries\(|std::string format_syzygy_probe\(|std::string format_eval_summary\(|std::string format_nnue_info\(|std::string format_options_summary\(|std::vector<std::string>\s+format_perft_divide_lines\(|PerftSuiteReport\s+run_perft_suite\(|std::string format_bench_summary\(|std::string format_speedtest_summary\(|std::string format_see_result\(|std::optional<std::string>\s+move_to_san\(|std::optional<Move>\s+parse_san_move\(|std::optional<Move>\s+parse_move_uci_or_san\(|std::string format_move_history\(|std::string format_pgn\(|std::string format_epd\(|std::string format_annotate_move_line\(|std::string format_annotate_summary_line\(|std::string format_position_debug_json\(|std::string format_hash_resize_debug_json\(|std::string format_go_debug_json\(|std::string format_search_completion_debug_json\(|std::string format_book_completion_debug_json\(|std::string format_search_move_debug_json\(|std::string format_book_move_debug_json\(|std::optional<std::string> flip_position_fen\(|std::optional<ParsedCliPosition>\s+parse_cli_position_with_history\(|std::optional<GameState>\s+parse_cli_position_spec\(|std::optional<ParsedEpdPrefix>\s+parse_epd_prefix\(|std::string translate_ucci_go_arguments\(|std::string translate_usi_go_arguments\(|std::optional<std::pair<std::string, std::string>>\s+parse_xboard_option_assignment\(|std::optional<std::chrono::milliseconds>\s+parse_xboard_centiseconds_ms\(|bool is_bare_coordinate_move_token\(') {
     Fail 'uci_controller.cpp must not redefine extracted detail/uci_support helpers'
