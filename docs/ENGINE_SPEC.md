@@ -1122,13 +1122,13 @@ empty for the 1.2.0 gate.
 | `koi-perft` | Legal-node count from `startpos` or an optional `[startpos\|fen [moves <uci\|san>...]]` at a non-negative depth (`--divide` for per-move totals and NPS; `--suite\|suite` for the 6-position CPW verification suite; `--help` for usage) |
 | `koi-replay` | Replays UCI or FIDE SAN moves from `startpos`/`fen` (4- or 6-field FENs) without exposing the vendored library; reports `legal`, `result`, `termination`, final FEN (or FIDE PGN with `--pgn`) |
 | `koi-eval-features` | Dump NNUE (`--nnue NET`) or clean-HCE (`--hce`) evaluations as CSV for a FEN or EPD corpus (`[--input FILE] [--output FILE] [--limit N]`) |
-| `koi-nnue-fixture` | Generates NNUE fixtures (`--arch v4|v5|v9`) for boundary/parity tests |
+| `koi-nnue-fixture` | Generates NNUE fixtures (`--arch v4\|v5\|v9\|v10`) for boundary/parity tests |
 | `tools/build/speed_gate.ps1` | Repeated `koi-bench --report` baseline/candidate comparison; defaults 5 runs, 2% total NPS regression, 2% row regression, rows under 20 ms excluded as timer-quantized |
 | `tools/build/release_verify.ps1` | Fresh Debug and Release configure/build, full CTest/process checks, Threads 1/2/4 tactical gates, benchmark/UCI/replay/En Croissant-style artifacts under `artifacts/verification` |
 | `tools/stability/uci_match.ps1` | Color-aware match harness; writes `koi-uci-match-v2` JSON + PGN with per-ply provenance |
 | `tools/stability/sprt_compare.ps1` | Candidate-vs-baseline SPRT wrapper; exit 0 accept, 1 reject, 2 more games |
 | `tools/measurement/elo_estimate.py` | Local anchor-ladder estimate with provenance checks |
-| `tools/measurement/nnue_info.py` | Offline container inspector and payload SHA-256 verifier for `v4`/`v5`/`v6`/`v8`/`v9` `.nnue` files |
+| `tools/measurement/nnue_info.py` | Offline container inspector and payload SHA-256 verifier for `v4`/`v5`/`v6`/`v8`/`v9`/`v10` `.nnue` files |
 | `tools/build/package_release.ps1` | Builds the package, manifest, archive, and checksums |
 
 `koi-bench` default output is deterministic and CI-shaped; `--timed` adds
