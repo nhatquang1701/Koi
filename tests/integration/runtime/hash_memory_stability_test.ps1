@@ -31,8 +31,8 @@ try {
     Write-Output '[2/2] verify hash memory manifest and telemetry records'
     $report = Get-Content -LiteralPath $manifest.FullName -Raw | ConvertFrom-Json
     foreach ($record in @($report.records)) {
-        if ($record.exit_code -ne 0 -or $record.bestmove_count -lt 1) {
-            throw "Hash memory record failed for requested hash $($record.hash_requested_mb) MB"
+        if ($record.exit_code -ne 0 -or $record.bestmove_count -ne 2) {
+            throw "Hash memory record failed for requested hash $($record.hash_requested_mb) MB (exit=$($record.exit_code), bestmoves=$($record.bestmove_count))"
         }
         if ($record.hash_effective_mb -lt 1 -or $record.hash_effective_mb -gt $record.hash_requested_mb) {
             throw "Hash memory record has invalid effective hash for requested hash $($record.hash_requested_mb) MB"

@@ -362,6 +362,14 @@ if (-not $tarballBlock.Success) {
 if ($tarballBlock.Groups[1].Value.Contains("'")) {
     throw 'linux.yml linux-tarball bash -c single-quoted block must not contain embedded single quotes.'
 }
+$hashSoakScript = Join-Path $repositoryRoot 'tools/stability/hash_memory_soak.ps1'
+if (-not (Test-Path -LiteralPath $hashSoakScript -PathType Leaf)) {
+    throw "Hash memory soak script is missing: $hashSoakScript"
+}
+$hashSoakContent = Get-Content -LiteralPath $hashSoakScript -Raw
+if ($hashSoakContent -notmatch "(?s)'go depth 1'\s*\r?\n\s*'wait'\s*\r?\n\s*'ucinewgame'\s*\r?\n\s*'position startpos'\s*\r?\n\s*'go depth 1'\s*\r?\n\s*'wait'") {
+    throw 'tools/stability/hash_memory_soak.ps1 must wait for both depth-1 searches instead of racing with stop.'
+}
 
 # The Windows no-retry flake gate must run repeated serial CTest selections
 # independently so timing failures remain visible instead of being retried away.

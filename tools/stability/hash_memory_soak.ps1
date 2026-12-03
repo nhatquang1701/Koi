@@ -118,11 +118,11 @@ function Invoke-HashProbe {
             'isready'
             'position startpos'
             'go depth 1'
-            'stop'
+            'wait'
             'ucinewgame'
             'position startpos'
             'go depth 1'
-            'stop'
+            'wait'
         ) | ForEach-Object { $writer.WriteLine($_) }
         $writer.Flush()
 
@@ -246,7 +246,7 @@ foreach ($hash in $parsedHashValues) {
         try {
             $record = Invoke-HashProbe -Path $resolvedEnginePath -HashMegabytes $hash -Cycle $cycle -Directory $caseDirectory
             $records.Add($record)
-            if ($record.exit_code -ne 0 -or $record.bestmove_count -lt 1) {
+            if ($record.exit_code -ne 0 -or $record.bestmove_count -lt 2) {
                 $failures.Add("Hash=$hash cycle=$cycle exit=$($record.exit_code) bestmoves=$($record.bestmove_count)")
             }
         } catch {
