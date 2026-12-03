@@ -175,23 +175,23 @@ public:
             }
             if (AllCont || cont_prev[1] != kInvalidOffset) {
                 total += static_cast<std::int32_t>(
-                    multi_cont[kContSize + ((static_cast<std::size_t>(cont_prev[1]) + scaled_move) & kContMask)]) / 2;
+                    multi_cont[(static_cast<std::size_t>(cont_prev[1]) + scaled_move) & kContMask]) / 2;
             }
             if (AllCont || cont_prev[2] != kInvalidOffset) {
                 total += static_cast<std::int32_t>(
-                    multi_cont[2U * kContSize + ((static_cast<std::size_t>(cont_prev[2]) + scaled_move) & kContMask)]) / 3;
+                    multi_cont[kContSize + ((static_cast<std::size_t>(cont_prev[2]) + scaled_move) & kContMask)]) / 3;
             }
             if (AllCont || cont_prev[3] != kInvalidOffset) {
                 total += static_cast<std::int32_t>(
-                    multi_cont[3U * kContSize + ((static_cast<std::size_t>(cont_prev[3]) + scaled_move) & kContMask)]) / 4;
+                    multi_cont[2U * kContSize + ((static_cast<std::size_t>(cont_prev[3]) + scaled_move) & kContMask)]) / 4;
             }
             if (AllCont || cont_prev[4] != kInvalidOffset) {
                 total += static_cast<std::int32_t>(
-                    multi_cont[4U * kContSize + ((static_cast<std::size_t>(cont_prev[4]) + scaled_move) & kContMask)]) / 5;
+                    multi_cont[3U * kContSize + ((static_cast<std::size_t>(cont_prev[4]) + scaled_move) & kContMask)]) / 5;
             }
             if (AllCont || cont_prev[5] != kInvalidOffset) {
                 total += static_cast<std::int32_t>(
-                    multi_cont[5U * kContSize + ((static_cast<std::size_t>(cont_prev[5]) + scaled_move) & kContMask)]) / 6;
+                    multi_cont[4U * kContSize + ((static_cast<std::size_t>(cont_prev[5]) + scaled_move) & kContMask)]) / 6;
             }
             const std::uint64_t dims =
                 (static_cast<std::uint64_t>(piece_idx) << 8U) | to_sq;
@@ -392,7 +392,7 @@ private:
         // immediately fills history priors and zeroes the contiguous
         // correction-history tail without double-zeroing.
         LargeTables() noexcept {}
-        std::array<std::int16_t, kSearchContinuationPlies * kContinuationHistorySize>
+        std::array<std::int16_t, (kSearchContinuationPlies - 1U) * kContinuationHistorySize>
             multi_ply_continuation_history;
         std::array<std::int16_t, kPawnHistorySize> pawn_history;
         std::array<std::int16_t, kPawnCorrectionHistorySize> pawn_correction;

@@ -119,14 +119,14 @@ endif()
 # (no /RTC, no LTO); on Clang/GCC it uses -fsanitize=address,undefined with no LTO.
 option(KOI_SANITIZE "Build with AddressSanitizer (and UndefinedBehaviorSanitizer on Clang/GCC)" OFF)
 
-if(KOI_SANITIZE AND KOI_TSAN)
-    message(FATAL_ERROR "KOI_SANITIZE and KOI_TSAN cannot be combined")
-endif()
-
 # --- ThreadSanitizer (Linux/GCC) -----------------------------------------------
 # KOI_TSAN only disables Release IPO for the TSan CI leg; the sanitizer flags
 # themselves are passed by that workflow via CMAKE_CXX_FLAGS.
 option(KOI_TSAN "Disable Release IPO for a ThreadSanitizer build" OFF)
+
+if(KOI_SANITIZE AND KOI_TSAN)
+    message(FATAL_ERROR "KOI_SANITIZE and KOI_TSAN cannot be combined")
+endif()
 
 # --- PEXT slider attacks (x86-64) ----------------------------------------------
 # The AVX2/AVX-512 variant cores answer slider queries from PEXT bitboard

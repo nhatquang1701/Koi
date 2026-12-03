@@ -369,12 +369,16 @@ class ExporterTests(unittest.TestCase):
                 exit_code = export_bullet_v4.main([
                     "--checkpoint", str(target),
                     "--hidden", str(hidden),
+                    "--net-id", f"custom-net-{idx}",
                     "--net-out", str(net),
                     "--meta-out", str(meta),
                 ])
                 self.assertEqual(exit_code, 0)
                 self.assertTrue(net.is_file())
                 self.assertTrue(meta.is_file())
+                import json
+                metadata = json.loads(meta.read_text(encoding="utf-8"))
+                self.assertEqual(metadata["net_id"], f"custom-net-{idx}")
 
     def test_validation_rows_with_inf_or_nan_are_skipped(self) -> None:
         valid = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 17 | 0.5"

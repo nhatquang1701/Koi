@@ -8,7 +8,7 @@ namespace koi::detail {
 namespace {
 
 // All history tables share Stockfish's fixed-point scale so the LMR bands in
-// search_policy (|history| > 512, and the >= 128 high-history exclusion) and the
+// search_policy (|history| > 512, and the >= 4,096 high-history exclusion) and the
 // ordering tiers stay meaningful.  The main table once clamped at the
 // counter-move priority (~300k), which made gravity negligible: scores rapidly
 // saturated in the thousands, most good quiet moves were excluded from LMR, and
@@ -185,7 +185,7 @@ std::int64_t SearchOrderingTables::continuation_history_raw(
         if (const std::size_t pair = continuation_slot(context, Distance, scaled_move);
             pair < kContinuationHistorySize) {
             cont_score += large_->multi_ply_continuation_history[
-                Distance * kContinuationHistorySize + pair] / Divisor;
+                (Distance - 1U) * kContinuationHistorySize + pair] / Divisor;
         }
     };
     if (move_count <= 1) {
@@ -421,7 +421,8 @@ void SearchOrderingTables::record_quiet_cutoff(
         if (const std::size_t pair = continuation_slot(context, distance, scaled_move);
             pair < kContinuationHistorySize) {
             update_history(
-                large_->multi_ply_continuation_history[distance * kContinuationHistorySize + pair],
+                large_->multi_ply_continuation_history[
+                    (distance - 1U) * kContinuationHistorySize + pair],
                 bonus, kHistoryTableMaximum);
         }
     }
@@ -437,7 +438,8 @@ void SearchOrderingTables::record_scaled_multi_ply_continuation(
         if (const std::size_t pair = continuation_slot(context, distance, scaled_move);
             pair < kContinuationHistorySize) {
             update_history(
-                large_->multi_ply_continuation_history[distance * kContinuationHistorySize + pair],
+                large_->multi_ply_continuation_history[
+                    (distance - 1U) * kContinuationHistorySize + pair],
                 std::max(1, base_bonus / divisor), kHistoryTableMaximum);
         }
     };
@@ -544,7 +546,8 @@ void SearchOrderingTables::record_quiet_fail(
         if (const std::size_t pair = continuation_slot(context, distance, scaled_move);
             pair < kContinuationHistorySize) {
             update_history(
-                large_->multi_ply_continuation_history[distance * kContinuationHistorySize + pair],
+                large_->multi_ply_continuation_history[
+                    (distance - 1U) * kContinuationHistorySize + pair],
                 malus, kHistoryTableMaximum);
         }
     }
@@ -632,7 +635,8 @@ void SearchOrderingTables::update_parent_histories(
         if (const std::size_t pair = continuation_slot(context, distance + 1U, scaled_move);
             pair < kContinuationHistorySize) {
             update_history(
-                large_->multi_ply_continuation_history[distance * kContinuationHistorySize + pair],
+                large_->multi_ply_continuation_history[
+                    (distance - 1U) * kContinuationHistorySize + pair],
                 bonus, kHistoryTableMaximum);
         }
     }

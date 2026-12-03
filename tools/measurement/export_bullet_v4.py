@@ -298,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
         float_mae = float(np.mean(np.abs(float_scores(weights, activations, buckets) - scores)))
         log(f"export: float val_mae_cp {float_mae:.1f} on {scores.size} rows")
     else:
-        log("export: no validation file; writing zero shifts without a search")
+        log("export: no validation file; using first configured shifts without a search")
         indices = offsets = scores = buckets = None
 
     best = None
@@ -331,6 +331,7 @@ def main(argv: list[str] | None = None) -> int:
     w1_saturation, w2_saturation = train_nnue_koi.saturation_fractions(params, hidden)
     metadata = {
         "schema": "koi-nnue-training-metadata-v2",
+        "net_id": args.net_id or checkpoint_dir.name,
         "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "corpus": str(validation) if validation is not None else "",
         "rows_used": int(scores.size) if scores is not None else 0,

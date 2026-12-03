@@ -296,10 +296,10 @@ def load_binary_dataset_v4_dual(
         raise TrainerError(f"dataset not found: {path}")
     cache_path = path.with_suffix(path.suffix + ".npz")
     if not limit and cache_path.exists() and cache_path.stat().st_mtime >= path.stat().st_mtime:
-        cached = np.load(cache_path)
-        return (cached["own_indices"], cached["own_offsets"],
-                cached["opp_indices"], cached["opp_offsets"],
-                cached["scores"], cached["buckets"])
+        with np.load(cache_path) as cached:
+            return (cached["own_indices"], cached["own_offsets"],
+                    cached["opp_indices"], cached["opp_offsets"],
+                    cached["scores"], cached["buckets"])
     data = path.read_bytes()
     if len(data) < 8 + 4 + 2:
         raise TrainerError(f"{path} is too small to be a koi-dataset file")
