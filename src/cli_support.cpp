@@ -192,6 +192,29 @@ void restore_env_bounded_size(std::size_t& field, const char* name, std::size_t 
     }
 }
 
+std::filesystem::path resolve_cli_asset_path(
+    const std::string_view raw_path, const std::filesystem::path& engine_directory,
+    const bool allow_path_list) {
+    if (raw_path.empty()) {
+        return {};
+    }
+    const bool path_list =
+        allow_path_list && raw_path.find(kSyzygyPathSeparator) != std::string_view::npos;
+    std::filesystem::path resolved(raw_path);
+    if (!path_list && resolved.is_relative() && !resolved.has_root_name()) {
+        std::error_code ec;
+        if (std::filesystem::exists(resolved, ec) && !ec) {
+            const std::filesystem::path abs = std::filesystem::absolute(resolved, ec);
+            if (!ec) {
+                resolved = abs;
+            }
+        } else if (!engine_directory.empty()) {
+            resolved = engine_directory / resolved;
+        }
+    }
+    return resolved;
+}
+
 } // namespace
 
 std::filesystem::path resolved_executable_path(int argc, char* argv[]) {
@@ -836,7 +859,7 @@ std::optional<int> run_zero_network_cli_command(
         std::filesystem::path book_path;
         bool book_usable = false;
         if (options.book_path.has_value()) {
-            book_path = std::filesystem::path(*options.book_path);
+            book_path = resolve_cli_asset_path(*options.book_path, engine_directory, false);
             book_usable = OpeningBook::is_usable_file(book_path) &&
                 static_cast<bool>(std::ifstream(book_path, std::ios::binary));
         } else if (const auto discovered = discover_opening_book(engine_directory);
@@ -862,7 +885,7 @@ std::optional<int> run_zero_network_cli_command(
         }
         const std::filesystem::path engine_directory = executable_directory(argc, argv);
         const std::filesystem::path tb_path = options.syzygy_path.has_value()
-            ? std::filesystem::path(*options.syzygy_path)
+            ? resolve_cli_asset_path(*options.syzygy_path, engine_directory, true)
             : discover_syzygy_directory(engine_directory).value_or(std::filesystem::path{});
         if (!tb_path.empty() && is_usable_syzygy_path(tb_path)) {
             SyzygyTablebase tb(tb_path);

@@ -60,6 +60,7 @@ class CliSubcommandsTest(unittest.TestCase):
         *,
         disable_nnue: bool = False,
         extra_env: dict[str, str] | None = None,
+        cwd: pathlib.Path | None = None,
         timeout: float = 30.0,
     ) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()
@@ -76,6 +77,7 @@ class CliSubcommandsTest(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             env=env,
+            cwd=str(cwd) if cwd is not None else None,
             timeout=timeout,
         )
 
@@ -599,6 +601,13 @@ class CliSubcommandsTest(unittest.TestCase):
             self.assertIn("Opening book : book.bin", book_ok.stdout)
             self.assertIn("e2e4  weight=100 (100.0%)", book_ok.stdout)
 
+            # Relative CWD paths must resolve against the working directory rather
+            # than silently failing when OpeningBook prepends the engine directory.
+            book_rel = self._run(["--book", "book.bin", "book"], disable_nnue=True, cwd=tmp_path)
+            self.assertEqual(book_rel.returncode, 0, book_rel.stderr)
+            self.assertIn("Opening book : book.bin", book_rel.stdout)
+            self.assertIn("e2e4  weight=100 (100.0%)", book_rel.stdout)
+
             missing_book = self._run(["--book", str(tmp_path / "missing.bin"), "book"], disable_nnue=True)
             self.assertEqual(missing_book.returncode, 0, missing_book.stderr)
             self.assertEqual(missing_book.stdout.strip(), "Opening book : unavailable")
@@ -622,6 +631,10 @@ class CliSubcommandsTest(unittest.TestCase):
             )
             self.assertEqual(tb_list_ok.returncode, 0, tb_list_ok.stderr)
             self.assertIn("Syzygy : loaded (max 3 pieces;", tb_list_ok.stdout)
+
+            tb_rel = self._run(["--syzygy", "tb_valid", "tb"], disable_nnue=True, cwd=tmp_path)
+            self.assertEqual(tb_rel.returncode, 0, tb_rel.stderr)
+            self.assertIn("Syzygy : loaded (max 3 pieces;", tb_rel.stdout)
 
             tb_list_corrupt = self._run(
                 ["--syzygy", f"{tb_valid_dir}{os.pathsep}{tb_corrupt_dir}", "tb"],
