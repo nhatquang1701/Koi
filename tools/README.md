@@ -75,7 +75,7 @@ threshold:
 pwsh -NoProfile -File .\tools\build\speed_gate.ps1 `
   -BaselineExecutable .\artifacts\verification\speed-program\phase-0\koi-bench-phase0.exe `
   -CandidateExecutable .\build\release\koi-bench.exe `
-  -NnuePath .\artifacts\networks\koi-v9-hm10-h256-official.nnue `
+  -NnuePath .\artifacts\networks\koi-v11-hm10-h256-l16-l216-70m-sf19.nnue `
   -Runs 5 -Threads 1 -DepthSweep 2..7 `
   -FenFile .\tests\data\positions\evaluation-positions.txt `
   -OutputDirectory .\artifacts\verification\speed-program\speed-gate\phase-1
@@ -172,7 +172,7 @@ cmake --build build/pgo-gen -j8 --target koi_bench koi
 # 2. Collect held-out profile traces and merge.
 mkdir -p build/pgo-data
 export LLVM_PROFILE_FILE="$PWD/build/pgo-data/koi-%p-%m.profraw"
-export KOI_NNUE_PATH="$PWD/artifacts/networks/koi-v9-hm10-h256-official.nnue"
+export KOI_NNUE_PATH="$PWD/artifacts/networks/koi-v11-hm10-h256-l16-l216-70m-sf19.nnue"
 ./build/pgo-gen/koi-bench --nnue "$KOI_NNUE_PATH" \
   --fen-file tests/data/endgames/endgame-positions.txt --nodes 150000 --threads 1
 unset LLVM_PROFILE_FILE
@@ -195,9 +195,9 @@ cmake --build build/pgo-generate --target koi_bench koi
 #    instrumented binaries from the build directory and copy pgort140.dll from
 #    the MSVC bin directory beside them.
 Set-Location build/pgo-generate
-.\koi-bench.exe --nnue "<repo>\artifacts\networks\koi-v9-hm10-h256-official.nnue" --threads 1
-.\koi-bench.exe --nnue "<repo>\artifacts\networks\koi-v9-hm10-h256-official.nnue" --threads 1 --optional
-.\koi-bench.exe --nnue "<repo>\artifacts\networks\koi-v9-hm10-h256-official.nnue" --threads 1 --timed `
+.\koi-bench.exe --nnue "<repo>\artifacts\networks\koi-v11-hm10-h256-l16-l216-70m-sf19.nnue" --threads 1
+.\koi-bench.exe --nnue "<repo>\artifacts\networks\koi-v11-hm10-h256-l16-l216-70m-sf19.nnue" --threads 1 --optional
+.\koi-bench.exe --nnue "<repo>\artifacts\networks\koi-v11-hm10-h256-l16-l216-70m-sf19.nnue" --threads 1 --timed `
   --fen-file "<repo>\tests\data\endgames\endgame-positions.txt" --depth-sweep 2..5
 # Drive koi.exe with a short UCI workload: startpos/Kiwipete/endgame
 # `go movetime 2000`, startpos `go depth 7`, startpos `go nodes 500000`.
@@ -546,7 +546,7 @@ Typical commands:
 ```powershell
 python .\tools\nnue\to_bullet.py --help
 python .\tools\nnue\run_bullet.py --help
-python .\tools\measurement\nnue_info.py .\artifacts\networks\koi-v9-hm10-h256-official.nnue --verify
+python .\tools\measurement\nnue_info.py .\artifacts\networks\koi-v11-hm10-h256-l16-l216-70m-sf19.nnue --verify
 ```
 
 Validation runs the 64-position gate (`koi-bench --nnue`) and an equal-time (`-TimeControl 1+0` or `-MovetimeMs 200`),
@@ -564,12 +564,12 @@ combined colour legs with a 200-effective-game target:
 
 ```powershell
 pwsh -NoProfile -File .\tools\nnue\net_match.ps1 `
-  -NnueNet .\artifacts\networks\koi-v9-hm10-h256-official.nnue `
+  -NnueNet .\artifacts\networks\koi-v11-hm10-h256-l16-l216-70m-sf19.nnue `
   -OpponentNet .\artifacts\networks\koi-v7-h128-official-20261025.nnue `
   -TimeControl '1+0' -Games 200
 ```
 
-Public official NNUE weights (including `koi-v9-hm10-h256-official.nnue`) are
+Public official NNUE weights (including `koi-v11-hm10-h256-l16-l216-70m-sf19.nnue`) are
 published directly as `.nnue` assets on the rolling **`koi-nnues`** GitHub
 pre-release, while official engine semver releases (`X.Y.Z` / `vX.Y.Z`) attach
 the user-facing platform archives and standalone `koi.nnue` (without cluttering

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       nnue_url:
-        description: 'URL to the koi.nnue network (defaults to the verified official v10 net)'
+        description: 'URL to the koi.nnue network (defaults to the verified official v11 net)'
         required: false
         default: ''
       nnue_sha256:
@@ -19,8 +19,8 @@ permissions:
   contents: read
 
 env:
-  DEFAULT_NNUE_SHA256: '177840d7ba07f888c57b584661760615934534d4a29c584c51702f6d344c0bf4'
-  DEFAULT_NNUE_URL: 'https://github.com/nhatquang1701/Koi/releases/download/koi-nnues/koi-v10-hm10-h256-l16-res-58m-sf19.nnue'
+  DEFAULT_NNUE_SHA256: '1e3365d88ec05d01d84fabcc121256ae5320ba390a81a5172802df2103a6b96a'
+  DEFAULT_NNUE_URL: 'https://github.com/nhatquang1701/Koi/releases/download/koi-nnues/koi-v11-hm10-h256-l16-l216-70m-sf19.nnue'
 
 jobs:
   package:

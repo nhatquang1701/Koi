@@ -1,7 +1,7 @@
 """Print Koi NNUE container provenance without loading an engine.
 
 Usage:
-    python tools/measurement/nnue_info.py artifacts/networks/koi-v9-hm10-h256-official.nnue [--json] [--verify]
+    python tools/measurement/nnue_info.py artifacts/networks/koi-v11-hm10-h256-l16-l216-70m-sf19.nnue [--json] [--verify]
 
 Supports the v4/v5/v6/v8/v9/v10/v11 container layouts (magic, version, four layer sizes,
 quantization/scale metadata, quantization/feature-set strings, payload SHA-256

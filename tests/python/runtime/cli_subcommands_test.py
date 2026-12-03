@@ -439,8 +439,19 @@ class CliSubcommandsTest(unittest.TestCase):
     def test_eval_and_bench_subcommands(self) -> None:
         extra = None
         if not os.environ.get("KOI_NNUE_PATH"):
-            default_net = ROOT / "artifacts" / "networks" / "koi-v9-hm10-h256-official.nnue"
-            if default_net.is_file():
+            default_net = next(
+                (
+                    candidate
+                    for candidate in (
+                        ROOT / "artifacts" / "networks" / "koi-v11-hm10-h256-l16-l216-70m-sf19.nnue",
+                        ROOT / "artifacts" / "networks" / "koi-v10-hm10-h256-l16-res-58m-sf19.nnue",
+                        ROOT / "artifacts" / "networks" / "koi-v9-hm10-h256-official.nnue",
+                    )
+                    if candidate.is_file()
+                ),
+                None,
+            )
+            if default_net is not None:
                 extra = {"KOI_NNUE_PATH": str(default_net)}
             else:
                 extra = {"KOI_EVALUATOR": "hce"}
@@ -536,6 +547,8 @@ class CliSubcommandsTest(unittest.TestCase):
             for candidate in (
                 self.engine.parent / "koi.nnue",
                 self.engine.parent / "nnue" / "koi.nnue",
+                ROOT / "artifacts" / "networks" / "koi-v11-hm10-h256-l16-l216-70m-sf19.nnue",
+                ROOT / "artifacts" / "networks" / "koi-v10-hm10-h256-l16-res-58m-sf19.nnue",
                 ROOT / "artifacts" / "networks" / "koi-v9-hm10-h256-official.nnue",
             ):
                 if candidate.is_file():
@@ -693,6 +706,8 @@ class CliSubcommandsTest(unittest.TestCase):
             for candidate in (
                 self.engine.parent / "koi.nnue",
                 self.engine.parent / "nnue" / "koi.nnue",
+                ROOT / "artifacts" / "networks" / "koi-v11-hm10-h256-l16-l216-70m-sf19.nnue",
+                ROOT / "artifacts" / "networks" / "koi-v10-hm10-h256-l16-res-58m-sf19.nnue",
                 ROOT / "artifacts" / "networks" / "koi-v9-hm10-h256-official.nnue",
             ):
                 if candidate.is_file():

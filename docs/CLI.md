@@ -126,13 +126,13 @@ koi help          # or -h, --help
 === "`koi nnue`"
 
     ```text
-    NNUE file      : koi-v9-hm10-h256-official.nnue
-    Format version : v9
+    NNUE file      : koi-v11-hm10-h256-l16-l216-70m-sf19.nnue
+    Format version : v11
     Feature set    : halfka-hm-v2
-    Architecture   : 7680 -> 256 x 2 -> 8
+    Architecture   : 7680 -> 256 x 2 -> 8 (+ residual L1=16, L2=16)
     Quantization   : int16/int8 (QA=255, QB=64, scale=400)
-    Payload bytes  : 3937312
-    Payload SHA256 : 6290b13822c3...
+    Payload bytes  : 4008480
+    Payload SHA256 : 5d3aedbd499b...
     Status         : valid (checksum verified)
     ```
 
@@ -141,7 +141,7 @@ koi help          # or -h, --help
     ```text
     Protocol        : uci
     Evaluator       : NNUE
-    EvalFile        : koi-v9-hm10-h256-official.nnue (boot)
+    EvalFile        : koi-v11-hm10-h256-l16-l216-70m-sf19.nnue (boot)
     Hash            : 512 MB
     Threads         : 1
     MultiPV         : 1
@@ -202,7 +202,7 @@ see e1d1
 SEE e1d1 : +0 cp
 ```
 
-See the [User Guide](USER_GUIDE.md#uci-options-quick-reference) for the complete table of 28 advertised UCI options and the [Engine Specification](ENGINE_SPEC.md#7-uci-surface) for `CompletionGate` and bounded line guarantees.
+See the [User Guide](USER_GUIDE.md#uci-options-quick-reference) for the complete table of 27 advertised UCI options and the [Engine Specification](ENGINE_SPEC.md#7-uci-surface) for `CompletionGate` and bounded line guarantees.
 
 ---
 

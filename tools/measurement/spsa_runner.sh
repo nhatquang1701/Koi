@@ -22,7 +22,7 @@ cd "$root"
 reference=${SPSA_REFERENCE:-$HOME/koi-run/koi-spsa-base}
 openings=${SPSA_OPENINGS:-tests/data/openings/openings-release-strength-160.txt}
 nodes=${SPSA_NODES:-10000}
-default_eval="$root/artifacts/networks/koi-v9-hm10-h256-official.nnue"
+default_eval="$root/artifacts/networks/koi-v11-hm10-h256-l16-l216-70m-sf19.nnue"
 if [ "${SPSA_EVAL_FILE+set}" = set ]; then
     eval_file="$SPSA_EVAL_FILE"
 elif [ -f "$default_eval" ]; then

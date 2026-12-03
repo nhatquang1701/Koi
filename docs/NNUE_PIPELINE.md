@@ -6,7 +6,7 @@ NNUE is Koi's default and production evaluator (a clean hand-crafted classical e
 flowchart TD
     DATA["Self-play corpus<br/>tools/measurement/gen_training_data.py<br/>or Koi self-play datagen"]
     TEXT["Labeled positions<br/>FEN;cp;best_move;result"]
-    BULLET["GPU training (primary)<br/>tools/nnue/to_bullet.py → run_bullet.py<br/>HalfKA-HM v9 (10 buckets, 256×2 SCReLU)"]
+    BULLET["GPU training (primary)<br/>tools/nnue/to_bullet.py → run_bullet.py / PyTorch MPS<br/>HalfKA-HM v9/v10/v11 (10 buckets, 256×2 SCReLU)"]
     TORCH["CPU training (fallback)<br/>koi_dataset.py → train_nnue_koi.py<br/>PyTorch v4/v8"]
     EXPORT["Quantization & export<br/>int16/int8 weights + SHA-256 payload"]
     UNIT["Unit & parity checks<br/>nnue_boundary_tests · koi-bench --nnue"]
@@ -32,25 +32,25 @@ flowchart TD
 | :--- | :--- | :--- |
 | Data generation | `tools/measurement/gen_training_data.py` or Koi self-play | `FEN;cp;best_move;result` corpora |
 | Bullet packing | `tools/nnue/to_bullet.py` | Binary Bullet dataset (with WDL outcome blend) |
-| GPU training (primary) | `tools/nnue/run_bullet.py` (`tools/nnue/bullet_train/`) | HalfKA-HM v9 SCReLU checkpoint & quantized `.nnue` |
+| GPU training (primary) | `tools/nnue/run_bullet.py` (`tools/nnue/bullet_train/`) / PyTorch MPS | HalfKA-HM v9/v10/v11 SCReLU checkpoint & quantized `.nnue` |
 | CPU training (fallback) | `tools/measurement/koi_dataset.py` + `train_nnue_koi.py` | Float `.pt` checkpoint + quantized `.nnue` |
 | Unit & throughput check | `nnue_boundary_tests`, `koi nnue`, `koi-bench --nnue` | Scalar/AVX2/NEON parity, checksum verification, and NPS validation |
 | Equal-time SPRT gate | `tools/nnue/net_match.ps1` / `uci_match.ps1` | Paired color-reversed match & pentanomial LLR |
 | Absolute Elo check | `tools/measurement/elo_estimate.py --koi-eval-file` | Stockfish `UCI_Elo` anchor ladder report |
 
-## Current Official Network (v10)
+## Current Official Network (v11)
 
-The current development and next-release official network is a **v10 `halfka-hm-v2` residual SCReLU** network:
+The current development and next-release official network is a **v11 `halfka-hm-v2` dual-activation residual `L1=16 → L2=16`** network:
 
 | Property | Value |
 | :--- | :--- |
-| **Filename** | `koi-v10-hm10-h256-l16-res-58m-sf19.nnue` |
-| **Container** | `KOI-NNUE` v10 (`halfka-hm-v2`, `qa=255`, `qb=64`, `eval_scale=400`) |
-| **Architecture** | `7680 → 256×2 (SCReLU) → 1` linear skip + bucketed residual `L1=16` SCReLU across 10 horizontally-mirrored king buckets and 8 piece-count output buckets |
-| **Runtime caching** | 20-slot `(bucket, mirror)` Finny table with fused AVX2 / ARM NEON int16 accumulators and transposed 4-byte-chunk L1 kernels |
-| **SHA-256** | `177840d7ba07f888c57b584661760615934534d4a29c584c51702f6d344c0bf4` |
+| **Filename** | `koi-v11-hm10-h256-l16-l216-70m-sf19.nnue` |
+| **Container** | `KOI-NNUE` v11 (`halfka-hm-v2`, `qa=255`, `qb=64`, `eval_scale=400`) |
+| **Architecture** | `7680 → 256×2 (SCReLU) → 1` linear skip + bucketed dual-activation (`CReLU ∥ SCReLU`) residual `L1=16 → L2=16` across 10 horizontally-mirrored king buckets and 8 piece-count output buckets |
+| **Runtime caching** | 20-slot `(bucket, mirror)` Finny table with fused AVX2 / ARM NEON int16 accumulators and transposed 4-byte-chunk L1/L2 kernels |
+| **SHA-256** | `1e3365d88ec05d01d84fabcc121256ae5320ba390a81a5172802df2103a6b96a` |
 | **Download** | [Koi NNUEs release hub](https://github.com/nhatquang1701/Koi/releases/tag/koi-nnues) |
-| **Strength delta** | **+31.10 Elo** (`1+0` SPRT ACCEPT in 336 games, `LLR +3.0171`, `0` LL pairs) over the previous v9 official network `koi-v9-hm10-h256-49m-band-sf19.nnue` |
+| **Strength delta** | **+10.43 Elo** (`1+0` `600g`, `LLR +1.4073`, exact `+3.00%` symmetry across both colors, positive across opening/middlegame/endgame, `0` anomalies) and **+28.29 Elo** (`200ms` `160g`; **+14.18 Elo** across `760g` combined) over the previous v10 official network `koi-v10-hm10-h256-l16-res-58m-sf19.nnue` |
 
 ## Historical Milestone: First Official Network (v7, 2026-10-25)
 
