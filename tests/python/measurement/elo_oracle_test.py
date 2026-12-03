@@ -1087,6 +1087,60 @@ for raw in sys.stdin:
         self.assertEqual(summary["accuracy"], 88.5)
         self.assertEqual(summary["blunder"], 2)
 
+    def test_annotate_timeout_scales_with_game_length_and_reports_default_depth(self):
+        # Synchronous `annotate game` scales with ply count; a 100-ply game at
+        # 500 ms/move needs > 100 s rather than a single-move timeout.
+        self.assertGreaterEqual(annotate_pgn._annotate_read_timeout(100, 500), 130.0)
+        self.assertGreaterEqual(annotate_pgn._annotate_read_timeout(100, None), 500.0)
+        self.assertGreaterEqual(
+            annotate_pgn._annotate_read_timeout(4, 100),
+            elo_oracle.DEFAULT_ENGINE_TIMEOUT_SECONDS,
+        )
+
+        # When no explicit limit is passed, `annotate_pgn_file` runs `depth 4`
+        # and must record `limits.depth == 4` rather than `None`.
+        fake_koi_source = textwrap.dedent(
+            """
+            import sys
+            for raw in sys.stdin:
+                line = raw.strip()
+                if line == "uci":
+                    print("id name Fake Koi 1.2.0", flush=True)
+                    print("uciok", flush=True)
+                elif line == "isready":
+                    print("readyok", flush=True)
+                elif line.startswith("annotate game"):
+                    assert line == "annotate game depth 4", f"unexpected command: {line}"
+                    print("info string annotate move e2e4 ply 0 side white best e2e4 classification best cpl 0 accuracy 100.0 wp_before 0.520 wp_after 0.520 eval cp 20 best_eval cp 20 depth 4 pv e2e4", flush=True)
+                    print("info string annotate summary white moves 1 accuracy 100.0 avg_cpl 0.0 best 1", flush=True)
+                    print("info string annotate summary black moves 0 accuracy 100.0 avg_cpl 0.0", flush=True)
+                elif line == "quit":
+                    break
+            """
+        )
+        with tempfile.TemporaryDirectory(prefix="koi annotate default ") as temporary_directory:
+            tmp = Path(temporary_directory)
+            script = tmp / "fake_koi_default.py"
+            script.write_text(fake_koi_source, encoding="utf-8")
+            if os.name == "nt":
+                engine_cmd = tmp / "fake_koi.cmd"
+                engine_cmd.write_text(f'@"{sys.executable}" "{script}"\n', encoding="utf-8")
+            else:
+                engine_cmd = tmp / "fake_koi.sh"
+                engine_cmd.write_text(
+                    f'#!/bin/sh\nexec "{sys.executable}" "{script}"\n',
+                    encoding="utf-8",
+                )
+                engine_cmd.chmod(0o755)
+            pgn_path = tmp / "game.pgn"
+            pgn_path.write_text('[Result "*"]\n\n1. e4 *\n', encoding="utf-8")
+
+            report = annotate_pgn.annotate_pgn_file(pgn_path, engine_cmd)
+            self.assertEqual(
+                report["limits"],
+                {"depth": 4, "movetime_ms": None, "nodes": None},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -190,6 +190,21 @@ def _validate_annotation_options(
         raise elo_oracle.OracleError(f"Annotation --max-games must be at least 1 (got {max_games}).")
 
 
+DEFAULT_ANNOTATE_DEPTH = 4
+
+
+def _annotate_read_timeout(move_count: int, movetime_ms: int | None) -> float:
+    """Compute a per-game read timeout for Koi's synchronous `annotate game`."""
+
+    plies = max(1, int(move_count))
+    if movetime_ms is not None:
+        # `annotate game` evaluates every ply synchronously (up to 2 searches
+        # per ply) before emitting its first `info string annotate move` line.
+        per_game_seconds = (max(0, int(movetime_ms)) / 1000.0) * plies * 2.0 + 30.0
+        return max(elo_oracle.DEFAULT_ENGINE_TIMEOUT_SECONDS, per_game_seconds)
+    return max(elo_oracle.DEFAULT_ENGINE_TIMEOUT_SECONDS, 120.0, plies * 5.0)
+
+
 def _annotate_game_with_engine(
     engine: elo_oracle.UciEngine,
     start_fen: str | None,
@@ -224,7 +239,7 @@ def _annotate_game_with_engine(
     if nodes is not None:
         limit_parts.extend(["nodes", str(nodes)])
     if not limit_parts:
-        limit_parts.extend(["depth", "4"])
+        limit_parts.extend(["depth", str(DEFAULT_ANNOTATE_DEPTH)])
 
     engine._send("annotate game " + " ".join(limit_parts))
     engine._send("isready")
@@ -234,11 +249,7 @@ def _annotate_game_with_engine(
         "white": empty_summary("white"),
         "black": empty_summary("black"),
     }
-    read_timeout = (
-        max(elo_oracle.DEFAULT_ENGINE_TIMEOUT_SECONDS, (max(0, int(movetime_ms)) / 1000.0) + 30.0)
-        if movetime_ms is not None
-        else max(elo_oracle.DEFAULT_ENGINE_TIMEOUT_SECONDS, 120.0)
-    )
+    read_timeout = _annotate_read_timeout(len(uci_moves), movetime_ms)
     while True:
         line = engine._read_line("annotate game", timeout_seconds=read_timeout)
         if line == "readyok":
@@ -463,7 +474,11 @@ def annotate_pgn_file(
             "eval_file": str(resolved_eval_file) if resolved_eval_file is not None else None,
         },
         "limits": {
-            "depth": depth if (depth is not None or (movetime_ms is None and nodes is None)) else None,
+            "depth": (
+                depth
+                if depth is not None
+                else (DEFAULT_ANNOTATE_DEPTH if (movetime_ms is None and nodes is None) else None)
+            ),
             "movetime_ms": movetime_ms,
             "nodes": nodes,
         },
