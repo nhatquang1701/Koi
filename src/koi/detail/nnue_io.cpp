@@ -1001,6 +1001,29 @@ std::expected<NnueNetwork, NnueError> NnueLoader::load(
                 }
             }
         }
+        if (halfka_v11) {
+            const std::size_t two_l1 = 2U * l1_units;
+            if ((two_l1 & 3U) == 0U && l2_units > 0U) {
+                const std::size_t l2_chunks = two_l1 / 4U;
+                network.l2_weights_transposed.resize(output_units * l2_chunks * l2_units * 4U);
+                for (std::size_t b = 0; b < output_units; ++b) {
+                    const std::int8_t* const src_b =
+                        network.l2_weights.data() + b * l2_units * two_l1;
+                    std::int8_t* const dst_b =
+                        network.l2_weights_transposed.data() + b * l2_chunks * l2_units * 4U;
+                    for (std::size_t c = 0; c < l2_chunks; ++c) {
+                        std::int8_t* const dst_c = dst_b + c * l2_units * 4U;
+                        for (std::size_t u = 0; u < l2_units; ++u) {
+                            const std::int8_t* const src_u = src_b + u * two_l1 + c * 4U;
+                            dst_c[u * 4U + 0U] = src_u[0U];
+                            dst_c[u * 4U + 1U] = src_u[1U];
+                            dst_c[u * 4U + 2U] = src_u[2U];
+                            dst_c[u * 4U + 3U] = src_u[3U];
+                        }
+                    }
+                }
+            }
+        }
     } else if (!halfka_v4 && !halfka_hm && !threat) {
         network.output_weights.resize(output_units);
         if (!read_little_endian_span<std::int8_t>(payload, payload_offset, network.output_weights)) {

@@ -1698,12 +1698,11 @@ inline void build_v11_dual_l2_inputs(const std::size_t l1_units,
             vst1q_s32(d, sums);
             for (std::size_t j = 0; j < 4U; ++j) {
                 const std::int64_t acc = static_cast<std::int64_t>(l2_b_bucket[v + j]) + d[j];
-                if (acc > 0) {
-                    const std::int64_t c2 = fast_qa255_qb64
-                        ? std::min<std::int64_t>((acc * 8) / 255, 255)
-                        : std::min<std::int64_t>((acc * 512) / denom_l2, qa);
-                    res2_dot += c2 * c2 * static_cast<std::int64_t>(res2_w_bucket[v + j]);
-                }
+                const std::int64_t pos = acc > 0 ? acc : 0;
+                const std::int64_t c2 = fast_qa255_qb64
+                    ? std::min<std::int64_t>((pos * 8) / 255, 255)
+                    : std::min<std::int64_t>((pos * 512) / denom_l2, qa);
+                res2_dot += c2 * c2 * static_cast<std::int64_t>(res2_w_bucket[v + j]);
             }
         }
         return res2_dot;
@@ -1748,12 +1747,11 @@ inline void build_v11_dual_l2_inputs(const std::size_t l1_units,
             s128 = _mm_add_epi32(s128, _mm_shuffle_epi32(s128, _MM_SHUFFLE(2, 3, 0, 1)));
             const std::int64_t acc =
                 static_cast<std::int64_t>(l2_b_bucket[v]) + _mm_cvtsi128_si32(s128);
-            if (acc > 0) {
-                const std::int64_t c2 = fast_qa255_qb64
-                    ? std::min<std::int64_t>((acc * 8) / 255, 255)
-                    : std::min<std::int64_t>((acc * 512) / denom_l2, qa);
-                res2_dot += c2 * c2 * static_cast<std::int64_t>(res2_w_bucket[v]);
-            }
+            const std::int64_t pos = acc > 0 ? acc : 0;
+            const std::int64_t c2 = fast_qa255_qb64
+                ? std::min<std::int64_t>((pos * 8) / 255, 255)
+                : std::min<std::int64_t>((pos * 512) / denom_l2, qa);
+            res2_dot += c2 * c2 * static_cast<std::int64_t>(res2_w_bucket[v]);
         }
         return res2_dot;
     }
@@ -1887,6 +1885,166 @@ template <int SimdMode = 0>
 #endif
 
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+// Branchless exact SCReLU activation + int64 dot product for 16 units at QA=255, QB=64:
+// Since max |dot| <= 8.32M << 2^30, saturating add `vqaddq_s32(bias, d)` matches int64
+// for every possible int32 bias. Clamping `pos` to [0, 8129] bounds `x = pos * 8` to
+// [0, 65032] (uint16), where `((x + 1) + ((x + 1) >> 8)) >> 8` equals `min((pos * 8) / 255, 255)`
+// identically for every integer.
+[[nodiscard]] KOI_V10_NEON_ALWAYS_INLINE std::int64_t activate_16_qa255_qb64_neon(
+    const int32x4_t d0,
+    const int32x4_t d1,
+    const int32x4_t d2,
+    const int32x4_t d3,
+    const std::int32_t* const bias,
+    const std::int16_t* const out_w,
+    uint16x8_t& c01,
+    uint16x8_t& c23,
+    uint16x8_t& csq01,
+    uint16x8_t& csq23) noexcept {
+    const int32x4_t zero32 = vdupq_n_s32(0);
+    const int32x4_t cap32 = vdupq_n_s32(8129);
+    const uint16x8_t one16 = vdupq_n_u16(1);
+
+    const int32x4_t p0 = vminq_s32(vmaxq_s32(vqaddq_s32(vld1q_s32(bias + 0U), d0), zero32), cap32);
+    const int32x4_t p1 = vminq_s32(vmaxq_s32(vqaddq_s32(vld1q_s32(bias + 4U), d1), zero32), cap32);
+    const int32x4_t p2 = vminq_s32(vmaxq_s32(vqaddq_s32(vld1q_s32(bias + 8U), d2), zero32), cap32);
+    const int32x4_t p3 = vminq_s32(vmaxq_s32(vqaddq_s32(vld1q_s32(bias + 12U), d3), zero32), cap32);
+
+    const uint16x8_t p01 = vcombine_u16(
+        vmovn_u32(vreinterpretq_u32_s32(p0)), vmovn_u32(vreinterpretq_u32_s32(p1)));
+    const uint16x8_t p23 = vcombine_u16(
+        vmovn_u32(vreinterpretq_u32_s32(p2)), vmovn_u32(vreinterpretq_u32_s32(p3)));
+
+    const uint16x8_t y01 = vaddq_u16(vshlq_n_u16(p01, 3), one16);
+    const uint16x8_t y23 = vaddq_u16(vshlq_n_u16(p23, 3), one16);
+    c01 = vshrq_n_u16(vaddq_u16(y01, vshrq_n_u16(y01, 8)), 8);
+    c23 = vshrq_n_u16(vaddq_u16(y23, vshrq_n_u16(y23, 8)), 8);
+
+    csq01 = vmulq_u16(c01, c01);
+    csq23 = vmulq_u16(c23, c23);
+
+    const int16x8_t rw01 = vld1q_s16(out_w + 0U);
+    const int16x8_t rw23 = vld1q_s16(out_w + 8U);
+
+    const int32x4_t s0 = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(csq01)));
+    const int32x4_t s1 = vreinterpretq_s32_u32(vmovl_high_u16(csq01));
+    const int32x4_t s2 = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(csq23)));
+    const int32x4_t s3 = vreinterpretq_s32_u32(vmovl_high_u16(csq23));
+
+    const int32x4_t w0 = vmovl_s16(vget_low_s16(rw01));
+    const int32x4_t w1 = vmovl_high_s16(rw01);
+    const int32x4_t w2 = vmovl_s16(vget_low_s16(rw23));
+    const int32x4_t w3 = vmovl_high_s16(rw23);
+
+    int64x2_t acc0 = vmull_s32(vget_low_s32(s0), vget_low_s32(w0));
+    int64x2_t acc1 = vmull_high_s32(s0, w0);
+    acc0 = vmlal_s32(acc0, vget_low_s32(s1), vget_low_s32(w1));
+    acc1 = vmlal_high_s32(acc1, s1, w1);
+    acc0 = vmlal_s32(acc0, vget_low_s32(s2), vget_low_s32(w2));
+    acc1 = vmlal_high_s32(acc1, s2, w2);
+    acc0 = vmlal_s32(acc0, vget_low_s32(s3), vget_low_s32(w3));
+    acc1 = vmlal_high_s32(acc1, s3, w3);
+    return static_cast<std::int64_t>(vaddvq_s64(vaddq_s64(acc0, acc1)));
+}
+
+[[nodiscard]] KOI_V10_NEON_ALWAYS_INLINE std::int64_t finish_v10_l1_16_dots_neon(
+    const NnueNetwork& network,
+    const std::size_t bucket,
+    const int32x4_t d0,
+    const int32x4_t d1,
+    const int32x4_t d2,
+    const int32x4_t d3) noexcept {
+    if (network.qa == 255U && network.qb == 64U) {
+        uint16x8_t c01{};
+        uint16x8_t c23{};
+        uint16x8_t csq01{};
+        uint16x8_t csq23{};
+        std::int64_t res_dot = activate_16_qa255_qb64_neon(
+            d0, d1, d2, d3,
+            network.l1_bias.data() + bucket * 16U,
+            network.res_out_weights.data() + bucket * 16U,
+            c01, c23, csq01, csq23);
+        if (is_halfka_hm_v11(network.manifest)) {
+            const std::size_t l2_units = halfka_v11_l2_units(network.manifest);
+            if (l2_units == 16U && !network.l2_weights_transposed.empty()) {
+                // Dual activation inputs: in0 = (c*c) >> 9, in1 = (c*255) >> 9 == sat_sub(c, 1) >> 1.
+                const int8x16_t in0 = vreinterpretq_s8_u8(vshrq_n_u8(
+                    vcombine_u8(vshrn_n_u16(csq01, 8), vshrn_n_u16(csq23, 8)), 1));
+                const uint8x16_t c_u8 = vcombine_u8(vmovn_u16(c01), vmovn_u16(c23));
+                const int8x16_t in1 = vreinterpretq_s8_u8(
+                    vshrq_n_u8(vqsubq_u8(c_u8, vdupq_n_u8(1)), 1));
+
+                const std::int8_t* const wt =
+                    network.l2_weights_transposed.data() + bucket * (8U * 64U);
+                const int32x4_t zero = vdupq_n_s32(0);
+                int32x4_t a0 = vdotq_laneq_s32(zero, vld1q_s8(wt + 0U), in0, 0);
+                int32x4_t a1 = vdotq_laneq_s32(zero, vld1q_s8(wt + 16U), in0, 0);
+                int32x4_t a2 = vdotq_laneq_s32(zero, vld1q_s8(wt + 32U), in0, 0);
+                int32x4_t a3 = vdotq_laneq_s32(zero, vld1q_s8(wt + 48U), in0, 0);
+
+                int32x4_t b0 = vdotq_laneq_s32(zero, vld1q_s8(wt + 256U), in1, 0);
+                int32x4_t b1 = vdotq_laneq_s32(zero, vld1q_s8(wt + 272U), in1, 0);
+                int32x4_t b2 = vdotq_laneq_s32(zero, vld1q_s8(wt + 288U), in1, 0);
+                int32x4_t b3 = vdotq_laneq_s32(zero, vld1q_s8(wt + 304U), in1, 0);
+
+                a0 = vdotq_laneq_s32(a0, vld1q_s8(wt + 64U), in0, 1);
+                a1 = vdotq_laneq_s32(a1, vld1q_s8(wt + 80U), in0, 1);
+                a2 = vdotq_laneq_s32(a2, vld1q_s8(wt + 96U), in0, 1);
+                a3 = vdotq_laneq_s32(a3, vld1q_s8(wt + 112U), in0, 1);
+
+                b0 = vdotq_laneq_s32(b0, vld1q_s8(wt + 320U), in1, 1);
+                b1 = vdotq_laneq_s32(b1, vld1q_s8(wt + 336U), in1, 1);
+                b2 = vdotq_laneq_s32(b2, vld1q_s8(wt + 352U), in1, 1);
+                b3 = vdotq_laneq_s32(b3, vld1q_s8(wt + 368U), in1, 1);
+
+                a0 = vdotq_laneq_s32(a0, vld1q_s8(wt + 128U), in0, 2);
+                a1 = vdotq_laneq_s32(a1, vld1q_s8(wt + 144U), in0, 2);
+                a2 = vdotq_laneq_s32(a2, vld1q_s8(wt + 160U), in0, 2);
+                a3 = vdotq_laneq_s32(a3, vld1q_s8(wt + 176U), in0, 2);
+
+                b0 = vdotq_laneq_s32(b0, vld1q_s8(wt + 384U), in1, 2);
+                b1 = vdotq_laneq_s32(b1, vld1q_s8(wt + 400U), in1, 2);
+                b2 = vdotq_laneq_s32(b2, vld1q_s8(wt + 416U), in1, 2);
+                b3 = vdotq_laneq_s32(b3, vld1q_s8(wt + 432U), in1, 2);
+
+                a0 = vdotq_laneq_s32(a0, vld1q_s8(wt + 192U), in0, 3);
+                a1 = vdotq_laneq_s32(a1, vld1q_s8(wt + 208U), in0, 3);
+                a2 = vdotq_laneq_s32(a2, vld1q_s8(wt + 224U), in0, 3);
+                a3 = vdotq_laneq_s32(a3, vld1q_s8(wt + 240U), in0, 3);
+
+                b0 = vdotq_laneq_s32(b0, vld1q_s8(wt + 448U), in1, 3);
+                b1 = vdotq_laneq_s32(b1, vld1q_s8(wt + 464U), in1, 3);
+                b2 = vdotq_laneq_s32(b2, vld1q_s8(wt + 480U), in1, 3);
+                b3 = vdotq_laneq_s32(b3, vld1q_s8(wt + 496U), in1, 3);
+
+                uint16x8_t c2_01{};
+                uint16x8_t c2_23{};
+                uint16x8_t c2sq_01{};
+                uint16x8_t c2sq_23{};
+                res_dot += activate_16_qa255_qb64_neon(
+                    vaddq_s32(a0, b0), vaddq_s32(a1, b1), vaddq_s32(a2, b2), vaddq_s32(a3, b3),
+                    network.l2_bias.data() + bucket * 16U,
+                    network.res2_out_weights.data() + bucket * 16U,
+                    c2_01, c2_23, c2sq_01, c2sq_23);
+                return res_dot;
+            }
+            alignas(16) std::int32_t c_vals[16];
+            vst1q_s32(c_vals + 0U, vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(c01))));
+            vst1q_s32(c_vals + 4U, vreinterpretq_s32_u32(vmovl_high_u16(c01)));
+            vst1q_s32(c_vals + 8U, vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(c23))));
+            vst1q_s32(c_vals + 12U, vreinterpretq_s32_u32(vmovl_high_u16(c23)));
+            res_dot += finish_v11_dual_l2_neon(network, bucket, 16U, c_vals);
+        }
+        return res_dot;
+    }
+    alignas(16) std::int32_t dots[16];
+    vst1q_s32(dots + 0U, d0);
+    vst1q_s32(dots + 4U, d1);
+    vst1q_s32(dots + 8U, d2);
+    vst1q_s32(dots + 12U, d3);
+    return finish_v10_l1_16_dots<1>(network, bucket, dots);
+}
+
 // Specialized v10 inference for H=256, L1=16 using transposed 4-byte-chunk
 // L1 weights (`[bucket][chunk][unit][4]`) and 16 independent int32x4 SDOT
 // accumulators to hide ARM64 SDOT latency with zero stack x_q traffic.
@@ -1975,13 +2133,13 @@ template <int SimdMode = 0>
         static_cast<std::int64_t>(vaddlvq_s32(acc1)) +
         static_cast<std::int64_t>(vaddlvq_s32(acc2)) +
         static_cast<std::int64_t>(vaddlvq_s32(acc3));
-    alignas(16) std::int32_t dots[16];
-    vst1q_s32(dots + 0, vaddq_s32(vaddq_s32(a0_l1, b0_l1), vaddq_s32(c0_l1, d0_l1)));
-    vst1q_s32(dots + 4, vaddq_s32(vaddq_s32(a1_l1, b1_l1), vaddq_s32(c1_l1, d1_l1)));
-    vst1q_s32(dots + 8, vaddq_s32(vaddq_s32(a2_l1, b2_l1), vaddq_s32(c2_l1, d2_l1)));
-    vst1q_s32(dots + 12, vaddq_s32(vaddq_s32(a3_l1, b3_l1), vaddq_s32(c3_l1, d3_l1)));
+    const int32x4_t l1_d0 = vaddq_s32(vaddq_s32(a0_l1, b0_l1), vaddq_s32(c0_l1, d0_l1));
+    const int32x4_t l1_d1 = vaddq_s32(vaddq_s32(a1_l1, b1_l1), vaddq_s32(c1_l1, d1_l1));
+    const int32x4_t l1_d2 = vaddq_s32(vaddq_s32(a2_l1, b2_l1), vaddq_s32(c2_l1, d2_l1));
+    const int32x4_t l1_d3 = vaddq_s32(vaddq_s32(a3_l1, b3_l1), vaddq_s32(c3_l1, d3_l1));
     return scale_v10_output(
-        network, bucket, skip_dot, finish_v10_l1_16_dots<1>(network, bucket, dots));
+        network, bucket, skip_dot,
+        finish_v10_l1_16_dots_neon(network, bucket, l1_d0, l1_d1, l1_d2, l1_d3));
 }
 #endif
 
@@ -2235,6 +2393,131 @@ template <typename SumT, bool WriteAccumulator = true>
 #endif
 
 #if KOI_NNUE_COMPILED_AVX2
+[[nodiscard]] inline std::int64_t activate_16_qa255_qb64_avx2(
+    const __m256i d0,
+    const __m256i d1,
+    const std::int32_t* const bias,
+    const std::int16_t* const out_w,
+    __m256i& c16,
+    __m256i& csq16) noexcept {
+    const __m256i zero = _mm256_setzero_si256();
+    // Clamp int32 bias to +-64M before adding int32 dot (|dot| <= 33.3M for 2H <= 2048)
+    // so bias + dot never overflows int32 while preserving exact [0, 8129] clamping
+    // for every possible int32 bias.
+    const __m256i bias_min = _mm256_set1_epi32(-64'000'000);
+    const __m256i bias_max = _mm256_set1_epi32(64'000'000);
+    const __m256i cap32 = _mm256_set1_epi32(8129);
+    const __m256i one16 = _mm256_set1_epi16(1);
+
+    const __m256i b0 = _mm256_min_epi32(
+        _mm256_max_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(bias)), bias_min),
+        bias_max);
+    const __m256i b1 = _mm256_min_epi32(
+        _mm256_max_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(bias + 8U)), bias_min),
+        bias_max);
+    const __m256i p0 = _mm256_min_epi32(_mm256_max_epi32(_mm256_add_epi32(b0, d0), zero), cap32);
+    const __m256i p1 = _mm256_min_epi32(_mm256_max_epi32(_mm256_add_epi32(b1, d1), zero), cap32);
+
+    const __m256i p16 = _mm256_permute4x64_epi64(_mm256_packus_epi32(p0, p1), _MM_SHUFFLE(3, 1, 2, 0));
+    const __m256i y16 = _mm256_add_epi16(_mm256_slli_epi16(p16, 3), one16);
+    c16 = _mm256_srli_epi16(_mm256_add_epi16(y16, _mm256_srli_epi16(y16, 8)), 8);
+    csq16 = _mm256_mullo_epi16(c16, c16);
+
+    const __m256i csq_lo = _mm256_cvtepu16_epi32(_mm256_castsi256_si128(csq16));
+    const __m256i csq_hi = _mm256_cvtepu16_epi32(_mm256_extracti128_si256(csq16, 1));
+    const __m256i w_lo = _mm256_cvtepi16_epi32(
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(out_w)));
+    const __m256i w_hi = _mm256_cvtepi16_epi32(
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(out_w + 8U)));
+
+    const __m256i prod0 = _mm256_mul_epi32(csq_lo, w_lo);
+    const __m256i prod1 = _mm256_mul_epi32(
+        _mm256_srli_epi64(csq_lo, 32), _mm256_srli_epi64(w_lo, 32));
+    const __m256i prod2 = _mm256_mul_epi32(csq_hi, w_hi);
+    const __m256i prod3 = _mm256_mul_epi32(
+        _mm256_srli_epi64(csq_hi, 32), _mm256_srli_epi64(w_hi, 32));
+    const __m256i sum64 = _mm256_add_epi64(
+        _mm256_add_epi64(prod0, prod1), _mm256_add_epi64(prod2, prod3));
+    alignas(32) std::int64_t lanes[4];
+    _mm256_store_si256(reinterpret_cast<__m256i*>(lanes), sum64);
+    return lanes[0] + lanes[1] + lanes[2] + lanes[3];
+}
+
+[[nodiscard]] inline std::int64_t finish_v10_l1_16_dots_avx2(
+    const NnueNetwork& network,
+    const std::size_t bucket,
+    const __m256i d0,
+    const __m256i d1) noexcept {
+    if (network.qa == 255U && network.qb == 64U) {
+        __m256i c16{};
+        __m256i csq16{};
+        std::int64_t res_dot = activate_16_qa255_qb64_avx2(
+            d0, d1,
+            network.l1_bias.data() + bucket * 16U,
+            network.res_out_weights.data() + bucket * 16U,
+            c16, csq16);
+        if (is_halfka_hm_v11(network.manifest)) {
+            const std::size_t l2_units = halfka_v11_l2_units(network.manifest);
+            if (l2_units == 16U && !network.l2_weights_transposed.empty()) {
+                const __m256i one16 = _mm256_set1_epi16(1);
+                const __m256i in0_16 = _mm256_srli_epi16(csq16, 9);
+                const __m256i in1_16 = _mm256_srli_epi16(_mm256_subs_epu16(c16, one16), 1);
+                const __m256i l2_in = _mm256_permute4x64_epi64(
+                    _mm256_packus_epi16(in0_16, in1_16), _MM_SHUFFLE(3, 1, 2, 0));
+                alignas(32) std::int32_t chunks32[8];
+                _mm256_store_si256(reinterpret_cast<__m256i*>(chunks32), l2_in);
+
+                const std::int8_t* const wt =
+                    network.l2_weights_transposed.data() + bucket * (8U * 64U);
+                const __m256i zero = _mm256_setzero_si256();
+                __m256i a0 = zero;
+                __m256i a1 = zero;
+                __m256i b0 = zero;
+                __m256i b1 = zero;
+                for (std::size_t c = 0; c < 8U; c += 2U) {
+                    const __m256i vx0 = _mm256_set1_epi32(chunks32[c]);
+                    const __m256i vx1 = _mm256_set1_epi32(chunks32[c + 1U]);
+                    const std::int8_t* const w0 = wt + c * 64U;
+                    const std::int8_t* const w1 = w0 + 64U;
+                    const __m256i p00 = _mm256_maddubs_epi16(
+                        vx0, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w0)));
+                    const __m256i p01 = _mm256_maddubs_epi16(
+                        vx0, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w0 + 32U)));
+                    const __m256i p10 = _mm256_maddubs_epi16(
+                        vx1, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w1)));
+                    const __m256i p11 = _mm256_maddubs_epi16(
+                        vx1, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w1 + 32U)));
+                    a0 = _mm256_add_epi32(a0, _mm256_madd_epi16(p00, one16));
+                    a1 = _mm256_add_epi32(a1, _mm256_madd_epi16(p01, one16));
+                    b0 = _mm256_add_epi32(b0, _mm256_madd_epi16(p10, one16));
+                    b1 = _mm256_add_epi32(b1, _mm256_madd_epi16(p11, one16));
+                }
+                __m256i c2_16{};
+                __m256i c2sq_16{};
+                res_dot += activate_16_qa255_qb64_avx2(
+                    _mm256_add_epi32(a0, b0), _mm256_add_epi32(a1, b1),
+                    network.l2_bias.data() + bucket * 16U,
+                    network.res2_out_weights.data() + bucket * 16U,
+                    c2_16, c2sq_16);
+                return res_dot;
+            }
+            alignas(32) std::int32_t c_vals[16];
+            _mm256_store_si256(
+                reinterpret_cast<__m256i*>(c_vals),
+                _mm256_cvtepu16_epi32(_mm256_castsi256_si128(c16)));
+            _mm256_store_si256(
+                reinterpret_cast<__m256i*>(c_vals + 8U),
+                _mm256_cvtepu16_epi32(_mm256_extracti128_si256(c16, 1)));
+            res_dot += finish_v11_dual_l2_avx2(network, bucket, 16U, c_vals);
+        }
+        return res_dot;
+    }
+    alignas(32) std::int32_t dots[16];
+    _mm256_store_si256(reinterpret_cast<__m256i*>(dots), d0);
+    _mm256_store_si256(reinterpret_cast<__m256i*>(dots + 8U), d1);
+    return finish_v10_l1_16_dots<2>(network, bucket, dots);
+}
+
 template <typename SumT, bool WriteAccumulator = true>
 [[nodiscard]] int finish_inference_v10_avx2_t(const NnueNetwork& network,
                                               std::span<const SumT> own_sums,
@@ -2402,11 +2685,8 @@ template <typename SumT, bool WriteAccumulator = true>
             a0 = _mm256_add_epi32(a0, _mm256_madd_epi16(p00, ones16));
             a1 = _mm256_add_epi32(a1, _mm256_madd_epi16(p01, ones16));
         }
-        alignas(32) std::int32_t dots[16];
-        _mm256_store_si256(reinterpret_cast<__m256i*>(dots), a0);
-        _mm256_store_si256(reinterpret_cast<__m256i*>(dots + 8), a1);
         return scale_v10_output(
-            network, bucket, skip_dot, finish_v10_l1_16_dots<2>(network, bucket, dots));
+            network, bucket, skip_dot, finish_v10_l1_16_dots_avx2(network, bucket, a0, a1));
     }
 
     const std::int8_t* const l1_w_bucket =

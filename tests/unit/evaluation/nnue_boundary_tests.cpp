@@ -3182,9 +3182,49 @@ void test_v11_inference_paths_agree() {
                 const auto encoded = koi::NnueLoader::serialize(variant);
                 require(encoded.has_value(), "v11 H=256 fixture must serialize");
                 const auto loaded = koi::NnueLoader::load(*encoded);
-                require(loaded.has_value() && !loaded->l1_weights_transposed.empty(),
-                        "loaded v11 H=256 fixture must populate transposed L1 cache");
+                require(loaded.has_value() && !loaded->l1_weights_transposed.empty() &&
+                            !loaded->l2_weights_transposed.empty(),
+                        "loaded v11 H=256 fixture must populate transposed L1 and L2 caches");
                 run_checks(std::make_shared<const koi::NnueNetwork>(*loaded));
+
+                // Adversarial bias/weight corners exercising exact branchless SIMD
+                // clamping at INT32_MIN/INT32_MAX, +-64M, and exact /255 threshold 8128/8129/8130.
+                koi::NnueNetwork extreme = *loaded;
+                const std::array<std::int32_t, 16> extreme_biases{{
+                    std::numeric_limits<std::int32_t>::min(),
+                    std::numeric_limits<std::int32_t>::max(),
+                    -64'000'001,
+                    64'000'001,
+                    -10'000'000,
+                    10'000'000,
+                    -1,
+                    0,
+                    1,
+                    254,
+                    255,
+                    8128,
+                    8129,
+                    8130,
+                    -8129,
+                    16384,
+                }};
+                for (std::size_t idx = 0; idx < extreme.l1_bias.size(); ++idx) {
+                    extreme.l1_bias[idx] = extreme_biases[idx % extreme_biases.size()];
+                }
+                for (std::size_t idx = 0; idx < extreme.l2_bias.size(); ++idx) {
+                    extreme.l2_bias[idx] = extreme_biases[(idx + 5U) % extreme_biases.size()];
+                }
+                for (std::size_t idx = 0; idx < extreme.res_out_weights.size(); ++idx) {
+                    extreme.res_out_weights[idx] = (idx % 2U == 0U)
+                        ? std::numeric_limits<std::int16_t>::max()
+                        : std::numeric_limits<std::int16_t>::min();
+                }
+                for (std::size_t idx = 0; idx < extreme.res2_out_weights.size(); ++idx) {
+                    extreme.res2_out_weights[idx] = (idx % 2U == 0U)
+                        ? std::numeric_limits<std::int16_t>::min()
+                        : std::numeric_limits<std::int16_t>::max();
+                }
+                run_checks(std::make_shared<const koi::NnueNetwork>(std::move(extreme)));
             }
         }
     }

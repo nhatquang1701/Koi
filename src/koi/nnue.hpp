@@ -183,6 +183,10 @@ struct NnueNetwork {
     // (`[bucket][chunk][unit][4]` when `(2 * hidden_units) % 4 == 0`).
     // Not serialized; populated automatically by `NnueLoader::load()`.
     std::vector<std::int8_t> l1_weights_transposed;
+    // Derived load-time cache for v11 transposed 4-byte-chunk L2 weights
+    // (`[bucket][chunk][unit][4]` when `(2 * l1_units) % 4 == 0`).
+    // Not serialized; populated automatically by `NnueLoader::load()`.
+    std::vector<std::int8_t> l2_weights_transposed;
 
 };
 
