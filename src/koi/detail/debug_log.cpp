@@ -84,6 +84,7 @@ bool DebugLog::ensure_open_locked(const std::filesystem::path& target) {
     if (!is_openable_regular_file(target)) {
         return false;
     }
+    file_.clear();
     file_.open(target, std::ios::binary | std::ios::app);
     return file_.is_open();
 }

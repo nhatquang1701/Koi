@@ -4661,6 +4661,66 @@ void test_auto_syzygy_load_after_interrupted_perft_and_ponderhit_infinite_wait()
     }
 }
 
+void test_syzygy_probe_limit_preserves_lazy_auto_discovery() {
+    koi::test::TempDirectory temp;
+    const std::filesystem::path syzygy_dir = temp.path() / "syzygy";
+    std::filesystem::create_directories(syzygy_dir);
+    {
+        std::ofstream tb(syzygy_dir / "KQvK.rtbw", std::ios::binary);
+        const std::array<unsigned char, 272> payload{0x71, 0xE8, 0x23, 0x5D, 0x01};
+        tb.write(reinterpret_cast<const char*>(payload.data()),
+                 static_cast<std::streamsize>(payload.size()));
+    }
+
+    // 1. Setting SyzygyProbeLimit before an explicit empty SyzygyPath must not
+    //    prematurely load the auto-detected directory.
+    {
+        std::istringstream input(
+            "setoption name SyzygyProbeLimit value 6\n"
+            "setoption name SyzygyPath value\n"
+            "isready\n"
+            "quit\n");
+        std::ostringstream output;
+        std::ostringstream diagnostics;
+        koi::UciController controller(
+            input, output, diagnostics,
+            koi::SearchService(std::make_shared<koi::test::MaterialEvaluator>()), temp.path());
+        require(controller.run() == 0 && diagnostics.str().empty(),
+                "SyzygyProbeLimit followed by empty SyzygyPath must exit cleanly");
+        const std::string text = output.str();
+        require(text.find("info string syzygy detected:") == std::string::npos &&
+                    text.find("info string Syzygy:") == std::string::npos,
+                "SyzygyProbeLimit before empty SyzygyPath must not load auto-detected tables; got:\n" +
+                    text);
+    }
+
+    // 2. Setting SyzygyProbeLimit before isready must defer auto-Syzygy loading
+    //    until isready and emit the Syzygy load diagnostic only once.
+    {
+        std::istringstream input(
+            "setoption name SyzygyProbeLimit value 6\n"
+            "isready\n"
+            "quit\n");
+        std::ostringstream output;
+        std::ostringstream diagnostics;
+        koi::UciController controller(
+            input, output, diagnostics,
+            koi::SearchService(std::make_shared<koi::test::MaterialEvaluator>()), temp.path());
+        require(controller.run() == 0 && diagnostics.str().empty(),
+                "SyzygyProbeLimit before isready must exit cleanly");
+        const std::string text = output.str();
+        const std::size_t first_detected = text.find("info string syzygy detected:");
+        const std::size_t first_status = text.find("info string Syzygy:");
+        const std::size_t second_status = first_status == std::string::npos
+            ? std::string::npos
+            : text.find("info string Syzygy:", first_status + 1);
+        require(first_detected != std::string::npos && first_status != std::string::npos &&
+                    first_detected < first_status && second_status == std::string::npos,
+                "SyzygyProbeLimit before isready must load auto-detected Syzygy exactly once after detection; got:\n" +
+                    text);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -4763,6 +4823,8 @@ int main(int argc, char** argv) {
          test_xboard_multimove_without_ping_evalfile_reapply_after_hce_and_readyok_reap},
         {"Auto-Syzygy load after interrupted perft and ponderhit infinite wait",
          test_auto_syzygy_load_after_interrupted_perft_and_ponderhit_infinite_wait},
+        {"SyzygyProbeLimit preserves lazy auto-discovery",
+         test_syzygy_probe_limit_preserves_lazy_auto_discovery},
     };
 
     return koi::test::run_tests(tests, argc, argv);

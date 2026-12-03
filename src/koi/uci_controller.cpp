@@ -1248,7 +1248,13 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
     case UciOptionId::syzygy_probe_limit:
         apply_unsigned(*option, syzygy_probe_limit_, [this](std::uint64_t limit) {
             syzygy_probe_limit_ = static_cast<std::uint8_t>(limit);
-            rebuild_syzygy();
+            // Only rebuild when tables have already been configured (explicit
+            // SyzygyPath or completed auto-discovery); otherwise keep lazy
+            // auto-discovery deferred so a subsequent empty SyzygyPath can
+            // still disable it and isready/go never double-loads.
+            if (syzygy_configured_) {
+                rebuild_syzygy();
+            }
         });
         break;
 
