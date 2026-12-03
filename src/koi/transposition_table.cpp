@@ -690,6 +690,9 @@ void TranspositionTable::clear() noexcept {
         storage->clear_epoch.store(static_cast<std::uint8_t>(epoch + 1U),
                                    std::memory_order_relaxed);
     }
+    // All pre-clear entries are invalidated by clear_epoch, so reset the
+    // generation counter to 1 to prevent cross-game wraparound sweeps.
+    storage->generation.store(1, std::memory_order_relaxed);
 }
 
 void TranspositionTable::new_generation() noexcept {

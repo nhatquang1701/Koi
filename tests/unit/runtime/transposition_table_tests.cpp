@@ -456,6 +456,18 @@ void test_clear_and_generation_wraparound_purge_stale_entries() {
         table.probe(0xBEEFULL), "post-wraparound store must probe cleanly");
     require(fresh.score == 88 && fresh.generation_age == 0,
             "post-wraparound entry must report score and zero generation age");
+
+    // Clear Hash must also reset the generation counter back to 1 so fresh
+    // games never inherit a near-wraparound generation from prior games.
+    for (int i = 0; i < 40; ++i) {
+        table.new_generation();
+    }
+    table.clear();
+    table.store(0xFACEULL, 5, 19, TranspositionBound::exact, move);
+    const auto after_clear = koi::test::require_value(
+        table.probe(0xFACEULL), "post-clear store must probe cleanly");
+    require(after_clear.generation == 1 && after_clear.generation_age == 0,
+            "clear must reset generation back to 1");
 }
 
 } // namespace

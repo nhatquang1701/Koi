@@ -563,6 +563,7 @@ private:
             tablebase_binding_, root_color_, contempt_cp_);
         SearchContext& context = *context_storage;
         std::uint64_t seen_sequence = 0;
+        std::uint64_t cumulative_visited = 0;
 
         for (;;) {
             std::shared_ptr<Job> job;
@@ -579,10 +580,10 @@ private:
 
             SearchTableAccess::ScopedSessionPin tt_pin(context.table_access);
             seen_sequence = job->sequence;
-            // Total visited nodes before this job. The per-job stats reset
-            // below, so combining the base with the running job counters
+            // Cumulative visited nodes completed before this job. The per-job
+            // stats reset in begin_iteration(), so adding running job counters
             // yields a monotonic high-water mark for interim progress lines.
-            const std::uint64_t job_base = context.stats.nodes + context.stats.qnodes;
+            const std::uint64_t job_base = cumulative_visited;
             context.begin_iteration(&job->aborted);
             // The serial root search initializes ply zero before descending
             // into its children. Root-parallel workers start directly at ply
@@ -813,6 +814,8 @@ private:
                     std::memory_order_relaxed);
             }
 
+            cumulative_visited = job_base + context.stats.nodes + context.stats.qnodes;
+            live_visited_[worker_index].store(cumulative_visited, std::memory_order_relaxed);
             (*job->worker_stats)[worker_index] = context.stats;
             {
                 std::lock_guard lock(mutex_);

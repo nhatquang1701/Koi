@@ -198,8 +198,9 @@ public:
             // the reference direction (the old -1 searched deeper instead).
             ++reduction;
         }
-        // Moves with history_score >= 128 are excluded from reduction via
-        // high_history_exclusion above, so only negative history adjusts LMR.
+        // Moves with history_score >= kHighHistoryLmrExclusionThreshold (4,096)
+        // are excluded from reduction via high_history_exclusion above, so only
+        // negative history increases LMR here.
         if (history_score < -512) {
             ++reduction;
         }
