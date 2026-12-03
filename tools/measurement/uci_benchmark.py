@@ -340,7 +340,12 @@ def _search_position(process: subprocess.Popen[str], lines: queue.Queue[Any], fe
             if stop_sent_at is not None:
                 raise TimeoutError("timed out waiting for bestmove after stop") from exc
             raise
-        if line.casefold().startswith("info string invalid position"):
+        if line.casefold().startswith((
+            "info string invalid position",
+            "info string invalid fen",
+            "info string missing position",
+            "info string invalid move",
+        )):
             raise RuntimeError(f"engine rejected FEN: {fen}")
         row = _parse_info(line)
         if row:

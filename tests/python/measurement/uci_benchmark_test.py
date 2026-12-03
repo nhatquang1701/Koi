@@ -540,6 +540,41 @@ for raw in sys.stdin:
                         timeout_seconds=bad_timeout,
                     )
 
+    def test_search_position_rejects_koi_invalid_fen_diagnostic(self):
+        fake_engine_code = (
+            "import sys\n"
+            "for raw in sys.stdin:\n"
+            "    line = raw.strip()\n"
+            "    if line == 'uci':\n"
+            "        print('id name Fake Koi', flush=True)\n"
+            "        print('option name Hash type spin default 64 min 1 max 1024', flush=True)\n"
+            "        print('option name Threads type spin default 1 min 1 max 16', flush=True)\n"
+            "        print('uciok', flush=True)\n"
+            "    elif line == 'isready':\n"
+            "        print('readyok', flush=True)\n"
+            "    elif line.startswith('position fen '):\n"
+            "        print('info string invalid FEN', flush=True)\n"
+            "    elif line.startswith('go '):\n"
+            "        print('bestmove e2e4', flush=True)\n"
+            "    elif line == 'quit':\n"
+            "        break\n"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            fake_engine = root / "fake_koi.py"
+            fake_engine.write_text(fake_engine_code, encoding="utf-8")
+            corpus_path = root / "bad.fen"
+            corpus_path.write_text("not-a-valid-fen\n", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "engine rejected FEN: not-a-valid-fen"):
+                uci_benchmark.run_benchmark(
+                    engines=[("koi", [sys.executable, str(fake_engine)])],
+                    corpus_path=corpus_path,
+                    source_revision="abc1234",
+                    hash_mb=16,
+                    depth=1,
+                    timeout_seconds=5,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
