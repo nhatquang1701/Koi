@@ -390,8 +390,8 @@ void UciController::apply_pending_xboard_move() {
 
 void UciController::start_xboard_search(const bool analyze_mode) {
     const auto search_started = std::chrono::steady_clock::now();
-    ensure_auto_syzygy_loaded();
     stop_and_suppress_active_search();
+    ensure_auto_syzygy_loaded();
     apply_pending_xboard_move();
     if (!analyze_mode && !position_.has_legal_move()) {
         std::lock_guard lock(output_mutex_);
@@ -1377,7 +1377,6 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
 
 void UciController::handle_go(const std::string_view args) {
     const auto go_received = std::chrono::steady_clock::now();
-    ensure_auto_syzygy_loaded();
     ProtocolMode current_protocol = ProtocolMode::uci;
     {
         std::lock_guard lock(output_mutex_);
@@ -1405,6 +1404,7 @@ void UciController::handle_go(const std::string_view args) {
         limits.movetime = kBareGoFallback;
     }
     stop_and_suppress_active_search();
+    ensure_auto_syzygy_loaded();
 
     if (limits.ponder) {
         ponder_origin_ = position_;
@@ -2040,7 +2040,8 @@ void UciController::handle_ponderhit() {
             ponder_predicted_move_.reset();
             ponder_expected_move_.reset();
             active_ponder_ = false;
-            active_search_unbounded_ = converted.infinite || converted.ponder;
+            active_search_unbounded_ =
+                converted_for_timing.infinite || converted_for_timing.ponder;
             state_ = ControllerState::Searching;
             generation = generation_;
         }

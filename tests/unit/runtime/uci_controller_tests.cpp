@@ -4582,6 +4582,85 @@ void test_xboard_multimove_without_ping_evalfile_reapply_after_hce_and_readyok_r
     }
 }
 
+void test_auto_syzygy_load_after_interrupted_perft_and_ponderhit_infinite_wait() {
+    // 1. `go perft` must not trigger auto-Syzygy loading, while a subsequent
+    //    `go` that interrupts an active `perft` (with no intervening `stop` or
+    //    `isready`) must load auto-detected Syzygy after stopping `perft`.
+    {
+        koi::test::TempDirectory temp;
+        const std::filesystem::path syzygy_dir = temp.path() / "syzygy";
+        std::filesystem::create_directories(syzygy_dir);
+        {
+            std::ofstream tb(syzygy_dir / "KQvK.rtbw", std::ios::binary);
+            const std::array<unsigned char, 272> payload{0x71, 0xE8, 0x23, 0x5D, 0x01};
+            tb.write(reinterpret_cast<const char*>(payload.data()),
+                     static_cast<std::streamsize>(payload.size()));
+        }
+
+        // First verify `go perft 1` alone does not load auto-detected Syzygy.
+        {
+            std::istringstream input("position startpos\ngo perft 1\nwait\nquit\n");
+            std::ostringstream output;
+            std::ostringstream diagnostics;
+            koi::UciController controller(
+                input, output, diagnostics,
+                koi::SearchService(std::make_shared<koi::test::MaterialEvaluator>()), temp.path());
+            require(controller.run() == 0 && diagnostics.str().empty(),
+                    "go perft 1 session must exit cleanly");
+            const std::string text = output.str();
+            require(text.find("info string syzygy detected:") == std::string::npos,
+                    "go perft must not trigger lazy auto-Syzygy loading; got:\n" + text);
+        }
+
+        // Next interrupt a long `perft` directly with `go depth 1` (no `stop`/`isready`).
+        {
+            std::istringstream input("position startpos\ngo perft 6\ngo depth 1\nwait\nquit\n");
+            std::ostringstream output;
+            std::ostringstream diagnostics;
+            koi::UciController controller(
+                input, output, diagnostics,
+                koi::SearchService(std::make_shared<koi::test::MaterialEvaluator>()), temp.path());
+            require(controller.run() == 0 && diagnostics.str().empty(),
+                    "go depth 1 interrupting perft must exit cleanly");
+            const std::string text = output.str();
+            require(text.find("info string syzygy detected:") != std::string::npos,
+                    "go interrupting active perft must load auto-detected Syzygy after stopping perft; got:\n" +
+                        text);
+            require(text.find("bestmove ") != std::string::npos,
+                    "go interrupting active perft must still produce a bestmove; got:\n" + text);
+        }
+    }
+
+    // 2. `go ponder infinite` -> `ponderhit` must keep `active_search_unbounded_`
+    //    true so `wait` refuses cleanly instead of deadlocking.
+    {
+        const ControllerResult result = run_controller(
+            "position startpos\n"
+            "go ponder infinite\n"
+            "ponderhit\n"
+            "wait\n"
+            "stop\n"
+            "quit\n");
+        require(result.exit_code == 0 && result.diagnostics.empty(),
+                "ponder infinite -> ponderhit -> wait -> stop must exit cleanly");
+        require(result.output.find("info string wait ignored: active search has no finite limit") !=
+                    std::string::npos,
+                "ponderhit on `go ponder infinite` must remain marked unbounded; got:\n" +
+                    result.output);
+        std::size_t bestmove_count = 0;
+        std::istringstream lines(result.output);
+        std::string line;
+        while (std::getline(lines, line)) {
+            if (line.rfind("bestmove ", 0) == 0) {
+                ++bestmove_count;
+            }
+        }
+        require(bestmove_count == 1,
+                "ponder infinite -> ponderhit -> stop must emit exactly one bestmove; got:\n" +
+                    result.output);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -4682,6 +4761,8 @@ int main(int argc, char** argv) {
          test_bootstrap_hash_materialization_utf8_initial_paths_and_relative_syzygy_noop},
         {"XBoard multi-move without ping, EvalFile reload after HCE, and readyok reap",
          test_xboard_multimove_without_ping_evalfile_reapply_after_hce_and_readyok_reap},
+        {"Auto-Syzygy load after interrupted perft and ponderhit infinite wait",
+         test_auto_syzygy_load_after_interrupted_perft_and_ponderhit_infinite_wait},
     };
 
     return koi::test::run_tests(tests, argc, argv);
