@@ -639,7 +639,7 @@ template <typename MoveSink>
 }
 
 template <bool IncludeCheckFlags, bool QuietChecksOnly, bool DropNonCheckingQuiets,
-          bool StopOnFirstCheck = false>
+          bool StopOnFirstCheck = false, bool LazyProbe = false>
 class SearchMetadataSink {
 public:
     using MetadataTag = void;
@@ -662,32 +662,37 @@ private:
           storage_(output != nullptr ? output->begin() : nullptr),
           count_(output != nullptr ? output->size() : 0U),
           position_key_(state.key) {
-        if constexpr (!IncludeCheckFlags) {
-            return;
+        if constexpr (IncludeCheckFlags && !LazyProbe) {
+            init_eager_probe();
         }
-        const std::size_t side_idx = state.side == Color::white ? 0U : 1U;
+    }
+
+    void init_eager_probe() noexcept {
+        probe_ready_ = true;
+        const std::size_t side_idx = state_.side == Color::white ? 0U : 1U;
         const std::size_t opp_idx = 1U - side_idx;
-        enemy_king_ = state.piece_bitboards[opp_idx][static_cast<std::size_t>(PieceType::king)];
+        enemy_king_ = state_.piece_bitboards[opp_idx][static_cast<std::size_t>(PieceType::king)];
         friendly_rook_queen_ =
-            state.piece_bitboards[side_idx][static_cast<std::size_t>(PieceType::rook)] |
-            state.piece_bitboards[side_idx][static_cast<std::size_t>(PieceType::queen)];
+            state_.piece_bitboards[side_idx][static_cast<std::size_t>(PieceType::rook)] |
+            state_.piece_bitboards[side_idx][static_cast<std::size_t>(PieceType::queen)];
         friendly_bishop_queen_ =
-            state.piece_bitboards[side_idx][static_cast<std::size_t>(PieceType::bishop)] |
-            state.piece_bitboards[side_idx][static_cast<std::size_t>(PieceType::queen)];
-        const std::uint64_t promo_pawns =
-            state.piece_bitboards[side_idx][static_cast<std::size_t>(PieceType::pawn)] &
-            (state.side == Color::white ? 0x00FF000000000000ULL : 0x000000000000FF00ULL);
+            state_.piece_bitboards[side_idx][static_cast<std::size_t>(PieceType::bishop)] |
+            state_.piece_bitboards[side_idx][static_cast<std::size_t>(PieceType::queen)];
+        const std::uint64_t promo_pawns = QuietChecksOnly
+            ? 0ULL
+            : (state_.piece_bitboards[side_idx][static_cast<std::size_t>(PieceType::pawn)] &
+               (state_.side == Color::white ? 0x00FF000000000000ULL : 0x000000000000FF00ULL));
         if (enemy_king_ != 0 && (enemy_king_ & (enemy_king_ - 1U)) == 0U) {
             king_square_ = static_cast<int>(std::countr_zero(enemy_king_));
             rook_rays_pre_ = (friendly_rook_queen_ | promo_pawns) != 0
-                ? detail::rook_attacks(king_square_, state.occupied)
+                ? detail::rook_attacks(king_square_, state_.occupied)
                 : 0ULL;
             bishop_rays_pre_ = (friendly_bishop_queen_ | promo_pawns) != 0
-                ? detail::bishop_attacks(king_square_, state.occupied)
+                ? detail::bishop_attacks(king_square_, state_.occupied)
                 : 0ULL;
             pre_rays_ = rook_rays_pre_ | bishop_rays_pre_;
             direct_pawn_checks_ =
-                detail::pawn_attackers_of(king_square_, state.side == Color::white);
+                detail::pawn_attackers_of(king_square_, state_.side == Color::white);
             direct_knight_checks_ = detail::knight_attacks(king_square_);
             direct_king_checks_ = detail::king_attacks(king_square_);
             const bool already_checking_sliders =
@@ -695,38 +700,80 @@ private:
                  (bishop_rays_pre_ & friendly_bishop_queen_)) != 0;
             can_fast_direct_ = !already_checking_sliders;
             if (can_fast_direct_) {
-                const std::uint64_t friendly = state.occupancy[side_idx];
-                const std::uint64_t rook_snipers = friendly_rook_queen_ != 0
-                    ? (detail::rook_pseudo_attacks(king_square_) & friendly_rook_queen_)
-                    : 0ULL;
-                const std::uint64_t rook_blockers =
-                    rook_snipers != 0 ? (rook_rays_pre_ & friendly) : 0ULL;
-                if (rook_blockers != 0) {
-                    std::uint64_t pinners =
-                        detail::rook_attacks(king_square_, state.occupied ^ rook_blockers) &
-                        rook_snipers;
-                    while (pinners != 0) {
-                        const int sniper = static_cast<int>(std::countr_zero(pinners));
-                        pinners &= pinners - 1;
-                        dc_blockers_ |= detail::between_mask(king_square_, sniper) & rook_blockers;
+                const std::uint64_t friendly = state_.occupancy[side_idx];
+                std::uint64_t snipers =
+                    (friendly_rook_queen_ != 0
+                         ? (detail::rook_pseudo_attacks(king_square_) & friendly_rook_queen_)
+                         : 0ULL) |
+                    (friendly_bishop_queen_ != 0
+                         ? (detail::bishop_pseudo_attacks(king_square_) & friendly_bishop_queen_)
+                         : 0ULL);
+                while (snipers != 0) {
+                    const int sniper = static_cast<int>(std::countr_zero(snipers));
+                    snipers &= snipers - 1;
+                    const std::uint64_t blockers =
+                        detail::between_mask(king_square_, sniper) & state_.occupied;
+                    if ((blockers & (blockers - 1)) == 0 && (blockers & friendly) != 0) {
+                        dc_blockers_ |= blockers;
                     }
                 }
-                const std::uint64_t bishop_snipers = friendly_bishop_queen_ != 0
-                    ? (detail::bishop_pseudo_attacks(king_square_) & friendly_bishop_queen_)
-                    : 0ULL;
-                const std::uint64_t bishop_blockers =
-                    bishop_snipers != 0 ? (bishop_rays_pre_ & friendly) : 0ULL;
-                if (bishop_blockers != 0) {
-                    std::uint64_t pinners =
-                        detail::bishop_attacks(king_square_, state.occupied ^ bishop_blockers) &
-                        bishop_snipers;
-                    while (pinners != 0) {
-                        const int sniper = static_cast<int>(std::countr_zero(pinners));
-                        pinners &= pinners - 1;
-                        dc_blockers_ |=
-                            detail::between_mask(king_square_, sniper) & bishop_blockers;
-                    }
+            }
+        }
+    }
+
+#if defined(__clang__) || defined(__GNUC__)
+    __attribute__((noinline))
+#elif defined(_MSC_VER)
+    __declspec(noinline)
+#endif
+    void init_lazy_probe() noexcept {
+        probe_ready_ = true;
+        const std::size_t side_idx = state_.side == Color::white ? 0U : 1U;
+        const std::size_t opp_idx = 1U - side_idx;
+        enemy_king_ = state_.piece_bitboards[opp_idx][static_cast<std::size_t>(PieceType::king)];
+        friendly_rook_queen_ =
+            state_.piece_bitboards[side_idx][static_cast<std::size_t>(PieceType::rook)] |
+            state_.piece_bitboards[side_idx][static_cast<std::size_t>(PieceType::queen)];
+        friendly_bishop_queen_ =
+            state_.piece_bitboards[side_idx][static_cast<std::size_t>(PieceType::bishop)] |
+            state_.piece_bitboards[side_idx][static_cast<std::size_t>(PieceType::queen)];
+        if (enemy_king_ != 0 && (enemy_king_ & (enemy_king_ - 1U)) == 0U) {
+            king_square_ = static_cast<int>(std::countr_zero(enemy_king_));
+            direct_pawn_checks_ =
+                detail::pawn_attackers_of(king_square_, state_.side == Color::white);
+            direct_knight_checks_ = detail::knight_attacks(king_square_);
+            direct_king_checks_ = detail::king_attacks(king_square_);
+            const std::uint64_t friendly = state_.occupancy[side_idx];
+            std::uint64_t snipers =
+                (friendly_rook_queen_ != 0
+                     ? (detail::rook_pseudo_attacks(king_square_) & friendly_rook_queen_)
+                     : 0ULL) |
+                (friendly_bishop_queen_ != 0
+                     ? (detail::bishop_pseudo_attacks(king_square_) & friendly_bishop_queen_)
+                     : 0ULL);
+            bool already_checking = false;
+            while (snipers != 0) {
+                const int sniper = static_cast<int>(std::countr_zero(snipers));
+                snipers &= snipers - 1;
+                const std::uint64_t blockers =
+                    detail::between_mask(king_square_, sniper) & state_.occupied;
+                if (blockers == 0) {
+                    already_checking = true;
+                    dc_blockers_ = 0;
+                    break;
                 }
+                if ((blockers & (blockers - 1)) == 0 && (blockers & friendly) != 0) {
+                    dc_blockers_ |= blockers;
+                }
+            }
+            can_fast_direct_ = !already_checking;
+        }
+    }
+
+    void ensure_probe() noexcept {
+        if constexpr (IncludeCheckFlags && LazyProbe) {
+            if (!probe_ready_) [[unlikely]] {
+                init_lazy_probe();
             }
         }
     }
@@ -750,15 +797,16 @@ public:
         }
     }
 
-    [[nodiscard]] bool dc_hits(const int from) const noexcept {
+    [[nodiscard]] bool dc_hits(const int from) noexcept {
         if constexpr (!IncludeCheckFlags) {
             return false;
         } else {
+            ensure_probe();
             return ((std::uint64_t{1} << from) & dc_blockers_) != 0;
         }
     }
 
-    [[nodiscard]] bool capture_from_safe(const int from) const noexcept {
+    [[nodiscard]] bool capture_from_safe(const int from) noexcept {
         if constexpr (!IncludeCheckFlags || QuietChecksOnly) {
             return true;
         } else {
@@ -779,6 +827,7 @@ public:
         bool gives_check = false;
         if constexpr (IncludeCheckFlags) {
             if (!(QuietChecksOnly && kind == MoveKind::capture)) {
+                ensure_probe();
                 if (can_fast_direct_) {
                     const std::uint64_t dest_bit = std::uint64_t{1} << to;
                     switch (moving) {
@@ -789,13 +838,32 @@ public:
                             gives_check = (dest_bit & direct_knight_checks_) != 0;
                             break;
                         case PieceType::bishop:
-                            gives_check = (dest_bit & bishop_rays_pre_) != 0;
+                            if constexpr (LazyProbe) {
+                                gives_check =
+                                    (dest_bit & detail::bishop_pseudo_attacks(king_square_)) != 0 &&
+                                    (detail::between_mask(king_square_, to) & state_.occupied) == 0;
+                            } else {
+                                gives_check = (dest_bit & bishop_rays_pre_) != 0;
+                            }
                             break;
                         case PieceType::rook:
-                            gives_check = (dest_bit & rook_rays_pre_) != 0;
+                            if constexpr (LazyProbe) {
+                                gives_check =
+                                    (dest_bit & detail::rook_pseudo_attacks(king_square_)) != 0 &&
+                                    (detail::between_mask(king_square_, to) & state_.occupied) == 0;
+                            } else {
+                                gives_check = (dest_bit & rook_rays_pre_) != 0;
+                            }
                             break;
                         case PieceType::queen:
-                            gives_check = (dest_bit & pre_rays_) != 0;
+                            if constexpr (LazyProbe) {
+                                gives_check =
+                                    (dest_bit & (detail::bishop_pseudo_attacks(king_square_) |
+                                                 detail::rook_pseudo_attacks(king_square_))) != 0 &&
+                                    (detail::between_mask(king_square_, to) & state_.occupied) == 0;
+                            } else {
+                                gives_check = (dest_bit & pre_rays_) != 0;
+                            }
                             break;
                         case PieceType::king:
                             gives_check = (dest_bit & direct_king_checks_) != 0;
@@ -836,8 +904,11 @@ public:
             return emit_piece_move(from_sq, from, to, PieceType::pawn, cap, kind, from_safe);
         }
         constexpr bool check_eligible = IncludeCheckFlags && !QuietChecksOnly;
+        if constexpr (check_eligible) {
+            ensure_probe();
+        }
         const std::uint64_t dest_bit = std::uint64_t{1} << to;
-        const bool fast = check_eligible && can_fast_direct_ && !pre_ray_hits(from);
+        const bool fast = !LazyProbe && check_eligible && can_fast_direct_ && !pre_ray_hits(from);
         const auto promo_check = [&](const Promotion promo, const std::uint64_t mask,
                                      const PieceType pt) noexcept -> bool {
             const bool gives_check = check_eligible &&
@@ -854,6 +925,9 @@ public:
 
     [[nodiscard]] bool emit_en_passant(const Square from_sq, const Square to_sq,
                                        const int from, const int to) noexcept {
+        if constexpr (IncludeCheckFlags && !QuietChecksOnly) {
+            ensure_probe();
+        }
         const bool gives_check = IncludeCheckFlags && !QuietChecksOnly &&
             fallback_gives_check(from, to, PieceType::pawn, MoveKind::en_passant);
         return append_record(Move(from_sq, to_sq),
@@ -862,6 +936,9 @@ public:
 
     [[nodiscard]] bool emit_castling(const Square from_sq, const Square to_sq,
                                      const int from, const int to) noexcept {
+        if constexpr (IncludeCheckFlags) {
+            ensure_probe();
+        }
         const bool gives_check = IncludeCheckFlags &&
             fallback_gives_check(from, to, PieceType::king, MoveKind::castling);
         if constexpr (DropNonCheckingQuiets) {
@@ -1065,6 +1142,7 @@ private:
     int king_square_ = -1;
     bool can_fast_direct_ = false;
     bool found_check_ = false;
+    bool probe_ready_ = false;
 };
 
 template <typename T>
@@ -1674,7 +1752,7 @@ public:
             generate_pseudo<PseudoGenMode::tactical_and_checks>(sink);
             sink.finish();
         } else {
-            SearchMetadataSink<true, false, false> sink(state, output);
+            SearchMetadataSink<true, false, false, false, true> sink(state, output);
             generate_pseudo<PseudoGenMode::tactical_only>(sink);
             sink.finish();
         }
@@ -2484,32 +2562,16 @@ private:
                         ? detail::bishop_attacks(ek, state.occupied)
                         : 0ULL;
                 }
-                const std::uint64_t rook_snipers = friendly_rq != 0
-                    ? (detail::rook_pseudo_attacks(ek) & friendly_rq)
-                    : 0ULL;
-                const std::uint64_t bishop_snipers = friendly_bq != 0
-                    ? (detail::bishop_pseudo_attacks(ek) & friendly_bq)
-                    : 0ULL;
-                const std::uint64_t rook_blockers =
-                    rook_snipers != 0 ? (direct_rook_checks & friendly) : 0ULL;
-                const std::uint64_t bishop_blockers =
-                    bishop_snipers != 0 ? (direct_bishop_checks & friendly) : 0ULL;
-                if (rook_blockers != 0) {
-                    std::uint64_t pinners =
-                        detail::rook_attacks(ek, state.occupied ^ rook_blockers) & rook_snipers;
-                    while (pinners != 0) {
-                        const int sniper = static_cast<int>(std::countr_zero(pinners));
-                        pinners &= pinners - 1;
-                        dc_blockers |= detail::between_mask(ek, sniper) & rook_blockers;
-                    }
-                }
-                if (bishop_blockers != 0) {
-                    std::uint64_t pinners =
-                        detail::bishop_attacks(ek, state.occupied ^ bishop_blockers) & bishop_snipers;
-                    while (pinners != 0) {
-                        const int sniper = static_cast<int>(std::countr_zero(pinners));
-                        pinners &= pinners - 1;
-                        dc_blockers |= detail::between_mask(ek, sniper) & bishop_blockers;
+                std::uint64_t snipers =
+                    (friendly_rq != 0 ? (detail::rook_pseudo_attacks(ek) & friendly_rq) : 0ULL) |
+                    (friendly_bq != 0 ? (detail::bishop_pseudo_attacks(ek) & friendly_bq) : 0ULL);
+                while (snipers != 0) {
+                    const int sniper = static_cast<int>(std::countr_zero(snipers));
+                    snipers &= snipers - 1;
+                    const std::uint64_t blockers =
+                        detail::between_mask(ek, sniper) & state.occupied;
+                    if ((blockers & (blockers - 1)) == 0 && (blockers & friendly) != 0) {
+                        dc_blockers |= blockers;
                     }
                 }
             }
@@ -2518,7 +2580,6 @@ private:
         if constexpr (is_metadata_sink_v<MoveSink>) {
             if (king >= 0) {
                     const Square king_sq = Square::from_index(static_cast<std::uint8_t>(king));
-                    const bool king_safe = !moves.dc_hits(king);
                     const std::uint64_t king_targets_mask = tactical_and_checks
                         ? (enemy_non_king |
                            (~(friendly | enemy_king_bb) &
@@ -2537,7 +2598,8 @@ private:
                                 state.board[static_cast<std::size_t>(to)].type : PieceType::none;
                             if (!moves.emit_piece_move(
                                     king_sq, king, to, PieceType::king, cap_pt,
-                                    cap ? MoveKind::capture : MoveKind::quiet, king_safe)) {
+                                    cap ? MoveKind::capture : MoveKind::quiet,
+                                    !moves.dc_hits(king))) {
                                 return;
                             }
                         }
@@ -2736,7 +2798,6 @@ private:
                                 continue;
                             }
                             const Square source = Square::from_index(static_cast<std::uint8_t>(from));
-                            const bool from_safe = !moves.dc_hits(from);
                             const std::uint64_t dc_off_ray =
                                 (tactical_and_checks && (dc_blockers & bit(from)) != 0)
                                     ? ~detail::line_mask(ek, from)
@@ -2761,7 +2822,8 @@ private:
                                         (!tactical_and_checks || is_promo ||
                                          (quiet_mask & bit(one)) != 0)) {
                                         if (!moves.emit_pawn_move(
-                                                source, from, one, is_promo, Piece{}, from_safe)) {
+                                                source, from, one, is_promo, Piece{},
+                                                !moves.dc_hits(from))) {
                                             return false;
                                         }
                                     }
@@ -2772,13 +2834,15 @@ private:
                                         (!tactical_and_checks || (quiet_mask & bit(two)) != 0)) {
                                         if (!moves.emit_piece_move(
                                                 source, from, two, PieceType::pawn,
-                                                PieceType::none, MoveKind::quiet, from_safe)) {
+                                                PieceType::none, MoveKind::quiet,
+                                                !moves.dc_hits(from))) {
                                             return false;
                                         }
                                     }
                                 } else if (is_promo && (pawn_legal_targets & bit(one)) != 0) {
                                     if (!moves.emit_pawn_move(
-                                            source, from, one, true, Piece{}, from_safe)) {
+                                            source, from, one, true, Piece{},
+                                            !moves.dc_hits(from))) {
                                         return false;
                                     }
                                 }
@@ -2800,7 +2864,7 @@ private:
                                     target.type != PieceType::king) {
                                     if (!moves.emit_pawn_move(
                                             source, from, to, target_rank == promo_rank, target,
-                                            from_safe)) {
+                                            !moves.dc_hits(from))) {
                                         return false;
                                     }
                                 }

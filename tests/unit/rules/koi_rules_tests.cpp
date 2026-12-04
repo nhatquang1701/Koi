@@ -1307,6 +1307,112 @@ void test_quiet_slider_check_evasion_count_matches_make_unmake() {
             "evasion-count differential must exercise a substantial number of quiet slider checks");
 }
 
+void test_detached_search_metadata_check_flags_match_move_gives_check() {
+    std::size_t tactical_moves_checked = 0;
+    std::size_t quiet_moves_checked = 0;
+    std::size_t empty_tactical_positions = 0;
+    std::size_t discovered_checks_seen = 0;
+
+    const auto verify_state = [&](const GameState& source) {
+        GameState detached = source;
+        detached.detach_mirror();
+        const std::size_t total_legal = detached.legal_moves().size();
+
+        // 1. Tactical-only search metadata (exercises LazyProbe=true when not in check).
+        koi::MoveMetadataList tactical_only;
+        const bool has_legal_tactical =
+            detached.legal_tactical_search_moves_with_metadata(tactical_only, false);
+        require(has_legal_tactical == (total_legal > 0),
+                "detached tactical_only has_legal must match legal_moves().empty()");
+        if (tactical_only.empty()) {
+            ++empty_tactical_positions;
+        }
+        for (const koi::MoveMetadata& meta : tactical_only) {
+            const bool expected = detached.move_gives_check(meta.move);
+            require(meta.gives_check == expected,
+                    "detached tactical_only gives_check mismatch on " + meta.move.uci() +
+                    " in " + detached.fen());
+            ++tactical_moves_checked;
+        }
+
+        // 2. Tactical + quiet checks search metadata.
+        koi::MoveMetadataList tactical_checks;
+        const bool has_legal_checks =
+            detached.legal_tactical_search_moves_with_metadata(tactical_checks, true);
+        require(has_legal_checks == (total_legal > 0),
+                "detached tactical_and_checks has_legal must match legal_moves().empty()");
+        for (const koi::MoveMetadata& meta : tactical_checks) {
+            const bool expected = detached.move_gives_check(meta.move);
+            require(meta.gives_check == expected,
+                    "detached tactical_and_checks gives_check mismatch on " + meta.move.uci() +
+                    " in " + detached.fen());
+            if (expected && !meta.is_capture() && meta.move.promotion() == Promotion::none) {
+                ++discovered_checks_seen;
+            }
+        }
+
+        // 3. Staged tactical-only + append_quiet_search_moves_with_metadata.
+        koi::MoveMetadataList staged;
+        const bool deferred = detached.legal_tactical_only_search_moves_with_metadata(staged);
+        require(deferred, "detached legal_tactical_only_search_moves_with_metadata must defer quiets");
+        const std::size_t tactical_count = staged.size();
+        detached.append_quiet_search_moves_with_metadata(staged);
+        require(staged.size() == total_legal,
+                "staged tactical + appended quiet count must equal total legal moves in " +
+                detached.fen());
+        for (std::size_t i = tactical_count; i < staged.size(); ++i) {
+            const koi::MoveMetadata& meta = staged[i];
+            const bool expected = detached.move_gives_check(meta.move);
+            require(meta.gives_check == expected,
+                    "detached appended quiet gives_check mismatch on " + meta.move.uci() +
+                    " in " + detached.fen());
+            ++quiet_moves_checked;
+        }
+    };
+
+    for (const std::string_view fen : kDifferentialCorpusFens) {
+        const auto parsed = GameState::from_fen(fen);
+        require(parsed.has_value(), "corpus FEN must parse");
+        verify_state(*parsed);
+    }
+
+    // Extra targeted fixtures for discovered check captures, promotion checks,
+    // en-passant discovered checks, castling checks, and 0-capture quiet leaves.
+    const std::array<std::string_view, 8> extra_fens{
+        "4k3/8/8/3pP3/4B3/8/8/4R1K1 w - d6 0 1",   // ep + bishop discovered check
+        "4k3/4n3/8/4b3/8/8/4R3/4K3 w - - 0 1",     // rook capture on pin ray
+        "1r2k3/P7/8/8/8/8/8/4K3 w - - 0 1",        // promotion capture checks
+        "4k3/3P4/8/8/8/8/8/4R1K1 w - - 0 1",       // promotion + discovered check
+        "4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1",        // castling checks
+        "4k3/8/8/4N3/3p4/8/8/4R1K1 w - - 0 1",     // knight capture discovering rook check
+        "6k1/5ppp/8/8/8/8/5PPP/6K1 w - - 0 1",     // 0-capture quiet endgame leaf
+        "4k2r/5ppp/8/2b1N3/3p4/8/4B3/4R1K1 w k - 0 1", // multiple slider/discovered checks
+    };
+    for (const std::string_view fen : extra_fens) {
+        const auto parsed = GameState::from_fen(fen);
+        require(parsed.has_value(), "extra check-flag fixture FEN must parse");
+        verify_state(*parsed);
+    }
+
+    std::mt19937 rng(0xC4EC4F1Au);
+    for (int game = 0; game < 3; ++game) {
+        GameState state = GameState::startpos();
+        for (int ply = 0; ply < 80; ++ply) {
+            verify_state(state);
+            const auto legal = state.legal_moves();
+            if (legal.empty() || state.is_draw_by_rule()) {
+                break;
+            }
+            require(state.make_move(legal[rng() % legal.size()]),
+                    "seeded playout move must apply");
+        }
+    }
+
+    require(tactical_moves_checked >= 200U && quiet_moves_checked >= 2000U &&
+                empty_tactical_positions >= 10U && discovered_checks_seen >= 20U,
+            "detached search metadata check-flag differential must cover tactical, quiet, empty, and check cases");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1337,6 +1443,8 @@ int main(int argc, char** argv) {
          test_moved_from_game_state_copy_and_self_move_assignment_stay_safe},
         {"quiet slider check evasion count differential",
          test_quiet_slider_check_evasion_count_matches_make_unmake},
+        {"detached search metadata check-flag differential",
+         test_detached_search_metadata_check_flags_match_move_gives_check},
     };
 
     return koi::test::run_tests(tests, argc, argv);
