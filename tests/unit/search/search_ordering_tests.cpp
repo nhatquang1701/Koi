@@ -1186,6 +1186,14 @@ void test_static_exchange_matches_reference_oracle_across_pins_and_batteries() {
             const int via_ctx = koi::detail::static_exchange_gain(ctx, meta);
             require(via_move == via_meta && via_meta == via_ctx,
                     "all three static_exchange_gain overloads must agree bit for bit");
+            if (meta.kind != koi::MoveKind::castling) {
+                bool fast_check = false;
+                require(koi::detail::try_exchange_move_gives_check(ctx, meta, fast_check),
+                        "single-king non-castling move must be handled by try_exchange_move_gives_check");
+                require(fast_check == state.move_gives_check(meta.move),
+                        "try_exchange_move_gives_check must match GameState::move_gives_check on " +
+                        meta.move.uci() + " in " + std::string(fen));
+            }
             if (meta.is_capture() || meta.captured_piece != koi::PieceType::none) {
                 const int oracle = reference_see::oracle_static_exchange_gain(state, meta);
                 require(via_ctx == oracle,

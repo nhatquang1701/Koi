@@ -487,7 +487,15 @@ MoveMetadata SearchMovePicker::materialize(const std::size_t index) {
     }
     const bool promotion = metadata.move.promotion() != Promotion::none;
     if (mode_ == Mode::main && (metadata.is_capture() || promotion) && !metadata.gives_check) {
-        metadata.gives_check = state_.move_gives_check(metadata.move);
+        if (!see_context_.has_value()) {
+            see_context_ = exchange_context_from(state_);
+        }
+        bool gives_check = false;
+        if (try_exchange_move_gives_check(*see_context_, metadata, gives_check)) {
+            metadata.gives_check = gives_check;
+        } else {
+            metadata.gives_check = state_.move_gives_check(metadata.move);
+        }
     }
     return metadata;
 }

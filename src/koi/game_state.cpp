@@ -1062,25 +1062,23 @@ bool native_move_gives_check(const Move& move, const Position::MoveFacts& facts,
             if (destination_on_ray &&
                 (!rays_known ||
                  (detail::bishop_pseudo_attacks(king_square) & destination_bit) != 0)) {
-                direct_check = (bishop_rays() & destination_bit) != 0;
+                direct_check = (detail::bishop_pseudo_attacks(king_square) & destination_bit) != 0 &&
+                    (detail::between_mask(king_square, destination) & occupied) == 0;
             }
             break;
         case PieceType::rook:
             if (destination_on_ray &&
                 (!rays_known ||
                  (detail::rook_pseudo_attacks(king_square) & destination_bit) != 0)) {
-                direct_check = (rook_rays() & destination_bit) != 0;
+                direct_check = (detail::rook_pseudo_attacks(king_square) & destination_bit) != 0 &&
+                    (detail::between_mask(king_square, destination) & occupied) == 0;
             }
             break;
         case PieceType::queen:
-            if (destination_on_ray) {
-                const bool on_rook = !rays_known ||
-                    (detail::rook_pseudo_attacks(king_square) & destination_bit) != 0;
-                const bool on_bishop = !rays_known ||
-                    (detail::bishop_pseudo_attacks(king_square) & destination_bit) != 0;
-                direct_check =
-                    (on_rook && (rook_rays() & destination_bit) != 0) ||
-                    (on_bishop && (bishop_rays() & destination_bit) != 0);
+            if (destination_on_ray &&
+                ((detail::rook_pseudo_attacks(king_square) |
+                  detail::bishop_pseudo_attacks(king_square)) & destination_bit) != 0) {
+                direct_check = (detail::between_mask(king_square, destination) & occupied) == 0;
             }
             break;
         default:
@@ -1089,7 +1087,7 @@ bool native_move_gives_check(const Move& move, const Position::MoveFacts& facts,
     if (castling && rook_destination < Square::kInvalid) {
         const std::uint64_t rook_dest_bit = std::uint64_t{1} << rook_destination;
         if ((detail::rook_pseudo_attacks(king_square) & rook_dest_bit) != 0 &&
-            (rook_rays() & rook_dest_bit) != 0) {
+            (detail::between_mask(king_square, rook_destination) & occupied) == 0) {
             direct_check = true;
         }
     }

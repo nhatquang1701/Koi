@@ -501,4 +501,120 @@ inline int static_exchange_gain_from_features(const ExchangeContext& context,
     return static_exchange_gain_from_features(context, initial);
 }
 
+// Fast zero-magic check probe using an already-built ExchangeContext and legal
+// MoveMetadata.  Handles every single-enemy-king non-castling move (captures,
+// promotions, en passant, quiets) without rebuilding NativeCheckProbe or
+// calling Position::move_facts; returns false only for castling or synthetic
+// multi-king positions so callers can fall back to GameState::move_gives_check.
+[[nodiscard]] inline bool try_exchange_move_gives_check(
+    const ExchangeContext& context, const MoveMetadata& initial,
+    bool& gives_check_out) noexcept {
+    if (context.piece_bitboards == nullptr || initial.kind == MoveKind::castling) {
+        return false;
+    }
+    const Move move = initial.move;
+    const int source = move.from().index();
+    const int target = move.to().index();
+    if (move.is_no_move() || !exchange_square_valid(source) ||
+        !exchange_square_valid(target)) {
+        gives_check_out = false;
+        return true;
+    }
+
+    const auto& piece_bitboards = *context.piece_bitboards;
+    const std::size_t side_index = exchange_color_index(context.side_to_move);
+    const std::size_t opp_index = 1U - side_index;
+    const std::uint64_t enemy_king =
+        piece_bitboards[opp_index][static_cast<std::size_t>(PieceType::king)];
+    if (enemy_king == 0) {
+        gives_check_out = false;
+        return true;
+    }
+    if ((enemy_king & (enemy_king - 1U)) != 0U) {
+        return false;
+    }
+
+    const int king_sq = context.king_squares[opp_index];
+    if (!exchange_square_valid(king_sq)) {
+        return false;
+    }
+
+    const std::uint64_t source_bit = exchange_square_bit(source);
+    const std::uint64_t target_bit = exchange_square_bit(target);
+    std::uint64_t ep_victim_bit = 0;
+    if (initial.kind == MoveKind::en_passant) {
+        const int captured_sq = target + (context.side_to_move == Color::white ? -8 : 8);
+        if (exchange_square_valid(captured_sq)) {
+            ep_victim_bit = exchange_square_bit(captured_sq);
+        }
+    }
+    const std::uint64_t occ_after =
+        (context.occupied & ~source_bit & ~ep_victim_bit) | target_bit;
+
+    const PieceType moved_type = move.promotion() == Promotion::none
+        ? initial.moving_piece
+        : promotion_piece_type(move.promotion());
+
+    bool direct_check = false;
+    switch (moved_type) {
+    case PieceType::pawn:
+        direct_check =
+            (target_bit & pawn_attackers_of(king_sq, context.side_to_move == Color::white)) != 0;
+        break;
+    case PieceType::knight:
+        direct_check = (target_bit & knight_attacks(king_sq)) != 0;
+        break;
+    case PieceType::king:
+        direct_check = (target_bit & king_attacks(king_sq)) != 0;
+        break;
+    case PieceType::bishop:
+        if ((bishop_pseudo_attacks(king_sq) & target_bit) != 0) {
+            direct_check = (between_mask(king_sq, target) & occ_after) == 0;
+        }
+        break;
+    case PieceType::rook:
+        if ((rook_pseudo_attacks(king_sq) & target_bit) != 0) {
+            direct_check = (between_mask(king_sq, target) & occ_after) == 0;
+        }
+        break;
+    case PieceType::queen:
+        if (((bishop_pseudo_attacks(king_sq) | rook_pseudo_attacks(king_sq)) & target_bit) != 0) {
+            direct_check = (between_mask(king_sq, target) & occ_after) == 0;
+        }
+        break;
+    case PieceType::none:
+        break;
+    }
+    if (direct_check) {
+        gives_check_out = true;
+        return true;
+    }
+
+    const std::uint64_t rook_pseudo = rook_pseudo_attacks(king_sq);
+    const std::uint64_t bishop_pseudo = bishop_pseudo_attacks(king_sq);
+    const std::uint64_t vacated = source_bit | ep_victim_bit;
+    if ((vacated & (rook_pseudo | bishop_pseudo)) != 0) {
+        const auto& own_pieces = piece_bitboards[side_index];
+        const std::uint64_t queens = own_pieces[static_cast<std::size_t>(PieceType::queen)];
+        const std::uint64_t rq =
+            (own_pieces[static_cast<std::size_t>(PieceType::rook)] | queens) & ~source_bit;
+        const std::uint64_t bq =
+            (own_pieces[static_cast<std::size_t>(PieceType::bishop)] | queens) & ~source_bit;
+        std::uint64_t snipers =
+            (rq != 0 ? (rook_pseudo & rq) : 0ULL) |
+            (bq != 0 ? (bishop_pseudo & bq) : 0ULL);
+        while (snipers != 0) {
+            const int sniper = static_cast<int>(std::countr_zero(snipers));
+            snipers &= snipers - 1;
+            if ((between_mask(king_sq, sniper) & occ_after) == 0) {
+                gives_check_out = true;
+                return true;
+            }
+        }
+    }
+
+    gives_check_out = false;
+    return true;
+}
+
 } // namespace koi::detail
