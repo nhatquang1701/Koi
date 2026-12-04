@@ -82,6 +82,14 @@ void test_network_overhead_estimator_tracks_gui_latency() {
             "sustained low latency after a transient lag spike must decay gradually");
     require(derive_network_overhead_ms(60'000, 0, 1'000, 58'990, 1'200) == 1'052,
             "sub-noise-floor positive RTT after a transient lag spike must decay gradually");
+    // Extreme INT64_MAX clocks must never trigger signed overflow UB.
+    constexpr std::int64_t kMaxMs = std::numeric_limits<std::int64_t>::max();
+    require(derive_network_overhead_ms(kMaxMs, 1'000, 500, kMaxMs, 0) == 500,
+            "INT64_MAX remaining + increment must compute exact overhead without signed overflow");
+    require(derive_network_overhead_ms(kMaxMs, kMaxMs, 0, 0, 0) == 1'500,
+            "INT64_MAX remaining + INT64_MAX increment must clamp cleanly to maximum overhead");
+    require(derive_network_overhead_ms(0, 0, kMaxMs, kMaxMs, 400) == 350,
+            "extreme observed clock values must decay cleanly without signed overflow");
 }
 
 

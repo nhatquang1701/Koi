@@ -1383,16 +1383,26 @@ std::uint32_t derive_network_overhead_ms(const std::int64_t previous_remaining_m
         current_remaining_ms < 0) {
         return previous_estimate_ms;
     }
-    const std::int64_t expected = previous_remaining_ms + increment_ms - elapsed_ms;
-    const std::int64_t excess = expected - current_remaining_ms;
-    // Below the noise floor the GUI clock rounds, and a negative delta means the
-    // GUI clock is newer than Koi's elapsed estimate (or the increment was
+    // Every operand is in [0, INT64_MAX], so pairwise uint64_t sums never wrap
+    // even when a hostile UCI clock supplies INT64_MAX remaining + increment.
+    const std::uint64_t budget =
+        static_cast<std::uint64_t>(previous_remaining_ms) +
+        static_cast<std::uint64_t>(increment_ms);
+    const std::uint64_t observed =
+        static_cast<std::uint64_t>(elapsed_ms) +
+        static_cast<std::uint64_t>(current_remaining_ms);
+    // Below the noise floor the GUI clock rounds, and a non-positive delta means
+    // the GUI clock is newer than Koi's elapsed estimate (or the increment was
     // applied differently): decay rather than permanently slowing the engine.
-    constexpr std::int64_t kNoiseFloorMs = 25;
-    constexpr std::int64_t kMaximumEstimateMs = 1'500;
+    constexpr std::uint64_t kNoiseFloorMs = 25;
+    constexpr std::uint64_t kMaximumEstimateMs = 1'500;
+    if (budget <= observed) {
+        return previous_estimate_ms - previous_estimate_ms / 8U;
+    }
+    const std::uint64_t excess = budget - observed;
     if (excess >= kNoiseFloorMs) {
         const auto candidate = static_cast<std::uint32_t>(
-            std::min<std::int64_t>(excess, kMaximumEstimateMs));
+            std::min<std::uint64_t>(excess, kMaximumEstimateMs));
         if (candidate > previous_estimate_ms) {
             return candidate;
         }
@@ -1401,9 +1411,6 @@ std::uint32_t derive_network_overhead_ms(const std::int64_t previous_remaining_m
             return previous_estimate_ms - std::max<std::uint32_t>(1U, step);
         }
         return previous_estimate_ms;
-    }
-    if (excess <= 0) {
-        return previous_estimate_ms - previous_estimate_ms / 8U;
     }
     if (previous_estimate_ms >= 300U) {
         const std::uint32_t step =
