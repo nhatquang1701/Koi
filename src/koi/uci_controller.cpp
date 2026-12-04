@@ -1170,9 +1170,10 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
         break;
 
     case UciOptionId::book_file:
-        if (!value.empty()) {
+        if (!value.empty() && value != book_file_) {
             stop_and_suppress_active_search();
             book_file_ = value;
+            book_auto_reported_ = false;
             opening_book_.set_file(path_from_utf8(value));
         }
         break;
@@ -2333,12 +2334,18 @@ void UciController::start_search(GameState root, SearchLimits limits, bool skip_
                 return;
             }
             std::lock_guard lock(output_mutex_);
-            if (generation != generation_) {
+            if (generation != generation_ || state_ == ControllerState::ShuttingDown) {
                 return;
             }
             if (is_ponder_search) {
                 clear_ponder_state();
             }
+            if (search_protocol == ProtocolMode::xboard &&
+                (is_ponder_search || xboard_analyze_snapshot)) {
+                return;
+            }
+            active_search_unbounded_ = false;
+            state_ = ControllerState::Idle;
             if (search_protocol != ProtocolMode::xboard) {
                 output_ << "info string no common legal move for the search root; answering 0000\n"
                         << std::flush;
@@ -2999,12 +3006,11 @@ void UciController::write_book_completion(const std::uint64_t generation, const 
             return;
         }
         std::lock_guard lock(output_mutex_);
-        if (generation != generation_) {
+        if (generation != generation_ || state_ == ControllerState::ShuttingDown) {
             return;
         }
-        if (state_ != ControllerState::ShuttingDown) {
-            state_ = ControllerState::Idle;
-        }
+        active_search_unbounded_ = false;
+        state_ = ControllerState::Idle;
         if (protocol != ProtocolMode::xboard) {
             output_ << "info string no common legal move for the book root; answering 0000\n"
                     << std::flush;
@@ -3023,12 +3029,11 @@ void UciController::write_book_completion(const std::uint64_t generation, const 
         debug_event("book completion without a validated move generation " +
                     std::to_string(generation) + "; answering 0000");
         std::lock_guard lock(output_mutex_);
-        if (generation != generation_) {
+        if (generation != generation_ || state_ == ControllerState::ShuttingDown) {
             return;
         }
-        if (state_ != ControllerState::ShuttingDown) {
-            state_ = ControllerState::Idle;
-        }
+        active_search_unbounded_ = false;
+        state_ = ControllerState::Idle;
         write_no_move_reply(output_, protocol, root);
         return;
     }
@@ -3038,12 +3043,11 @@ void UciController::write_book_completion(const std::uint64_t generation, const 
             detail::format_book_move_debug_json(generation, root, validation.best_move, ply));
     }
     std::lock_guard lock(output_mutex_);
-    if (generation != generation_) {
+    if (generation != generation_ || state_ == ControllerState::ShuttingDown) {
         return;
     }
-    if (state_ != ControllerState::ShuttingDown) {
-        state_ = ControllerState::Idle;
-    }
+    active_search_unbounded_ = false;
+    state_ = ControllerState::Idle;
 
     std::array<char, 5> move_buffer{};
     const std::string_view best_uci = validation.best_move->format_uci(move_buffer);

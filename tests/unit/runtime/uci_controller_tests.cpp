@@ -2525,6 +2525,7 @@ void test_reapplying_the_current_option_value_keeps_the_search_alive() {
         "setoption name Threads value 1\n"
         "setoption name Hash value 0001\n"
         "setoption name RandomSeed value 00\n"
+        "setoption name BookFile value book.bin\n"
         "stop\n"
         "quit\n");
     std::istream input_stream(&input);
@@ -2548,7 +2549,33 @@ void test_reapplying_the_current_option_value_keeps_the_search_alive() {
     require(marker_seen && exit_code == 0 && diagnostics.str().empty(),
             "re-applying the current option value must keep the controller quiet");
     require(bestmoves.size() == 1,
-            "re-applying the current Threads, Hash, or RandomSeed value must not abort the active search");
+            "re-applying the current Threads, Hash, RandomSeed, or BookFile value must not abort the active search");
+
+    // Switching BookFile while OwnBook is auto-detected must re-announce the newly selected book.
+    koi::test::TempDirectory books;
+    const koi::GameState start = koi::GameState::startpos();
+    write_book(books.path() / "book.bin", {
+        {start.polyglot_key(), polyglot_move("e2", "e4"), 100, 0},
+    });
+    write_book(books.path() / "alt-book.bin", {
+        {start.polyglot_key(), polyglot_move("d2", "d4"), 100, 0},
+    });
+    const ControllerResult book_swap = run_controller_in_directory(
+        "position startpos\n"
+        "go depth 1\n"
+        "setoption name BookFile value alt-book.bin\n"
+        "position startpos\n"
+        "go depth 1\n"
+        "quit\n",
+        books.path());
+    require(book_swap.exit_code == 0 && book_swap.diagnostics.empty(),
+            "swapping BookFile between auto-detected books must stay clean");
+    require(book_swap.output.find("book detected:") != std::string::npos &&
+                book_swap.output.find("alt-book.bin") != std::string::npos &&
+                book_swap.output.find("bestmove e2e4") != std::string::npos &&
+                book_swap.output.find("bestmove d2d4") != std::string::npos,
+            "changing BookFile must reset auto-detection announcement and serve the new book; got:\n" +
+                book_swap.output);
 }
 
 void test_bestmove_reports_the_ponder_move_without_the_option() {
