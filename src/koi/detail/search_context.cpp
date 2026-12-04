@@ -2147,7 +2147,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                 frame.move_count = move_number;
                 continue;
             }
-            if (lmr_candidate && !metadata.is_capture()) {
+            if (lmr_candidate && !metadata.is_capture() && ply == 0) {
                 if (!lmr_parent_features_ready) {
                     lmr_parent_features_ready = true;
                     (void)ensure_features();
@@ -2192,11 +2192,12 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             QuietForcingAfterView after_forced_view;
             bool after_forced_view_ready = false;
             if (lmr_candidate) {
-                if (metadata.is_capture()) {
-                    // A non-checking capture has no quiet-move forcing
-                    // features to inspect. Avoid paying for a feature rebuild
-                    // on the tactical branch; its SEE/capture history already
-                    // supplies the safety signal used by LMR.
+                if (metadata.is_capture() || ply > 0) {
+                    // Captures and interior (ply > 0) quiet moves rely on
+                    // check state, history, continuation, and node context
+                    // for LMR rather than rebuilding per-move attack maps;
+                    // root (ply == 0) keeps the explicit king-zone and
+                    // forcing-quiet guard.
                     reducible_quiet = !child_in_check;
                 } else if (lmr_parent_features_ready) {
                     const PositionFeatures& lmr_parent_features =
