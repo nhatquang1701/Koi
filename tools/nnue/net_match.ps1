@@ -152,11 +152,12 @@ function Read-NnueContainerInfo {
         9 { 'nnue-v9' }
         10 { 'nnue-v10' }
         11 { 'nnue-v11' }
+        12 { 'nnue-v12' }
         default { $null }
     }
     if ($null -eq $evaluatorMode) {
         throw ("$Label uses NNUE container version $containerVersion, but net_match.ps1 only attests " +
-            'v4, v5, v6, v8, v9, v10, and v11 containers through uci_match.ps1 -KoiEvaluatorMode.')
+            'v4, v5, v6, v8, v9, v10, v11, and v12 containers through uci_match.ps1 -KoiEvaluatorMode.')
     }
     return [pscustomobject]@{
         ContainerVersion = $containerVersion

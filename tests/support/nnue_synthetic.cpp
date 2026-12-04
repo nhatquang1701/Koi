@@ -247,4 +247,73 @@ NnueNetwork synthetic_network_v11(const std::uint32_t hidden_units,
     return network;
 }
 
+NnueNetwork synthetic_network_v12(const std::uint32_t hidden_units,
+                                  const std::uint32_t l1_units,
+                                  const std::uint32_t l2_units) {
+    NnueNetwork network;
+    network.manifest.magic = std::string(kKoiNnueMagic);
+    network.manifest.version = kKoiNnueHalfkaHmV12FormatVersion;
+    network.manifest.layer_sizes = {
+        kKoiNnueHalfkaHmV2FeatureCount, hidden_units, kKoiNnueOutputBucketCount,
+        (l2_units << 16U) | (l1_units & 0xFFFFU)};
+    network.manifest.feature_set = std::string(kKoiNnueHalfkaHmV2FeatureSet);
+    network.manifest.quantization = std::string(kKoiNnueQuantization);
+    network.qa = 255;
+    network.qb = 64;
+    network.eval_scale = 400;
+    const std::size_t input_units = network.manifest.layer_sizes[0];
+    const std::size_t output_buckets = network.manifest.layer_sizes[2];
+    const std::size_t head_inputs = hidden_units;
+    const std::size_t two_l1 = 2U * l1_units;
+    network.feature_weights.resize(input_units * hidden_units);
+    network.hidden_bias.resize(hidden_units);
+    network.bottleneck_weights.resize(output_buckets * head_inputs);
+    network.bottleneck_bias.resize(output_buckets);
+    network.l1_weights.resize(output_buckets * l1_units * head_inputs);
+    network.l1_bias.resize(output_buckets * l1_units);
+    network.res_out_weights.resize(output_buckets * l1_units);
+    network.l2_weights.resize(output_buckets * l2_units * two_l1);
+    network.l2_bias.resize(output_buckets * l2_units);
+    network.res2_out_weights.resize(output_buckets * l2_units);
+    for (std::size_t index = 0; index < network.feature_weights.size(); ++index) {
+        network.feature_weights[index] =
+            static_cast<std::int16_t>(static_cast<int>((index * 19U) % 101U) - 50);
+    }
+    for (std::size_t index = 0; index < network.hidden_bias.size(); ++index) {
+        network.hidden_bias[index] = static_cast<std::int32_t>(index % 37U) - 10;
+    }
+    for (std::size_t index = 0; index < network.bottleneck_weights.size(); ++index) {
+        network.bottleneck_weights[index] =
+            static_cast<std::int8_t>(static_cast<int>((index * 29U) % 121U) - 60);
+    }
+    for (std::size_t index = 0; index < network.bottleneck_bias.size(); ++index) {
+        network.bottleneck_bias[index] = static_cast<std::int32_t>(index * 4096) - 8192;
+    }
+    for (std::size_t index = 0; index < network.l1_weights.size(); ++index) {
+        const int v = static_cast<int>((index * 37U) % 256U) - 128;
+        network.l1_weights[index] = static_cast<std::int8_t>(v);
+    }
+    for (std::size_t index = 0; index < network.l1_bias.size(); ++index) {
+        network.l1_bias[index] =
+            static_cast<std::int32_t>((index * 193U) % 4001U) - 1200;
+    }
+    for (std::size_t index = 0; index < network.res_out_weights.size(); ++index) {
+        network.res_out_weights[index] =
+            static_cast<std::int16_t>(static_cast<int>((index * 53U) % 301U) - 150);
+    }
+    for (std::size_t index = 0; index < network.l2_weights.size(); ++index) {
+        const int v = static_cast<int>((index * 43U) % 256U) - 128;
+        network.l2_weights[index] = static_cast<std::int8_t>(v);
+    }
+    for (std::size_t index = 0; index < network.l2_bias.size(); ++index) {
+        network.l2_bias[index] =
+            static_cast<std::int32_t>((index * 211U) % 4001U) - 1000;
+    }
+    for (std::size_t index = 0; index < network.res2_out_weights.size(); ++index) {
+        network.res2_out_weights[index] =
+            static_cast<std::int16_t>(static_cast<int>((index * 61U) % 301U) - 150);
+    }
+    return network;
+}
+
 } // namespace koi::test

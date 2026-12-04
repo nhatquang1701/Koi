@@ -61,6 +61,11 @@ inline constexpr std::uint32_t kKoiNnueHalfkaHmV10FormatVersion = 10;
 // packing `(L2 << 16) | L1`, both in [8, 128] divisible by 4, int8 L2 weights,
 // int32 L2 biases, and int16 L2 residual output weights).
 inline constexpr std::uint32_t kKoiNnueHalfkaHmV11FormatVersion = 11;
+// Version 12 keeps v11's `halfka-hm-v2` feature set and bucketed dual-L2
+// residual head, but replaces per-neuron SCReLU (`2*H` head inputs) with
+// pairwise clipped-ReLU multiplication (`a_i * a_{i + H/2}` per perspective,
+// `H/2 * 2 = H` head inputs, `x_q = (a * b) >> 9` in `[0, 127]`).
+inline constexpr std::uint32_t kKoiNnueHalfkaHmV12FormatVersion = 12;
 inline constexpr std::uint32_t kKoiNnueHalfkaKingBucketV1FeatureCount =
     static_cast<std::uint32_t>(kNnueHalfkaKingBucketV1FeatureCount);
 inline constexpr std::uint32_t kKoiNnueHalfkaThreatV5FeatureCount =
@@ -179,11 +184,11 @@ struct NnueNetwork {
     std::vector<std::int8_t> l2_weights;
     std::vector<std::int32_t> l2_bias;
     std::vector<std::int16_t> res2_out_weights;
-    // Derived load-time cache for v10/v11 transposed 4-byte-chunk L1 weights
-    // (`[bucket][chunk][unit][4]` when `(2 * hidden_units) % 4 == 0`).
+    // Derived load-time cache for v10/v11/v12 transposed 4-byte-chunk L1 weights
+    // (`[bucket][chunk][unit][4]` when `head_inputs % 4 == 0`).
     // Not serialized; populated automatically by `NnueLoader::load()`.
     std::vector<std::int8_t> l1_weights_transposed;
-    // Derived load-time cache for v11 transposed 4-byte-chunk L2 weights
+    // Derived load-time cache for v11/v12 transposed 4-byte-chunk L2 weights
     // (`[bucket][chunk][unit][4]` when `(2 * l1_units) % 4 == 0`).
     // Not serialized; populated automatically by `NnueLoader::load()`.
     std::vector<std::int8_t> l2_weights_transposed;

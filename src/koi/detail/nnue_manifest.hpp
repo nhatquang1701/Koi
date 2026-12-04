@@ -70,9 +70,26 @@ namespace koi::detail {
     return manifest.version == kKoiNnueHalfkaHmV11FormatVersion;
 }
 
+[[nodiscard]] constexpr bool is_halfka_hm_v12(
+    const NnueManifest& manifest) noexcept {
+    return manifest.version == kKoiNnueHalfkaHmV12FormatVersion;
+}
+
+[[nodiscard]] constexpr bool uses_halfka_hm_v11_l2(
+    const NnueManifest& manifest) noexcept {
+    return is_halfka_hm_v11(manifest) || is_halfka_hm_v12(manifest);
+}
+
 [[nodiscard]] constexpr bool uses_halfka_hm_residual(
     const NnueManifest& manifest) noexcept {
-    return is_halfka_hm_v10(manifest) || is_halfka_hm_v11(manifest);
+    return is_halfka_hm_v10(manifest) || is_halfka_hm_v11(manifest) ||
+        is_halfka_hm_v12(manifest);
+}
+
+[[nodiscard]] constexpr std::size_t halfka_hm_head_inputs(
+    const NnueManifest& manifest) noexcept {
+    const std::size_t hidden_units = manifest.layer_sizes[1];
+    return is_halfka_hm_v12(manifest) ? hidden_units : (2U * hidden_units);
 }
 
 [[nodiscard]] constexpr std::uint32_t halfka_v11_l1_units(
@@ -92,13 +109,12 @@ namespace koi::detail {
 
 [[nodiscard]] constexpr std::uint32_t halfka_hm_l1_units(
     const NnueManifest& manifest) noexcept {
-    return is_halfka_hm_v11(manifest) ? halfka_v11_l1_units(manifest) : manifest.layer_sizes[3];
+    return uses_halfka_hm_v11_l2(manifest) ? halfka_v11_l1_units(manifest) : manifest.layer_sizes[3];
 }
 
 [[nodiscard]] constexpr bool uses_halfka_hm_v2(
     const NnueManifest& manifest) noexcept {
-    return is_halfka_hm_v9(manifest) || is_halfka_hm_v10(manifest) ||
-        is_halfka_hm_v11(manifest);
+    return is_halfka_hm_v9(manifest) || uses_halfka_hm_residual(manifest);
 }
 
 // Versions 5 and 6 share the feature set, the header skeleton, and the

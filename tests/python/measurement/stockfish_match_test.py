@@ -105,6 +105,18 @@ class StockfishMatchOptionsTests(unittest.TestCase):
         command_v11 = stockfish_match.build_command(args_v11, powershell="pwsh-test")
         self.assertEqual(command_v11[command_v11.index("-KoiEvaluatorMode") + 1], "nnue-v11")
 
+        args_v12 = self.parser.parse_args(
+            self.base
+            + [
+                "--koi-eval-file",
+                "artifacts/networks/koi-v12.nnue",
+                "--koi-evaluator-mode",
+                "nnue-v12",
+            ]
+        )
+        command_v12 = stockfish_match.build_command(args_v12, powershell="pwsh-test")
+        self.assertEqual(command_v12[command_v12.index("-KoiEvaluatorMode") + 1], "nnue-v12")
+
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.parser.parse_args(self.base + ["--koi-evaluator-mode", "nnue-v99"])
 

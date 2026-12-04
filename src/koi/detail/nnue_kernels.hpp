@@ -1585,13 +1585,16 @@ template <typename SumT, bool WriteAccumulator = true>
         network, own_sums, opp_sums, bucket, accumulator, use_avx2, use_simd);
 }
 
-// v10/v11 inference (`halfka-hm-v2` + bucketed SCReLU residual head):
+// v10/v11/v12 inference (`halfka-hm-v2` + bucketed SCReLU residual head):
 // v10 extends v9's exact dual-perspective SCReLU linear skip (`2*H -> 1`) with
 // a quantized bucketed residual head (`2*H SCReLU -> L1 SCReLU -> 1`).
 // v11 adds a second bucketed dual-activation residual layer consuming
 // `[SCReLU(L1), CReLU(L1)]` (both scaled to `qa^2 / 512` in `[0, 127]`) into
 // `L2 SCReLU -> 1`, accumulated into `res_dot` at the exact same `qa^2 * qb`
-// scale. Inputs `x_q` and `l2_in` stay in `[0, 127]` (valid as both signed int8
+// scale. v12 replaces per-neuron SCReLU (`2*H` inputs) with pairwise CReLU
+// multiplication (`a_i * a_{i + H/2}` per perspective, `H` head inputs) while
+// keeping the exact same `qa^2 / 512` quantization and dual-L2 residual head.
+// Inputs `x_q` and `l2_in` stay in `[0, 127]` (valid as both signed int8
 // and unsigned uint8), so AVX2 `_mm256_maddubs_epi16` never saturates
 // (`2 * 127 * 128 = 32512 <= 32767`) and NEON `SDOT` is exact.
 [[nodiscard]] inline int scale_v10_output(const NnueNetwork& network,
@@ -1766,46 +1769,75 @@ template <typename SumT, bool WriteAccumulator = true>
                                                 const std::size_t bucket,
                                                 NnueAccumulator& accumulator) noexcept {
     const std::size_t hidden_units = network.manifest.layer_sizes[1];
-    const std::size_t two_h = 2U * hidden_units;
+    const bool is_pairwise = is_halfka_hm_v12(network.manifest);
+    const std::size_t head_in = is_pairwise ? hidden_units : (2U * hidden_units);
+    const std::size_t persp_out = head_in / 2U;
     const std::size_t l1_units = halfka_hm_l1_units(network.manifest);
-    const bool has_v11_l2 = is_halfka_hm_v11(network.manifest);
+    const bool has_v11_l2 = uses_halfka_hm_v11_l2(network.manifest);
     const std::int32_t qa = static_cast<std::int32_t>(network.qa);
     const std::int64_t denom_l1 = static_cast<std::int64_t>(network.qa) * network.qb;
-    const auto* const own_skip = network.bottleneck_weights.data() + bucket * two_h;
-    const auto* const opp_skip = own_skip + hidden_units;
+    const auto* const own_skip = network.bottleneck_weights.data() + bucket * head_in;
+    const auto* const opp_skip = own_skip + persp_out;
 
     std::array<std::int8_t, 2048> x_q_stack{};
     std::vector<std::int8_t> x_q_heap;
     std::int8_t* x_q = x_q_stack.data();
-    if (two_h > x_q_stack.size()) {
-        x_q_heap.resize(two_h);
+    if (head_in > x_q_stack.size()) {
+        x_q_heap.resize(head_in);
         x_q = x_q_heap.data();
     }
 
     std::int64_t skip_dot = 0;
-    for (std::size_t i = 0; i < hidden_units; ++i) {
-        const std::int32_t a = std::clamp<std::int32_t>(own_sums[i], 0, qa);
-        if constexpr (WriteAccumulator) {
-            accumulator.values[i] = static_cast<std::int16_t>(a);
+    if (is_pairwise) {
+        for (std::size_t i = 0; i < persp_out; ++i) {
+            const std::int32_t a = std::clamp<std::int32_t>(own_sums[i], 0, qa);
+            const std::int32_t b = std::clamp<std::int32_t>(own_sums[i + persp_out], 0, qa);
+            if constexpr (WriteAccumulator) {
+                accumulator.values[i] = static_cast<std::int16_t>(a);
+                accumulator.values[i + persp_out] = static_cast<std::int16_t>(b);
+            }
+            const std::uint32_t prod =
+                static_cast<std::uint32_t>(a) * static_cast<std::uint32_t>(b);
+            skip_dot += static_cast<std::int64_t>(prod) * own_skip[i];
+            x_q[i] = static_cast<std::int8_t>(prod >> 9U);
         }
-        const std::uint32_t a_sq =
-            static_cast<std::uint32_t>(a) * static_cast<std::uint32_t>(a);
-        skip_dot += static_cast<std::int64_t>(a_sq) * own_skip[i];
-        x_q[i] = static_cast<std::int8_t>(a_sq >> 9U);
-    }
-    for (std::size_t i = 0; i < hidden_units; ++i) {
-        const std::int32_t a = std::clamp<std::int32_t>(opp_sums[i], 0, qa);
-        if constexpr (WriteAccumulator) {
-            accumulator.values[i + hidden_units] = static_cast<std::int16_t>(a);
+        for (std::size_t i = 0; i < persp_out; ++i) {
+            const std::int32_t a = std::clamp<std::int32_t>(opp_sums[i], 0, qa);
+            const std::int32_t b = std::clamp<std::int32_t>(opp_sums[i + persp_out], 0, qa);
+            if constexpr (WriteAccumulator) {
+                accumulator.values[hidden_units + i] = static_cast<std::int16_t>(a);
+                accumulator.values[hidden_units + i + persp_out] = static_cast<std::int16_t>(b);
+            }
+            const std::uint32_t prod =
+                static_cast<std::uint32_t>(a) * static_cast<std::uint32_t>(b);
+            skip_dot += static_cast<std::int64_t>(prod) * opp_skip[i];
+            x_q[persp_out + i] = static_cast<std::int8_t>(prod >> 9U);
         }
-        const std::uint32_t a_sq =
-            static_cast<std::uint32_t>(a) * static_cast<std::uint32_t>(a);
-        skip_dot += static_cast<std::int64_t>(a_sq) * opp_skip[i];
-        x_q[i + hidden_units] = static_cast<std::int8_t>(a_sq >> 9U);
+    } else {
+        for (std::size_t i = 0; i < hidden_units; ++i) {
+            const std::int32_t a = std::clamp<std::int32_t>(own_sums[i], 0, qa);
+            if constexpr (WriteAccumulator) {
+                accumulator.values[i] = static_cast<std::int16_t>(a);
+            }
+            const std::uint32_t a_sq =
+                static_cast<std::uint32_t>(a) * static_cast<std::uint32_t>(a);
+            skip_dot += static_cast<std::int64_t>(a_sq) * own_skip[i];
+            x_q[i] = static_cast<std::int8_t>(a_sq >> 9U);
+        }
+        for (std::size_t i = 0; i < hidden_units; ++i) {
+            const std::int32_t a = std::clamp<std::int32_t>(opp_sums[i], 0, qa);
+            if constexpr (WriteAccumulator) {
+                accumulator.values[i + hidden_units] = static_cast<std::int16_t>(a);
+            }
+            const std::uint32_t a_sq =
+                static_cast<std::uint32_t>(a) * static_cast<std::uint32_t>(a);
+            skip_dot += static_cast<std::int64_t>(a_sq) * opp_skip[i];
+            x_q[i + hidden_units] = static_cast<std::int8_t>(a_sq >> 9U);
+        }
     }
 
     const std::int8_t* const l1_w_bucket =
-        network.l1_weights.data() + bucket * l1_units * two_h;
+        network.l1_weights.data() + bucket * l1_units * head_in;
     const std::int32_t* const l1_b_bucket =
         network.l1_bias.data() + bucket * l1_units;
     const std::int16_t* const res_w_bucket =
@@ -1813,9 +1845,9 @@ template <typename SumT, bool WriteAccumulator = true>
     std::array<std::int32_t, kKoiNnueMaximumL1Units> c_vals{};
     std::int64_t res_dot = 0;
     for (std::size_t u = 0; u < l1_units; ++u) {
-        const std::int8_t* const row = l1_w_bucket + u * two_h;
+        const std::int8_t* const row = l1_w_bucket + u * head_in;
         std::int64_t l1_acc = l1_b_bucket[u];
-        for (std::size_t k = 0; k < two_h; ++k) {
+        for (std::size_t k = 0; k < head_in; ++k) {
             l1_acc += static_cast<std::int64_t>(x_q[k]) * row[k];
         }
         if (l1_acc > 0) {
@@ -1859,7 +1891,7 @@ template <int SimdMode = 0>
             res_dot += c * c * static_cast<std::int64_t>(res_w[u]);
         }
     }
-    if (is_halfka_hm_v11(network.manifest)) {
+    if (uses_halfka_hm_v11_l2(network.manifest)) {
 #if KOI_NNUE_COMPILED_NEON
         if constexpr (SimdMode == 1) {
             res_dot += finish_v11_dual_l2_neon(network, bucket, 16U, c_vals);
@@ -1964,7 +1996,7 @@ template <int SimdMode = 0>
             network.l1_bias.data() + bucket * 16U,
             network.res_out_weights.data() + bucket * 16U,
             c01, c23, csq01, csq23);
-        if (is_halfka_hm_v11(network.manifest)) {
+        if (uses_halfka_hm_v11_l2(network.manifest)) {
             const std::size_t l2_units = halfka_v11_l2_units(network.manifest);
             if (l2_units == 16U && !network.l2_weights_transposed.empty()) {
                 // Dual activation inputs: in0 = (c*c) >> 9, in1 = (c*255) >> 9 == sat_sub(c, 1) >> 1.
@@ -2141,6 +2173,107 @@ template <int SimdMode = 0>
         network, bucket, skip_dot,
         finish_v10_l1_16_dots_neon(network, bucket, l1_d0, l1_d1, l1_d2, l1_d3));
 }
+
+// Specialized v12 pairwise inference for H=512 (256x2 pairwise -> 512 head
+// inputs), L1=16 using transposed 4-byte-chunk L1 weights and 16 independent
+// int32x4 SDOT accumulators with zero stack x_q traffic.
+[[nodiscard]] KOI_V10_NEON_ALWAYS_INLINE int finish_inference_v12_512_l16_neon(
+    const NnueNetwork& network,
+    const std::int16_t* const own_sums,
+    const std::int16_t* const opp_sums,
+    const std::size_t bucket) noexcept {
+    const int16x8_t zero_16 = vdupq_n_s16(0);
+    const int16x8_t max_16 = vdupq_n_s16(static_cast<std::int16_t>(network.qa));
+    const std::int8_t* const own_w = network.bottleneck_weights.data() + bucket * 512U;
+    const std::int8_t* const opp_w = own_w + 256U;
+    const std::int8_t* const l1_wt =
+        network.l1_weights_transposed.data() + bucket * (128U * 64U);
+
+    int32x4_t acc0 = vdupq_n_s32(0);
+    int32x4_t acc1 = vdupq_n_s32(0);
+    int32x4_t acc2 = vdupq_n_s32(0);
+    int32x4_t acc3 = vdupq_n_s32(0);
+    int32x4_t a0_l1 = vdupq_n_s32(0);
+    int32x4_t a1_l1 = vdupq_n_s32(0);
+    int32x4_t a2_l1 = vdupq_n_s32(0);
+    int32x4_t a3_l1 = vdupq_n_s32(0);
+    int32x4_t b0_l1 = vdupq_n_s32(0);
+    int32x4_t b1_l1 = vdupq_n_s32(0);
+    int32x4_t b2_l1 = vdupq_n_s32(0);
+    int32x4_t b3_l1 = vdupq_n_s32(0);
+    int32x4_t c0_l1 = vdupq_n_s32(0);
+    int32x4_t c1_l1 = vdupq_n_s32(0);
+    int32x4_t c2_l1 = vdupq_n_s32(0);
+    int32x4_t c3_l1 = vdupq_n_s32(0);
+    int32x4_t d0_l1 = vdupq_n_s32(0);
+    int32x4_t d1_l1 = vdupq_n_s32(0);
+    int32x4_t d2_l1 = vdupq_n_s32(0);
+    int32x4_t d3_l1 = vdupq_n_s32(0);
+
+    const auto run_persp = [&](const std::int16_t* const sums,
+                               const std::int8_t* const skip_w,
+                               const std::int8_t* wt) noexcept {
+        for (std::size_t h = 0; h < 256U; h += 16U, wt += 256U) {
+            const int16x8_t a0 =
+                vminq_s16(vmaxq_s16(vld1q_s16(sums + h), zero_16), max_16);
+            const int16x8_t a1 =
+                vminq_s16(vmaxq_s16(vld1q_s16(sums + h + 8U), zero_16), max_16);
+            const int16x8_t b0 =
+                vminq_s16(vmaxq_s16(vld1q_s16(sums + 256U + h), zero_16), max_16);
+            const int16x8_t b1 =
+                vminq_s16(vmaxq_s16(vld1q_s16(sums + 256U + h + 8U), zero_16), max_16);
+            const int8x16_t wb = vld1q_s8(skip_w + h);
+            const int16x8_t aw0 = vmulq_s16(a0, vmovl_s8(vget_low_s8(wb)));
+            const int16x8_t aw1 = vmulq_s16(a1, vmovl_high_s8(wb));
+            acc0 = vmlal_s16(acc0, vget_low_s16(aw0), vget_low_s16(b0));
+            acc1 = vmlal_high_s16(acc1, aw0, b0);
+            acc2 = vmlal_s16(acc2, vget_low_s16(aw1), vget_low_s16(b1));
+            acc3 = vmlal_high_s16(acc3, aw1, b1);
+
+            const uint8x8_t q0 = vshrn_n_u16(
+                vmulq_u16(vreinterpretq_u16_s16(a0), vreinterpretq_u16_s16(b0)), 8);
+            const uint8x8_t q1 = vshrn_n_u16(
+                vmulq_u16(vreinterpretq_u16_s16(a1), vreinterpretq_u16_s16(b1)), 8);
+            const int8x16_t xq =
+                vreinterpretq_s8_u8(vshrq_n_u8(vcombine_u8(q0, q1), 1));
+
+            a0_l1 = vdotq_laneq_s32(a0_l1, vld1q_s8(wt + 0U), xq, 0);
+            a1_l1 = vdotq_laneq_s32(a1_l1, vld1q_s8(wt + 16U), xq, 0);
+            a2_l1 = vdotq_laneq_s32(a2_l1, vld1q_s8(wt + 32U), xq, 0);
+            a3_l1 = vdotq_laneq_s32(a3_l1, vld1q_s8(wt + 48U), xq, 0);
+
+            b0_l1 = vdotq_laneq_s32(b0_l1, vld1q_s8(wt + 64U), xq, 1);
+            b1_l1 = vdotq_laneq_s32(b1_l1, vld1q_s8(wt + 80U), xq, 1);
+            b2_l1 = vdotq_laneq_s32(b2_l1, vld1q_s8(wt + 96U), xq, 1);
+            b3_l1 = vdotq_laneq_s32(b3_l1, vld1q_s8(wt + 112U), xq, 1);
+
+            c0_l1 = vdotq_laneq_s32(c0_l1, vld1q_s8(wt + 128U), xq, 2);
+            c1_l1 = vdotq_laneq_s32(c1_l1, vld1q_s8(wt + 144U), xq, 2);
+            c2_l1 = vdotq_laneq_s32(c2_l1, vld1q_s8(wt + 160U), xq, 2);
+            c3_l1 = vdotq_laneq_s32(c3_l1, vld1q_s8(wt + 176U), xq, 2);
+
+            d0_l1 = vdotq_laneq_s32(d0_l1, vld1q_s8(wt + 192U), xq, 3);
+            d1_l1 = vdotq_laneq_s32(d1_l1, vld1q_s8(wt + 208U), xq, 3);
+            d2_l1 = vdotq_laneq_s32(d2_l1, vld1q_s8(wt + 224U), xq, 3);
+            d3_l1 = vdotq_laneq_s32(d3_l1, vld1q_s8(wt + 240U), xq, 3);
+        }
+    };
+    run_persp(own_sums, own_w, l1_wt);
+    run_persp(opp_sums, opp_w, l1_wt + 64U * 64U);
+
+    const std::int64_t skip_dot =
+        static_cast<std::int64_t>(vaddlvq_s32(acc0)) +
+        static_cast<std::int64_t>(vaddlvq_s32(acc1)) +
+        static_cast<std::int64_t>(vaddlvq_s32(acc2)) +
+        static_cast<std::int64_t>(vaddlvq_s32(acc3));
+    const int32x4_t l1_d0 = vaddq_s32(vaddq_s32(a0_l1, b0_l1), vaddq_s32(c0_l1, d0_l1));
+    const int32x4_t l1_d1 = vaddq_s32(vaddq_s32(a1_l1, b1_l1), vaddq_s32(c1_l1, d1_l1));
+    const int32x4_t l1_d2 = vaddq_s32(vaddq_s32(a2_l1, b2_l1), vaddq_s32(c2_l1, d2_l1));
+    const int32x4_t l1_d3 = vaddq_s32(vaddq_s32(a3_l1, b3_l1), vaddq_s32(c3_l1, d3_l1));
+    return scale_v10_output(
+        network, bucket, skip_dot,
+        finish_v10_l1_16_dots_neon(network, bucket, l1_d0, l1_d1, l1_d2, l1_d3));
+}
 #endif
 
 template <typename SumT, bool WriteAccumulator>
@@ -2219,6 +2352,93 @@ KOI_V10_NEON_ALWAYS_INLINE void accum_v10_persp_neon(
     }
 }
 
+template <typename SumT, bool WriteAccumulator>
+KOI_V10_NEON_ALWAYS_INLINE void accum_v12_persp_neon(
+    const std::size_t half_units,
+    const std::int32_t qa_i32,
+    const int16x8_t zero_16,
+    const int16x8_t max_16,
+    const int32x4_t zero_32,
+    const int32x4_t max_32,
+    std::span<const SumT> sums,
+    const std::int8_t* weights,
+    std::span<std::int16_t> out_act,
+    std::int8_t* out_xq,
+    int32x4_t& acc0,
+    int32x4_t& acc1,
+    int32x4_t& acc2,
+    int32x4_t& acc3,
+    std::int64_t& acc_tail) noexcept {
+    std::size_t i = 0;
+    for (; i + 16U <= half_units; i += 16U) {
+        int16x8_t a_lo;
+        int16x8_t a_hi;
+        int16x8_t b_lo;
+        int16x8_t b_hi;
+        if constexpr (std::is_same_v<SumT, std::int16_t>) {
+            a_lo = vminq_s16(vmaxq_s16(vld1q_s16(sums.data() + i), zero_16), max_16);
+            a_hi = vminq_s16(vmaxq_s16(vld1q_s16(sums.data() + i + 8U), zero_16), max_16);
+            b_lo = vminq_s16(vmaxq_s16(vld1q_s16(sums.data() + half_units + i), zero_16), max_16);
+            b_hi = vminq_s16(vmaxq_s16(vld1q_s16(sums.data() + half_units + i + 8U), zero_16), max_16);
+        } else {
+            const int32x4_t sa0 = vminq_s32(vmaxq_s32(vld1q_s32(sums.data() + i), zero_32), max_32);
+            const int32x4_t sa1 = vminq_s32(vmaxq_s32(vld1q_s32(sums.data() + i + 4U), zero_32), max_32);
+            const int32x4_t sa2 = vminq_s32(vmaxq_s32(vld1q_s32(sums.data() + i + 8U), zero_32), max_32);
+            const int32x4_t sa3 = vminq_s32(vmaxq_s32(vld1q_s32(sums.data() + i + 12U), zero_32), max_32);
+            a_lo = vcombine_s16(vqmovn_s32(sa0), vqmovn_s32(sa1));
+            a_hi = vcombine_s16(vqmovn_s32(sa2), vqmovn_s32(sa3));
+            const int32x4_t sb0 = vminq_s32(vmaxq_s32(vld1q_s32(sums.data() + half_units + i), zero_32), max_32);
+            const int32x4_t sb1 = vminq_s32(vmaxq_s32(vld1q_s32(sums.data() + half_units + i + 4U), zero_32), max_32);
+            const int32x4_t sb2 = vminq_s32(vmaxq_s32(vld1q_s32(sums.data() + half_units + i + 8U), zero_32), max_32);
+            const int32x4_t sb3 = vminq_s32(vmaxq_s32(vld1q_s32(sums.data() + half_units + i + 12U), zero_32), max_32);
+            b_lo = vcombine_s16(vqmovn_s32(sb0), vqmovn_s32(sb1));
+            b_hi = vcombine_s16(vqmovn_s32(sb2), vqmovn_s32(sb3));
+        }
+        if constexpr (WriteAccumulator) {
+            vst1q_s16(out_act.data() + i, a_lo);
+            vst1q_s16(out_act.data() + i + 8U, a_hi);
+            vst1q_s16(out_act.data() + half_units + i, b_lo);
+            vst1q_s16(out_act.data() + half_units + i + 8U, b_hi);
+        }
+        const int8x16_t wb = vld1q_s8(weights + i);
+        const int16x8_t w_lo = vmovl_s8(vget_low_s8(wb));
+#if defined(__aarch64__)
+        const int16x8_t w_hi = vmovl_high_s8(wb);
+#else
+        const int16x8_t w_hi = vmovl_s8(vget_high_s8(wb));
+#endif
+        const int16x8_t aw_lo = vmulq_s16(a_lo, w_lo);
+        const int16x8_t aw_hi = vmulq_s16(a_hi, w_hi);
+        acc0 = vmlal_s16(acc0, vget_low_s16(aw_lo), vget_low_s16(b_lo));
+        acc2 = vmlal_s16(acc2, vget_low_s16(aw_hi), vget_low_s16(b_hi));
+#if defined(__aarch64__)
+        acc1 = vmlal_high_s16(acc1, aw_lo, b_lo);
+        acc3 = vmlal_high_s16(acc3, aw_hi, b_hi);
+#else
+        acc1 = vmlal_s16(acc1, vget_high_s16(aw_lo), vget_high_s16(b_lo));
+        acc3 = vmlal_s16(acc3, vget_high_s16(aw_hi), vget_high_s16(b_hi));
+#endif
+        const uint8x8_t xq_lo = vshrn_n_u16(
+            vmulq_u16(vreinterpretq_u16_s16(a_lo), vreinterpretq_u16_s16(b_lo)), 8);
+        const uint8x8_t xq_hi = vshrn_n_u16(
+            vmulq_u16(vreinterpretq_u16_s16(a_hi), vreinterpretq_u16_s16(b_hi)), 8);
+        const uint8x16_t xq_u8 = vshrq_n_u8(vcombine_u8(xq_lo, xq_hi), 1);
+        vst1q_s8(out_xq + i, vreinterpretq_s8_u8(xq_u8));
+    }
+    for (; i < half_units; ++i) {
+        const std::int32_t a = std::clamp<std::int32_t>(sums[i], 0, qa_i32);
+        const std::int32_t b = std::clamp<std::int32_t>(sums[half_units + i], 0, qa_i32);
+        if constexpr (WriteAccumulator) {
+            out_act[i] = static_cast<std::int16_t>(a);
+            out_act[half_units + i] = static_cast<std::int16_t>(b);
+        }
+        const std::uint32_t prod =
+            static_cast<std::uint32_t>(a) * static_cast<std::uint32_t>(b);
+        acc_tail += static_cast<std::int64_t>(prod) * weights[i];
+        out_xq[i] = static_cast<std::int8_t>(prod >> 9U);
+    }
+}
+
 template <typename SumT, bool WriteAccumulator = true>
 [[nodiscard]] int finish_inference_v10_neon_t(const NnueNetwork& network,
                                               std::span<const SumT> own_sums,
@@ -2226,13 +2446,15 @@ template <typename SumT, bool WriteAccumulator = true>
                                               const std::size_t bucket,
                                               NnueAccumulator& accumulator) noexcept {
     const std::size_t hidden_units = network.manifest.layer_sizes[1];
-    const std::size_t two_h = 2U * hidden_units;
+    const bool is_pairwise = is_halfka_hm_v12(network.manifest);
+    const std::size_t head_in = is_pairwise ? hidden_units : (2U * hidden_units);
+    const std::size_t persp_out = head_in / 2U;
     const std::size_t l1_units = halfka_hm_l1_units(network.manifest);
-    const bool has_v11_l2 = is_halfka_hm_v11(network.manifest);
+    const bool has_v11_l2 = uses_halfka_hm_v11_l2(network.manifest);
     const std::int32_t qa_i32 = static_cast<std::int32_t>(network.qa);
     const std::int64_t terms_per_lane =
-        static_cast<std::int64_t>((two_h + 15U) / 16U);
-    if (qa_i32 > 255 || two_h > 2048U ||
+        static_cast<std::int64_t>((head_in + 15U) / 16U);
+    if (qa_i32 > 255 || head_in > 2048U ||
         terms_per_lane * qa_i32 * qa_i32 * 128 > std::numeric_limits<std::int32_t>::max()) {
         return finish_inference_v10_scalar_t<SumT, WriteAccumulator>(
             network, own_sums, opp_sums, bucket, accumulator);
@@ -2240,14 +2462,20 @@ template <typename SumT, bool WriteAccumulator = true>
 
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
     if constexpr (std::is_same_v<SumT, std::int16_t> && !WriteAccumulator) {
-        if (hidden_units == 256U && l1_units == 16U && !network.l1_weights_transposed.empty()) {
+        if (!is_pairwise && hidden_units == 256U && l1_units == 16U &&
+            !network.l1_weights_transposed.empty()) {
             return finish_inference_v10_256_l16_neon(
+                network, own_sums.data(), opp_sums.data(), bucket);
+        }
+        if (is_pairwise && hidden_units == 512U && l1_units == 16U &&
+            !network.l1_weights_transposed.empty()) {
+            return finish_inference_v12_512_l16_neon(
                 network, own_sums.data(), opp_sums.data(), bucket);
         }
     }
 #endif
     alignas(16) std::int8_t x_q_buf[2048];
-    const std::span<std::int8_t> x_q(x_q_buf, two_h);
+    const std::span<std::int8_t> x_q(x_q_buf, head_in);
     const std::int16_t qa_16 = static_cast<std::int16_t>(network.qa);
     const int16x8_t zero_16 = vdupq_n_s16(0);
     const int16x8_t max_16 = vdupq_n_s16(qa_16);
@@ -2260,21 +2488,31 @@ template <typename SumT, bool WriteAccumulator = true>
     std::int64_t acc_tail = 0;
 
     const std::int8_t* const own_weights =
-        network.bottleneck_weights.data() + bucket * two_h;
-    const std::int8_t* const opp_weights = own_weights + hidden_units;
+        network.bottleneck_weights.data() + bucket * head_in;
+    const std::int8_t* const opp_weights = own_weights + persp_out;
     std::span<std::int16_t> own_act;
     std::span<std::int16_t> opp_act;
     if constexpr (WriteAccumulator) {
         own_act = std::span<std::int16_t>(accumulator.values.data(), hidden_units);
         opp_act = std::span<std::int16_t>(accumulator.values.data() + hidden_units, hidden_units);
     }
-    accum_v10_persp_neon<SumT, WriteAccumulator>(
-        hidden_units, qa_i32, zero_16, max_16, zero_32, max_32,
-        own_sums, own_weights, own_act, x_q.data(), acc0, acc1, acc2, acc3, acc_tail);
-    accum_v10_persp_neon<SumT, WriteAccumulator>(
-        hidden_units, qa_i32, zero_16, max_16, zero_32, max_32,
-        opp_sums, opp_weights, opp_act, x_q.data() + hidden_units,
-        acc0, acc1, acc2, acc3, acc_tail);
+    if (is_pairwise) {
+        accum_v12_persp_neon<SumT, WriteAccumulator>(
+            persp_out, qa_i32, zero_16, max_16, zero_32, max_32,
+            own_sums, own_weights, own_act, x_q.data(), acc0, acc1, acc2, acc3, acc_tail);
+        accum_v12_persp_neon<SumT, WriteAccumulator>(
+            persp_out, qa_i32, zero_16, max_16, zero_32, max_32,
+            opp_sums, opp_weights, opp_act, x_q.data() + persp_out,
+            acc0, acc1, acc2, acc3, acc_tail);
+    } else {
+        accum_v10_persp_neon<SumT, WriteAccumulator>(
+            hidden_units, qa_i32, zero_16, max_16, zero_32, max_32,
+            own_sums, own_weights, own_act, x_q.data(), acc0, acc1, acc2, acc3, acc_tail);
+        accum_v10_persp_neon<SumT, WriteAccumulator>(
+            hidden_units, qa_i32, zero_16, max_16, zero_32, max_32,
+            opp_sums, opp_weights, opp_act, x_q.data() + hidden_units,
+            acc0, acc1, acc2, acc3, acc_tail);
+    }
 
     const auto sum_lanes_64 = [](const int32x4_t v) noexcept -> std::int64_t {
 #if defined(__aarch64__)
@@ -2290,7 +2528,7 @@ template <typename SumT, bool WriteAccumulator = true>
         sum_lanes_64(acc2) + sum_lanes_64(acc3) + acc_tail;
 
     const std::int8_t* const l1_w_bucket =
-        network.l1_weights.data() + bucket * l1_units * two_h;
+        network.l1_weights.data() + bucket * l1_units * head_in;
     const std::int32_t* const l1_b_bucket =
         network.l1_bias.data() + bucket * l1_units;
     const std::int16_t* const res_w_bucket =
@@ -2312,17 +2550,17 @@ template <typename SumT, bool WriteAccumulator = true>
 
     std::size_t u = 0;
     for (; u + 4U <= l1_units; u += 4U) {
-        const std::int8_t* const r0 = l1_w_bucket + (u + 0U) * two_h;
-        const std::int8_t* const r1 = l1_w_bucket + (u + 1U) * two_h;
-        const std::int8_t* const r2 = l1_w_bucket + (u + 2U) * two_h;
-        const std::int8_t* const r3 = l1_w_bucket + (u + 3U) * two_h;
+        const std::int8_t* const r0 = l1_w_bucket + (u + 0U) * head_in;
+        const std::int8_t* const r1 = l1_w_bucket + (u + 1U) * head_in;
+        const std::int8_t* const r2 = l1_w_bucket + (u + 2U) * head_in;
+        const std::int8_t* const r3 = l1_w_bucket + (u + 3U) * head_in;
         int32x4_t s0 = vdupq_n_s32(0);
         int32x4_t s1 = vdupq_n_s32(0);
         int32x4_t s2 = vdupq_n_s32(0);
         int32x4_t s3 = vdupq_n_s32(0);
         std::size_t k = 0;
 #if defined(__ARM_FEATURE_DOTPROD)
-        for (; k + 32U <= two_h; k += 32U) {
+        for (; k + 32U <= head_in; k += 32U) {
             const int8x16_t vx0 = vld1q_s8(x_q.data() + k);
             const int8x16_t vx1 = vld1q_s8(x_q.data() + k + 16U);
             s0 = vdotq_s32(s0, vx0, vld1q_s8(r0 + k));
@@ -2334,7 +2572,7 @@ template <typename SumT, bool WriteAccumulator = true>
             s2 = vdotq_s32(s2, vx1, vld1q_s8(r2 + k + 16U));
             s3 = vdotq_s32(s3, vx1, vld1q_s8(r3 + k + 16U));
         }
-        for (; k + 16U <= two_h; k += 16U) {
+        for (; k + 16U <= head_in; k += 16U) {
             const int8x16_t vx = vld1q_s8(x_q.data() + k);
             s0 = vdotq_s32(s0, vx, vld1q_s8(r0 + k));
             s1 = vdotq_s32(s1, vx, vld1q_s8(r1 + k));
@@ -2342,7 +2580,7 @@ template <typename SumT, bool WriteAccumulator = true>
             s3 = vdotq_s32(s3, vx, vld1q_s8(r3 + k));
         }
 #else
-        for (; k + 16U <= two_h; k += 16U) {
+        for (; k + 16U <= head_in; k += 16U) {
             const int8x16_t vx = vld1q_s8(x_q.data() + k);
             const int8x8_t vx_lo = vget_low_s8(vx);
             const int8x8_t vx_hi = vget_high_s8(vx);
@@ -2364,7 +2602,7 @@ template <typename SumT, bool WriteAccumulator = true>
         std::int64_t d1 = static_cast<std::int64_t>(l1_b_bucket[u + 1U]) + sum_lanes_64(s1);
         std::int64_t d2 = static_cast<std::int64_t>(l1_b_bucket[u + 2U]) + sum_lanes_64(s2);
         std::int64_t d3 = static_cast<std::int64_t>(l1_b_bucket[u + 3U]) + sum_lanes_64(s3);
-        for (; k < two_h; ++k) {
+        for (; k < head_in; ++k) {
             const std::int64_t xk = x_q[k];
             d0 += xk * r0[k];
             d1 += xk * r1[k];
@@ -2377,9 +2615,9 @@ template <typename SumT, bool WriteAccumulator = true>
         finish_l1_unit(u + 3U, d3);
     }
     for (; u < l1_units; ++u) {
-        const std::int8_t* const row = l1_w_bucket + u * two_h;
+        const std::int8_t* const row = l1_w_bucket + u * head_in;
         std::int64_t l1_acc = l1_b_bucket[u];
-        for (std::size_t k = 0; k < two_h; ++k) {
+        for (std::size_t k = 0; k < head_in; ++k) {
             l1_acc += static_cast<std::int64_t>(x_q[k]) * row[k];
         }
         finish_l1_unit(u, l1_acc);
@@ -2456,7 +2694,7 @@ template <typename SumT, bool WriteAccumulator = true>
             network.l1_bias.data() + bucket * 16U,
             network.res_out_weights.data() + bucket * 16U,
             c16, csq16);
-        if (is_halfka_hm_v11(network.manifest)) {
+        if (uses_halfka_hm_v11_l2(network.manifest)) {
             const std::size_t l2_units = halfka_v11_l2_units(network.manifest);
             if (l2_units == 16U && !network.l2_weights_transposed.empty()) {
                 const __m256i one16 = _mm256_set1_epi16(1);
@@ -2525,20 +2763,22 @@ template <typename SumT, bool WriteAccumulator = true>
                                               const std::size_t bucket,
                                               NnueAccumulator& accumulator) noexcept {
     const std::size_t hidden_units = network.manifest.layer_sizes[1];
-    const std::size_t two_h = 2U * hidden_units;
+    const bool is_pairwise = is_halfka_hm_v12(network.manifest);
+    const std::size_t head_in = is_pairwise ? hidden_units : (2U * hidden_units);
+    const std::size_t persp_out = head_in / 2U;
     const std::size_t l1_units = halfka_hm_l1_units(network.manifest);
-    const bool has_v11_l2 = is_halfka_hm_v11(network.manifest);
+    const bool has_v11_l2 = uses_halfka_hm_v11_l2(network.manifest);
     const std::int32_t qa_i32 = static_cast<std::int32_t>(network.qa);
     const std::int64_t terms_per_lane =
-        static_cast<std::int64_t>((two_h + 15U) / 16U) * 2;
-    if (qa_i32 > 255 || two_h > 2048U ||
+        static_cast<std::int64_t>((head_in + 15U) / 16U) * 2;
+    if (qa_i32 > 255 || head_in > 2048U ||
         terms_per_lane * qa_i32 * qa_i32 * 128 > std::numeric_limits<std::int32_t>::max()) {
         return finish_inference_v10_scalar_t<SumT, WriteAccumulator>(
             network, own_sums, opp_sums, bucket, accumulator);
     }
 
     alignas(32) std::int8_t x_q_buf[2048];
-    const std::span<std::int8_t> x_q(x_q_buf, two_h);
+    const std::span<std::int8_t> x_q(x_q_buf, head_in);
     const std::int16_t qa_16 = static_cast<std::int16_t>(network.qa);
     const __m256i zero = _mm256_setzero_si256();
     const __m256i max_16 = _mm256_set1_epi16(qa_16);
@@ -2616,17 +2856,84 @@ template <typename SumT, bool WriteAccumulator = true>
         }
     };
 
+    const auto accum_persp_pairwise = [&](std::span<const SumT> sums,
+                                          const std::int8_t* weights,
+                                          std::span<std::int16_t> out_act,
+                                          std::int8_t* out_xq) noexcept {
+        std::size_t i = 0;
+        for (; i + 32U <= persp_out; i += 32U) {
+            const __m256i a0 = load_clamp_16(sums, i);
+            const __m256i a1 = load_clamp_16(sums, i + 16U);
+            const __m256i b0 = load_clamp_16(sums, persp_out + i);
+            const __m256i b1 = load_clamp_16(sums, persp_out + i + 16U);
+            if constexpr (WriteAccumulator) {
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(out_act.data() + i), a0);
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(out_act.data() + i + 16U), a1);
+                _mm256_storeu_si256(
+                    reinterpret_cast<__m256i*>(out_act.data() + persp_out + i), b0);
+                _mm256_storeu_si256(
+                    reinterpret_cast<__m256i*>(out_act.data() + persp_out + i + 16U), b1);
+            }
+            const __m256i w0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(
+                reinterpret_cast<const __m128i*>(weights + i)));
+            const __m256i w1 = _mm256_cvtepi8_epi16(_mm_loadu_si128(
+                reinterpret_cast<const __m128i*>(weights + i + 16U)));
+            acc0 = _mm256_add_epi32(acc0, _mm256_madd_epi16(_mm256_mullo_epi16(a0, w0), b0));
+            acc1 = _mm256_add_epi32(acc1, _mm256_madd_epi16(_mm256_mullo_epi16(a1, w1), b1));
+            const __m256i p0 = _mm256_srli_epi16(_mm256_mullo_epi16(a0, b0), 9);
+            const __m256i p1 = _mm256_srli_epi16(_mm256_mullo_epi16(a1, b1), 9);
+            const __m256i xq = _mm256_permute4x64_epi64(
+                _mm256_packus_epi16(p0, p1), _MM_SHUFFLE(3, 1, 2, 0));
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(out_xq + i), xq);
+        }
+        if (i + 16U <= persp_out) {
+            const __m256i a0 = load_clamp_16(sums, i);
+            const __m256i b0 = load_clamp_16(sums, persp_out + i);
+            if constexpr (WriteAccumulator) {
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(out_act.data() + i), a0);
+                _mm256_storeu_si256(
+                    reinterpret_cast<__m256i*>(out_act.data() + persp_out + i), b0);
+            }
+            const __m256i w0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(
+                reinterpret_cast<const __m128i*>(weights + i)));
+            acc0 = _mm256_add_epi32(acc0, _mm256_madd_epi16(_mm256_mullo_epi16(a0, w0), b0));
+            const __m256i p0 = _mm256_srli_epi16(_mm256_mullo_epi16(a0, b0), 9);
+            const __m256i xq = _mm256_permute4x64_epi64(
+                _mm256_packus_epi16(p0, zero), _MM_SHUFFLE(3, 1, 2, 0));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(out_xq + i),
+                             _mm256_castsi256_si128(xq));
+            i += 16U;
+        }
+        for (; i < persp_out; ++i) {
+            const std::int32_t a = std::clamp<std::int32_t>(sums[i], 0, qa_i32);
+            const std::int32_t b = std::clamp<std::int32_t>(sums[persp_out + i], 0, qa_i32);
+            if constexpr (WriteAccumulator) {
+                out_act[i] = static_cast<std::int16_t>(a);
+                out_act[persp_out + i] = static_cast<std::int16_t>(b);
+            }
+            const std::uint32_t prod =
+                static_cast<std::uint32_t>(a) * static_cast<std::uint32_t>(b);
+            acc_tail += static_cast<std::int64_t>(prod) * weights[i];
+            out_xq[i] = static_cast<std::int8_t>(prod >> 9U);
+        }
+    };
+
     const std::int8_t* const own_weights =
-        network.bottleneck_weights.data() + bucket * two_h;
-    const std::int8_t* const opp_weights = own_weights + hidden_units;
+        network.bottleneck_weights.data() + bucket * head_in;
+    const std::int8_t* const opp_weights = own_weights + persp_out;
     std::span<std::int16_t> own_act;
     std::span<std::int16_t> opp_act;
     if constexpr (WriteAccumulator) {
         own_act = std::span<std::int16_t>(accumulator.values.data(), hidden_units);
         opp_act = std::span<std::int16_t>(accumulator.values.data() + hidden_units, hidden_units);
     }
-    accum_persp(own_sums, own_weights, own_act, x_q.data());
-    accum_persp(opp_sums, opp_weights, opp_act, x_q.data() + hidden_units);
+    if (is_pairwise) {
+        accum_persp_pairwise(own_sums, own_weights, own_act, x_q.data());
+        accum_persp_pairwise(opp_sums, opp_weights, opp_act, x_q.data() + persp_out);
+    } else {
+        accum_persp(own_sums, own_weights, own_act, x_q.data());
+        accum_persp(opp_sums, opp_weights, opp_act, x_q.data() + hidden_units);
+    }
 
     const auto hsum_avx2_64 = [](const __m256i v) noexcept -> std::int64_t {
         alignas(32) std::array<std::int32_t, 8> lanes{};
@@ -2640,8 +2947,8 @@ template <typename SumT, bool WriteAccumulator = true>
     const std::int64_t skip_dot = hsum_avx2_64(_mm256_add_epi32(acc0, acc1)) + acc_tail;
     const __m256i ones16 = _mm256_set1_epi16(1);
 
-    if (l1_units == 16U && (two_h & 3U) == 0U && !network.l1_weights_transposed.empty()) {
-        const std::size_t chunks = two_h / 4U;
+    if (l1_units == 16U && (head_in & 3U) == 0U && !network.l1_weights_transposed.empty()) {
+        const std::size_t chunks = head_in / 4U;
         const std::int8_t* const l1_wt =
             network.l1_weights_transposed.data() + bucket * chunks * 64U;
         __m256i a0 = zero;
@@ -2690,7 +2997,7 @@ template <typename SumT, bool WriteAccumulator = true>
     }
 
     const std::int8_t* const l1_w_bucket =
-        network.l1_weights.data() + bucket * l1_units * two_h;
+        network.l1_weights.data() + bucket * l1_units * head_in;
     const std::int32_t* const l1_b_bucket =
         network.l1_bias.data() + bucket * l1_units;
     const std::int16_t* const res_w_bucket =
@@ -2712,16 +3019,16 @@ template <typename SumT, bool WriteAccumulator = true>
 
     std::size_t u = 0;
     for (; u + 4U <= l1_units; u += 4U) {
-        const std::int8_t* const r0 = l1_w_bucket + (u + 0U) * two_h;
-        const std::int8_t* const r1 = l1_w_bucket + (u + 1U) * two_h;
-        const std::int8_t* const r2 = l1_w_bucket + (u + 2U) * two_h;
-        const std::int8_t* const r3 = l1_w_bucket + (u + 3U) * two_h;
+        const std::int8_t* const r0 = l1_w_bucket + (u + 0U) * head_in;
+        const std::int8_t* const r1 = l1_w_bucket + (u + 1U) * head_in;
+        const std::int8_t* const r2 = l1_w_bucket + (u + 2U) * head_in;
+        const std::int8_t* const r3 = l1_w_bucket + (u + 3U) * head_in;
         __m256i s0 = zero;
         __m256i s1 = zero;
         __m256i s2 = zero;
         __m256i s3 = zero;
         std::size_t k = 0;
-        for (; k + 32U <= two_h; k += 32U) {
+        for (; k + 32U <= head_in; k += 32U) {
             const __m256i vx = _mm256_load_si256(
                 reinterpret_cast<const __m256i*>(x_q.data() + k));
             const __m256i p0 = _mm256_maddubs_epi16(
@@ -2741,7 +3048,7 @@ template <typename SumT, bool WriteAccumulator = true>
         std::int64_t d1 = static_cast<std::int64_t>(l1_b_bucket[u + 1U]) + hsum_avx2_64(s1);
         std::int64_t d2 = static_cast<std::int64_t>(l1_b_bucket[u + 2U]) + hsum_avx2_64(s2);
         std::int64_t d3 = static_cast<std::int64_t>(l1_b_bucket[u + 3U]) + hsum_avx2_64(s3);
-        for (; k < two_h; ++k) {
+        for (; k < head_in; ++k) {
             const std::int64_t xk = x_q[k];
             d0 += xk * r0[k];
             d1 += xk * r1[k];
@@ -2754,9 +3061,9 @@ template <typename SumT, bool WriteAccumulator = true>
         finish_l1_unit(u + 3U, d3);
     }
     for (; u < l1_units; ++u) {
-        const std::int8_t* const row = l1_w_bucket + u * two_h;
+        const std::int8_t* const row = l1_w_bucket + u * head_in;
         std::int64_t l1_acc = l1_b_bucket[u];
-        for (std::size_t k = 0; k < two_h; ++k) {
+        for (std::size_t k = 0; k < head_in; ++k) {
             l1_acc += static_cast<std::int64_t>(x_q[k]) * row[k];
         }
         finish_l1_unit(u, l1_acc);
