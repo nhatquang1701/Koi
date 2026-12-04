@@ -156,17 +156,13 @@ struct ExchangeLegalityState {
     int own_king_sq;
     Color enemy;
     bool ready = false;
-    bool king_valid = false;
     bool always_in_check = false;
-    std::uint64_t diag_candidates = 0;
-    std::uint64_t orth_candidates = 0;
-    std::uint64_t slider_candidates = 0;
+    std::uint64_t pinned = 0;
 
     [[nodiscard]] KOI_SEE_ALWAYS_INLINE bool is_legal_non_king(int source) noexcept {
         if (!ready) {
             ready = true;
-            king_valid = exchange_square_valid(own_king_sq);
-            if (!king_valid) {
+            if (!exchange_square_valid(own_king_sq)) {
                 return true;
             }
             const std::uint64_t enemy_pawns =
@@ -195,42 +191,35 @@ struct ExchangeLegalityState {
             const std::uint64_t enemy_rq =
                 (enemy_pieces[static_cast<std::size_t>(PieceType::rook)] | enemy_queens) &
                 alive_enemy_mask;
-            diag_candidates =
-                enemy_bq != 0 ? (bishop_pseudo_attacks(own_king_sq) & enemy_bq) : 0;
-            orth_candidates =
-                enemy_rq != 0 ? (rook_pseudo_attacks(own_king_sq) & enemy_rq) : 0;
-            slider_candidates = diag_candidates | orth_candidates;
-            if (slider_candidates != 0) {
+            std::uint64_t snipers =
+                (enemy_bq != 0 ? (bishop_pseudo_attacks(own_king_sq) & enemy_bq) : 0ULL) |
+                (enemy_rq != 0 ? (rook_pseudo_attacks(own_king_sq) & enemy_rq) : 0ULL);
+            if (snipers != 0) {
+                // Every aligned alive enemy slider `s` checks `own_king_sq` after
+                // removing `source` iff `between_mask(king, s) & (occupied | target_bit)`
+                // is either empty (already in check) or equals `{source}` (pinned).
                 const std::uint64_t base_occ = occupied | target_bit;
-                if ((diag_candidates != 0 &&
-                     (bishop_attacks(own_king_sq, base_occ) & diag_candidates) != 0) ||
-                    (orth_candidates != 0 &&
-                     (rook_attacks(own_king_sq, base_occ) & orth_candidates) != 0)) {
-                    always_in_check = true;
-                    return false;
+                std::uint64_t pin_mask = 0;
+                while (snipers != 0) {
+                    const int sniper = static_cast<int>(std::countr_zero(snipers));
+                    snipers &= snipers - 1;
+                    const std::uint64_t blockers =
+                        detail::between_mask(own_king_sq, sniper) & base_occ;
+                    if (blockers == 0) {
+                        always_in_check = true;
+                        return false;
+                    }
+                    if ((blockers & (blockers - 1)) == 0) {
+                        pin_mask |= blockers;
+                    }
                 }
+                pinned = pin_mask;
             }
-        }
-        if (!king_valid) {
-            return true;
         }
         if (always_in_check) {
             return false;
         }
-        const std::uint64_t line = detail::line_mask(own_king_sq, source);
-        if ((line & slider_candidates) == 0) {
-            return true;
-        }
-        const std::uint64_t occ_after = (occupied & ~exchange_square_bit(source)) | target_bit;
-        if (const std::uint64_t aligned_diag = diag_candidates & line;
-            aligned_diag != 0 && (bishop_attacks(own_king_sq, occ_after) & aligned_diag) != 0) {
-            return false;
-        }
-        if (const std::uint64_t aligned_orth = orth_candidates & line;
-            aligned_orth != 0 && (rook_attacks(own_king_sq, occ_after) & aligned_orth) != 0) {
-            return false;
-        }
-        return true;
+        return (pinned & exchange_square_bit(source)) == 0;
     }
 };
 
@@ -326,12 +315,12 @@ template <PieceType Type, bool Promotes>
             own_pieces[static_cast<std::size_t>(PieceType::rook)] & alive_mask;
         const std::uint64_t own_queens =
             own_pieces[static_cast<std::size_t>(PieceType::queen)] & alive_mask;
-        const std::uint64_t own_bq = own_bishops | own_queens;
-        const std::uint64_t own_rq = own_rooks | own_queens;
         std::uint64_t diag_attacks = 0;
-        if (own_bq != 0 && !legality.always_in_check &&
-            (bishop_pseudo_attacks(target) & own_bq) != 0) {
+        bool diag_computed = false;
+        if (own_bishops != 0 && !legality.always_in_check &&
+            (bishop_pseudo_attacks(target) & own_bishops) != 0) {
             diag_attacks = bishop_attacks(target, occupied);
+            diag_computed = true;
             if (const std::uint64_t bishops = diag_attacks & own_bishops; bishops != 0) {
                 if (const int sq = try_exchange_bucket<PieceType::bishop, false>(
                         bishops, side, legality, recapturing_piece, promotion_gain);
@@ -341,9 +330,11 @@ template <PieceType Type, bool Promotes>
             }
         }
         std::uint64_t orth_attacks = 0;
-        if (own_rq != 0 && !legality.always_in_check &&
-            (rook_pseudo_attacks(target) & own_rq) != 0) {
+        bool orth_computed = false;
+        if (own_rooks != 0 && !legality.always_in_check &&
+            (rook_pseudo_attacks(target) & own_rooks) != 0) {
             orth_attacks = rook_attacks(target, occupied);
+            orth_computed = true;
             if (const std::uint64_t rooks = orth_attacks & own_rooks; rooks != 0) {
                 if (const int sq = try_exchange_bucket<PieceType::rook, false>(
                         rooks, side, legality, recapturing_piece, promotion_gain);
@@ -352,12 +343,20 @@ template <PieceType Type, bool Promotes>
                 }
             }
         }
-        if (const std::uint64_t queens = (diag_attacks | orth_attacks) & own_queens;
-            queens != 0 && !legality.always_in_check) {
-            if (const int sq = try_exchange_bucket<PieceType::queen, false>(
-                    queens, side, legality, recapturing_piece, promotion_gain);
-                sq >= 0) {
-                return sq;
+        if (own_queens != 0 && !legality.always_in_check) {
+            if (!diag_computed && (bishop_pseudo_attacks(target) & own_queens) != 0) {
+                diag_attacks = bishop_attacks(target, occupied);
+            }
+            if (!orth_computed && (rook_pseudo_attacks(target) & own_queens) != 0) {
+                orth_attacks = rook_attacks(target, occupied);
+            }
+            if (const std::uint64_t queens = (diag_attacks | orth_attacks) & own_queens;
+                queens != 0) {
+                if (const int sq = try_exchange_bucket<PieceType::queen, false>(
+                        queens, side, legality, recapturing_piece, promotion_gain);
+                    sq >= 0) {
+                    return sq;
+                }
             }
         }
     }
