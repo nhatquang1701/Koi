@@ -350,22 +350,6 @@ inline void add_bitboard_piece_known(
     state.occupancy[color] |= square_bit;
 }
 
-void remove_bitboard_piece(
-    NativeState& state, Piece piece, int square) noexcept {
-    if (piece.empty() || !valid_square(square)) {
-        return;
-    }
-    remove_bitboard_piece_known(state, piece, square);
-}
-
-void add_bitboard_piece(
-    NativeState& state, Piece piece, int square) noexcept {
-    if (piece.empty() || !valid_square(square)) {
-        return;
-    }
-    add_bitboard_piece_known(state, piece, square);
-}
-
 int king_square(const NativeState& state, Color color) noexcept {
     const std::size_t color_index = color == Color::white ? 0U : 1U;
     const std::uint64_t kings =

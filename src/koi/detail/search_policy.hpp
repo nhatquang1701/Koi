@@ -120,8 +120,8 @@ public:
 
     [[nodiscard]] static constexpr LateMoveGate late_move_gate(
         const int depth, const int move_number, const int history_score,
-        const int capture_history_score, const bool root_pawn_move,
-        const bool checked, const bool gives_check, const bool capture,
+        [[maybe_unused]] const int capture_history_score, const bool root_pawn_move,
+        const bool checked, const bool gives_check, [[maybe_unused]] const bool capture,
         const bool promotion, const bool tt_move, const bool killer) noexcept {
         // Stockfish applies LMR to sufficiently late non-checking captures as
         // well as quiet moves. Captures start one step more conservatively,

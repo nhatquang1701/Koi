@@ -252,8 +252,8 @@ UciController::UciController(std::istream& input, std::ostream& output,
       executable_directory_(std::move(executable_directory)),
       opening_book_(executable_directory_),
       search_service_(std::move(search_service)),
-      nnue_autodiscovered_(nnue_autodiscovered),
-      boot_nnue_path_(std::move(boot_nnue_path)) {
+      boot_nnue_path_(std::move(boot_nnue_path)),
+      nnue_autodiscovered_(nnue_autodiscovered) {
     boot_evaluator_ = search_service_.evaluator();
     hce_active_ = dynamic_cast<const ClassicalEvaluator*>(boot_evaluator_.get()) != nullptr;
     debug_log_ = std::make_unique<detail::DebugLog>();
