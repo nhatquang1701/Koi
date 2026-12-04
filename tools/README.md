@@ -520,7 +520,7 @@ set `EvalFile` or the pinned measurement options.
 ## NNUE training
 
 See [docs/NNUE_PIPELINE.md](../docs/NNUE_PIPELINE.md) for the full production
-v9 (`halfka-hm-v2`, 256×2 SCReLU) data-generation, training, and promotion workflow.
+v9–v12 (`halfka-hm-v2`) data-generation, training, and promotion workflow.
 Training and inspection use the Rust/CUDA Bullet pipeline and Python utilities:
 
 - `tools/nnue/run_bullet.py` drives the pinned Rust/CUDA crate under

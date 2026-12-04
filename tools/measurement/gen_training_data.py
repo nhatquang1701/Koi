@@ -175,7 +175,10 @@ def play_games(
     worker_index: int = 0,
 ) -> None:
     rng = random.Random(args.seed + worker_index)
-    labeler = Labeler(args.stockfish, depth=args.game_depth, hash_mb=args.game_hash, threads=1)
+    labeler: Labeler | None = Labeler(
+        args.stockfish, depth=args.game_depth, hash_mb=args.game_hash, threads=1
+    )
+    consecutive_crashes = 0
     try:
         while True:
             with counters["lock"]:
@@ -191,11 +194,20 @@ def play_games(
                 board.push(rng.choice(list(board.legal_moves)))
             positions: list[chess.Board] = []
             plies = opening_plies
+            aborted = False
             while not board.is_game_over(claim_draw=False) and plies < MAX_PLIES:
                 try:
                     move = labeler.best_move(board, args.game_depth)
-                except chess.engine.EngineTerminatedError:
+                    consecutive_crashes = 0
+                except chess.engine.EngineTerminatedError as exc:
+                    aborted = True
+                    consecutive_crashes += 1
                     labeler.close()
+                    labeler = None
+                    if consecutive_crashes >= 3:
+                        raise chess.engine.EngineTerminatedError(
+                            f"game worker engine terminated repeatedly: {exc}"
+                        ) from exc
                     labeler = Labeler(
                         args.stockfish,
                         depth=args.game_depth,
@@ -204,20 +216,22 @@ def play_games(
                     )
                     break
                 except chess.engine.EngineError:
+                    aborted = True
                     break
                 board.push(move)
                 plies += 1
                 if plies >= MIN_PLIES:
                     positions.append(board.copy(stack=True))
-            with counters["lock"]:
-                result = game_result(board)
-                for position in positions:
-                    key = position_key(position)
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    positions_fh.write(f"{position.fen()};{result}\n")
-                    counters["positions"] += 1
+            if not aborted:
+                with counters["lock"]:
+                    result = game_result(board)
+                    for position in positions:
+                        key = position_key(position)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        positions_fh.write(f"{position.fen()};{result}\n")
+                        counters["positions"] += 1
             if game_number % 25 == 0:
                 with counters["lock"]:
                     total = counters["positions"]
@@ -228,7 +242,8 @@ def play_games(
                     )
                 log(f"games {game_number}/{args.games} positions {total} ({rate:.0f}/s) | {eta}")
     finally:
-        labeler.close()
+        if labeler is not None:
+            labeler.close()
 
 
 def noise_games(
@@ -395,7 +410,7 @@ def run_label_stage(args: argparse.Namespace) -> int:
                     with counters["lock"]:
                         if counters["labeled"] >= target:
                             work.task_done()
-                            continue
+                            break
                     try:
                         board = chess.Board(fen)
                     except ValueError:

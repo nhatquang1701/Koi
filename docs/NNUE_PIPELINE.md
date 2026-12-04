@@ -6,7 +6,7 @@ NNUE is Koi's default and production evaluator (a clean hand-crafted classical e
 flowchart TD
     DATA["Self-play corpus<br/>tools/measurement/gen_training_data.py<br/>or Koi self-play datagen"]
     TEXT["Labeled positions<br/>FEN;cp;best_move;result"]
-    BULLET["GPU training (primary)<br/>tools/nnue/to_bullet.py → run_bullet.py / PyTorch MPS<br/>HalfKA-HM v9/v10/v11 (10 buckets, 256×2 SCReLU)"]
+    BULLET["GPU training (primary)<br/>tools/nnue/to_bullet.py → run_bullet.py / PyTorch MPS<br/>HalfKA-HM v9–v12 (10 buckets, SCReLU / pairwise)"]
     TORCH["CPU training (fallback)<br/>koi_dataset.py → train_nnue_koi.py<br/>PyTorch v4/v8"]
     EXPORT["Quantization & export<br/>int16/int8 weights + SHA-256 payload"]
     UNIT["Unit & parity checks<br/>nnue_boundary_tests · koi-bench --nnue"]
@@ -32,7 +32,7 @@ flowchart TD
 | :--- | :--- | :--- |
 | Data generation | `tools/measurement/gen_training_data.py` or Koi self-play | `FEN;cp;best_move;result` corpora |
 | Bullet packing | `tools/nnue/to_bullet.py` | Binary Bullet dataset (with WDL outcome blend) |
-| GPU training (primary) | `tools/nnue/run_bullet.py` (`tools/nnue/bullet_train/`) / PyTorch MPS | HalfKA-HM v9/v10/v11 SCReLU checkpoint & quantized `.nnue` |
+| GPU training (primary) | `tools/nnue/run_bullet.py` (`tools/nnue/bullet_train/`) / PyTorch MPS | HalfKA-HM v9–v12 checkpoint & quantized `.nnue` |
 | CPU training (fallback) | `tools/measurement/koi_dataset.py` + `train_nnue_koi.py` | Float `.pt` checkpoint + quantized `.nnue` |
 | Unit & throughput check | `nnue_boundary_tests`, `koi nnue`, `koi-bench --nnue` | Scalar/AVX2/NEON parity, checksum verification, and NPS validation |
 | Equal-time SPRT gate | `tools/nnue/net_match.ps1` / `uci_match.ps1` | Paired color-reversed match & pentanomial LLR |

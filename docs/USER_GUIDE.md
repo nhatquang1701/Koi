@@ -310,7 +310,7 @@ For GPU-accelerated **NNUE v9–v12** (`halfka-hm-v2`, 10 mirrored king buckets)
     ```powershell
     # Self-play data generation and Bullet / PyTorch training workflow
     python .\tools\measurement\gen_training_data.py all --games 30000 --workers 3 --label-depth 10
-    python .\tools\nnue\to_bullet.py --input .\artifacts\training\labels.txt --output .\artifacts\training\koi.data
+    python .\tools\nnue\to_bullet.py --input .\artifacts\training\labels.txt --output-dir .\artifacts\training\bullet
     .\build\release\koi-bench.exe --nnue .\artifacts\training\koi-candidate.nnue
     ```
 
@@ -319,7 +319,7 @@ For GPU-accelerated **NNUE v9–v12** (`halfka-hm-v2`, 10 mirrored king buckets)
     ```bash
     # Self-play data generation and Bullet / PyTorch training workflow
     python3 ./tools/measurement/gen_training_data.py all --games 30000 --workers 3 --label-depth 10
-    python3 ./tools/nnue/to_bullet.py --input ./artifacts/training/labels.txt --output ./artifacts/training/koi.data
+    python3 ./tools/nnue/to_bullet.py --input ./artifacts/training/labels.txt --output-dir ./artifacts/training/bullet
     ./build/release/koi-bench --nnue ./artifacts/training/koi-candidate.nnue
     ```
 
@@ -452,7 +452,7 @@ rejected before either engine starts a game. The JSON configuration records the 
 and Koi `RandomSeed`, `OwnBook`, `BookFile`, and `BookDepth` values. Per-ply
 `book_used` and `book_move` record an `info string book move <uci> depth <ply>` marker
 separately from normal search PV data. The harness sends Koi's book options without
-requiring a book reader or any Jack dependency; Koi versions predating book support
+requiring a book reader or any external dependency; Koi versions predating book support
 ignore those UCI options safely.
 
 `tools/stability/sprt_compare.ps1` wraps `uci_match.ps1` for candidate-versus-baseline
