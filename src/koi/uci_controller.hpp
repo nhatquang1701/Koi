@@ -165,6 +165,7 @@ private:
     void stop_and_suppress_active_search();
     void start_perft(int depth);
     void stop_active_perft();
+    void clear_ponder_state_locked() noexcept;
     void clear_ponder_state();
     [[nodiscard]] std::uint64_t begin_generation();
     void write_handshake(ProtocolMode mode = ProtocolMode::uci);
@@ -210,13 +211,9 @@ private:
     std::optional<SearchHandle> active_search_;
     std::jthread active_perft_;
     std::atomic_bool perft_running_{false};
-    std::optional<GameState> ponder_origin_;
-    std::optional<GameState> ponder_root_;
     std::optional<SearchLimits> ponder_limits_;
     std::optional<Move> principal_variation_best_move_;
     std::optional<Move> principal_variation_ponder_move_;
-    std::optional<Move> ponder_predicted_move_;
-    std::optional<Move> ponder_expected_move_;
     bool active_ponder_ = false;
     bool active_search_unbounded_ = false;
     std::size_t hash_mb_ = 512;
@@ -292,10 +289,8 @@ private:
     bool xboard_force_ = false;
     bool xboard_post_ = false;
     bool xboard_analyze_ = false;
-    bool xboard_ponder_ = false;
     bool xboard_clock_configured_ = false;
     std::optional<int> xboard_moves_to_go_;
-    std::chrono::milliseconds xboard_base_time_{300'000};
     std::chrono::milliseconds xboard_increment_{0};
     std::chrono::milliseconds xboard_engine_time_{300'000};
     std::chrono::milliseconds xboard_opponent_time_{300'000};

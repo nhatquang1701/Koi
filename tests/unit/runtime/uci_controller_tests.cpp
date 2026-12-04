@@ -4828,6 +4828,85 @@ void test_explicit_syzygy_path_clears_auto_detected_flag() {
     }
 }
 
+void test_xboard_result_stops_active_search_and_infinite_nodes_wait_completes() {
+    // 1. XBoard `result` ends the game and must immediately stop and suppress
+    //    any active search or analysis without emitting a late `move`.
+    {
+        const ControllerResult search_res = run_controller(
+            "xboard\n"
+            "sd 64\n"
+            "go\n"
+            "result 1/2-1/2 {Agreement}\n"
+            "ping 7\n"
+            "quit\n");
+        require(search_res.exit_code == 0 && search_res.diagnostics.empty(),
+                "XBoard result during active search must shut down cleanly");
+        const std::vector<std::string> lines = output_lines(search_res.output);
+        require(lines_starting_with(lines, "pong 7").size() == 1,
+                "XBoard ping after result must reply pong 7; got:\n" + search_res.output);
+        require(lines_starting_with(lines, "move ").empty(),
+                "XBoard result must suppress any late move from the stopped search; got:\n" +
+                    search_res.output);
+    }
+    {
+        const ControllerResult analyze_res = run_controller(
+            "xboard\n"
+            "analyze\n"
+            "result 1-0 {White mates}\n"
+            "ping 8\n"
+            "quit\n");
+        require(analyze_res.exit_code == 0 && analyze_res.diagnostics.empty(),
+                "XBoard result during analyze mode must shut down cleanly");
+        const std::vector<std::string> lines = output_lines(analyze_res.output);
+        require(lines_starting_with(lines, "pong 8").size() == 1,
+                "XBoard ping after result in analyze mode must reply pong 8; got:\n" +
+                    analyze_res.output);
+        require(lines_starting_with(lines, "move ").empty(),
+                "XBoard result during analyze mode must never emit a move; got:\n" +
+                    analyze_res.output);
+    }
+
+    // 2. `go infinite nodes N` has a finite node limit, so `wait` must wait for
+    //    its natural completion rather than rejecting it as unbounded.
+    {
+        const ControllerResult result = run_controller(
+            "position startpos\n"
+            "go infinite nodes 100\n"
+            "wait\n"
+            "quit\n");
+        require(result.exit_code == 0 && result.diagnostics.empty(),
+                "go infinite nodes 100 -> wait must shut down cleanly");
+        require(result.output.find("wait ignored") == std::string::npos,
+                "wait must accept finite node-capped go infinite searches; got:\n" + result.output);
+        const std::vector<std::string> bestmoves =
+            lines_starting_with(output_lines(result.output), "bestmove ");
+        require(bestmoves.size() == 1 && is_legal_move(Position{}, first_bestmove_move(bestmoves[0])),
+                "go infinite nodes 100 -> wait must produce exactly one legal bestmove; got:\n" +
+                    result.output);
+    }
+
+    // 3. `go ponder infinite nodes N` -> `ponderhit` -> `wait` converts to a
+    //    finite node-capped search and must likewise complete via `wait`.
+    {
+        const ControllerResult result = run_controller(
+            "position startpos\n"
+            "go ponder infinite nodes 100\n"
+            "ponderhit\n"
+            "wait\n"
+            "quit\n");
+        require(result.exit_code == 0 && result.diagnostics.empty(),
+                "go ponder infinite nodes 100 -> ponderhit -> wait must shut down cleanly");
+        require(result.output.find("wait ignored") == std::string::npos,
+                "wait after ponderhit on node-capped infinite ponder must not be ignored; got:\n" +
+                    result.output);
+        const std::vector<std::string> bestmoves =
+            lines_starting_with(output_lines(result.output), "bestmove ");
+        require(bestmoves.size() == 1 && is_legal_move(Position{}, first_bestmove_move(bestmoves[0])),
+                "go ponder infinite nodes 100 -> ponderhit -> wait must emit one legal bestmove; got:\n" +
+                    result.output);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -4934,6 +5013,8 @@ int main(int argc, char** argv) {
          test_syzygy_probe_limit_preserves_lazy_auto_discovery},
         {"Explicit SyzygyPath clears auto-detected flag",
          test_explicit_syzygy_path_clears_auto_detected_flag},
+        {"XBoard result stops search and infinite nodes wait completes",
+         test_xboard_result_stops_active_search_and_infinite_nodes_wait_completes},
     };
 
     return koi::test::run_tests(tests, argc, argv);

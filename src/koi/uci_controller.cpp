@@ -440,10 +440,17 @@ bool UciController::handle_xboard_command(const std::string_view name, std::stri
         write_xboard_features();
         return true;
     }
+    if (name == "result") {
+        stop_and_suppress_active_search();
+        std::lock_guard lock(output_mutex_);
+        xboard_analyze_ = false;
+        xboard_pending_move_.reset();
+        return true;
+    }
     if (name == "accepted" || name == "rejected" || name == "random" ||
         name == "computer" || name == "name" || name == "rating" ||
         name == "ics" || name == "hint" || name == "bk" || name == "draw" ||
-        name == "result" || name == "white" || name == "black" || name == "option") {
+        name == "white" || name == "black" || name == "option") {
         if (name == "option") {
             const std::vector<std::string_view> tokens = split_ascii_tokens(args);
             if (!tokens.empty()) {
@@ -523,13 +530,11 @@ bool UciController::handle_xboard_command(const std::string_view name, std::stri
     }
     if (name == "hard") {
         stop_and_suppress_active_search();
-        xboard_ponder_ = true;
         ponder_enabled_ = true;
         return true;
     }
     if (name == "easy") {
         stop_and_suppress_active_search();
-        xboard_ponder_ = false;
         ponder_enabled_ = false;
         return true;
     }
@@ -545,13 +550,14 @@ bool UciController::handle_xboard_command(const std::string_view name, std::stri
             bool can_apply_pending = false;
             {
                 std::lock_guard lock(output_mutex_);
-                can_apply_pending = !xboard_analyze_ && !active_ponder_;
+                can_apply_pending = !xboard_analyze_ && !active_ponder_ && !active_search_unbounded_;
                 can_wait = active_search_.has_value() && can_apply_pending;
             }
             if (can_wait && active_search_.has_value()) {
                 active_search_->wait();
                 active_search_.reset();
                 std::lock_guard lock(output_mutex_);
+                clear_ponder_state_locked();
                 active_search_unbounded_ = false;
                 if (state_ != ControllerState::ShuttingDown) {
                     state_ = ControllerState::Idle;
@@ -625,7 +631,6 @@ bool UciController::handle_xboard_command(const std::string_view name, std::stri
                 xboard_moves_to_go_ = mps > 0
                     ? std::optional<int>(static_cast<int>(std::min(mps, kMaxMovesToGo)))
                     : std::nullopt;
-                xboard_base_time_ = base;
                 xboard_increment_ = inc;
                 xboard_engine_time_ = base;
                 xboard_opponent_time_ = base;
@@ -1418,10 +1423,8 @@ void UciController::handle_go(const std::string_view args) {
     ensure_auto_syzygy_loaded();
 
     if (limits.ponder) {
-        ponder_origin_ = position_;
-        ponder_root_ = position_;
+        std::lock_guard lock(output_mutex_);
         ponder_limits_ = limits;
-        ponder_predicted_move_.reset();
         active_ponder_ = true;
     }
     start_search(position_, std::move(limits), false, false, go_received);
@@ -1782,8 +1785,8 @@ void UciController::handle_wait() {
     }
     active_search_->wait();
     active_search_.reset();
-    clear_ponder_state();
     std::lock_guard lock(output_mutex_);
+    clear_ponder_state_locked();
     active_search_unbounded_ = false;
     if (state_ != ControllerState::ShuttingDown) {
         state_ = ControllerState::Idle;
@@ -2045,14 +2048,10 @@ void UciController::handle_ponderhit() {
         std::uint64_t generation = 0;
         {
             std::lock_guard lock(output_mutex_);
-            ponder_origin_.reset();
-            ponder_root_.reset();
-            ponder_limits_.reset();
-            ponder_predicted_move_.reset();
-            ponder_expected_move_.reset();
-            active_ponder_ = false;
+            clear_ponder_state_locked();
             active_search_unbounded_ =
-                converted_for_timing.infinite || converted_for_timing.ponder;
+                converted_for_timing.ponder ||
+                (converted_for_timing.infinite && !converted_for_timing.nodes.has_value());
             state_ = ControllerState::Searching;
             generation = generation_;
         }
@@ -2181,7 +2180,8 @@ void UciController::start_search(GameState root, SearchLimits limits, bool skip_
     {
         std::lock_guard lock(output_mutex_);
         state_ = limits.ponder ? ControllerState::Pondering : ControllerState::Searching;
-        active_search_unbounded_ = limits.infinite || limits.ponder;
+        active_search_unbounded_ =
+            limits.ponder || (limits.infinite && !limits.nodes.has_value());
         search_protocol = protocol_mode_;
         xboard_analyze_snapshot = xboard_analyze_ || force_analyze;
         xboard_thinking = xboard_post_ || xboard_analyze_snapshot;
@@ -2232,7 +2232,7 @@ void UciController::start_search(GameState root, SearchLimits limits, bool skip_
     const bool allow_ponder_move = !limits.search_moves_specified;
 
     SearchEventSink sink;
-    sink.on_info = [this, generation, search_root, is_ponder_search, search_protocol,
+    sink.on_info = [this, generation, search_root, search_protocol,
                     xboard_thinking](const SearchInfo& info) {
         SearchInfo safe_info = info;
         safe_info.pv = legal_pv_prefix(search_root, info.pv);
@@ -2240,31 +2240,10 @@ void UciController::start_search(GameState root, SearchLimits limits, bool skip_
             debug_event("invalid PV prefix suppressed generation " + std::to_string(generation));
         }
         if (safe_info.multipv == 1 && safe_info.pv.size() >= 2) {
-            std::optional<GameState> ponder_after_best;
-            if (is_ponder_search) {
-                bool need_ponder_root = false;
-                {
-                    std::lock_guard lock(output_mutex_);
-                    need_ponder_root =
-                        generation == generation_ && !ponder_expected_move_.has_value();
-                }
-                if (need_ponder_root) {
-                    GameState after_best = search_root;
-                    if (after_best.make_move(safe_info.pv[0])) {
-                        ponder_after_best = std::move(after_best);
-                    }
-                }
-            }
             std::lock_guard lock(output_mutex_);
             if (generation == generation_) {
                 principal_variation_best_move_ = safe_info.pv[0];
                 principal_variation_ponder_move_ = safe_info.pv[1];
-                if (is_ponder_search && !ponder_expected_move_.has_value() &&
-                    ponder_after_best.has_value()) {
-                    ponder_root_ = std::move(*ponder_after_best);
-                    ponder_predicted_move_ = safe_info.pv[0];
-                    ponder_expected_move_ = safe_info.pv[1];
-                }
             }
         }
         write_search_info(generation, safe_info, search_protocol, xboard_thinking);
@@ -2342,7 +2321,7 @@ void UciController::start_search(GameState root, SearchLimits limits, bool skip_
                 return;
             }
             if (is_ponder_search) {
-                clear_ponder_state();
+                clear_ponder_state_locked();
             }
             if (search_protocol == ProtocolMode::xboard &&
                 (is_ponder_search || xboard_analyze_snapshot)) {
@@ -2444,7 +2423,7 @@ void UciController::start_search(GameState root, SearchLimits limits, bool skip_
         debug_event("search failed to start: " + std::string(error.what()));
         {
             std::lock_guard lock(output_mutex_);
-            clear_ponder_state();
+            clear_ponder_state_locked();
             if (search_protocol != ProtocolMode::xboard) {
                 output_ << "info string search could not start: " << error.what() << '\n'
                         << "info string search failed (setup_failed); using a safe fallback "
@@ -2470,8 +2449,8 @@ void UciController::stop_active_search() {
     }
     stop_active_perft();
     if (!active_search_.has_value()) {
-        clear_ponder_state();
         std::lock_guard lock(output_mutex_);
+        clear_ponder_state_locked();
         if (state_ != ControllerState::ShuttingDown) state_ = ControllerState::Idle;
         return;
     }
@@ -2480,8 +2459,8 @@ void UciController::stop_active_search() {
     active_search_->stop();
     active_search_->wait();
     active_search_.reset();
-    clear_ponder_state();
     std::lock_guard lock(output_mutex_);
+    clear_ponder_state_locked();
     active_search_unbounded_ = false;
     if (state_ != ControllerState::ShuttingDown) state_ = ControllerState::Idle;
 }
@@ -2501,9 +2480,9 @@ void UciController::stop_and_suppress_active_search() {
         active_search_->wait();
         active_search_.reset();
     }
-    clear_ponder_state();
     {
         std::lock_guard lock(output_mutex_);
+        clear_ponder_state_locked();
         active_search_unbounded_ = false;
         if (state_ != ControllerState::ShuttingDown) state_ = ControllerState::Idle;
     }
@@ -2559,20 +2538,20 @@ void UciController::stop_active_perft() {
     }
 }
 
-void UciController::clear_ponder_state() {
-    ponder_origin_.reset();
-    ponder_root_.reset();
+void UciController::clear_ponder_state_locked() noexcept {
     ponder_limits_.reset();
-    ponder_predicted_move_.reset();
-    ponder_expected_move_.reset();
     active_ponder_ = false;
+}
+
+void UciController::clear_ponder_state() {
+    std::lock_guard lock(output_mutex_);
+    clear_ponder_state_locked();
 }
 
 std::uint64_t UciController::begin_generation() {
     std::lock_guard lock(output_mutex_);
     principal_variation_best_move_.reset();
     principal_variation_ponder_move_.reset();
-    ponder_expected_move_.reset();
     return ++generation_;
 }
 
@@ -2674,6 +2653,7 @@ void UciController::write_readyok() {
         active_search_->wait();
         active_search_.reset();
         std::lock_guard lock(output_mutex_);
+        clear_ponder_state_locked();
         active_search_unbounded_ = false;
         if (state_ != ControllerState::ShuttingDown) {
             state_ = ControllerState::Idle;
