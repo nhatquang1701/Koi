@@ -150,9 +150,91 @@ void test_late_move_policy_owns_gating_history_and_reduction() {
                 .candidate,
             "captures with positive capture history may be LMR candidates");
     require(!koi::detail::SearchPolicy::late_move_gate(
-                8, 4, 0, 0, false, false, false, false, false, false, true)
+                8, 4, 0, 0, false, false, false, false, false, true, false)
                  .candidate,
             "TT moves must not be LMR candidates");
+    require(!koi::detail::SearchPolicy::late_move_gate(
+                8, 4, 0, 0, false, false, false, false, false, false, true)
+                 .candidate,
+            "killer moves must not be LMR candidates");
+    require(!koi::detail::SearchPolicy::late_move_gate(
+                8, 4, 0, 0, false, false, false, false, true, false, false)
+                 .candidate,
+            "promotions must not be LMR candidates");
+    require(!koi::detail::SearchPolicy::late_move_gate(
+                8, 4, 0, 0, true, false, false, false, false, false, false)
+                 .candidate,
+            "root pawn moves must not be LMR candidates");
+}
+
+void test_prob_cut_policy_owns_depth_beta_and_improving_margins() {
+    using koi::detail::SearchPolicy;
+
+    const auto non_improving = SearchPolicy::prob_cut(6, 120, 100, false, false, false, false);
+    require(non_improving.eligible && non_improving.beta == 120 + 241 &&
+                non_improving.depth == 3,
+            "non-improving ProbCut must use beta+241 and depth-3");
+
+    const auto improving = SearchPolicy::prob_cut(6, 120, 100, false, true, false, false);
+    require(improving.eligible && improving.beta == 120 + 177 && improving.depth == 1,
+            "improving ProbCut must lower margin by 64 and search at depth-5");
+
+    const auto shallow_improving = SearchPolicy::prob_cut(3, 120, 100, false, true, false, false);
+    require(shallow_improving.eligible && shallow_improving.depth == 0,
+            "shallow improving ProbCut must clamp reduced depth at zero");
+
+    require(!SearchPolicy::prob_cut(2, 120, 400, false, false, false, false).eligible,
+            "ProbCut must require depth >= 3");
+    require(!SearchPolicy::prob_cut(6, 120, 400, true, false, false, false).eligible,
+            "checked nodes must reject ProbCut");
+    require(!SearchPolicy::prob_cut(6, 120, 400, false, false, true, false).eligible,
+            "excluded searches must reject ProbCut");
+    require(!SearchPolicy::prob_cut(6, 120, 400, false, false, false, true).eligible,
+            "repetition-sensitive nodes must reject ProbCut");
+    require(!SearchPolicy::prob_cut(6, koi::detail::kMateThreshold, 400,
+                                    false, false, false, false).eligible,
+            "mate-band beta must reject ProbCut");
+    require(!SearchPolicy::prob_cut(6, 120, 120 - 160 - 6 * 16 - 1,
+                                    false, false, false, false).eligible,
+            "static eval below the ProbCut entry floor must reject ProbCut");
+}
+
+void test_quiet_futility_window_and_negative_continuation_boundaries() {
+    using koi::detail::SearchPolicy;
+    constexpr int kDepth = 4;
+    constexpr int kBase = koi::detail::kNegativeContinuationHistoryBase;
+
+    require(SearchPolicy::quiet_futility_window(1, -140, 1, 0),
+            "quiet futility window must prune on the exact <= alpha boundary");
+    require(!SearchPolicy::quiet_futility_window(1, -139, 1, 0),
+            "quiet futility window must not prune one centipawn above alpha");
+    require(!SearchPolicy::quiet_futility_window(0, -500, 1, 0),
+            "move_number 0 must never pass quiet futility window");
+
+    require(SearchPolicy::negative_continuation_history(
+                kDepth, 3, -kBase * kDepth - 1,
+                false, false, false, false, false, false, false, false, true),
+            "deep late quiet move strictly below -base*depth must trigger");
+    require(!SearchPolicy::negative_continuation_history(
+                kDepth, 3, -kBase * kDepth,
+                false, false, false, false, false, false, false, false, true),
+            "exact equality at -base*depth must not trigger");
+    require(!SearchPolicy::negative_continuation_history(
+                kDepth - 1, 3, -kBase * kDepth - 100,
+                false, false, false, false, false, false, false, false, true),
+            "depths below minimum depth must not trigger");
+    require(!SearchPolicy::negative_continuation_history(
+                kDepth, 2, -kBase * kDepth - 100,
+                false, false, false, false, false, false, false, false, true),
+            "early move numbers must not trigger");
+    require(!SearchPolicy::negative_continuation_history(
+                kDepth, 3, -kBase * kDepth - 100,
+                true, false, false, false, false, false, false, false, true),
+            "PV nodes must not trigger negative continuation pruning");
+    require(!SearchPolicy::negative_continuation_history(
+                kDepth, 3, -kBase * kDepth - 100,
+                false, false, false, false, false, false, false, true, true),
+            "proven counter moves must not trigger negative continuation pruning");
 }
 
 void test_quiet_futility_policy_owns_exact_boundary() {
@@ -240,6 +322,23 @@ void test_dynamic_aspiration_policy_scales_and_widens_cleanly() {
     require(koi::detail::SearchPolicy::step_aspiration(high_state, false, true, prev_beta + 10, true) &&
                 high_state.beta > prev_beta + 10 && high_state.failed_high_count == 1,
             "fail-high recovery must widen beta upward and record fail-high depth count");
+
+    // Verify retry exhaustion falls back cleanly to the full (-inf, +inf) window
+    // and then stops retrying once already at full infinity bounds.
+    int retries = 0;
+    while (koi::detail::SearchPolicy::step_aspiration(high_state, false, true, high_state.beta, true)) {
+        ++retries;
+        require(retries <= 6, "aspiration backoff must converge within bounded retries");
+    }
+    require(high_state.alpha == -koi::detail::kInfinity &&
+                high_state.beta == koi::detail::kInfinity &&
+                high_state.failed_high_count == 0,
+            "exhausting aspiration retries must widen to the full infinity window");
+
+    // Verify exact in-window score terminates retries immediately.
+    auto settled = koi::detail::SearchPolicy::begin_aspiration(6, true, 0, 0);
+    require(!koi::detail::SearchPolicy::step_aspiration(settled, false, false, 0, true),
+            "an in-window aspiration result must stop retrying");
 }
 
 void test_selective_root_mate_estimate_is_not_a_proven_loss() {
@@ -266,6 +365,9 @@ int main(int argc, char** argv) {
         {"reverse futility state signals", test_reverse_futility_state_signals_ease_the_cutoff},
         {"check extension policy", test_check_extension_policy_owns_timing_and_budget_rules},
         {"late move policy", test_late_move_policy_owns_gating_history_and_reduction},
+        {"probcut policy", test_prob_cut_policy_owns_depth_beta_and_improving_margins},
+        {"quiet futility window and negative continuation policy",
+         test_quiet_futility_window_and_negative_continuation_boundaries},
         {"quiet futility policy", test_quiet_futility_policy_owns_exact_boundary},
         {"quiescence capture policy", test_quiescence_capture_policy_classifies_see_and_delta_prunes},
         {"ordering table ownership", test_ordering_tables_own_mutation_and_reset},
