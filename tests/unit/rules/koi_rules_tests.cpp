@@ -1179,6 +1179,134 @@ void test_moved_from_game_state_copy_and_self_move_assignment_stay_safe() {
             "self-move-assignment must leave GameState intact");
 }
 
+void test_quiet_slider_check_evasion_count_matches_make_unmake() {
+    constexpr std::array<std::size_t, 7> kLimits{0, 1, 2, 3, 4, 8, 64};
+
+    // Cover checkmate, double check, discovered check, pinned defenders,
+    // pawn capture/push promotions (both colors), double-push interpositions,
+    // x-ray king retreats, and open-board king escapes.
+    const std::array<std::string_view, 14> fixtures{
+        "6k1/5ppp/8/8/8/8/8/3R2K1 w - - 0 1",                        // back-rank mate Rd8#
+        "4k3/8/8/8/8/8/4B3/3QR1K1 w - - 0 1",                         // direct & discovered Q/R checks
+        "4k3/4r3/8/1B6/8/8/8/3QR1K1 w - - 0 1",                       // double check / pinned defender
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", // kiwipete
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R b KQkq - 0 1",
+        "4K3/1P6/8/8/8/8/r7/4k3 b - - 0 1",                           // black a2a8+: white b7 promo capture + block (x4 each)
+        "4K3/1P6/8/8/8/8/8/4k2r b - - 0 1",                           // black h1h8+: white b7 promo block (x4)
+        "4K3/8/8/8/8/R7/1p6/4k3 w - - 0 1",                           // white a3a1+: black b2 promo capture + block (x4 each)
+        "4k3/pppppppp/8/8/8/8/8/R3K2Q w - - 0 1",                     // double-push interpositions by black
+        "r3k2q/8/8/8/8/8/PPPPPPPP/4K3 b - - 0 1",                     // double-push interpositions by white
+        "4k3/2n5/8/8/1b6/8/3Q4/4K2R w - - 0 1",                       // knight + bishop multi-square blocks
+        "1r2k3/1p1p4/8/2B5/8/8/3Q4/4K2R w - - 0 1",                   // pinned pawns + king x-ray after d2e2+/d2e3+
+        "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 w kq - 0 5",
+        "4k3/8/8/3q4/3Q4/8/8/4K3 w - - 0 1",                          // open kings with >=4 king escapes
+    };
+
+    std::size_t checked_slider_checks = 0;
+    const auto verify_position = [&](GameState& state) {
+        const std::string original_fen = state.fen();
+        const std::uint64_t original_key = state.position_key();
+        const auto metadata = state.legal_moves_with_metadata();
+        for (const koi::MoveMetadata& candidate : metadata) {
+            const bool is_quiet_qr =
+                !candidate.is_capture() &&
+                candidate.move.promotion() == koi::Promotion::none &&
+                (candidate.moving_piece == koi::PieceType::queen ||
+                 candidate.moving_piece == koi::PieceType::rook);
+
+            for (const std::size_t limit : kLimits) {
+                const auto fast =
+                    state.count_evasions_after_quiet_slider_check_up_to(candidate.move, limit);
+                if (!is_quiet_qr) {
+                    require(!fast.has_value(),
+                            "non-quiet or non-queen/rook moves must return nullopt");
+                    continue;
+                }
+                require(state.make_legal_move(candidate), "generated move must apply");
+                const std::size_t oracle = state.count_legal_moves_up_to(limit);
+                require(state.unmake_move(), "generated move must undo");
+
+                if (candidate.gives_check) {
+                    require(fast.has_value(),
+                            "every legal quiet queen/rook check must produce a read-only count: " +
+                                original_fen + " move=" + candidate.move.uci() +
+                                " limit=" + std::to_string(limit));
+                    require(*fast == oracle,
+                            "read-only quiet-slider check evasion count must match make+count+unmake: " +
+                                original_fen + " move=" + candidate.move.uci() +
+                                " limit=" + std::to_string(limit) +
+                                " fast=" + std::to_string(*fast) +
+                                " oracle=" + std::to_string(oracle));
+                    if (limit == 4) {
+                        ++checked_slider_checks;
+                    }
+                } else if (fast.has_value()) {
+                    require(*fast == oracle,
+                            "any non-nullopt read-only evasion count must still match make+count+unmake");
+                }
+            }
+        }
+        require(state.fen() == original_fen && state.position_key() == original_key,
+                "read-only evasion counter must leave position intact");
+    };
+
+    for (const std::string_view fen : fixtures) {
+        auto parsed = GameState::from_fen(fen);
+        require(parsed.has_value(), "evasion-count fixture FEN must parse");
+        verify_position(*parsed);
+    }
+
+    // Invalid/illegal moves must fail closed with nullopt.
+    {
+        auto parsed = GameState::from_fen("4k3/4r3/8/8/8/8/4Q3/4K3 w - - 0 1");
+        require(parsed.has_value(), "pinned queen fixture must parse");
+        // Pinned queen cannot step off e-file to give check or move illegally.
+        require(!parsed->count_evasions_after_quiet_slider_check_up_to(
+                     require_move("e2h5"), 4).has_value(),
+                "illegal pinned queen move must return nullopt");
+        // Teleport/blocked move must return nullopt.
+        require(!parsed->count_evasions_after_quiet_slider_check_up_to(
+                     require_move("e2e8"), 4).has_value(),
+                "blocked slider move must return nullopt");
+        // Capture must return nullopt.
+        require(!parsed->count_evasions_after_quiet_slider_check_up_to(
+                     require_move("e2e7"), 4).has_value(),
+                "capture move must return nullopt");
+    }
+
+    // Seeded pseudo-random playout differential across open tactical positions.
+    std::uint64_t rng = 0x517cc1b727220a95ULL;
+    const auto next_rng = [&rng]() noexcept {
+        rng ^= rng >> 12;
+        rng ^= rng << 25;
+        rng ^= rng >> 27;
+        return rng * 0x2545F4914F6CDD1DULL;
+    };
+    const std::array<std::string_view, 4> playout_roots{
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 7",
+        "2r3k1/1p3ppp/p3p3/3q4/3Q4/P3P3/1P3PPP/2R3K1 w - - 0 1",
+        "4k3/p1p3p1/8/8/8/8/P1P3P1/R2Q1RK1 w - - 0 1",
+    };
+    for (const std::string_view root_fen : playout_roots) {
+        auto parsed = GameState::from_fen(root_fen);
+        require(parsed.has_value(), "playout root FEN must parse");
+        GameState state = *parsed;
+        for (int ply = 0; ply < 40; ++ply) {
+            verify_position(state);
+            const auto moves = state.legal_moves();
+            if (moves.empty()) {
+                break;
+            }
+            const Move chosen = moves[next_rng() % moves.size()];
+            require(state.make_move(chosen), "playout legal move must apply");
+        }
+    }
+
+    require(checked_slider_checks >= 40,
+            "evasion-count differential must exercise a substantial number of quiet slider checks");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1207,6 +1335,8 @@ int main(int argc, char** argv) {
         {"make unmake restore differential", test_make_unmake_restore_differential},
         {"moved-from GameState copy and self-move",
          test_moved_from_game_state_copy_and_self_move_assignment_stay_safe},
+        {"quiet slider check evasion count differential",
+         test_quiet_slider_check_evasion_count_matches_make_unmake},
     };
 
     return koi::test::run_tests(tests, argc, argv);

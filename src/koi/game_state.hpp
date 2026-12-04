@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -304,6 +305,10 @@ public:
     [[nodiscard]] std::size_t legal_moves_into(std::span<Move> output) const noexcept;
     // Stops legal generation once `limit` legal moves are counted.
     [[nodiscard]] std::size_t count_legal_moves_up_to(std::size_t limit) const noexcept;
+    // Read-only bitboard evasion counter for legal quiet queen/rook checks.
+    // Forwards Position::count_evasions_after_quiet_slider_check_up_to.
+    [[nodiscard]] std::optional<std::size_t> count_evasions_after_quiet_slider_check_up_to(
+        Move move, std::size_t limit) const noexcept;
     // True as soon as one legal move is found, without generating the rest.
     // Forwards Position::has_legal_move; quiescence uses it to keep terminal
     // precedence when a stand-pat cutoff returns before tactical generation.

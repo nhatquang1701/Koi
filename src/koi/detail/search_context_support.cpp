@@ -4,6 +4,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <optional>
 
 #include "koi/detail/attack_tables.hpp"
 #include "koi/detail/search_constants.hpp"
@@ -563,6 +564,11 @@ bool narrow_deep_quiet_check_candidate(GameState& state, const MoveMetadata& met
         (metadata.moving_piece != PieceType::queen &&
          metadata.moving_piece != PieceType::rook)) {
         return false;
+    }
+    if (const std::optional<std::size_t> evasions =
+            state.count_evasions_after_quiet_slider_check_up_to(metadata.move, 4);
+        evasions.has_value()) {
+        return *evasions <= 3;
     }
     if (!state.make_search_move(metadata)) {
         return false;

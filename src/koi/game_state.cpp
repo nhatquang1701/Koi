@@ -1375,6 +1375,15 @@ std::size_t GameState::count_legal_moves_up_to(const std::size_t limit) const no
     }
 }
 
+std::optional<std::size_t> GameState::count_evasions_after_quiet_slider_check_up_to(
+    const Move move, const std::size_t limit) const noexcept {
+    try {
+        return impl_->native_position.count_evasions_after_quiet_slider_check_up_to(move, limit);
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
 bool GameState::has_legal_move() const noexcept {
     // Same terminal verdict contract as Position::has_legal_move(): a
     // generation failure reports "no legal move" rather than propagating, so

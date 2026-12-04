@@ -1397,6 +1397,248 @@ public:
         return sink.count();
     }
 
+    [[nodiscard]] std::optional<std::size_t> count_evasions_after_quiet_slider_check_up_to(
+        const Move move, const std::size_t limit) const noexcept {
+        const int from = move.from().index();
+        const int to = move.to().index();
+        if (!valid_square(from) || !valid_square(to) || from == to ||
+            move.promotion() != Promotion::none) {
+            return std::nullopt;
+        }
+        const Piece moving = state.board[static_cast<std::size_t>(from)];
+        if (moving.color != state.side ||
+            (moving.type != PieceType::queen && moving.type != PieceType::rook)) {
+            return std::nullopt;
+        }
+        if (!state.board[static_cast<std::size_t>(to)].empty()) {
+            return std::nullopt;
+        }
+        const std::uint64_t from_bit = bit(from);
+        const std::uint64_t to_bit = bit(to);
+        const std::uint64_t ray_mask = moving.type == PieceType::rook
+            ? detail::rook_pseudo_attacks(from)
+            : (detail::rook_pseudo_attacks(from) | detail::bishop_pseudo_attacks(from));
+        if ((ray_mask & to_bit) == 0 ||
+            (detail::between_mask(from, to) & state.occupied) != 0 ||
+            !resolve_move_legality(move, state.side)) {
+            return std::nullopt;
+        }
+        if (limit == 0) {
+            return std::size_t{0};
+        }
+
+        const Color mover = state.side;
+        const Color def = opposite(mover);
+        const std::size_t mover_idx = mover == Color::white ? 0U : 1U;
+        const std::size_t def_idx = 1U - mover_idx;
+        const std::uint64_t def_king_bb =
+            state.piece_bitboards[def_idx][static_cast<std::size_t>(PieceType::king)];
+        if (def_king_bb == 0 || (def_king_bb & (def_king_bb - 1)) != 0) {
+            return std::nullopt;
+        }
+        const int def_king = static_cast<int>(std::countr_zero(def_king_bb));
+
+        // Project the quiet slider move in local registers without mutating state.
+        const std::uint64_t move_mask = from_bit | to_bit;
+        const std::uint64_t new_occ = state.occupied ^ move_mask;
+        const std::uint64_t m_pawns =
+            state.piece_bitboards[mover_idx][static_cast<std::size_t>(PieceType::pawn)];
+        const std::uint64_t m_knights =
+            state.piece_bitboards[mover_idx][static_cast<std::size_t>(PieceType::knight)];
+        const std::uint64_t m_kings =
+            state.piece_bitboards[mover_idx][static_cast<std::size_t>(PieceType::king)];
+        const std::uint64_t m_bishops =
+            state.piece_bitboards[mover_idx][static_cast<std::size_t>(PieceType::bishop)];
+        const std::uint64_t m_rooks =
+            state.piece_bitboards[mover_idx][static_cast<std::size_t>(PieceType::rook)] ^
+            (moving.type == PieceType::rook ? move_mask : 0ULL);
+        const std::uint64_t m_queens =
+            state.piece_bitboards[mover_idx][static_cast<std::size_t>(PieceType::queen)] ^
+            (moving.type == PieceType::queen ? move_mask : 0ULL);
+        const std::uint64_t m_diag = m_bishops | m_queens;
+        const std::uint64_t m_ortho = m_rooks | m_queens;
+        const bool mover_white = mover == Color::white;
+
+        const auto attacked_by_mover = [&](const int target,
+                                           const std::uint64_t occ) noexcept -> bool {
+            if ((detail::pawn_attackers_of(target, mover_white) & m_pawns) != 0) {
+                return true;
+            }
+            if ((detail::knight_attacks(target) & m_knights) != 0) {
+                return true;
+            }
+            if ((detail::king_attacks(target) & m_kings) != 0) {
+                return true;
+            }
+            if (m_diag != 0 && (detail::bishop_pseudo_attacks(target) & m_diag) != 0 &&
+                (detail::bishop_attacks(target, occ) & m_diag) != 0) {
+                return true;
+            }
+            if (m_ortho != 0 && (detail::rook_pseudo_attacks(target) & m_ortho) != 0 &&
+                (detail::rook_attacks(target, occ) & m_ortho) != 0) {
+                return true;
+            }
+            return false;
+        };
+
+        // 1. Safe single-step king responses are always legal regardless of check
+        // state, so hitting `limit` here exits before any sniper/pin/piece scan.
+        const std::uint64_t def_occ = state.occupancy[def_idx];
+        const std::uint64_t occ_without_def_king = new_occ ^ def_king_bb;
+        std::size_t count = 0;
+        std::uint64_t k_targets = detail::king_attacks(def_king) & ~(def_occ | m_kings);
+        while (k_targets != 0) {
+            const int k_to = static_cast<int>(std::countr_zero(k_targets));
+            k_targets &= k_targets - 1;
+            if (!attacked_by_mover(k_to, occ_without_def_king)) {
+                if (++count >= limit) {
+                    return limit;
+                }
+            }
+        }
+
+        // 2. Post-move checkers and defender pins via unified sniper scan.
+        std::uint64_t checkers =
+            (detail::pawn_attackers_of(def_king, mover_white) & m_pawns) |
+            (detail::knight_attacks(def_king) & m_knights) |
+            (detail::king_attacks(def_king) & m_kings);
+        std::uint64_t pinned = 0;
+        std::uint64_t snipers =
+            (m_diag != 0 ? (detail::bishop_pseudo_attacks(def_king) & m_diag) : 0ULL) |
+            (m_ortho != 0 ? (detail::rook_pseudo_attacks(def_king) & m_ortho) : 0ULL);
+        if (snipers != 0) {
+            const std::uint64_t def_non_king = def_occ & ~def_king_bb;
+            while (snipers != 0) {
+                const int sniper = static_cast<int>(std::countr_zero(snipers));
+                snipers &= snipers - 1;
+                const std::uint64_t blockers =
+                    detail::between_mask(def_king, sniper) & new_occ;
+                if (blockers == 0) {
+                    checkers |= bit(sniper);
+                } else if ((blockers & (blockers - 1)) == 0 &&
+                           (blockers & def_non_king) != 0) {
+                    pinned |= blockers;
+                }
+            }
+        }
+        if (checkers == 0) {
+            return std::nullopt;
+        }
+        if ((checkers & (checkers - 1)) != 0) {
+            return count;
+        }
+
+        // 3. Single check: count unpinned captures of checker and interpositions.
+        // Castling is illegal in check, and en passant is cleared after any quiet Q/R move.
+        const int checker_sq = static_cast<int>(std::countr_zero(checkers));
+        const std::uint64_t capture_mask = checkers & ~m_kings;
+        const std::uint64_t block_mask = detail::between_mask(def_king, checker_sq);
+        const std::uint64_t evasion_mask = capture_mask | block_mask;
+
+        const auto add_and_check = [&](const std::size_t delta) noexcept -> bool {
+            count += delta;
+            return count >= limit;
+        };
+
+        const std::uint64_t def_pawns =
+            state.piece_bitboards[def_idx][static_cast<std::size_t>(PieceType::pawn)] & ~pinned;
+        if (def_pawns != 0) {
+            const bool def_white = def == Color::white;
+            constexpr std::uint64_t kWhitePromoRank = 0xFF00000000000000ULL;
+            constexpr std::uint64_t kBlackPromoRank = 0x00000000000000FFULL;
+            const std::uint64_t promo_rank = def_white ? kWhitePromoRank : kBlackPromoRank;
+
+            if (capture_mask != 0) {
+                const std::uint64_t cap_pawns =
+                    detail::pawn_attackers_of(checker_sq, def_white) & def_pawns;
+                if (cap_pawns != 0) {
+                    const std::size_t cap_count =
+                        static_cast<std::size_t>(std::popcount(cap_pawns));
+                    const std::size_t per_move = (capture_mask & promo_rank) != 0 ? 4U : 1U;
+                    if (add_and_check(cap_count * per_move)) {
+                        return limit;
+                    }
+                }
+            }
+
+            if (block_mask != 0) {
+                const std::uint64_t empty = ~new_occ;
+                const std::uint64_t single_targets =
+                    (def_white ? (def_pawns << 8) : (def_pawns >> 8)) & empty;
+                const std::uint64_t single_blocks = single_targets & block_mask;
+                if (single_blocks != 0) {
+                    const std::size_t non_promo =
+                        static_cast<std::size_t>(std::popcount(single_blocks & ~promo_rank));
+                    const std::size_t promo =
+                        static_cast<std::size_t>(std::popcount(single_blocks & promo_rank));
+                    if (add_and_check(non_promo + promo * 4U)) {
+                        return limit;
+                    }
+                }
+                constexpr std::uint64_t kWhiteMidRank = 0x0000000000FF0000ULL;
+                constexpr std::uint64_t kBlackMidRank = 0x0000FF0000000000ULL;
+                const std::uint64_t mid_targets =
+                    single_targets & (def_white ? kWhiteMidRank : kBlackMidRank);
+                const std::uint64_t double_blocks =
+                    (def_white ? (mid_targets << 8) : (mid_targets >> 8)) & empty & block_mask;
+                if (double_blocks != 0) {
+                    if (add_and_check(static_cast<std::size_t>(std::popcount(double_blocks)))) {
+                        return limit;
+                    }
+                }
+            }
+        }
+
+        std::uint64_t def_knights =
+            state.piece_bitboards[def_idx][static_cast<std::size_t>(PieceType::knight)] & ~pinned;
+        while (def_knights != 0) {
+            const int sq = static_cast<int>(std::countr_zero(def_knights));
+            def_knights &= def_knights - 1;
+            const std::uint64_t hits = detail::knight_attacks(sq) & evasion_mask;
+            if (hits != 0) {
+                if (add_and_check(static_cast<std::size_t>(std::popcount(hits)))) {
+                    return limit;
+                }
+            }
+        }
+
+        const std::uint64_t def_queens =
+            state.piece_bitboards[def_idx][static_cast<std::size_t>(PieceType::queen)];
+        std::uint64_t def_diag =
+            (state.piece_bitboards[def_idx][static_cast<std::size_t>(PieceType::bishop)] |
+             def_queens) & ~pinned;
+        while (def_diag != 0) {
+            const int sq = static_cast<int>(std::countr_zero(def_diag));
+            def_diag &= def_diag - 1;
+            if ((detail::bishop_pseudo_attacks(sq) & evasion_mask) != 0) {
+                const std::uint64_t hits = detail::bishop_attacks(sq, new_occ) & evasion_mask;
+                if (hits != 0) {
+                    if (add_and_check(static_cast<std::size_t>(std::popcount(hits)))) {
+                        return limit;
+                    }
+                }
+            }
+        }
+
+        std::uint64_t def_ortho =
+            (state.piece_bitboards[def_idx][static_cast<std::size_t>(PieceType::rook)] |
+             def_queens) & ~pinned;
+        while (def_ortho != 0) {
+            const int sq = static_cast<int>(std::countr_zero(def_ortho));
+            def_ortho &= def_ortho - 1;
+            if ((detail::rook_pseudo_attacks(sq) & evasion_mask) != 0) {
+                const std::uint64_t hits = detail::rook_attacks(sq, new_occ) & evasion_mask;
+                if (hits != 0) {
+                    if (add_and_check(static_cast<std::size_t>(std::popcount(hits)))) {
+                        return limit;
+                    }
+                }
+            }
+        }
+
+        return count;
+    }
+
     [[nodiscard]] bool has_legal_checking_move() const noexcept {
         SearchMetadataSink<true, false, true, true> sink(state);
         generate_pseudo<PseudoGenMode::tactical_and_checks>(sink);
@@ -3195,6 +3437,11 @@ std::size_t Position::count_legal_moves_up_to(const std::size_t limit) const noe
     } catch (...) {
         return 0;
     }
+}
+
+std::optional<std::size_t> Position::count_evasions_after_quiet_slider_check_up_to(
+    const Move move, const std::size_t limit) const noexcept {
+    return impl_->position.count_evasions_after_quiet_slider_check_up_to(move, limit);
 }
 
 std::size_t Position::legal_tactical_moves_into(std::span<Move> output) const noexcept {

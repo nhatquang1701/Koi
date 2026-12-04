@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -44,6 +45,12 @@ public:
     [[nodiscard]] std::size_t legal_moves_into(std::span<Move> output) const noexcept;
     // Stops pseudo-legal generation once `limit` legal moves are counted.
     [[nodiscard]] std::size_t count_legal_moves_up_to(std::size_t limit) const noexcept;
+    // Read-only bitboard equivalent of make_move(move) + count_legal_moves_up_to(limit)
+    // for legal quiet queen/rook checking moves. Returns std::nullopt when the
+    // move is not a legal quiet queen/rook move or does not give check with
+    // fewer than `limit` legal king responses.
+    [[nodiscard]] std::optional<std::size_t> count_evasions_after_quiet_slider_check_up_to(
+        Move move, std::size_t limit) const noexcept;
     // Tactical-only variant for quiescence: captures, en-passant, and
     // promotions, in the same relative order as legal_moves_into().
     [[nodiscard]] std::size_t legal_tactical_moves_into(std::span<Move> output) const noexcept;
