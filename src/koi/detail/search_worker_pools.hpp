@@ -501,6 +501,10 @@ public:
         return total;
     }
 
+    [[nodiscard]] bool failed() const noexcept {
+        return failed_.load(std::memory_order_relaxed);
+    }
+
     // The freshest published root-line PV for the rank-one interim in-flight
     // line. Read under `mutex_`; persists across per-attempt line resets.
     [[nodiscard]] PrincipalVariation leader_pv_copy() {
@@ -794,6 +798,7 @@ private:
                         (!child_selective_bound || child_lower_bound);
                     line.selective_upper_bound = child_selective_bound && child_lower_bound; }
                 } catch (...) {
+                    failed_.store(true, std::memory_order_relaxed);
                     context.request_abort();
                     job->aborted.store(true, std::memory_order_relaxed);
                 }

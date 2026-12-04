@@ -2020,6 +2020,10 @@ void SearchRunner::run_impl() {
                     ++iteration_stats.aspiration_researches;
                 }
                 if (aborted) {
+                    if (pool.failed()) {
+                        result.failed = true;
+                        result.failure_reason = SearchFailureReason::helper_failed;
+                    }
                     if (result.completed_depth == 0 && !used_short_fallback &&
                         defer_nonchecking_short_fallback) {
                         if (const auto fallback = resolve_overdue_fallback(

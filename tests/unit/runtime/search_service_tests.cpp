@@ -668,6 +668,44 @@ void test_concurrent_stop_after_rearm_is_race_free() {
     }
 }
 
+void test_root_worker_pool_exception_reports_helper_failure() {
+    class DelayedThrowingEvaluator final : public Evaluator {
+    public:
+        int evaluate(const GameState& state, Color perspective) const override {
+            if (calls_.fetch_add(1, std::memory_order_relaxed) >= 1) {
+                throw std::runtime_error("simulated worker evaluation failure");
+            }
+            return fallback_.evaluate(state, perspective);
+        }
+
+        bool supports_concurrent_evaluation() const noexcept override { return true; }
+
+    private:
+        mutable std::atomic<int> calls_{0};
+        koi::test::MaterialEvaluator fallback_;
+    };
+
+    SearchService service(std::make_shared<DelayedThrowingEvaluator>(), {}, 1);
+    const GameState root = GameState::startpos();
+    std::optional<SearchResult> result;
+    SearchEventSink sink;
+    sink.on_complete = [&result](const SearchResult& completed) { result = completed; };
+
+    SearchLimits limits;
+    limits.depth = 3;
+    SearchOptions options;
+    options.threads = 2;
+    options.multi_pv = 2;
+    auto handle = service.start(root, limits, sink, options);
+    handle.wait();
+
+    require(result.has_value(), "a failing MultiPV RootWorkerPool search must still complete");
+    require(result->failed && result->failure_reason == koi::SearchFailureReason::helper_failed,
+            "a throwing RootWorkerPool worker must surface SearchFailureReason::helper_failed");
+    require(result->best_move.has_value() && root.is_legal(*result->best_move),
+            "a failing RootWorkerPool search must still return a legal fallback move");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -690,6 +728,7 @@ int main(int argc, char** argv) {
         {"search service stop_after overflow", test_stop_after_extreme_duration_does_not_overflow},
         {"search service stop_after ponderhit races", test_stop_after_and_ponderhit_races_complete_cleanly},
         {"search service concurrent stop_after race-free", test_concurrent_stop_after_rearm_is_race_free},
+        {"root worker pool failure propagation", test_root_worker_pool_exception_reports_helper_failure},
     };
     return koi::test::run_tests(tests, argc, argv);
 }
