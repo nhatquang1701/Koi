@@ -886,12 +886,349 @@ void test_vector_ordering_drops_illegal_moves_and_handles_oversized_inputs() {
             "ordering more than kMaximumLegalMoves vector entries must spill safely off the stack");
 }
 
+namespace reference_see {
+
+bool mailbox_square_attacked(const std::array<koi::Piece, 64>& board,
+                             const int target, const koi::Color attacker) noexcept {
+    if (target < 0 || target >= 64) {
+        return false;
+    }
+    const int tr = target / 8;
+    const int tf = target % 8;
+
+    const int pawn_src_rank = tr + (attacker == koi::Color::white ? -1 : 1);
+    if (pawn_src_rank >= 0 && pawn_src_rank < 8) {
+        for (const int df : {-1, 1}) {
+            const int pf = tf + df;
+            if (pf >= 0 && pf < 8) {
+                const koi::Piece p = board[static_cast<std::size_t>(pawn_src_rank * 8 + pf)];
+                if (p.color == attacker && p.type == koi::PieceType::pawn) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    static constexpr int kKnightDr[8] = {-2, -2, -1, -1, 1, 1, 2, 2};
+    static constexpr int kKnightDf[8] = {-1, 1, -2, 2, -2, 2, -1, 1};
+    for (int i = 0; i < 8; ++i) {
+        const int r = tr + kKnightDr[i];
+        const int f = tf + kKnightDf[i];
+        if (r >= 0 && r < 8 && f >= 0 && f < 8) {
+            const koi::Piece p = board[static_cast<std::size_t>(r * 8 + f)];
+            if (p.color == attacker && p.type == koi::PieceType::knight) {
+                return true;
+            }
+        }
+    }
+
+    for (int dr = -1; dr <= 1; ++dr) {
+        for (int df = -1; df <= 1; ++df) {
+            if (dr == 0 && df == 0) {
+                continue;
+            }
+            const int r = tr + dr;
+            const int f = tf + df;
+            if (r >= 0 && r < 8 && f >= 0 && f < 8) {
+                const koi::Piece p = board[static_cast<std::size_t>(r * 8 + f)];
+                if (p.color == attacker && p.type == koi::PieceType::king) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    static constexpr int kDiagDr[4] = {-1, -1, 1, 1};
+    static constexpr int kDiagDf[4] = {-1, 1, -1, 1};
+    for (int d = 0; d < 4; ++d) {
+        for (int r = tr + kDiagDr[d], f = tf + kDiagDf[d];
+             r >= 0 && r < 8 && f >= 0 && f < 8;
+             r += kDiagDr[d], f += kDiagDf[d]) {
+            const koi::Piece p = board[static_cast<std::size_t>(r * 8 + f)];
+            if (!p.empty()) {
+                if (p.color == attacker &&
+                    (p.type == koi::PieceType::bishop || p.type == koi::PieceType::queen)) {
+                    return true;
+                }
+                break;
+            }
+        }
+    }
+
+    static constexpr int kOrthDr[4] = {-1, 1, 0, 0};
+    static constexpr int kOrthDf[4] = {0, 0, -1, 1};
+    for (int d = 0; d < 4; ++d) {
+        for (int r = tr + kOrthDr[d], f = tf + kOrthDf[d];
+             r >= 0 && r < 8 && f >= 0 && f < 8;
+             r += kOrthDr[d], f += kOrthDf[d]) {
+            const koi::Piece p = board[static_cast<std::size_t>(r * 8 + f)];
+            if (!p.empty()) {
+                if (p.color == attacker &&
+                    (p.type == koi::PieceType::rook || p.type == koi::PieceType::queen)) {
+                    return true;
+                }
+                break;
+            }
+        }
+    }
+
+    return false;
+}
+
+bool piece_pseudo_attacks_square(const std::array<koi::Piece, 64>& board,
+                                 const int src, const int target,
+                                 const koi::Piece piece) noexcept {
+    const int sr = src / 8;
+    const int sf = src % 8;
+    const int tr = target / 8;
+    const int tf = target % 8;
+    const int dr = tr - sr;
+    const int df = tf - sf;
+    switch (piece.type) {
+    case koi::PieceType::pawn:
+        return dr == (piece.color == koi::Color::white ? 1 : -1) &&
+            (df == 1 || df == -1);
+    case koi::PieceType::knight:
+        return (dr * dr + df * df) == 5;
+    case koi::PieceType::king:
+        return dr >= -1 && dr <= 1 && df >= -1 && df <= 1 && (dr != 0 || df != 0);
+    case koi::PieceType::bishop:
+    case koi::PieceType::rook:
+    case koi::PieceType::queen: {
+        const bool diag = (dr == df || dr == -df) && dr != 0;
+        const bool orth = (dr == 0) != (df == 0);
+        if (piece.type == koi::PieceType::bishop && !diag) return false;
+        if (piece.type == koi::PieceType::rook && !orth) return false;
+        if (piece.type == koi::PieceType::queen && !diag && !orth) return false;
+        const int step_r = (dr > 0) - (dr < 0);
+        const int step_f = (df > 0) - (df < 0);
+        for (int r = sr + step_r, f = sf + step_f; r != tr || f != tf;
+             r += step_r, f += step_f) {
+            if (!board[static_cast<std::size_t>(r * 8 + f)].empty()) {
+                return false;
+            }
+        }
+        return true;
+    }
+    case koi::PieceType::none:
+        return false;
+    }
+    return false;
+}
+
+int oracle_static_exchange_gain(const koi::GameState& state,
+                                const koi::MoveMetadata& initial) noexcept {
+    if (initial.move.is_no_move() || (!initial.is_capture() &&
+                                      initial.captured_piece == koi::PieceType::none)) {
+        return 0;
+    }
+    std::array<koi::Piece, 64> board{};
+    std::array<int, 2> kings{-1, -1};
+    for (int sq = 0; sq < 64; ++sq) {
+        board[static_cast<std::size_t>(sq)] =
+            state.piece_at(koi::Square::from_index(static_cast<std::uint8_t>(sq)));
+        if (board[static_cast<std::size_t>(sq)].type == koi::PieceType::king) {
+            const std::size_t ci =
+                board[static_cast<std::size_t>(sq)].color == koi::Color::white ? 0U : 1U;
+            kings[ci] = sq;
+        }
+    }
+    const int src = initial.move.from().index();
+    const int target = initial.move.to().index();
+    const koi::Color mover = state.side_to_move();
+    int captured_sq = target;
+    if (initial.kind == koi::MoveKind::en_passant) {
+        captured_sq += mover == koi::Color::white ? -8 : 8;
+    }
+    const koi::PieceType captured_type = board[static_cast<std::size_t>(captured_sq)].type;
+    board[static_cast<std::size_t>(captured_sq)] = {};
+    koi::Piece placed = board[static_cast<std::size_t>(src)];
+    if (initial.move.promotion() != koi::Promotion::none) {
+        placed.type = koi::detail::promotion_piece_type(initial.move.promotion());
+    }
+    board[static_cast<std::size_t>(src)] = {};
+    board[static_cast<std::size_t>(target)] = placed;
+    if (placed.type == koi::PieceType::king) {
+        kings[mover == koi::Color::white ? 0U : 1U] = target;
+    }
+
+    std::array<int, 32> gains{};
+    gains[0] = koi::detail::exchange_piece_value(captured_type) +
+        koi::detail::promotion_exchange_gain(initial.move.promotion());
+
+    koi::Color side = koi::opposite(mover);
+    koi::PieceType on_target = placed.type;
+    std::size_t depth = 0;
+    static constexpr std::array<koi::PieceType, 6> kOrder{
+        koi::PieceType::pawn,   koi::PieceType::knight, koi::PieceType::bishop,
+        koi::PieceType::rook,   koi::PieceType::queen,  koi::PieceType::king,
+    };
+
+    for (;;) {
+        int chosen_sq = -1;
+        koi::Piece chosen_piece{};
+        int promo_gain = 0;
+        const std::size_t side_idx = side == koi::Color::white ? 0U : 1U;
+        const koi::Color enemy = koi::opposite(side);
+
+        for (const koi::PieceType type : kOrder) {
+            for (int sq = 0; sq < 64; ++sq) {
+                if (sq == target) {
+                    continue;
+                }
+                const koi::Piece p = board[static_cast<std::size_t>(sq)];
+                if (p.color != side || p.type != type) {
+                    continue;
+                }
+                if (!piece_pseudo_attacks_square(board, sq, target, p)) {
+                    continue;
+                }
+                std::array<koi::Piece, 64> trial = board;
+                koi::Piece landing = p;
+                int trial_promo = 0;
+                if (p.type == koi::PieceType::pawn && (target / 8 == 0 || target / 8 == 7)) {
+                    landing.type = koi::PieceType::queen;
+                    trial_promo = koi::detail::exchange_piece_value(koi::PieceType::queen) -
+                        koi::detail::exchange_piece_value(koi::PieceType::pawn);
+                }
+                trial[static_cast<std::size_t>(sq)] = {};
+                trial[static_cast<std::size_t>(target)] = landing;
+                const int trial_king = p.type == koi::PieceType::king ? target : kings[side_idx];
+                if (!mailbox_square_attacked(trial, trial_king, enemy)) {
+                    chosen_sq = sq;
+                    chosen_piece = landing;
+                    promo_gain = trial_promo;
+                    break;
+                }
+            }
+            if (chosen_sq >= 0) {
+                break;
+            }
+        }
+
+        if (chosen_sq < 0 || depth + 1 >= gains.size()) {
+            break;
+        }
+        ++depth;
+        gains[depth] = koi::detail::exchange_piece_value(on_target) - gains[depth - 1] + promo_gain;
+        const koi::PieceType departing = board[static_cast<std::size_t>(chosen_sq)].type;
+        board[static_cast<std::size_t>(chosen_sq)] = {};
+        board[static_cast<std::size_t>(target)] = chosen_piece;
+        if (departing == koi::PieceType::king) {
+            kings[side_idx] = target;
+        }
+        on_target = chosen_piece.type;
+        side = enemy;
+    }
+
+    while (depth > 0) {
+        gains[depth - 1] = -std::max(-gains[depth - 1], gains[depth]);
+        --depth;
+    }
+    return gains[0];
+}
+
+} // namespace reference_see
+
+void test_static_exchange_matches_reference_oracle_across_pins_and_batteries() {
+    // Curated positions covering diagonal/orthogonal pins, recaptures along
+    // the pin ray, capturing the pinner itself, rook/queen and bishop/queen
+    // batteries, x-ray uncovered pins during multi-ply exchanges, king
+    // recaptures, en passant, and promotion recaptures.
+    const std::vector<std::string_view> fens{
+        // Pinned white knight on d4 (king b2, black bishop g7) cannot recapture on e6;
+        // queen on e3 vs defended knight on e6.
+        "4k3/6b1/4n3/8/3N4/4Q3/1K6/8 w - - 0 1",
+        // White rook on e4 pinned by black rook on e8 can recapture along the e-file
+        // (e4xe6) while a pinned knight on e3 cannot recapture off-file on d5.
+        "4r1k1/8/4r3/3p4/4R3/4N3/8/4K3 w - - 0 1",
+        // Pinned bishop on c3 (king a1, black queen h8) recapturing along the diagonal
+        // onto d4 and onto the pinner h8 itself.
+        "6kq/8/8/8/3n4/2B5/8/K7 w - - 0 1",
+        // X-ray uncovered pin mid-exchange: White R on e4 takes d4, leaving White N on e2
+        // pinned to White K on e1 by Black R on e8 so N cannot recapture on d4.
+        "4r1k1/8/8/3q4/3nR3/8/4N3/4K3 w - - 0 1",
+        // Stacked orthogonal & diagonal batteries (R+R+Q vs R+Q, B+Q vs B+Q).
+        "3rk3/3r4/5b2/3n2q1/2B5/1Q1R4/3R4/4K3 w - - 0 1",
+        // King recapture onto undefended vs slider-defended vs x-ray-defended square.
+        "3rk3/8/8/3r4/3p4/4K3/8/8 w - - 0 1",
+        "4k3/8/8/3r4/3n4/4K3/8/8 w - - 0 1",
+        // En passant initial capture with defenders and horizontal rook pin behind.
+        "4k3/8/8/1r1pP1K1/8/8/8/3R4 w - d6 0 1",
+        "4k3/2n5/8/3pP3/8/3B4/8/3RK3 w - d6 0 1",
+        // Promotion capture plus subsequent recapturing pawn promoting on the 8th rank.
+        "1r1q2k1/P1P5/8/8/8/8/8/1R2K3 w - - 0 1",
+        "1n2k3/2P5/8/8/8/8/4p3/3RK3 w - - 0 1",
+        // Kiwipete & rich middlegame tactical clusters.
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R b KQkq - 0 1",
+        "r1bq1rk1/pp2bppp/2n1pn2/2pp4/3P4/2PBPN2/PP1N1PPP/R1BQ1RK1 w - - 0 7",
+        "2r2rk1/1bqnbppp/p2ppn2/1p6/3NPP2/1BN1B3/PPP1Q1PP/2KR3R w - - 0 13",
+        "6k1/5ppp/4p3/3pP3/2qP4/2P2Q2/5PPP/6K1 b - - 0 30",
+        // Black-to-move pinned recapturer + x-ray battery + interposition capture.
+        "4k3/4n3/8/3Nr3/3Q4/8/8/4R1K1 b - - 0 1",
+        "1k6/8/2b5/3N4/4r3/5Q2/6B1/4K2R b - - 0 1",
+        // Dense capture-heavy middlegame (both sides to move) + black promotion captures.
+        "r2q1rk1/pp2bppp/2n1bn2/2pp4/3P4/2NBPN2/PP3PPP/R1BQ1RK1 b - - 0 9",
+        "r1b2rk1/ppqn1ppp/2pbpn2/8/2PP4/2N1PN2/PPQ1BPPP/R1B2RK1 w - - 0 9",
+        "3rk3/8/8/8/8/8/p1p5/1R1Q2K1 b - - 0 1",
+    };
+
+    std::size_t captures_checked = 0;
+    for (const std::string_view fen : fens) {
+        const koi::GameState state = require_state(fen);
+        const koi::detail::ExchangeContext ctx = koi::detail::exchange_context_from(state);
+        koi::MoveMetadataList moves;
+        state.legal_moves_with_metadata(moves, true, true);
+        for (const koi::MoveMetadata& meta : moves) {
+            const int via_move = koi::detail::static_exchange_gain(state, meta.move);
+            const int via_meta = koi::detail::static_exchange_gain(state, meta);
+            const int via_ctx = koi::detail::static_exchange_gain(ctx, meta);
+            require(via_move == via_meta && via_meta == via_ctx,
+                    "all three static_exchange_gain overloads must agree bit for bit");
+            if (meta.is_capture() || meta.captured_piece != koi::PieceType::none) {
+                const int oracle = reference_see::oracle_static_exchange_gain(state, meta);
+                require(via_ctx == oracle,
+                        "static_exchange_gain must match independent mailbox SEE oracle on " +
+                        meta.move.uci() + " in " + std::string(fen) + " (got " +
+                        std::to_string(via_ctx) + ", expected " + std::to_string(oracle) + ")");
+                ++captures_checked;
+            } else {
+                require(via_ctx == 0,
+                        "non-captures must report zero static exchange gain");
+            }
+        }
+    }
+    require(captures_checked >= 60U,
+            "SEE differential fixture must cover at least 60 distinct legal captures");
+
+    // Verify specific pin-legality outcomes explicitly so a symmetric oracle bug
+    // could not mask them.
+    {
+        // X-ray uncovered pin: White R on e4 takes d4, Black Q takes d4, White N on e2
+        // is now pinned to White K on e1 by Black R on e8 and cannot recapture.
+        // Expected gain: +N(320) - R(500) = -180.
+        const koi::GameState state = require_state("4r1k1/8/8/3q4/3nR3/8/4N3/4K3 w - - 0 1");
+        require(koi::detail::static_exchange_gain(state, require_move("e4d4")) == -180,
+                "x-ray uncovered pin during SEE must forbid the newly pinned knight recapture");
+    }
+    {
+        // Pinned rook on e4 capturing along its own pin file onto e6 (defended by e8):
+        // White loses R(500) after taking R(500), gain == 0; pinned N on e3 cannot take d5.
+        const koi::GameState state = require_state("4r1k1/8/4r3/3p4/4R3/4N3/8/4K3 w - - 0 1");
+        require(koi::detail::static_exchange_gain(state, require_move("e4e6")) == 0,
+                "pinned rook must be allowed to capture along its pin file");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     const std::vector<koi::test::TestCase> tests{
         {"TT and MVV-LVA ordering", test_tt_move_and_mvv_lva_capture_preference},
         {"SEE capture ordering", test_static_exchange_orders_safe_captures_ahead_of_poisoned_captures},
+        {"SEE sniper-pin and battery differential oracle",
+         test_static_exchange_matches_reference_oracle_across_pins_and_batteries},
         {"killer history stable ordering", test_killer_history_and_tie_breaking_are_deterministic},
         {"killer tier outranks saturated history", test_killer_tier_outranks_saturated_history},
         {"counter move tier", test_countermove_tier_outranks_history_but_not_a_killer},
