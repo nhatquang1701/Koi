@@ -923,6 +923,8 @@ class Board:
         token = _SAN_SUFFIX_RE.sub("", token)
         if token in ("0-0", "0-0-0"):
             token = token.replace("0", "O")
+        if len(token) >= 2 and token[-1] in "nbrq" and (token[-2] == "=" or token[-2] in "18"):
+            token = token[:-1] + token[-1].upper()
         for move in self.generate_legal_moves():
             candidate = _SAN_SUFFIX_RE.sub("", self.san(move))
             if candidate == token:

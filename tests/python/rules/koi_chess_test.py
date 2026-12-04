@@ -275,6 +275,11 @@ class SanTests(unittest.TestCase):
             chess.Board("7k/P7/8/8/8/8/8/6K1 w - - 0 1").parse_san("a8=Q+"),
             chess.Move.from_uci("a7a8q"),
         )
+        promo_board = chess.Board("7k/P7/8/8/8/8/8/6K1 w - - 0 1")
+        self.assertEqual(promo_board.parse_san("a8=q+"), chess.Move.from_uci("a7a8q"))
+        self.assertEqual(promo_board.parse_san("a8n"), chess.Move.from_uci("a7a8n"))
+        with self.assertRaises(ValueError):
+            promo_board.parse_san("a8=k")
 
 
 class OutcomeTests(unittest.TestCase):

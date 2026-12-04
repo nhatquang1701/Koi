@@ -339,6 +339,86 @@ class GenTrainingDataTest(unittest.TestCase):
             finally:
                 gen_training_data.Labeler = original
 
+    def test_labeler_closes_engine_if_configure_fails(self):
+        closed = {"quit": False}
+
+        class _FailingEngine:
+            def configure(self, _options):
+                raise RuntimeError("bad option")
+
+            def quit(self):
+                closed["quit"] = True
+
+        original_popen = chess.engine.SimpleEngine.popen_uci
+        try:
+            chess.engine.SimpleEngine.popen_uci = classmethod(lambda cls, _path: _FailingEngine())
+            with self.assertRaisesRegex(RuntimeError, "bad option"):
+                gen_training_data.Labeler(Path("fake-sf"), depth=1, hash_mb=16)
+        finally:
+            chess.engine.SimpleEngine.popen_uci = original_popen
+        self.assertTrue(closed["quit"])
+
+    def test_run_label_stage_enforces_exact_limit_across_multiple_workers(self):
+        import threading
+
+        with tempfile.TemporaryDirectory() as temporary:
+            positions = Path(temporary) / "positions.txt"
+            output = Path(temporary) / "labels.txt"
+            fens = [
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+                "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+                "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2",
+                "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+                "r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3",
+            ]
+            positions.write_text("\n".join(f"{fen};0.5" for fen in fens) + "\n", encoding="utf-8")
+
+            barrier = threading.Barrier(4, timeout=5.0)
+            arrived = {"done": False}
+            arrive_lock = threading.Lock()
+
+            class _ConcurrentLabeler:
+                def __init__(self, *_a, **_kw):
+                    pass
+
+                def label(self, _board):
+                    with arrive_lock:
+                        should_wait = not arrived["done"]
+                    if should_wait:
+                        try:
+                            barrier.wait()
+                        except threading.BrokenBarrierError:
+                            pass
+                        with arrive_lock:
+                            arrived["done"] = True
+                    return (10, "e2e4")
+
+                def close(self):
+                    pass
+
+            original = gen_training_data.Labeler
+            try:
+                gen_training_data.Labeler = _ConcurrentLabeler
+                args = gen_training_data.build_parser().parse_args(
+                    [
+                        "label",
+                        "--positions",
+                        str(positions),
+                        "--output",
+                        str(output),
+                        "--workers",
+                        "4",
+                        "--limit",
+                        "2",
+                    ]
+                )
+                self.assertEqual(gen_training_data.run_label_stage(args), 0)
+                lines = [ln for ln in output.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                self.assertEqual(len(lines), 2)
+            finally:
+                gen_training_data.Labeler = original
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -130,7 +130,11 @@ class Labeler:
 
     def __init__(self, engine_path: Path, depth: int, hash_mb: int, threads: int = 1) -> None:
         self.engine = chess.engine.SimpleEngine.popen_uci(str(engine_path))
-        self.engine.configure({"Threads": threads, "Hash": hash_mb, "UCI_ShowWDL": False})
+        try:
+            self.engine.configure({"Threads": threads, "Hash": hash_mb, "UCI_ShowWDL": False})
+        except BaseException:
+            self.close()
+            raise
         self.depth = depth
         self.limit = chess.engine.Limit(depth=depth)
 
@@ -240,7 +244,10 @@ def play_games(
                     eta = format_progress_eta(
                         game_number, counters["games_target"], elapsed
                     )
-                log(f"games {game_number}/{args.games} positions {total} ({rate:.0f}/s) | {eta}")
+                log(
+                    f"games {game_number}/{counters['games_target']} "
+                    f"positions {total} ({rate:.0f}/s) | {eta}"
+                )
     finally:
         if labeler is not None:
             labeler.close()
@@ -440,20 +447,27 @@ def run_label_stage(args: argparse.Namespace) -> int:
                     else:
                         cp, best = result
                         suffix = f";{outcome}" if outcome else ""
-                        with writer_lock:
-                            output_fh.write(f"{fen};{cp};{best}{suffix}\n")
+                        should_write = False
+                        log_msg: str | None = None
                         with counters["lock"]:
-                            counters["labeled"] += 1
-                            if counters["labeled"] % 5000 == 0:
-                                elapsed = time.time() - counters["start"]
-                                rate = counters["labeled"] / max(1e-6, elapsed)
-                                eta = format_progress_eta(
-                                    counters["labeled"], label_target, elapsed
-                                )
-                                log(
-                                    f"labeled {counters['labeled']}/{label_target} "
-                                    f"({rate:.0f}/s) | {eta}"
-                                )
+                            if counters["labeled"] < target:
+                                counters["labeled"] += 1
+                                should_write = True
+                                if counters["labeled"] % 5000 == 0:
+                                    elapsed = time.time() - counters["start"]
+                                    rate = counters["labeled"] / max(1e-6, elapsed)
+                                    eta = format_progress_eta(
+                                        counters["labeled"], label_target, elapsed
+                                    )
+                                    log_msg = (
+                                        f"labeled {counters['labeled']}/{label_target} "
+                                        f"({rate:.0f}/s) | {eta}"
+                                    )
+                        if should_write:
+                            with writer_lock:
+                                output_fh.write(f"{fen};{cp};{best}{suffix}\n")
+                        if log_msg is not None:
+                            log(log_msg)
                     work.task_done()
             except BaseException as exc:
                 with counters["lock"]:
