@@ -970,21 +970,26 @@ namespace {
 
 #if defined(__clang__) || defined(__GNUC__)
 #define KOI_DELTA_ALWAYS_INLINE __attribute__((always_inline)) inline
+#define KOI_DELTA_RESTRICT __restrict__
 #elif defined(_MSC_VER)
 #define KOI_DELTA_ALWAYS_INLINE __forceinline
+#define KOI_DELTA_RESTRICT __restrict
 #else
 #define KOI_DELTA_ALWAYS_INLINE inline
+#define KOI_DELTA_RESTRICT
 #endif
 
 KOI_DELTA_ALWAYS_INLINE void apply_fused_s16_sub1_add1(
-    const std::int16_t* const base,
+    const std::int16_t* KOI_DELTA_RESTRICT const base,
     const std::size_t count,
-    const std::int16_t* const parent_values,
-    std::int16_t* const target_values,
+    const std::int16_t* KOI_DELTA_RESTRICT const parent_values,
+    std::int16_t* KOI_DELTA_RESTRICT const target_values,
     const std::uint16_t sub0,
     const std::uint16_t add0) noexcept {
-    const std::int16_t* const w_sub0 = base + static_cast<std::size_t>(sub0) * count;
-    const std::int16_t* const w_add0 = base + static_cast<std::size_t>(add0) * count;
+    const std::int16_t* KOI_DELTA_RESTRICT const w_sub0 =
+        base + static_cast<std::size_t>(sub0) * count;
+    const std::int16_t* KOI_DELTA_RESTRICT const w_add0 =
+        base + static_cast<std::size_t>(add0) * count;
 #if KOI_NNUE_COMPILED_NEON
     if (count == 256U) {
         for (std::size_t hidden = 0; hidden < 256U; hidden += 32U) {
@@ -1046,6 +1051,43 @@ KOI_DELTA_ALWAYS_INLINE void apply_fused_s16_sub1_add1(
     }
 #elif KOI_NNUE_COMPILED_AVX2
     if (avx2_available()) {
+        if (count == 256U) {
+            for (std::size_t h = 0; h < 256U; h += 64U) {
+                const __m256i p0 = _mm256_loadu_si256(
+                    reinterpret_cast<const __m256i*>(parent_values + h));
+                const __m256i p1 = _mm256_loadu_si256(
+                    reinterpret_cast<const __m256i*>(parent_values + h + 16U));
+                const __m256i p2 = _mm256_loadu_si256(
+                    reinterpret_cast<const __m256i*>(parent_values + h + 32U));
+                const __m256i p3 = _mm256_loadu_si256(
+                    reinterpret_cast<const __m256i*>(parent_values + h + 48U));
+                const __m256i s0 = _mm256_loadu_si256(
+                    reinterpret_cast<const __m256i*>(w_sub0 + h));
+                const __m256i s1 = _mm256_loadu_si256(
+                    reinterpret_cast<const __m256i*>(w_sub0 + h + 16U));
+                const __m256i s2 = _mm256_loadu_si256(
+                    reinterpret_cast<const __m256i*>(w_sub0 + h + 32U));
+                const __m256i s3 = _mm256_loadu_si256(
+                    reinterpret_cast<const __m256i*>(w_sub0 + h + 48U));
+                const __m256i a0 = _mm256_loadu_si256(
+                    reinterpret_cast<const __m256i*>(w_add0 + h));
+                const __m256i a1 = _mm256_loadu_si256(
+                    reinterpret_cast<const __m256i*>(w_add0 + h + 16U));
+                const __m256i a2 = _mm256_loadu_si256(
+                    reinterpret_cast<const __m256i*>(w_add0 + h + 32U));
+                const __m256i a3 = _mm256_loadu_si256(
+                    reinterpret_cast<const __m256i*>(w_add0 + h + 48U));
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(target_values + h),
+                                    _mm256_add_epi16(_mm256_sub_epi16(p0, s0), a0));
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(target_values + h + 16U),
+                                    _mm256_add_epi16(_mm256_sub_epi16(p1, s1), a1));
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(target_values + h + 32U),
+                                    _mm256_add_epi16(_mm256_sub_epi16(p2, s2), a2));
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(target_values + h + 48U),
+                                    _mm256_add_epi16(_mm256_sub_epi16(p3, s3), a3));
+            }
+            return;
+        }
         for (; hidden + 32U <= count; hidden += 32U) {
             const __m256i p0 = _mm256_loadu_si256(
                 reinterpret_cast<const __m256i*>(parent_values + hidden));
@@ -1083,16 +1125,19 @@ KOI_DELTA_ALWAYS_INLINE void apply_fused_s16_sub1_add1(
 }
 
 KOI_DELTA_ALWAYS_INLINE void apply_fused_s16_sub2_add1(
-    const std::int16_t* const base,
+    const std::int16_t* KOI_DELTA_RESTRICT const base,
     const std::size_t count,
-    const std::int16_t* const parent_values,
-    std::int16_t* const target_values,
+    const std::int16_t* KOI_DELTA_RESTRICT const parent_values,
+    std::int16_t* KOI_DELTA_RESTRICT const target_values,
     const std::uint16_t sub0,
     const std::uint16_t sub1,
     const std::uint16_t add0) noexcept {
-    const std::int16_t* const w_sub0 = base + static_cast<std::size_t>(sub0) * count;
-    const std::int16_t* const w_sub1 = base + static_cast<std::size_t>(sub1) * count;
-    const std::int16_t* const w_add0 = base + static_cast<std::size_t>(add0) * count;
+    const std::int16_t* KOI_DELTA_RESTRICT const w_sub0 =
+        base + static_cast<std::size_t>(sub0) * count;
+    const std::int16_t* KOI_DELTA_RESTRICT const w_sub1 =
+        base + static_cast<std::size_t>(sub1) * count;
+    const std::int16_t* KOI_DELTA_RESTRICT const w_add0 =
+        base + static_cast<std::size_t>(add0) * count;
 #if KOI_NNUE_COMPILED_NEON
     if (count == 256U) {
         for (std::size_t hidden = 0; hidden < 256U; hidden += 32U) {
@@ -1221,18 +1266,22 @@ KOI_DELTA_ALWAYS_INLINE void apply_fused_s16_sub2_add1(
 }
 
 KOI_DELTA_ALWAYS_INLINE void apply_fused_s16_sub2_add2(
-    const std::int16_t* const base,
+    const std::int16_t* KOI_DELTA_RESTRICT const base,
     const std::size_t count,
-    const std::int16_t* const parent_values,
-    std::int16_t* const target_values,
+    const std::int16_t* KOI_DELTA_RESTRICT const parent_values,
+    std::int16_t* KOI_DELTA_RESTRICT const target_values,
     const std::uint16_t sub0,
     const std::uint16_t sub1,
     const std::uint16_t add0,
     const std::uint16_t add1) noexcept {
-    const std::int16_t* const w_sub0 = base + static_cast<std::size_t>(sub0) * count;
-    const std::int16_t* const w_sub1 = base + static_cast<std::size_t>(sub1) * count;
-    const std::int16_t* const w_add0 = base + static_cast<std::size_t>(add0) * count;
-    const std::int16_t* const w_add1 = base + static_cast<std::size_t>(add1) * count;
+    const std::int16_t* KOI_DELTA_RESTRICT const w_sub0 =
+        base + static_cast<std::size_t>(sub0) * count;
+    const std::int16_t* KOI_DELTA_RESTRICT const w_sub1 =
+        base + static_cast<std::size_t>(sub1) * count;
+    const std::int16_t* KOI_DELTA_RESTRICT const w_add0 =
+        base + static_cast<std::size_t>(add0) * count;
+    const std::int16_t* KOI_DELTA_RESTRICT const w_add1 =
+        base + static_cast<std::size_t>(add1) * count;
     std::size_t hidden = 0;
 #if KOI_NNUE_COMPILED_NEON
     for (; hidden + 16U <= count; hidden += 16U) {
@@ -1284,32 +1333,146 @@ KOI_DELTA_ALWAYS_INLINE void apply_fused_s16_sub2_add2(
 #undef KOI_DELTA_ALWAYS_INLINE
 
 void apply_finny_diffs_s16(
-    const std::int16_t* const base,
+    const std::int16_t* KOI_DELTA_RESTRICT const base,
     const std::size_t count,
-    std::int16_t* const cached_sums,
-    std::int16_t* const target_sums,
+    std::int16_t* KOI_DELTA_RESTRICT const cached_sums,
+    std::int16_t* KOI_DELTA_RESTRICT const target_sums,
     const std::span<const std::uint16_t> removed,
     const std::span<const std::uint16_t> added) noexcept {
     if (removed.empty() && added.empty()) {
         std::copy_n(cached_sums, count, target_sums);
         return;
     }
+    constexpr std::size_t kMaxPrecomputedRows = 64U;
+    const std::size_t rem_n = removed.size();
+    const std::size_t add_n = added.size();
+    if (rem_n > kMaxPrecomputedRows || add_n > kMaxPrecomputedRows) [[unlikely]] {
+        for (std::size_t hidden = 0; hidden < count; ++hidden) {
+            int acc = cached_sums[hidden];
+            for (const std::uint16_t feat : removed) {
+                acc -= base[static_cast<std::size_t>(feat) * count + hidden];
+            }
+            for (const std::uint16_t feat : added) {
+                acc += base[static_cast<std::size_t>(feat) * count + hidden];
+            }
+            const auto updated = static_cast<std::int16_t>(acc);
+            cached_sums[hidden] = updated;
+            target_sums[hidden] = updated;
+        }
+        return;
+    }
+    std::array<const std::int16_t*, kMaxPrecomputedRows> rem_rows;
+    std::array<const std::int16_t*, kMaxPrecomputedRows> add_rows;
+    for (std::size_t i = 0; i < rem_n; ++i) {
+        rem_rows[i] = base + static_cast<std::size_t>(removed[i]) * count;
+    }
+    for (std::size_t i = 0; i < add_n; ++i) {
+        add_rows[i] = base + static_cast<std::size_t>(added[i]) * count;
+    }
     std::size_t hidden = 0;
 #if KOI_NNUE_COMPILED_NEON
+    for (; hidden + 128U <= count; hidden += 128U) {
+        int16x8_t a0 = vld1q_s16(cached_sums + hidden);
+        int16x8_t a1 = vld1q_s16(cached_sums + hidden + 8U);
+        int16x8_t a2 = vld1q_s16(cached_sums + hidden + 16U);
+        int16x8_t a3 = vld1q_s16(cached_sums + hidden + 24U);
+        int16x8_t a4 = vld1q_s16(cached_sums + hidden + 32U);
+        int16x8_t a5 = vld1q_s16(cached_sums + hidden + 40U);
+        int16x8_t a6 = vld1q_s16(cached_sums + hidden + 48U);
+        int16x8_t a7 = vld1q_s16(cached_sums + hidden + 56U);
+        int16x8_t a8 = vld1q_s16(cached_sums + hidden + 64U);
+        int16x8_t a9 = vld1q_s16(cached_sums + hidden + 72U);
+        int16x8_t a10 = vld1q_s16(cached_sums + hidden + 80U);
+        int16x8_t a11 = vld1q_s16(cached_sums + hidden + 88U);
+        int16x8_t a12 = vld1q_s16(cached_sums + hidden + 96U);
+        int16x8_t a13 = vld1q_s16(cached_sums + hidden + 104U);
+        int16x8_t a14 = vld1q_s16(cached_sums + hidden + 112U);
+        int16x8_t a15 = vld1q_s16(cached_sums + hidden + 120U);
+        for (std::size_t i = 0; i < rem_n; ++i) {
+            const std::int16_t* const w = rem_rows[i] + hidden;
+            a0 = vsubq_s16(a0, vld1q_s16(w));
+            a1 = vsubq_s16(a1, vld1q_s16(w + 8U));
+            a2 = vsubq_s16(a2, vld1q_s16(w + 16U));
+            a3 = vsubq_s16(a3, vld1q_s16(w + 24U));
+            a4 = vsubq_s16(a4, vld1q_s16(w + 32U));
+            a5 = vsubq_s16(a5, vld1q_s16(w + 40U));
+            a6 = vsubq_s16(a6, vld1q_s16(w + 48U));
+            a7 = vsubq_s16(a7, vld1q_s16(w + 56U));
+            a8 = vsubq_s16(a8, vld1q_s16(w + 64U));
+            a9 = vsubq_s16(a9, vld1q_s16(w + 72U));
+            a10 = vsubq_s16(a10, vld1q_s16(w + 80U));
+            a11 = vsubq_s16(a11, vld1q_s16(w + 88U));
+            a12 = vsubq_s16(a12, vld1q_s16(w + 96U));
+            a13 = vsubq_s16(a13, vld1q_s16(w + 104U));
+            a14 = vsubq_s16(a14, vld1q_s16(w + 112U));
+            a15 = vsubq_s16(a15, vld1q_s16(w + 120U));
+        }
+        for (std::size_t i = 0; i < add_n; ++i) {
+            const std::int16_t* const w = add_rows[i] + hidden;
+            a0 = vaddq_s16(a0, vld1q_s16(w));
+            a1 = vaddq_s16(a1, vld1q_s16(w + 8U));
+            a2 = vaddq_s16(a2, vld1q_s16(w + 16U));
+            a3 = vaddq_s16(a3, vld1q_s16(w + 24U));
+            a4 = vaddq_s16(a4, vld1q_s16(w + 32U));
+            a5 = vaddq_s16(a5, vld1q_s16(w + 40U));
+            a6 = vaddq_s16(a6, vld1q_s16(w + 48U));
+            a7 = vaddq_s16(a7, vld1q_s16(w + 56U));
+            a8 = vaddq_s16(a8, vld1q_s16(w + 64U));
+            a9 = vaddq_s16(a9, vld1q_s16(w + 72U));
+            a10 = vaddq_s16(a10, vld1q_s16(w + 80U));
+            a11 = vaddq_s16(a11, vld1q_s16(w + 88U));
+            a12 = vaddq_s16(a12, vld1q_s16(w + 96U));
+            a13 = vaddq_s16(a13, vld1q_s16(w + 104U));
+            a14 = vaddq_s16(a14, vld1q_s16(w + 112U));
+            a15 = vaddq_s16(a15, vld1q_s16(w + 120U));
+        }
+        vst1q_s16(cached_sums + hidden, a0);
+        vst1q_s16(cached_sums + hidden + 8U, a1);
+        vst1q_s16(cached_sums + hidden + 16U, a2);
+        vst1q_s16(cached_sums + hidden + 24U, a3);
+        vst1q_s16(cached_sums + hidden + 32U, a4);
+        vst1q_s16(cached_sums + hidden + 40U, a5);
+        vst1q_s16(cached_sums + hidden + 48U, a6);
+        vst1q_s16(cached_sums + hidden + 56U, a7);
+        vst1q_s16(cached_sums + hidden + 64U, a8);
+        vst1q_s16(cached_sums + hidden + 72U, a9);
+        vst1q_s16(cached_sums + hidden + 80U, a10);
+        vst1q_s16(cached_sums + hidden + 88U, a11);
+        vst1q_s16(cached_sums + hidden + 96U, a12);
+        vst1q_s16(cached_sums + hidden + 104U, a13);
+        vst1q_s16(cached_sums + hidden + 112U, a14);
+        vst1q_s16(cached_sums + hidden + 120U, a15);
+        vst1q_s16(target_sums + hidden, a0);
+        vst1q_s16(target_sums + hidden + 8U, a1);
+        vst1q_s16(target_sums + hidden + 16U, a2);
+        vst1q_s16(target_sums + hidden + 24U, a3);
+        vst1q_s16(target_sums + hidden + 32U, a4);
+        vst1q_s16(target_sums + hidden + 40U, a5);
+        vst1q_s16(target_sums + hidden + 48U, a6);
+        vst1q_s16(target_sums + hidden + 56U, a7);
+        vst1q_s16(target_sums + hidden + 64U, a8);
+        vst1q_s16(target_sums + hidden + 72U, a9);
+        vst1q_s16(target_sums + hidden + 80U, a10);
+        vst1q_s16(target_sums + hidden + 88U, a11);
+        vst1q_s16(target_sums + hidden + 96U, a12);
+        vst1q_s16(target_sums + hidden + 104U, a13);
+        vst1q_s16(target_sums + hidden + 112U, a14);
+        vst1q_s16(target_sums + hidden + 120U, a15);
+    }
     for (; hidden + 32U <= count; hidden += 32U) {
         int16x8_t a0 = vld1q_s16(cached_sums + hidden);
         int16x8_t a1 = vld1q_s16(cached_sums + hidden + 8U);
         int16x8_t a2 = vld1q_s16(cached_sums + hidden + 16U);
         int16x8_t a3 = vld1q_s16(cached_sums + hidden + 24U);
-        for (const std::uint16_t feat : removed) {
-            const std::int16_t* const w = base + static_cast<std::size_t>(feat) * count + hidden;
+        for (std::size_t i = 0; i < rem_n; ++i) {
+            const std::int16_t* const w = rem_rows[i] + hidden;
             a0 = vsubq_s16(a0, vld1q_s16(w));
             a1 = vsubq_s16(a1, vld1q_s16(w + 8U));
             a2 = vsubq_s16(a2, vld1q_s16(w + 16U));
             a3 = vsubq_s16(a3, vld1q_s16(w + 24U));
         }
-        for (const std::uint16_t feat : added) {
-            const std::int16_t* const w = base + static_cast<std::size_t>(feat) * count + hidden;
+        for (std::size_t i = 0; i < add_n; ++i) {
+            const std::int16_t* const w = add_rows[i] + hidden;
             a0 = vaddq_s16(a0, vld1q_s16(w));
             a1 = vaddq_s16(a1, vld1q_s16(w + 8U));
             a2 = vaddq_s16(a2, vld1q_s16(w + 16U));
@@ -1326,29 +1489,85 @@ void apply_finny_diffs_s16(
     }
     for (; hidden + 8U <= count; hidden += 8U) {
         int16x8_t a0 = vld1q_s16(cached_sums + hidden);
-        for (const std::uint16_t feat : removed) {
-            a0 = vsubq_s16(a0, vld1q_s16(base + static_cast<std::size_t>(feat) * count + hidden));
+        for (std::size_t i = 0; i < rem_n; ++i) {
+            a0 = vsubq_s16(a0, vld1q_s16(rem_rows[i] + hidden));
         }
-        for (const std::uint16_t feat : added) {
-            a0 = vaddq_s16(a0, vld1q_s16(base + static_cast<std::size_t>(feat) * count + hidden));
+        for (std::size_t i = 0; i < add_n; ++i) {
+            a0 = vaddq_s16(a0, vld1q_s16(add_rows[i] + hidden));
         }
         vst1q_s16(cached_sums + hidden, a0);
         vst1q_s16(target_sums + hidden, a0);
     }
 #elif KOI_NNUE_COMPILED_AVX2
     if (avx2_available()) {
+        for (; hidden + 128U <= count; hidden += 128U) {
+            __m256i a0 = _mm256_loadu_si256(
+                reinterpret_cast<const __m256i*>(cached_sums + hidden));
+            __m256i a1 = _mm256_loadu_si256(
+                reinterpret_cast<const __m256i*>(cached_sums + hidden + 16U));
+            __m256i a2 = _mm256_loadu_si256(
+                reinterpret_cast<const __m256i*>(cached_sums + hidden + 32U));
+            __m256i a3 = _mm256_loadu_si256(
+                reinterpret_cast<const __m256i*>(cached_sums + hidden + 48U));
+            __m256i a4 = _mm256_loadu_si256(
+                reinterpret_cast<const __m256i*>(cached_sums + hidden + 64U));
+            __m256i a5 = _mm256_loadu_si256(
+                reinterpret_cast<const __m256i*>(cached_sums + hidden + 80U));
+            __m256i a6 = _mm256_loadu_si256(
+                reinterpret_cast<const __m256i*>(cached_sums + hidden + 96U));
+            __m256i a7 = _mm256_loadu_si256(
+                reinterpret_cast<const __m256i*>(cached_sums + hidden + 112U));
+            for (std::size_t i = 0; i < rem_n; ++i) {
+                const std::int16_t* const w = rem_rows[i] + hidden;
+                a0 = _mm256_sub_epi16(a0, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w)));
+                a1 = _mm256_sub_epi16(a1, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 16U)));
+                a2 = _mm256_sub_epi16(a2, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 32U)));
+                a3 = _mm256_sub_epi16(a3, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 48U)));
+                a4 = _mm256_sub_epi16(a4, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 64U)));
+                a5 = _mm256_sub_epi16(a5, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 80U)));
+                a6 = _mm256_sub_epi16(a6, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 96U)));
+                a7 = _mm256_sub_epi16(a7, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 112U)));
+            }
+            for (std::size_t i = 0; i < add_n; ++i) {
+                const std::int16_t* const w = add_rows[i] + hidden;
+                a0 = _mm256_add_epi16(a0, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w)));
+                a1 = _mm256_add_epi16(a1, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 16U)));
+                a2 = _mm256_add_epi16(a2, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 32U)));
+                a3 = _mm256_add_epi16(a3, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 48U)));
+                a4 = _mm256_add_epi16(a4, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 64U)));
+                a5 = _mm256_add_epi16(a5, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 80U)));
+                a6 = _mm256_add_epi16(a6, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 96U)));
+                a7 = _mm256_add_epi16(a7, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 112U)));
+            }
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(cached_sums + hidden), a0);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(cached_sums + hidden + 16U), a1);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(cached_sums + hidden + 32U), a2);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(cached_sums + hidden + 48U), a3);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(cached_sums + hidden + 64U), a4);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(cached_sums + hidden + 80U), a5);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(cached_sums + hidden + 96U), a6);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(cached_sums + hidden + 112U), a7);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(target_sums + hidden), a0);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(target_sums + hidden + 16U), a1);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(target_sums + hidden + 32U), a2);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(target_sums + hidden + 48U), a3);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(target_sums + hidden + 64U), a4);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(target_sums + hidden + 80U), a5);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(target_sums + hidden + 96U), a6);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(target_sums + hidden + 112U), a7);
+        }
         for (; hidden + 32U <= count; hidden += 32U) {
             __m256i a0 = _mm256_loadu_si256(
                 reinterpret_cast<const __m256i*>(cached_sums + hidden));
             __m256i a1 = _mm256_loadu_si256(
                 reinterpret_cast<const __m256i*>(cached_sums + hidden + 16U));
-            for (const std::uint16_t feat : removed) {
-                const std::int16_t* const w = base + static_cast<std::size_t>(feat) * count + hidden;
+            for (std::size_t i = 0; i < rem_n; ++i) {
+                const std::int16_t* const w = rem_rows[i] + hidden;
                 a0 = _mm256_sub_epi16(a0, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w)));
                 a1 = _mm256_sub_epi16(a1, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 16U)));
             }
-            for (const std::uint16_t feat : added) {
-                const std::int16_t* const w = base + static_cast<std::size_t>(feat) * count + hidden;
+            for (std::size_t i = 0; i < add_n; ++i) {
+                const std::int16_t* const w = add_rows[i] + hidden;
                 a0 = _mm256_add_epi16(a0, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w)));
                 a1 = _mm256_add_epi16(a1, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 16U)));
             }
@@ -1360,12 +1579,12 @@ void apply_finny_diffs_s16(
         for (; hidden + 16U <= count; hidden += 16U) {
             __m256i a0 = _mm256_loadu_si256(
                 reinterpret_cast<const __m256i*>(cached_sums + hidden));
-            for (const std::uint16_t feat : removed) {
-                const std::int16_t* const w = base + static_cast<std::size_t>(feat) * count + hidden;
+            for (std::size_t i = 0; i < rem_n; ++i) {
+                const std::int16_t* const w = rem_rows[i] + hidden;
                 a0 = _mm256_sub_epi16(a0, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w)));
             }
-            for (const std::uint16_t feat : added) {
-                const std::int16_t* const w = base + static_cast<std::size_t>(feat) * count + hidden;
+            for (std::size_t i = 0; i < add_n; ++i) {
+                const std::int16_t* const w = add_rows[i] + hidden;
                 a0 = _mm256_add_epi16(a0, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w)));
             }
             _mm256_storeu_si256(reinterpret_cast<__m256i*>(cached_sums + hidden), a0);
@@ -1375,11 +1594,11 @@ void apply_finny_diffs_s16(
 #endif
     for (; hidden < count; ++hidden) {
         int acc = cached_sums[hidden];
-        for (const std::uint16_t feat : removed) {
-            acc -= base[static_cast<std::size_t>(feat) * count + hidden];
+        for (std::size_t i = 0; i < rem_n; ++i) {
+            acc -= rem_rows[i][hidden];
         }
-        for (const std::uint16_t feat : added) {
-            acc += base[static_cast<std::size_t>(feat) * count + hidden];
+        for (std::size_t i = 0; i < add_n; ++i) {
+            acc += add_rows[i][hidden];
         }
         const auto updated = static_cast<std::int16_t>(acc);
         cached_sums[hidden] = updated;
@@ -1387,29 +1606,9 @@ void apply_finny_diffs_s16(
     }
 }
 
-} // namespace
+#undef KOI_DELTA_RESTRICT
 
-void NnueWorker::apply_fused_perspective_deltas(
-    const std::int16_t* const parent_values,
-    std::int16_t* const target_values,
-    const std::span<const std::uint16_t> removed,
-    const std::span<const std::uint16_t> added) {
-    const std::int16_t* const base = weights_->feature_weights.data();
-    const std::size_t count = hidden_units_;
-    if (removed.size() == 1U && added.size() == 1U) {
-        apply_fused_s16_sub1_add1(base, count, parent_values, target_values, removed[0], added[0]);
-        return;
-    }
-    if (removed.size() == 2U && added.size() == 1U) {
-        apply_fused_s16_sub2_add1(
-            base, count, parent_values, target_values, removed[0], removed[1], added[0]);
-        return;
-    }
-    if (removed.size() == 2U && added.size() == 2U) {
-        apply_fused_s16_sub2_add2(
-            base, count, parent_values, target_values, removed[0], removed[1], added[0], added[1]);
-    }
-}
+} // namespace
 
 void NnueWorker::store_threat_list(const std::size_t perspective, const std::size_t slot,
                                    const NnueSparseFeaturesThreatV1& list) {

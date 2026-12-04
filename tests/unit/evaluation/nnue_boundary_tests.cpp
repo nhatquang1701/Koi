@@ -3286,6 +3286,32 @@ void test_v11_incremental_and_hm_finny_parity() {
     }
 }
 
+void test_v11_wide_hidden_finny_and_fused_delta_tile_parity() {
+    // Exercise 128-wide Finny/sparse-accum tiles, 32/16/8-wide and scalar
+    // tails (H=178 = 128+32+16+2), and the specialized H=256 fused-delta path.
+    for (const std::size_t hidden_units : {std::size_t{178U}, std::size_t{256U}}) {
+        for (const std::int32_t bias_offset : {0, 45'000}) {
+            koi::NnueNetwork net = koi::test::synthetic_network_v11(hidden_units, 16U, 16U);
+            for (std::int32_t& b : net.hidden_bias) {
+                b += bias_offset;
+            }
+            const auto weights = std::make_shared<const koi::NnueNetwork>(std::move(net));
+            walk_incremental_game("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 24,
+                                  0xC1C1C1C1ULL ^ hidden_units, weights);
+            walk_incremental_game("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+                                  20, 0xC2C2C2C2ULL ^ hidden_units, weights);
+            play_scripted_incremental("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+                                      {"e1g1", "e8c8", "g1f2", "c8b8", "f2e3", "b8b7",
+                                       "e3e4", "b7c6", "e4f5", "c6c5", "f5e5", "c5b5",
+                                       "e5f4", "b5c6"},
+                                      weights);
+            play_scripted_incremental("rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3",
+                                      {"e5f6"}, weights);
+            play_scripted_incremental("n3k3/1P6/8/8/8/8/8/4K3 w - - 0 1", {"b7a8q"}, weights);
+        }
+    }
+}
+
 void test_v12_container_round_trip_and_validation() {
     const koi::NnueNetwork network = koi::test::synthetic_network_v12(64U, 16U, 16U);
     const auto encoded = koi::NnueLoader::serialize(network);
@@ -4033,6 +4059,8 @@ int main(int argc, char** argv) {
         {"NNUE v11 inference paths agree", test_v11_inference_paths_agree},
         {"NNUE v11 incremental and HM Finny parity",
          test_v11_incremental_and_hm_finny_parity},
+        {"NNUE v11 wide-hidden Finny and fused delta tile parity",
+         test_v11_wide_hidden_finny_and_fused_delta_tile_parity},
         {"NNUE v12 container round trip and validation",
          test_v12_container_round_trip_and_validation},
         {"NNUE v12 pairwise identity and mirror invariance",

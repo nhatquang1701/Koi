@@ -305,10 +305,6 @@ private:
                                         std::int32_t* target_values,
                                         std::span<const std::uint16_t> removed,
                                         std::span<const std::uint16_t> added);
-    void apply_fused_perspective_deltas(const std::int16_t* parent_values,
-                                        std::int16_t* target_values,
-                                        std::span<const std::uint16_t> removed,
-                                        std::span<const std::uint16_t> added);
     template <typename SumT>
     void materialize_slot_perspective_v4_impl(const GameState&, std::size_t index,
                                               std::size_t slot);
