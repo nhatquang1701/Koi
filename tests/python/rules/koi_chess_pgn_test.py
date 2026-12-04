@@ -244,6 +244,32 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(mainline_ucis(games[0]), ["e2e4"])
         self.assertEqual(mainline_ucis(games[1]), ["d2d4"])
 
+    def test_multiple_games_without_blank_line_preserve_headers(self):
+        text = (
+            '[Event "A"]\n\n1. e4 e5 1-0\n'
+            '[Event "B"]\n[White "Alice"]\n\n1. d4 d5 0-1\n'
+        )
+        games = read_games(text)
+        self.assertEqual(len(games), 2)
+        self.assertEqual(games[0].headers["Event"], "A")
+        self.assertEqual(games[0].headers["Result"], "1-0")
+        self.assertEqual(mainline_ucis(games[0]), ["e2e4", "e7e5"])
+        self.assertEqual(games[1].headers["Event"], "B")
+        self.assertEqual(games[1].headers["White"], "Alice")
+        self.assertEqual(games[1].headers["Result"], "0-1")
+        self.assertEqual(mainline_ucis(games[1]), ["d2d4", "d7d5"])
+
+    def test_header_like_line_inside_multiline_comment_does_not_split_game(self):
+        text = (
+            '[Event "A"]\n\n'
+            '1. e4 {note\n[Event "NotAGame"]\nend} e5 *\n'
+        )
+        games = read_games(text)
+        self.assertEqual(len(games), 1)
+        self.assertEqual(games[0].headers["Event"], "A")
+        self.assertEqual(mainline_ucis(games[0]), ["e2e4", "e7e5"])
+        self.assertIn('[Event "NotAGame"]', list(games[0].mainline())[0].comment)
+
     def test_game_board_returns_an_isolated_copy(self):
         game = read_games("1. e4 *\n")[0]
         board = game.board()

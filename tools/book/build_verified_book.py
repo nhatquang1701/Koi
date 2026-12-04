@@ -399,39 +399,73 @@ def extract_candidate_tree(
             movetext: list[str] = []
             state = "headers"
             pending_result: int | None = None
+            skip_saw_body = False
             for raw in _open_pgn_lines(pathlib.Path(file_str)):
                 line = raw.rstrip("\r\n")
-                if state == "headers":
-                    if line.startswith("["):
-                        match = HEADER_RE.match(line)
-                        if match:
-                            headers[match.group(1)] = match.group(2)
-                        continue
-                    if line == "":
-                        games_seen += 1
-                        pending_result = qualify_headers(
-                            headers, min_elo, min_opponent, min_base_seconds
-                        )
-                        if pending_result is not None:
-                            state = "body"
-                            movetext = []
-                            qualified += 1
-                        else:
-                            state = "skip"
-                    continue
+                stripped = line.strip()
                 if state == "body":
-                    if line == "":
+                    is_header = stripped.startswith("[") and HEADER_RE.match(stripped) is not None
+                    if (not stripped and movetext) or is_header:
                         assert pending_result is not None
                         tokens = _strip_movetext(movetext)
                         _record_line(dag, _iter_san_moves(tokens, max_ply), pending_result, False)
                         headers, movetext, state, pending_result = {}, [], "headers", None
                         if max_games and qualified >= max_games:
                             break
+                        if not stripped:
+                            continue
+                    elif not stripped:
+                        continue
                     else:
                         movetext.append(line)
+                        continue
+                elif state == "skip":
+                    is_header = stripped.startswith("[") and HEADER_RE.match(stripped) is not None
+                    if is_header:
+                        headers, state, skip_saw_body = {}, "headers", False
+                    elif not stripped:
+                        if skip_saw_body:
+                            headers, state, skip_saw_body = {}, "headers", False
+                        continue
+                    else:
+                        skip_saw_body = True
+                        continue
+
+                # state == "headers"
+                if stripped.startswith("%"):
                     continue
-                if line == "":
-                    headers, state = {}, "headers"
+                if not stripped:
+                    if not headers:
+                        continue
+                    games_seen += 1
+                    pending_result = qualify_headers(
+                        headers, min_elo, min_opponent, min_base_seconds
+                    )
+                    if pending_result is not None:
+                        state = "body"
+                        movetext = []
+                        qualified += 1
+                    else:
+                        state = "skip"
+                        skip_saw_body = False
+                    continue
+                if stripped.startswith("["):
+                    match = HEADER_RE.match(stripped)
+                    if match:
+                        headers[match.group(1)] = match.group(2)
+                    continue
+                if headers:
+                    games_seen += 1
+                    pending_result = qualify_headers(
+                        headers, min_elo, min_opponent, min_base_seconds
+                    )
+                    if pending_result is not None:
+                        state = "body"
+                        movetext = [line]
+                        qualified += 1
+                    else:
+                        state = "skip"
+                        skip_saw_body = True
             if state == "body" and pending_result is not None:
                 tokens = _strip_movetext(movetext)
                 _record_line(dag, _iter_san_moves(tokens, max_ply), pending_result, False)

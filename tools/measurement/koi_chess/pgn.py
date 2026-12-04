@@ -287,6 +287,13 @@ def read_game(stream):
         if not movetext_parts and content.lstrip().startswith("%"):
             line = reader.readline()
             continue
+        if (
+            brace_depth == 0
+            and content.lstrip().startswith("[")
+            and _HEADER_RE.match(content.strip()) is not None
+        ):
+            reader.unread(line)
+            break
         movetext_parts.append(content)
         brace_depth = _brace_depth_change(content, brace_depth)
         line = reader.readline()

@@ -29,7 +29,7 @@
 ### Playing Strength
 
 - **Koi v1.2.0** measured **2727 Elo** (`95% CI 2674–2778`, `+998 Elo` over v1.1.5) against Stockfish 19 `UCI_Elo` anchors (`mac-mini` arm64, `200 ms`/move, `Threads=4`, `Hash=512`, `no-book`, bundled `v7` h128 net; see [v1.2.0 release notes](docs/releases/v1.2.0.md)).
-- **Active development (`main`)** has since promoted **Official NNUE v9** (`halfka-hm-v2`, 10 horizontally-mirrored king buckets, 256×2 SCReLU, 20-slot Finny tables — `+180+ Elo` over `v7`), added PGO+LTO build support, and improved search pruning (`+11 Elo` in `1+0` clock self-play).
+- **Active development (`main`)** has since promoted **Official NNUE v11** (`halfka-hm-v2`, 10 horizontally-mirrored king buckets, `7680 → 256×2 → 8` SCReLU + dual-layer residual `L1=16 → L2=16`, 20-slot Finny tables, trained on 70M Stockfish 19 positions — `+250+ Elo` over `v7`), added PGO+LTO build support, and improved search pruning and SIMD evaluation.
 
 ---
 
@@ -40,7 +40,7 @@
 | **Board & Movegen** | Fancy Magic Bitboards & x86-64 BMI2 `PEXT` slider tables · O(1) pin-legal move generation · Streamed tactical/check generators · Full FIDE draw detection (threefold, fivefold, 50/75-move, dead material) |
 | **Search** | Iterative-deepening PVS · Dynamic aspiration windows · Lockless 24-byte XOR transposition table (`1–4096 MB`) · Lazy SMP (`Threads > 1`) & root-parallel `MultiPV` (up to 16 lines) · Deterministic `Threads = 1` mode |
 | **Pruning & Ordering** | Adaptive Null-Move Pruning with verification · Reverse Futility, Futility, Razoring, ProbCut, SEE pruning · Internal Iterative Reductions (IIR) & Singular Extensions / Multi-Cut · Late Move Reductions (LMR) · Quiet, Capture, Pawn, Continuation (6-ply), Counter-Move, and 6-table Static Eval Correction Histories |
-| **Evaluation** | **HalfKA-HM v9 NNUE** (`7680 → 256×2 → 1`, SCReLU, 10 mirrored king buckets, 8 output buckets, 20-slot Finny cache) with AVX-512 / AVX2 / ARM NEON kernels · Built-in tapered classical evaluator (`EvalMode=hce` or `KOI_EVALUATOR=hce`) |
+| **Evaluation** | **HalfKA-HM v11 NNUE** (`7680 → 256×2 → 8` + dual-layer residual `L1=16 → L2=16`, SCReLU, 10 mirrored king buckets, 8 output buckets, 20-slot Finny cache) with AVX-512 / AVX2 / ARM NEON kernels · Built-in tapered classical evaluator (`EvalMode=hce` or `KOI_EVALUATOR=hce`) |
 | **Protocols & Assets** | **UCI**, **XBoard/CECP v2**, **USI**, **UCCI**, **UCI_Cyclone** (`--protocol` / `Protocol` option) · Flag-proof time management · In-place `ponder`/`ponderhit` · `UCI_ShowWDL` · Bundled Stockfish-verified CC0 Polyglot book (`book.bin`) · Automatic Syzygy 3–7 man WDL/DTZ probing (`syzygy/`) |
 | **Hardware & CLI** | Silent x86-64 CPU dispatch (`koi-avx512` → `koi-avx2` → baseline) · Native Apple Silicon `arm64` · Interactive & CLI `bench`, `speedtest`, `options`, `d`, `fen`, `epd`, `key`, `moves`, `pgn`, `book`, `tb`, `eval`, `nnue`, `flip`, `makemove`, `undo`, `history`, `annotate`, `see`, `compiler`, `perft`, and `-c`/`--cmd` batch execution |
 
@@ -176,7 +176,7 @@ Available presets in [CMakePresets.json](CMakePresets.json): `windows-release`, 
 
 - **[Disservin/chess-library](https://github.com/Disservin/chess-library)** (MIT) — Vendored for Polyglot/mirror compatibility and differential validation.
 - **[Fathom](https://github.com/jdart1/Fathom)** (MIT) — Syzygy endgame tablebase probing.
-- **[Bullet](https://github.com/jw1912/bullet)** — GPU NNUE training framework powering Koi's HalfKA-HM v9 networks.
+- **[Bullet](https://github.com/jw1912/bullet)** — GPU NNUE training framework supported by Koi's training pipeline.
 - **[Chess Programming Wiki](https://www.chessprogramming.org/)** and the open-source chess engine community (**Stockfish**, **Viridithas**, **Obsidian**, **PlentyChess**, **Ethereal**) for open research and evaluation techniques.
 
 ---

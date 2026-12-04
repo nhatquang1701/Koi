@@ -886,6 +886,13 @@ void SearchRunner::run() {
         failed.failed = true;
         failed.failure_reason = SearchFailureReason::setup_failed;
         failed.completed = true;
+        if (session_->limits().ponder) {
+            try {
+                session_->wait_until_stopped_or_ponderhit();
+                (void)session_->take_ponderhit();
+            } catch (...) {
+            }
+        }
         try {
             (void)session_->publish_completion(sink_, failed);
         } catch (...) {

@@ -72,8 +72,8 @@ koi help          # or -h, --help
     ```text
     ===========================
     Total time (ms) : 443
-    Nodes searched  : 1891018
-    Nodes/second    : 4268663
+    Nodes searched  : 1871318
+    Nodes/second    : 4224194
     ```
 
 === "`koi eval`"

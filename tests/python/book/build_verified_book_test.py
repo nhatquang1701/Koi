@@ -309,6 +309,64 @@ class VerifiedBookBuilderTest(unittest.TestCase):
         self.assertEqual(out, [(123, 42, "e2e4")])
         self.assertTrue(proc.killed)
 
+    def test_extract_candidate_tree_survives_extra_and_missing_blank_lines(self):
+        pgn_text = (
+            "\n\n"
+            '[Event "SkippedLow"]\n[WhiteElo "1500"]\n[BlackElo "1500"]\n'
+            '[TimeControl "300+0"]\n[Result "1-0"]\n\n\n'
+            "1. a4 a5 1-0\n\n\n"
+            '[Event "Qual1"]\n[WhiteElo "2300"]\n[BlackElo "2300"]\n'
+            '[TimeControl "300+0"]\n[Result "1-0"]\n\n\n'
+            "1. e4 e5 2. Nf3 Nc6 1-0\n"
+            '[Event "Qual2BackToBack"]\n[WhiteElo "2300"]\n[BlackElo "2300"]\n'
+            '[TimeControl "300+0"]\n[Result "0-1"]\n\n'
+            "1. e4 e5 2. Nf3 Nc6 0-1\n\n\n"
+            '[Event "Qual3NoBlankAfterHeaders"]\n[WhiteElo "2300"]\n[BlackElo "2300"]\n'
+            '[TimeControl "300+0"]\n[Result "1/2-1/2"]\n'
+            "1. d4 d5 1/2-1/2\n"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pgn_path = pathlib.Path(tmpdir) / "spacing.pgn"
+            pgn_path.write_text(pgn_text, encoding="utf-8")
+            dag = builder.extract_candidate_tree(
+                sources=[str(pgn_path)],
+                seed_openings=[],
+                min_elo=2000.0,
+                min_opponent=1800,
+                min_base_seconds=180,
+                max_ply=6,
+                min_count=1,
+                max_nodes=100,
+            )
+            root_edges = dag.edges.get(dag.root_key, {})
+            self.assertNotIn("a2a4", root_edges)
+            self.assertIn("e2e4", root_edges)
+            self.assertEqual(root_edges["e2e4"].count, 2)
+            # Only one d2d4 game, which is below ply<=4 threshold (2), so confirm it ran
+            # by checking via a second game with d4.
+
+        pgn_two_d4 = pgn_text + (
+            '[Event "Qual4NoBlankAfterHeaders"]\n[WhiteElo "2300"]\n[BlackElo "2300"]\n'
+            '[TimeControl "300+0"]\n[Result "1/2-1/2"]\n'
+            "1. d4 d5 1/2-1/2\n"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pgn_path = pathlib.Path(tmpdir) / "spacing2.pgn"
+            pgn_path.write_text(pgn_two_d4, encoding="utf-8")
+            dag = builder.extract_candidate_tree(
+                sources=[str(pgn_path)],
+                seed_openings=[],
+                min_elo=2000.0,
+                min_opponent=1800,
+                min_base_seconds=180,
+                max_ply=6,
+                min_count=1,
+                max_nodes=100,
+            )
+            root_edges = dag.edges.get(dag.root_key, {})
+            self.assertEqual(root_edges["e2e4"].count, 2)
+            self.assertEqual(root_edges["d2d4"].count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
