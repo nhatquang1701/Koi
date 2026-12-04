@@ -397,6 +397,16 @@ class Board:
             return False
         return self.is_attacked_by(not self.turn, king_square)
 
+    def _has_valid_ep_target(self) -> bool:
+        if self.ep_square is None:
+            return False
+        expected_rank = BB_RANK_6 if self.turn == WHITE else BB_RANK_3
+        if not (BB_SQUARES[self.ep_square] & expected_rank):
+            return False
+        if self.occupied & BB_SQUARES[self.ep_square]:
+            return False
+        return bool(self.pawns[not self.turn] & BB_SQUARES[self.ep_square ^ 8])
+
     def is_valid(self) -> bool:
         if (self.kings[WHITE] & self.occupied_co[WHITE]).bit_count() != 1:
             return False
@@ -411,9 +421,10 @@ class Board:
         if self.is_attacked_by(self.turn, self.king(not self.turn)):
             return False
         if self.ep_square is not None:
-            if not BB_SQUARES[self.ep_square] & (BB_RANK_3 | BB_RANK_6):
+            if not self._has_valid_ep_target():
                 return False
-            if not BB_SQUARES[self.ep_square ^ 8] & self.pawns[not self.turn]:
+            behind_square = self.ep_square + (8 if self.turn == WHITE else -8)
+            if self.occupied & BB_SQUARES[behind_square]:
                 return False
         for rights, color, king_square, rook_square in (
             (WHITE_OO, WHITE, _E1, _H1),
@@ -465,20 +476,28 @@ class Board:
                 else:
                     yield Move(from_square, target)
             if (
-                self.ep_square is not None
+                self._has_valid_ep_target()
                 and PAWN_ATTACKS[turn][from_square] & BB_SQUARES[self.ep_square]
             ):
                 yield Move(from_square, self.ep_square)
 
         if turn == WHITE:
-            if self.castling_rights & WHITE_OO and self.kings[WHITE] & BB_SQUARES[_E1]:
+            if (
+                self.castling_rights & WHITE_OO
+                and self.kings[WHITE] & BB_SQUARES[_E1]
+                and self.rooks[WHITE] & BB_SQUARES[_H1]
+            ):
                 if not occupied & (BB_SQUARES[_F1] | BB_SQUARES[_G1]) and not (
                     self.is_attacked_by(BLACK, _E1)
                     or self.is_attacked_by(BLACK, _F1)
                     or self.is_attacked_by(BLACK, _G1)
                 ):
                     yield Move(_E1, _G1)
-            if self.castling_rights & WHITE_OOO and self.kings[WHITE] & BB_SQUARES[_E1]:
+            if (
+                self.castling_rights & WHITE_OOO
+                and self.kings[WHITE] & BB_SQUARES[_E1]
+                and self.rooks[WHITE] & BB_SQUARES[_A1]
+            ):
                 if not occupied & (
                     BB_SQUARES[_D1] | BB_SQUARES[_C1] | BB_SQUARES[_B1]
                 ) and not (
@@ -488,14 +507,22 @@ class Board:
                 ):
                     yield Move(_E1, _C1)
         else:
-            if self.castling_rights & BLACK_OO and self.kings[BLACK] & BB_SQUARES[_E8]:
+            if (
+                self.castling_rights & BLACK_OO
+                and self.kings[BLACK] & BB_SQUARES[_E8]
+                and self.rooks[BLACK] & BB_SQUARES[_H8]
+            ):
                 if not occupied & (BB_SQUARES[_F8] | BB_SQUARES[_G8]) and not (
                     self.is_attacked_by(WHITE, _E8)
                     or self.is_attacked_by(WHITE, _F8)
                     or self.is_attacked_by(WHITE, _G8)
                 ):
                     yield Move(_E8, _G8)
-            if self.castling_rights & BLACK_OOO and self.kings[BLACK] & BB_SQUARES[_E8]:
+            if (
+                self.castling_rights & BLACK_OOO
+                and self.kings[BLACK] & BB_SQUARES[_E8]
+                and self.rooks[BLACK] & BB_SQUARES[_A8]
+            ):
                 if not occupied & (
                     BB_SQUARES[_D8] | BB_SQUARES[_C8] | BB_SQUARES[_B8]
                 ) and not (
@@ -566,16 +593,21 @@ class Board:
         captured_square = to_square
         if (
             piece_type == PAWN
-            and self.ep_square is not None
+            and self._has_valid_ep_target()
             and to_square == self.ep_square
             and captured_type is None
             and square_file(to_square) != square_file(from_square)
         ):
-            captured_square = to_square - 8 if us == WHITE else to_square + 8
+            captured_square = to_square ^ 8
             captured_type = PAWN
+        castled_rook = False
+        if piece_type == KING and abs(to_square - from_square) == 2:
+            rook_from = from_square + 3 if to_square > from_square else from_square - 4
+            castled_rook = bool(self.rooks[us] & BB_SQUARES[rook_from])
         undo = (
             captured_type,
             captured_square,
+            castled_rook,
             self.castling_rights,
             self.ep_square,
             self.halfmove_clock,
@@ -585,7 +617,7 @@ class Board:
             self._remove_piece(captured_square, them, captured_type)
         self._remove_piece(from_square, us, piece_type)
         self._add_piece(to_square, us, move.promotion if move.promotion else piece_type)
-        if piece_type == KING and abs(to_square - from_square) == 2:
+        if castled_rook:
             if to_square > from_square:
                 rook_from, rook_to = from_square + 3, from_square + 1
             else:
@@ -613,6 +645,7 @@ class Board:
         (
             captured_type,
             captured_square,
+            castled_rook,
             castling_rights,
             ep_square,
             halfmove_clock,
@@ -631,7 +664,7 @@ class Board:
             raise ValueError(f"no piece to restore at {square_name(to_square)}")
         self._remove_piece(to_square, us, placed_type)
         self._add_piece(from_square, us, PAWN if move.promotion else placed_type)
-        if placed_type == KING and abs(to_square - from_square) == 2:
+        if castled_rook:
             if to_square > from_square:
                 rook_from, rook_to = from_square + 3, from_square + 1
             else:
@@ -692,10 +725,10 @@ class Board:
     def is_capture(self, move: Move) -> bool:
         if not isinstance(move, Move):
             return False
-        if self.occupied & BB_SQUARES[move.to_square]:
+        if self.occupied_co[not self.turn] & BB_SQUARES[move.to_square]:
             return True
         return (
-            self.ep_square is not None
+            self._has_valid_ep_target()
             and move.to_square == self.ep_square
             and bool(self.pawns[self.turn] & BB_SQUARES[move.from_square])
             and square_file(move.to_square) != square_file(move.from_square)
@@ -737,7 +770,7 @@ class Board:
         )
 
     def has_legal_en_passant(self) -> bool:
-        if self.ep_square is None:
+        if not self._has_valid_ep_target():
             return False
         turn = self.turn
         candidates = PAWN_ATTACKS[not turn][self.ep_square] & self.pawns[turn]

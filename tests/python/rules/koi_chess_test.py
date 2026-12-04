@@ -87,6 +87,33 @@ class FenTests(unittest.TestCase):
         self.assertIn("d4c3", {move.uci() for move in board.legal_moves})
         self.assertEqual(board.fen(), "8/8/8/8/k1Pp4/8/8/4K3 b - c3 0 2")
 
+    def test_malformed_en_passant_and_castling_do_not_mutate_board_or_validate(self):
+        # Missing enemy pawn on d5 must not fabricate a phantom pawn during init/fen/legal_moves.
+        missing_ep = chess.Board("4k3/8/8/4P3/8/8/8/4K3 w - d6 0 1")
+        self.assertFalse(missing_ep.is_valid())
+        self.assertEqual(missing_ep.board_fen(), "4k3/8/8/4P3/8/8/8/4K3")
+        self.assertNotIn("e5d6", {move.uci() for move in missing_ep.legal_moves})
+        self.assertEqual(missing_ep.board_fen(), "4k3/8/8/4P3/8/8/8/4K3")
+
+        # En passant square on the wrong rank for side-to-move or occupied target/behind square is invalid.
+        wrong_rank_ep = chess.Board("4k3/8/8/8/4p3/8/8/4K3 w - e3 0 1")
+        self.assertFalse(wrong_rank_ep.is_valid())
+        occupied_ep_friendly = chess.Board("4k3/8/3N4/3pP3/8/8/8/4K3 w - d6 0 1")
+        self.assertFalse(occupied_ep_friendly.is_valid())
+        self.assertFalse(occupied_ep_friendly.has_legal_en_passant())
+        self.assertNotIn("e5d6", {move.uci() for move in occupied_ep_friendly.legal_moves})
+        occupied_ep_enemy = chess.Board("4k3/8/3n4/3pP3/8/8/8/4K3 w - d6 0 1")
+        self.assertFalse(occupied_ep_enemy.is_valid())
+        self.assertFalse(occupied_ep_enemy.has_legal_en_passant())
+        occupied_behind = chess.Board("4k3/3n4/8/3pP3/8/8/8/4K3 w - d6 0 1")
+        self.assertFalse(occupied_behind.is_valid())
+
+        # Castling right without a corner rook must not emit castling or fabricate a rook.
+        missing_rook = chess.Board("4k3/8/8/8/8/8/8/4K3 w K - 0 1")
+        self.assertFalse(missing_rook.is_valid())
+        self.assertNotIn("e1g1", {move.uci() for move in missing_rook.legal_moves})
+        self.assertEqual(missing_rook.board_fen(), "4k3/8/8/8/8/8/8/4K3")
+
     def test_invalid_fen_is_rejected(self):
         for fen in ("", "not a fen", "8/8/8/8/8/8/8 w - - 0 1"):
             with self.subTest(fen=fen):
