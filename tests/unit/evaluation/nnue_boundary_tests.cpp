@@ -3146,7 +3146,16 @@ void test_v11_inference_paths_agree() {
         std::uint32_t l1;
         std::uint32_t l2;
     };
-    for (const Shape s : {Shape{34U, 12U, 12U}, Shape{48U, 16U, 16U}, Shape{256U, 16U, 16U}}) {
+    for (const Shape s : {
+             Shape{34U, 12U, 12U},
+             Shape{48U, 16U, 16U},
+             Shape{256U, 16U, 16U},
+             Shape{256U, 16U, 24U},
+             Shape{256U, 16U, 32U},
+             Shape{256U, 24U, 24U},
+             Shape{256U, 32U, 16U},
+             Shape{256U, 32U, 32U},
+         }) {
         koi::NnueNetwork net = koi::test::synthetic_network_v11(s.hl, s.l1, s.l2);
         for (std::size_t idx = 0; idx < net.feature_weights.size(); ++idx) {
             net.feature_weights[idx] =
