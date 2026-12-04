@@ -14,6 +14,9 @@ namespace {
 
 using detail::accumulate_hidden_sparse_16;
 using detail::accumulate_hidden_sparse_scalar;
+using detail::apply_fused_sub1_add1_scalar;
+using detail::apply_fused_sub2_add1_scalar;
+using detail::apply_fused_sub2_add2_scalar;
 using detail::avx2_available;
 using detail::compute_int16_accumulator_safe;
 using detail::dispatch_finish_inference_v9_t;
@@ -907,24 +910,7 @@ void NnueWorker::apply_fused_perspective_deltas(
             }
             return;
         }
-        constexpr std::int32_t kSafeLimit =
-            std::numeric_limits<std::int32_t>::max() - 131072;
-        for (std::size_t hidden = 0; hidden < count; ++hidden) {
-            const std::int32_t p = parent_values[hidden];
-            const std::int32_t s0 = w_sub0[hidden];
-            const std::int32_t a0 = w_add0[hidden];
-            if (p > -kSafeLimit && p < kSafeLimit) [[likely]] {
-                target_values[hidden] = p - s0 + a0;
-            } else {
-                std::int64_t v = static_cast<std::int64_t>(p) - s0;
-                v = std::clamp<std::int64_t>(v, std::numeric_limits<std::int32_t>::min(),
-                                             std::numeric_limits<std::int32_t>::max());
-                v += a0;
-                target_values[hidden] = static_cast<std::int32_t>(std::clamp<std::int64_t>(
-                    v, std::numeric_limits<std::int32_t>::min(),
-                    std::numeric_limits<std::int32_t>::max()));
-            }
-        }
+        apply_fused_sub1_add1_scalar(parent_values, target_values, w_sub0, w_add0, count);
         return;
     }
     if (removed.size() == 2U && added.size() == 1U) {
@@ -948,28 +934,7 @@ void NnueWorker::apply_fused_perspective_deltas(
             }
             return;
         }
-        constexpr std::int32_t kSafeLimit =
-            std::numeric_limits<std::int32_t>::max() - 131072;
-        for (std::size_t hidden = 0; hidden < count; ++hidden) {
-            const std::int32_t p = parent_values[hidden];
-            const std::int32_t s0 = w_sub0[hidden];
-            const std::int32_t s1 = w_sub1[hidden];
-            const std::int32_t a0 = w_add0[hidden];
-            if (p > -kSafeLimit && p < kSafeLimit) [[likely]] {
-                target_values[hidden] = p - s0 - s1 + a0;
-            } else {
-                std::int64_t v = static_cast<std::int64_t>(p) - s0;
-                v = std::clamp<std::int64_t>(v, std::numeric_limits<std::int32_t>::min(),
-                                             std::numeric_limits<std::int32_t>::max());
-                v -= s1;
-                v = std::clamp<std::int64_t>(v, std::numeric_limits<std::int32_t>::min(),
-                                             std::numeric_limits<std::int32_t>::max());
-                v += a0;
-                target_values[hidden] = static_cast<std::int32_t>(std::clamp<std::int64_t>(
-                    v, std::numeric_limits<std::int32_t>::min(),
-                    std::numeric_limits<std::int32_t>::max()));
-            }
-        }
+        apply_fused_sub2_add1_scalar(parent_values, target_values, w_sub0, w_sub1, w_add0, count);
         return;
     }
     if (removed.size() == 2U && added.size() == 2U) {
@@ -996,32 +961,8 @@ void NnueWorker::apply_fused_perspective_deltas(
             }
             return;
         }
-        constexpr std::int32_t kSafeLimit =
-            std::numeric_limits<std::int32_t>::max() - 131072;
-        for (std::size_t hidden = 0; hidden < count; ++hidden) {
-            const std::int32_t p = parent_values[hidden];
-            const std::int32_t s0 = w_sub0[hidden];
-            const std::int32_t s1 = w_sub1[hidden];
-            const std::int32_t a0 = w_add0[hidden];
-            const std::int32_t a1 = w_add1[hidden];
-            if (p > -kSafeLimit && p < kSafeLimit) [[likely]] {
-                target_values[hidden] = p - s0 + a0 - s1 + a1;
-            } else {
-                std::int64_t v = static_cast<std::int64_t>(p) - s0;
-                v = std::clamp<std::int64_t>(v, std::numeric_limits<std::int32_t>::min(),
-                                             std::numeric_limits<std::int32_t>::max());
-                v += a0;
-                v = std::clamp<std::int64_t>(v, std::numeric_limits<std::int32_t>::min(),
-                                             std::numeric_limits<std::int32_t>::max());
-                v -= s1;
-                v = std::clamp<std::int64_t>(v, std::numeric_limits<std::int32_t>::min(),
-                                             std::numeric_limits<std::int32_t>::max());
-                v += a1;
-                target_values[hidden] = static_cast<std::int32_t>(std::clamp<std::int64_t>(
-                    v, std::numeric_limits<std::int32_t>::min(),
-                    std::numeric_limits<std::int32_t>::max()));
-            }
-        }
+        apply_fused_sub2_add2_scalar(parent_values, target_values, w_sub0, w_sub1,
+                                     w_add0, w_add1, count);
     }
 }
 

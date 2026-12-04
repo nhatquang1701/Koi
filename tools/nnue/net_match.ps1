@@ -18,12 +18,12 @@ target reports 'accepted-below-target' instead of 'candidate-stronger'.
 
 .PARAMETER NnueNet
 Path to the `.nnue` file used by the candidate side. The container must be a
-Koi v4, v5, v6, v8, v9, v10, or v11 NNUE file; it is attested through uci_match.ps1's
+Koi v4, v5, v6, v8, v9, v10, v11, or v12 NNUE file; it is attested through uci_match.ps1's
 -KoiEvalFile/-KoiEvaluatorMode path and its SHA-256 is recorded.
 
 .PARAMETER OpponentNet
 Path to the `.nnue` file used by the reference side. The container must be a
-Koi v4, v5, v6, v8, v9, v10, or v11 NNUE file; its SHA-256 is recorded (the reference side has no
+Koi v4, v5, v6, v8, v9, v10, v11, or v12 NNUE file; its SHA-256 is recorded (the reference side has no
 harness attestation path).
 
 .PARAMETER EnginePath

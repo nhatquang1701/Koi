@@ -3483,6 +3483,78 @@ inline void l1_activations_avx2(const NnueNetwork& network,
     return finish_inference_v5_scalar(network, own_sums, opp_sums, bucket, accumulator);
 }
 
+inline void apply_fused_sub1_add1_scalar(const std::int32_t* const parent,
+                                         std::int32_t* const target,
+                                         const std::int16_t* const w_sub0,
+                                         const std::int16_t* const w_add0,
+                                         const std::size_t count) noexcept {
+    constexpr std::int32_t kSafeLimit =
+        std::numeric_limits<std::int32_t>::max() - 131072;
+    for (std::size_t hidden = 0; hidden < count; ++hidden) {
+        const std::int32_t p = parent[hidden];
+        const std::int32_t delta =
+            static_cast<std::int32_t>(w_add0[hidden]) - static_cast<std::int32_t>(w_sub0[hidden]);
+        if (p > -kSafeLimit && p < kSafeLimit) [[likely]] {
+            target[hidden] = p + delta;
+        } else {
+            const std::int64_t v = static_cast<std::int64_t>(p) + delta;
+            target[hidden] = static_cast<std::int32_t>(std::clamp<std::int64_t>(
+                v, std::numeric_limits<std::int32_t>::min(),
+                std::numeric_limits<std::int32_t>::max()));
+        }
+    }
+}
+
+inline void apply_fused_sub2_add1_scalar(const std::int32_t* const parent,
+                                         std::int32_t* const target,
+                                         const std::int16_t* const w_sub0,
+                                         const std::int16_t* const w_sub1,
+                                         const std::int16_t* const w_add0,
+                                         const std::size_t count) noexcept {
+    constexpr std::int32_t kSafeLimit =
+        std::numeric_limits<std::int32_t>::max() - 131072;
+    for (std::size_t hidden = 0; hidden < count; ++hidden) {
+        const std::int32_t p = parent[hidden];
+        const std::int32_t delta = static_cast<std::int32_t>(w_add0[hidden]) -
+            static_cast<std::int32_t>(w_sub0[hidden]) - static_cast<std::int32_t>(w_sub1[hidden]);
+        if (p > -kSafeLimit && p < kSafeLimit) [[likely]] {
+            target[hidden] = p + delta;
+        } else {
+            const std::int64_t v = static_cast<std::int64_t>(p) + delta;
+            target[hidden] = static_cast<std::int32_t>(std::clamp<std::int64_t>(
+                v, std::numeric_limits<std::int32_t>::min(),
+                std::numeric_limits<std::int32_t>::max()));
+        }
+    }
+}
+
+inline void apply_fused_sub2_add2_scalar(const std::int32_t* const parent,
+                                         std::int32_t* const target,
+                                         const std::int16_t* const w_sub0,
+                                         const std::int16_t* const w_sub1,
+                                         const std::int16_t* const w_add0,
+                                         const std::int16_t* const w_add1,
+                                         const std::size_t count) noexcept {
+    constexpr std::int32_t kSafeLimit =
+        std::numeric_limits<std::int32_t>::max() - 131072;
+    for (std::size_t hidden = 0; hidden < count; ++hidden) {
+        const std::int32_t p = parent[hidden];
+        const std::int32_t delta =
+            (static_cast<std::int32_t>(w_add0[hidden]) +
+             static_cast<std::int32_t>(w_add1[hidden])) -
+            (static_cast<std::int32_t>(w_sub0[hidden]) +
+             static_cast<std::int32_t>(w_sub1[hidden]));
+        if (p > -kSafeLimit && p < kSafeLimit) [[likely]] {
+            target[hidden] = p + delta;
+        } else {
+            const std::int64_t v = static_cast<std::int64_t>(p) + delta;
+            target[hidden] = static_cast<std::int32_t>(std::clamp<std::int64_t>(
+                v, std::numeric_limits<std::int32_t>::min(),
+                std::numeric_limits<std::int32_t>::max()));
+        }
+    }
+}
+
 #if KOI_NNUE_COMPILED_AVX2
 // Applies one feature row to a perspective accumulator with 8 int32 lanes.
 // The scalar path accumulates in int64 and clamps to int32; the vector path
@@ -3532,7 +3604,8 @@ inline void apply_fused_sub1_add1_avx2(const std::int32_t* parent, std::int32_t*
                                 const std::int16_t* w_add0,
                                 const std::size_t count) noexcept {
     const __m256i zero = _mm256_setzero_si256();
-    for (std::size_t index = 0; index + 8U <= count; index += 8U) {
+    std::size_t index = 0;
+    for (; index + 8U <= count; index += 8U) {
         const __m256i cur =
             _mm256_loadu_si256(reinterpret_cast<const __m256i*>(parent + index));
         const __m256i s0 = _mm256_cvtepi16_epi32(
@@ -3548,10 +3621,9 @@ inline void apply_fused_sub1_add1_avx2(const std::int32_t* parent, std::int32_t*
         const __m256i overflow = _mm256_andnot_si256(differing_operands, differing_result);
         if (_mm256_movemask_epi8(overflow) != 0) {
             for (std::size_t lane = index; lane < index + 8U; ++lane) {
-                std::int64_t v = static_cast<std::int64_t>(parent[lane]) - w_sub0[lane];
-                v = std::clamp<std::int64_t>(v, std::numeric_limits<std::int32_t>::min(),
-                                             std::numeric_limits<std::int32_t>::max());
-                v += w_add0[lane];
+                const std::int64_t v = static_cast<std::int64_t>(parent[lane]) +
+                    (static_cast<std::int64_t>(w_add0[lane]) -
+                     static_cast<std::int64_t>(w_sub0[lane]));
                 target[lane] = static_cast<std::int32_t>(std::clamp<std::int64_t>(
                     v, std::numeric_limits<std::int32_t>::min(),
                     std::numeric_limits<std::int32_t>::max()));
@@ -3559,6 +3631,10 @@ inline void apply_fused_sub1_add1_avx2(const std::int32_t* parent, std::int32_t*
             continue;
         }
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(target + index), sum);
+    }
+    if (index < count) {
+        apply_fused_sub1_add1_scalar(parent + index, target + index, w_sub0 + index,
+                                     w_add0 + index, count - index);
     }
 }
 
@@ -3568,7 +3644,8 @@ inline void apply_fused_sub2_add1_avx2(const std::int32_t* parent, std::int32_t*
                                 const std::int16_t* w_add0,
                                 const std::size_t count) noexcept {
     const __m256i zero = _mm256_setzero_si256();
-    for (std::size_t index = 0; index + 8U <= count; index += 8U) {
+    std::size_t index = 0;
+    for (; index + 8U <= count; index += 8U) {
         const __m256i cur =
             _mm256_loadu_si256(reinterpret_cast<const __m256i*>(parent + index));
         const __m256i s0 = _mm256_cvtepi16_epi32(
@@ -3586,13 +3663,10 @@ inline void apply_fused_sub2_add1_avx2(const std::int32_t* parent, std::int32_t*
         const __m256i overflow = _mm256_andnot_si256(differing_operands, differing_result);
         if (_mm256_movemask_epi8(overflow) != 0) {
             for (std::size_t lane = index; lane < index + 8U; ++lane) {
-                std::int64_t v = static_cast<std::int64_t>(parent[lane]) - w_sub0[lane];
-                v = std::clamp<std::int64_t>(v, std::numeric_limits<std::int32_t>::min(),
-                                             std::numeric_limits<std::int32_t>::max());
-                v -= w_sub1[lane];
-                v = std::clamp<std::int64_t>(v, std::numeric_limits<std::int32_t>::min(),
-                                             std::numeric_limits<std::int32_t>::max());
-                v += w_add0[lane];
+                const std::int64_t v = static_cast<std::int64_t>(parent[lane]) +
+                    (static_cast<std::int64_t>(w_add0[lane]) -
+                     static_cast<std::int64_t>(w_sub0[lane]) -
+                     static_cast<std::int64_t>(w_sub1[lane]));
                 target[lane] = static_cast<std::int32_t>(std::clamp<std::int64_t>(
                     v, std::numeric_limits<std::int32_t>::min(),
                     std::numeric_limits<std::int32_t>::max()));
@@ -3600,6 +3674,10 @@ inline void apply_fused_sub2_add1_avx2(const std::int32_t* parent, std::int32_t*
             continue;
         }
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(target + index), sum);
+    }
+    if (index < count) {
+        apply_fused_sub2_add1_scalar(parent + index, target + index, w_sub0 + index,
+                                     w_sub1 + index, w_add0 + index, count - index);
     }
 }
 
@@ -3610,7 +3688,8 @@ inline void apply_fused_sub2_add2_avx2(const std::int32_t* parent, std::int32_t*
                                 const std::int16_t* w_add1,
                                 const std::size_t count) noexcept {
     const __m256i zero = _mm256_setzero_si256();
-    for (std::size_t index = 0; index + 8U <= count; index += 8U) {
+    std::size_t index = 0;
+    for (; index + 8U <= count; index += 8U) {
         const __m256i cur =
             _mm256_loadu_si256(reinterpret_cast<const __m256i*>(parent + index));
         const __m256i s0 = _mm256_cvtepi16_epi32(
@@ -3631,16 +3710,11 @@ inline void apply_fused_sub2_add2_avx2(const std::int32_t* parent, std::int32_t*
         const __m256i overflow = _mm256_andnot_si256(differing_operands, differing_result);
         if (_mm256_movemask_epi8(overflow) != 0) {
             for (std::size_t lane = index; lane < index + 8U; ++lane) {
-                std::int64_t v = static_cast<std::int64_t>(parent[lane]) - w_sub0[lane];
-                v = std::clamp<std::int64_t>(v, std::numeric_limits<std::int32_t>::min(),
-                                             std::numeric_limits<std::int32_t>::max());
-                v += w_add0[lane];
-                v = std::clamp<std::int64_t>(v, std::numeric_limits<std::int32_t>::min(),
-                                             std::numeric_limits<std::int32_t>::max());
-                v -= w_sub1[lane];
-                v = std::clamp<std::int64_t>(v, std::numeric_limits<std::int32_t>::min(),
-                                             std::numeric_limits<std::int32_t>::max());
-                v += w_add1[lane];
+                const std::int64_t v = static_cast<std::int64_t>(parent[lane]) +
+                    ((static_cast<std::int64_t>(w_add0[lane]) +
+                      static_cast<std::int64_t>(w_add1[lane])) -
+                     (static_cast<std::int64_t>(w_sub0[lane]) +
+                      static_cast<std::int64_t>(w_sub1[lane])));
                 target[lane] = static_cast<std::int32_t>(std::clamp<std::int64_t>(
                     v, std::numeric_limits<std::int32_t>::min(),
                     std::numeric_limits<std::int32_t>::max()));
@@ -3648,6 +3722,11 @@ inline void apply_fused_sub2_add2_avx2(const std::int32_t* parent, std::int32_t*
             continue;
         }
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(target + index), sum);
+    }
+    if (index < count) {
+        apply_fused_sub2_add2_scalar(parent + index, target + index, w_sub0 + index,
+                                     w_sub1 + index, w_add0 + index, w_add1 + index,
+                                     count - index);
     }
 }
 #endif

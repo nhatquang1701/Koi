@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "../../support/material_evaluator.hpp"
+#include "koi/detail/nnue_kernels.hpp"
 #include "koi/evaluation_features.hpp"
 #include "koi/nnue.hpp"
 #include "../../support/nnue_synthetic.hpp"
@@ -3539,6 +3540,118 @@ void test_v12_incremental_and_hm_finny_parity() {
     }
 }
 
+void test_fused_int32_delta_single_clamp_boundary() {
+    constexpr std::int32_t kMax = std::numeric_limits<std::int32_t>::max();
+    constexpr std::int32_t kMin = std::numeric_limits<std::int32_t>::min();
+    constexpr std::int16_t kMin16 = std::numeric_limits<std::int16_t>::min();
+    constexpr std::int16_t kMax16 = std::numeric_limits<std::int16_t>::max();
+    constexpr std::size_t kCount = 13;
+
+    // Lanes combine positive/negative overflow triggers alongside boundary
+    // lanes whose intermediate step (e.g. kMax - (-1000)) would overflow int32
+    // even though the net fused delta stays strictly in range.
+    const std::array<std::int32_t, kCount> parent{{
+        kMax,           // 0: overflows positively
+        kMax,           // 1: intermediate p - s0 overflows, net delta is negative
+        kMin,           // 2: overflows negatively
+        kMin,           // 3: intermediate p - s0 underflows, net delta is positive
+        kMax - 131072,  // 4: exactly at +kSafeLimit boundary
+        -(kMax - 131072), // 5: exactly at -kSafeLimit boundary
+        kMax - 500,     // 6: near +max, stays in range
+        kMin + 500,     // 7: near -min, stays in range
+        kMax,           // 8: tail lane (non-multiple of 8), net delta negative
+        kMin,           // 9: tail lane, net delta positive
+        kMax - 10,      // 10: tail lane, extreme int16 weights
+        kMin + 10,      // 11: tail lane, extreme int16 weights
+        0,              // 12: neutral zero lane
+    }};
+    const std::array<std::int16_t, kCount> sub0{{
+        -2000, -1000, 2000, 1000, kMin16, kMax16, -2000, 2000, -1500, 1500, kMin16, kMax16, 1234,
+    }};
+    const std::array<std::int16_t, kCount> sub1{{
+        -2000, -1000, 2000, 1000, kMin16, kMax16, -1000, 1000, -1500, 1500, kMin16, kMax16, -567,
+    }};
+    const std::array<std::int16_t, kCount> add0{{
+        -1000, -2000, 1000, 2000, kMax16, kMin16, -3500, 3500, -2500, 2500, kMin16, kMax16, 890,
+    }};
+    const std::array<std::int16_t, kCount> add1{{
+        -1000, -1500, 1000, 1500, kMax16, kMin16, -500, 500, -2000, 2000, kMin16, kMax16, -321,
+    }};
+
+    const auto clamp32 = [](std::int64_t value) noexcept {
+        return static_cast<std::int32_t>(
+            std::clamp<std::int64_t>(value, static_cast<std::int64_t>(kMin),
+                                     static_cast<std::int64_t>(kMax)));
+    };
+
+    std::array<std::int32_t, kCount> out_s1a1{};
+    std::array<std::int32_t, kCount> out_s2a1{};
+    std::array<std::int32_t, kCount> out_s2a2{};
+    koi::detail::apply_fused_sub1_add1_scalar(
+        parent.data(), out_s1a1.data(), sub0.data(), add0.data(), kCount);
+    koi::detail::apply_fused_sub2_add1_scalar(
+        parent.data(), out_s2a1.data(), sub0.data(), sub1.data(), add0.data(), kCount);
+    koi::detail::apply_fused_sub2_add2_scalar(
+        parent.data(), out_s2a2.data(), sub0.data(), sub1.data(), add0.data(), add1.data(), kCount);
+
+    require(out_s1a1[1] == kMax - 1000 && out_s1a1[3] == kMin + 1000,
+            "sub1_add1 must not clamp intermediate subtraction before fused add");
+    require(out_s2a1[1] == kMax && out_s2a1[3] == kMin,
+            "sub2_add1 boundary exact delta check");
+    require(out_s2a2[1] == kMax - 1500 && out_s2a2[3] == kMin + 1500,
+            "sub2_add2 must not clamp intermediate steps before fused net delta");
+
+    for (std::size_t i = 0; i < kCount; ++i) {
+        const std::int32_t ref_s1a1 = clamp32(
+            static_cast<std::int64_t>(parent[i]) + add0[i] - sub0[i]);
+        const std::int32_t ref_s2a1 = clamp32(
+            static_cast<std::int64_t>(parent[i]) + add0[i] - sub0[i] - sub1[i]);
+        const std::int32_t ref_s2a2 = clamp32(
+            static_cast<std::int64_t>(parent[i]) + add0[i] + add1[i] - sub0[i] - sub1[i]);
+        require(out_s1a1[i] == ref_s1a1,
+                "apply_fused_sub1_add1_scalar must match exact single-clamp int64 delta");
+        require(out_s2a1[i] == ref_s2a1,
+                "apply_fused_sub2_add1_scalar must match exact single-clamp int64 delta");
+        require(out_s2a2[i] == ref_s2a2,
+                "apply_fused_sub2_add2_scalar must match exact single-clamp int64 delta");
+    }
+
+    // Also pin sub2_add1 negative-net-delta case at INT32_MAX / positive-net-delta at INT32_MIN.
+    const std::array<std::int32_t, 8> p_s2a1{{kMax, kMax, kMin, kMin, kMax, kMin, 0, 0}};
+    const std::array<std::int16_t, 8> s0_s2a1{{-2000, -1000, 2000, 1000, -1000, 1000, 0, 0}};
+    const std::array<std::int16_t, 8> s1_s2a1{{-2000, -1000, 2000, 1000, -1000, 1000, 0, 0}};
+    const std::array<std::int16_t, 8> a0_s2a1{{-1000, -3000, 1000, 3000, -2500, 2500, 0, 0}};
+    std::array<std::int32_t, 8> o_s2a1{};
+    koi::detail::apply_fused_sub2_add1_scalar(
+        p_s2a1.data(), o_s2a1.data(), s0_s2a1.data(), s1_s2a1.data(), a0_s2a1.data(), 8);
+    require(o_s2a1[0] == kMax && o_s2a1[1] == kMax - 1000 &&
+                o_s2a1[2] == kMin && o_s2a1[3] == kMin + 1000 &&
+                o_s2a1[4] == kMax - 500 && o_s2a1[5] == kMin + 500,
+            "sub2_add1 must accumulate both removals and addition before clamping");
+
+#if KOI_NNUE_COMPILED_AVX2
+    if (koi::detail::avx2_available()) {
+        std::array<std::int32_t, kCount> avx_s1a1{};
+        std::array<std::int32_t, kCount> avx_s2a1{};
+        std::array<std::int32_t, kCount> avx_s2a2{};
+        koi::detail::apply_fused_sub1_add1_avx2(
+            parent.data(), avx_s1a1.data(), sub0.data(), add0.data(), kCount);
+        koi::detail::apply_fused_sub2_add1_avx2(
+            parent.data(), avx_s2a1.data(), sub0.data(), sub1.data(), add0.data(), kCount);
+        koi::detail::apply_fused_sub2_add2_avx2(
+            parent.data(), avx_s2a2.data(), sub0.data(), sub1.data(), add0.data(), add1.data(),
+            kCount);
+        require(avx_s1a1 == out_s1a1 && avx_s2a1 == out_s2a1 && avx_s2a2 == out_s2a2,
+                "AVX2 fused delta kernels must match scalar single-clamp semantics across all lanes");
+        std::array<std::int32_t, 8> avx_o_s2a1{};
+        koi::detail::apply_fused_sub2_add1_avx2(
+            p_s2a1.data(), avx_o_s2a1.data(), s0_s2a1.data(), s1_s2a1.data(), a0_s2a1.data(), 8);
+        require(avx_o_s2a1 == o_s2a1,
+                "AVX2 sub2_add1 overflow fallback must preserve non-overflowing sibling lanes");
+    }
+#endif
+}
+
 } // namespace
 
 // Test-only seam: serialize a deterministic v4 fixture network and print the
@@ -3918,6 +4031,8 @@ int main(int argc, char** argv) {
         {"NNUE v12 inference paths agree", test_v12_inference_paths_agree},
         {"NNUE v12 incremental and HM Finny parity",
          test_v12_incremental_and_hm_finny_parity},
+        {"NNUE fused int32 delta single-clamp boundary",
+         test_fused_int32_delta_single_clamp_boundary},
     };
     return koi::test::run_tests(tests, argc, argv);
 }
