@@ -417,18 +417,31 @@ KOI_CTX_NOINLINE std::optional<Move> SearchContext::run_true_iid(
     probe_pv.clear();
     const bool saved_selective_bound = path_selective_bound;
     const SearchFrame saved_frame = frame;
-    SearchFrame& child_frame = stack.frame(static_cast<std::size_t>(ply + 1));
-    const int saved_child_cutoff_count = child_frame.cutoff_count;
+    const bool has_probe_child_frame =
+        ply + 1 < static_cast<int>(SearchStack::kCapacity);
+    const int saved_child_cutoff_count = has_probe_child_frame ?
+        stack.frame(static_cast<std::size_t>(ply + 1)).cutoff_count : 0;
     const std::size_t saved_root_move_score_count = root_move_score_count;
-    (void)negamax(state, probe_depth, alpha, alpha + 1, ply, probe_pv, previous_move,
-                  false, check_extensions_remaining, Move::no_move(), nullptr, nullptr);
+    const auto restore_probe_state = [&]() noexcept {
+        frame = saved_frame;
+        if (has_probe_child_frame) {
+            stack.frame(static_cast<std::size_t>(ply + 1)).cutoff_count =
+                saved_child_cutoff_count;
+        }
+        path_selective_bound = saved_selective_bound;
+        root_move_score_count = saved_root_move_score_count;
+    };
+    try {
+        (void)negamax(state, probe_depth, alpha, alpha + 1, ply, probe_pv, previous_move,
+                      false, check_extensions_remaining, Move::no_move(), nullptr, nullptr);
+    } catch (...) {
+        restore_probe_state();
+        throw;
+    }
+    restore_probe_state();
     if (aborted) {
         return std::nullopt;
     }
-    frame = saved_frame;
-    child_frame.cutoff_count = saved_child_cutoff_count;
-    path_selective_bound = saved_selective_bound;
-    root_move_score_count = saved_root_move_score_count;
     ++stats.internal_iterative_deepening;
     const std::optional<TranspositionEntry> probe_entry =
         table_access.probe(transposition_key, ply);

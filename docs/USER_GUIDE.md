@@ -283,7 +283,7 @@ The PGN, Stockfish executable/version, and licensed `book.bin` are external inpu
 none are assumed to exist in this repository. Do not report an Elo or CPL improvement
 until both a comparable baseline and an after-change report have been generated.
 
-The offline Koi-native boundary fixtures (`train_nnue.py` and `export_nnue.py`, supporting deterministic `--backend synthetic`) emit `piece-square-king-pawn-v2` containers for unit/contract tests while production networks use NNUE v9 (`halfka-hm-v2`); neither adds a Python runtime dependency to the engine:
+The offline Koi-native boundary fixtures (`train_nnue.py` and `export_nnue.py`, supporting deterministic `--backend synthetic`) emit `piece-square-king-pawn-v2` containers for unit/contract tests while production networks use the `halfka-hm-v2` family (v9–v12); neither adds a Python runtime dependency to the engine:
 
 === "Windows (PowerShell)"
 
@@ -303,7 +303,7 @@ The offline Koi-native boundary fixtures (`train_nnue.py` and `export_nnue.py`, 
 PyTorch backend is offline-only, records corpus and network provenance, and must pass
 the Koi loader and strength gates before any network is considered for runtime use.
 
-For GPU-accelerated **NNUE v9** (`halfka-hm-v2`, 10 mirrored king buckets, 256×2 SCReLU) and CPU PyTorch training pipelines—corpus generation, encoding, quantization, SPRT gates, and promotion rules—see [NNUE Pipeline](NNUE_PIPELINE.md):
+For GPU-accelerated **NNUE v9–v12** (`halfka-hm-v2`, 10 mirrored king buckets) and CPU PyTorch training pipelines—corpus generation, encoding, quantization, SPRT gates, and promotion rules—see [NNUE Pipeline](NNUE_PIPELINE.md):
 
 === "Windows (PowerShell)"
 
@@ -593,7 +593,7 @@ no-book result. Use a separate output path and licensed external book:
     ```
 
 To measure a Koi NNUE network, pass `--koi-eval-file` with the network path. The
-tool reads the container header, selects the matching `nnue-v4`/`nnue-v5`/`nnue-v6`/`nnue-v8`/`nnue-v9`/`nnue-v10`/`nnue-v11`
+tool reads the container header, selects the matching `nnue-v4`/`nnue-v5`/`nnue-v6`/`nnue-v8`/`nnue-v9`/`nnue-v10`/`nnue-v11`/`nnue-v12`
 attestation, and requires the match harness to confirm that the engine enabled
 that exact file; the report records the absolute path, SHA-256, byte size,
 container version, and attestation under `configuration.koi_evaluator`. Missing, malformed, or rejected networks fail with a nonzero exit.

@@ -20,7 +20,7 @@ flowchart TD
     CONTEXT --> SEE["static_exchange.cpp<br/>bitboard SEE"]
     CONTEXT --> ORDER["search_ordering.cpp<br/>history · killers · counters · corrhist"]
     CONTEXT --> EVAL["Evaluator boundary<br/>NNUE (default) · Clean HCE (EvalMode=hce)"]
-    EVAL --> NNUE["nnue.cpp · detail/nnue_kernels.hpp<br/>detail/nnue_io.cpp · classical_evaluator.cpp<br/>HalfKA-HM v9/v10/v11 SCReLU · AVX2/NEON · HCE"]
+    EVAL --> NNUE["nnue.cpp · detail/nnue_kernels.hpp<br/>detail/nnue_io.cpp · classical_evaluator.cpp<br/>HalfKA-HM v9–v12 SCReLU/Pairwise · AVX2/NEON · HCE"]
     UCI --> BOOK["opening_book.cpp<br/>optional Polyglot book"]
     UCI --> TB["syzygy_tablebase.cpp<br/>optional Syzygy probing"]
 ```
