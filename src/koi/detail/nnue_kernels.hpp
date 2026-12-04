@@ -1454,7 +1454,7 @@ template <typename SumT, bool WriteAccumulator = true>
 
     const auto accum_16 = [&](std::span<const SumT> sums,
                               const std::int8_t* weights,
-                              std::span<std::int16_t> out_act,
+                              [[maybe_unused]] std::span<std::int16_t> out_act,
                               const std::size_t hidden,
                               __m256i& acc) noexcept {
         __m256i a;

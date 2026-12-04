@@ -40,8 +40,8 @@ std::array<unsigned, 12> material_signature(const koi::GameState& state) {
         if (piece.empty() || piece.type == koi::PieceType::none) {
             continue;
         }
-        const unsigned type = static_cast<unsigned>(piece.type);
-        const unsigned color = color_index(piece.color);
+        const std::size_t type = static_cast<std::size_t>(piece.type);
+        const std::size_t color = color_index(piece.color);
         signature[color * 6U + type - 1U] += 1U;
     }
     return signature;
