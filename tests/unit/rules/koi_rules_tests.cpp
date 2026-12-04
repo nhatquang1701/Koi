@@ -1152,6 +1152,33 @@ void test_make_unmake_restore_differential() {
             "the restore differential must exercise more than 500 move cycles");
 }
 
+void test_moved_from_game_state_copy_and_self_move_assignment_stay_safe() {
+    auto moved_source = GameState::from_fen(
+        "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1");
+    require(moved_source.has_value(), "fixture FEN must parse");
+    const std::string expected_fen = moved_source->fen();
+
+    GameState moved_target = std::move(*moved_source);
+    require(moved_target.fen() == expected_fen, "move construction must preserve state");
+
+    // Copying or copy-assigning from a moved-from GameState must never
+    // dereference null and must yield a valid startpos instance.
+    GameState copied_from_moved(*moved_source);
+    require(copied_from_moved.fen() == GameState::startpos().fen(),
+            "copying from a moved-from GameState must construct a valid startpos");
+
+    GameState assigned_from_moved = moved_target;
+    assigned_from_moved = *moved_source;
+    require(assigned_from_moved.fen() == GameState::startpos().fen(),
+            "copy-assigning from a moved-from GameState must yield a valid startpos");
+
+    // Self-move-assignment must leave the object intact.
+    GameState& alias = moved_target;
+    moved_target = std::move(alias);
+    require(moved_target.fen() == expected_fen,
+            "self-move-assignment must leave GameState intact");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1178,6 +1205,8 @@ int main(int argc, char** argv) {
         {"legal-move existence differential", test_legal_move_existence_matches_the_legal_move_list},
         {"move emission order differential", test_move_emission_order_matches_the_reference_oracle},
         {"make unmake restore differential", test_make_unmake_restore_differential},
+        {"moved-from GameState copy and self-move",
+         test_moved_from_game_state_copy_and_self_move_assignment_stay_safe},
     };
 
     return koi::test::run_tests(tests, argc, argv);

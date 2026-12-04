@@ -375,6 +375,33 @@ class UciBenchmarkReportTest(unittest.TestCase):
             {"bytes": 4096 * 1024, "supported": True, "method": "macos_ps_rss"},
         )
 
+    def test_peak_rss_close_joins_worker_before_final_sample_and_clears_handle(self):
+        events: list[str] = []
+        rss = object.__new__(uci_benchmark._PeakRss)
+        rss.pid = 12345
+        rss.value = 1024
+        rss.supported = True
+        rss.method = "windows_peak_working_set"
+        rss._handle = 42
+        rss._stop = mock.Mock()
+        rss._stop.set.side_effect = lambda: events.append("stop")
+        rss._thread = mock.Mock()
+        rss._thread.join.side_effect = lambda timeout=None: events.append("join")
+        rss._thread.is_alive.return_value = False
+        rss._sample = mock.Mock(side_effect=lambda: events.append("sample"))
+
+        fake_kernel32 = mock.Mock()
+        fake_kernel32.CloseHandle.side_effect = lambda h: events.append(f"close:{h}")
+        fake_windll = mock.Mock(kernel32=fake_kernel32)
+        with mock.patch.object(uci_benchmark.ctypes, "windll", fake_windll, create=True):
+            summary = rss.close()
+            rss.close()
+
+        self.assertEqual(events[:4], ["stop", "join", "sample", "close:42"])
+        self.assertEqual(events.count("close:42"), 1)
+        self.assertIsNone(rss._handle)
+        self.assertEqual(summary["bytes"], 1024)
+
     def test_evaluator_flags_forward_env_only_to_koi_and_reject_invalid_inputs(self):
         fake_engine = """
 import json

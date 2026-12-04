@@ -1297,18 +1297,24 @@ void native_position_features(const Position& position,
 
 GameState::GameState() : impl_(std::make_unique<Impl>()) {}
 
-GameState::GameState(const GameState& other) : impl_(std::make_unique<Impl>(*other.impl_)) {}
+GameState::GameState(const GameState& other)
+    : impl_(other.impl_ ? std::make_unique<Impl>(*other.impl_) : std::make_unique<Impl>()) {}
 
 GameState::GameState(GameState&&) noexcept = default;
 
 GameState& GameState::operator=(const GameState& other) {
     if (this != &other) {
-        impl_ = std::make_unique<Impl>(*other.impl_);
+        impl_ = other.impl_ ? std::make_unique<Impl>(*other.impl_) : std::make_unique<Impl>();
     }
     return *this;
 }
 
-GameState& GameState::operator=(GameState&&) noexcept = default;
+GameState& GameState::operator=(GameState&& other) noexcept {
+    if (this != &other) {
+        impl_ = std::move(other.impl_);
+    }
+    return *this;
+}
 
 GameState::~GameState() = default;
 
@@ -1844,11 +1850,9 @@ bool GameState::make_move(const Move& move) noexcept {
     if (!impl_->native_position.make_move(move)) {
         return false;
     }
-    const std::size_t mirror_history_before =
-        impl_->compatibility_mirror.history_size();
     const bool mirror_applied = impl_->compatibility_mirror.apply_move(move);
     if (!mirror_applied || !impl_->compatibility_mirror.matches(impl_->native_position)) {
-        if (impl_->compatibility_mirror.history_size() > mirror_history_before) {
+        if (mirror_applied) {
             (void)impl_->compatibility_mirror.undo_move();
         }
         (void)impl_->native_position.unmake_move();
@@ -1874,19 +1878,12 @@ bool GameState::apply_generated_move(const MoveMetadata& metadata,
         return false;
     }
     if (impl_->mirror_tracking) {
-        const std::size_t mirror_history_before =
-            impl_->compatibility_mirror.history_size();
         if (!impl_->compatibility_mirror.apply_generated_move(metadata, verify_shadow_legality)) {
-            if (impl_->compatibility_mirror.history_size() > mirror_history_before) {
-                (void)impl_->compatibility_mirror.undo_move();
-            }
             (void)impl_->native_position.unmake_move();
             return false;
         }
         if (verify_mirror && !impl_->compatibility_mirror.matches(impl_->native_position)) {
-            if (impl_->compatibility_mirror.history_size() > mirror_history_before) {
-                (void)impl_->compatibility_mirror.undo_move();
-            }
+            (void)impl_->compatibility_mirror.undo_move();
             (void)impl_->native_position.unmake_move();
             return false;
         }

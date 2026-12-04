@@ -186,14 +186,17 @@ class _PeakRss:
             self._stop.wait(interval)
 
     def close(self) -> dict[str, Any]:
-        self._sample()
         self._stop.set()
-        self._thread.join(timeout=1)
-        if self._handle:
-            try:
-                ctypes.windll.kernel32.CloseHandle(self._handle)
-            except (AttributeError, OSError):
-                pass
+        self._thread.join(timeout=2)
+        if not self._thread.is_alive():
+            self._sample()
+            if self._handle:
+                handle = self._handle
+                self._handle = None
+                try:
+                    ctypes.windll.kernel32.CloseHandle(handle)
+                except (AttributeError, OSError):
+                    pass
         return {"bytes": self.value, "supported": self.supported, "method": self.method}
 
 
