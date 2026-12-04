@@ -1032,11 +1032,14 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
     if (unchanged_resource_option) {
         if (option->id == UciOptionId::syzygy_path) {
             // The GUI re-sent the auto-detected path explicitly: record the
-            // explicit choice so auto-detection can never override it later.
+            // explicit choice so auto-detection can never override it later
+            // and live option reporting reflects explicit ownership.
             syzygy_path_explicit_ = true;
+            const bool pending_auto_load = !syzygy_configured_ && syzygy_auto_detected_;
+            syzygy_auto_detected_ = false;
             // If the auto path was detected but not loaded yet, fall through so
             // the explicit setoption performs the load now.
-            if (syzygy_configured_ || !syzygy_auto_detected_) {
+            if (!pending_auto_load) {
                 return;
             }
         } else {
@@ -1225,6 +1228,7 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
         // Any explicit SyzygyPath (including an empty one) disables automatic
         // table discovery; the GUI is then the single authority for the path.
         syzygy_path_explicit_ = true;
+        syzygy_auto_detected_ = false;
         const std::filesystem::path resolved = resolve_syzygy_option_path(value);
         if (resolved == syzygy_path_ && syzygy_configured_) {
             break;

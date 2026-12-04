@@ -304,9 +304,9 @@ std::optional<BenchmarkConfig> parse_arguments(int argc, char** argv) {
     }
     if (config.iteration_profile_json_path.has_value() &&
         (!config.fen_file_path.has_value() || config.node_limit == 0 ||
-         config.threads != 1 || config.fixed_depth.has_value() ||
-         config.depth_sweep.has_value() || config.profile_json_path.has_value() ||
-         config.report_json_path.has_value() || config.warmup != 0 || config.repeat != 1)) {
+         config.fixed_depth.has_value() || config.depth_sweep.has_value() ||
+         config.profile_json_path.has_value() || config.report_json_path.has_value() ||
+         config.warmup != 0 || config.repeat != 1)) {
         return std::nullopt;
     }
     return config;

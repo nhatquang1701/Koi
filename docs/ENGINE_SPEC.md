@@ -332,7 +332,7 @@ with this evaluator; the unit suite lives in `classical_evaluator_tests`.
 
 The loader accepts Koi NNUE containers with magic `KOI-NNUE`, quantization
 `int16/int8`, a SHA-256 payload digest, and a 256 MiB maximum file size
-(`src/koi/detail/nnue_io.cpp`). Supported versions are 2, 3, 4, 5, 6, 8, 9, 10, and 11; version 1 is
+(`src/koi/detail/nnue_io.cpp`). Supported versions are 2, 3, 4, 5, 6, 8, 9, 10, 11, and 12; version 1 is
 not accepted by `validate_manifest` (v2 uses the `"piece-square-v1"` feature
 set name and is the earliest container version defined in `src/koi/nnue.hpp`).
 **There is no version 7 container:** no v7 constant or parser branch

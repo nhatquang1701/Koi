@@ -522,6 +522,13 @@ $conflict = Invoke-Benchmark $BenchPath "--fen-file `"$fenFile`" --depth 3 --dep
 if ($conflict.ExitCode -eq 0) {
     throw 'koi-bench must reject a fixed depth combined with a depth sweep.'
 }
+$threadedIterationProfile = Invoke-Benchmark $BenchPath `
+    "--threads 2 --nodes 100000 --fen-file `"$iterationFenFile`" --iteration-profile-json `"$iterationProfile`"" `
+    'iteration-profile-threads-2'
+if ($threadedIterationProfile.ExitCode -ne 2 -or
+    $threadedIterationProfile.Stderr -notmatch '--iteration-profile-json requires --threads 1') {
+    throw "koi-bench must report its specific single-thread error for --iteration-profile-json: exit=$($threadedIterationProfile.ExitCode) stderr=$($threadedIterationProfile.Stderr)"
+}
 
 # The clean HCE must be selectable without any network file and report itself
 # truthfully in the profile JSON.

@@ -767,6 +767,30 @@ void test_concurrent_const_position_queries_are_race_free() {
     require(!failed.load(std::memory_order_relaxed),
             "concurrent const Position legality queries must remain race-free and consistent");
 }
+
+void test_moved_from_position_supports_copy_assignment() {
+    const std::string fen = "r3k2r/ppp2ppp/2n1bn2/3qp3/3P4/2NB1N2/PPP2PPP/R2Q1RK1 w kq - 10 9";
+    koi::Position source(fen);
+    koi::Position target;
+    koi::Position moved_into(std::move(target));
+    require(moved_into.fen() == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "move-constructed Position must receive the source state");
+
+    // Copy-assigning into a moved-from Position must re-initialize its storage
+    // rather than dereferencing a null pimpl pointer.
+    target = source;
+    require(target.fen() == source.fen() &&
+                target.position_key() == source.position_key() &&
+                target.legal_moves() == source.legal_moves(),
+            "copy-assignment into a moved-from Position must produce an identical position");
+
+    // Copy-assignment into a live Position must also update its state in place.
+    koi::Position startpos;
+    target = startpos;
+    require(target.fen() == startpos.fen() &&
+                target.position_key() == startpos.position_key(),
+            "copy-assignment into a live Position must overwrite its state");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -798,6 +822,8 @@ int main(int argc, char** argv) {
          test_unpinned_knight_quick_legality_and_slider_between_mask_legality},
         {"concurrent const position queries",
          test_concurrent_const_position_queries_are_race_free},
+        {"moved-from Position copy assignment",
+         test_moved_from_position_supports_copy_assignment},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

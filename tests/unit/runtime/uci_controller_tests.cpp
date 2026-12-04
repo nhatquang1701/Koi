@@ -4772,6 +4772,62 @@ void test_syzygy_probe_limit_preserves_lazy_auto_discovery() {
     }
 }
 
+void test_explicit_syzygy_path_clears_auto_detected_flag() {
+    koi::test::TempDirectory temp;
+    const std::filesystem::path syzygy_dir = temp.path() / "syzygy";
+    std::filesystem::create_directories(syzygy_dir);
+    {
+        std::ofstream tb(syzygy_dir / "KQvK.rtbw", std::ios::binary);
+        const std::array<unsigned char, 272> payload{0x71, 0xE8, 0x23, 0x5D, 0x01};
+        tb.write(reinterpret_cast<const char*>(payload.data()),
+                 static_cast<std::streamsize>(payload.size()));
+    }
+
+    // 1. Explicitly clearing SyzygyPath must report <none> with auto: false.
+    {
+        std::istringstream input(
+            "options\n"
+            "setoption name SyzygyPath value\n"
+            "options\n"
+            "quit\n");
+        std::ostringstream output;
+        std::ostringstream diagnostics;
+        koi::UciController controller(
+            input, output, diagnostics,
+            koi::SearchService(std::make_shared<koi::test::MaterialEvaluator>(), {}, 1), temp.path());
+        require(controller.run() == 0 && diagnostics.str().empty(),
+                "clearing auto-detected SyzygyPath must exit cleanly");
+        const std::string text = output.str();
+        require(text.find("(auto: true,") != std::string::npos &&
+                    text.find("SyzygyPath      : <none> (auto: false,") != std::string::npos,
+                "clearing an auto-detected SyzygyPath must report auto: false in options; got:\n" +
+                    text);
+    }
+
+    // 2. Explicitly setting SyzygyPath to the same relative path must take
+    //    explicit ownership (auto: false) and load it without an auto banner.
+    {
+        std::istringstream input(
+            "setoption name SyzygyPath value syzygy\n"
+            "options\n"
+            "isready\n"
+            "quit\n");
+        std::ostringstream output;
+        std::ostringstream diagnostics;
+        koi::UciController controller(
+            input, output, diagnostics,
+            koi::SearchService(std::make_shared<koi::test::MaterialEvaluator>(), {}, 1), temp.path());
+        require(controller.run() == 0 && diagnostics.str().empty(),
+                "explicitly setting the auto-detected SyzygyPath must exit cleanly");
+        const std::string text = output.str();
+        require(text.find("info string syzygy detected:") == std::string::npos &&
+                    text.find("(auto: false,") != std::string::npos &&
+                    text.find("info string Syzygy:") != std::string::npos,
+                "explicit SyzygyPath matching the auto-detected path must report auto: false and load once; got:\n" +
+                    text);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -4876,6 +4932,8 @@ int main(int argc, char** argv) {
          test_auto_syzygy_load_after_interrupted_perft_and_ponderhit_infinite_wait},
         {"SyzygyProbeLimit preserves lazy auto-discovery",
          test_syzygy_probe_limit_preserves_lazy_auto_discovery},
+        {"Explicit SyzygyPath clears auto-detected flag",
+         test_explicit_syzygy_path_clears_auto_detected_flag},
     };
 
     return koi::test::run_tests(tests, argc, argv);

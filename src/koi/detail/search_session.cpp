@@ -57,12 +57,12 @@ void SearchSession::stop_internal(const bool cancel_timer) noexcept {
     // request_ponderhit takes the same lock for the same reason.
     try {
         std::lock_guard stop_lock(stop_mutex_);
-        stop_requested_.store(true, std::memory_order_relaxed);
+        stop_requested_.store(true, std::memory_order_release);
         stop_condition_.notify_all();
     } catch (...) {
         // A failed lock is unrecoverable here; publish the flag anyway so the
         // next predicate evaluation observes the stop.
-        stop_requested_.store(true, std::memory_order_relaxed);
+        stop_requested_.store(true, std::memory_order_release);
         stop_condition_.notify_all();
     }
     if (cancel_timer) {

@@ -3150,7 +3150,13 @@ Position::Position(const Position& other) : impl_(std::make_unique<Impl>(*other.
 Position::Position(Position&&) noexcept = default;
 
 Position& Position::operator=(const Position& other) {
-    if (this != &other) *impl_ = *other.impl_;
+    if (this != &other) {
+        if (impl_) {
+            *impl_ = *other.impl_;
+        } else {
+            impl_ = std::make_unique<Impl>(*other.impl_);
+        }
+    }
     return *this;
 }
 

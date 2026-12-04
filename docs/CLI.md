@@ -79,12 +79,12 @@ koi help          # or -h, --help
 === "`koi eval`"
 
     ```text
-    Evaluator      : NNUE (v9 halfka-hm-v2, 7680->256x2->8)
-    Side to move   : +0.20 (+20 cp)
-    White relative : +0.20 (+20 cp)
+    Evaluator      : NNUE (v11 halfka-hm-v2, 7680->256x2->8 + res L1=16 L2=16)
+    Side to move   : +0.21 (+21 cp)
+    White relative : +0.21 (+21 cp)
     WDL (stm)      : 35.9% W / 29.5% D / 34.6% L
     Game phase     : 24/24 (pieces: 32)
-    Network SHA256 : 6290b13822c3
+    Network SHA256 : 5d3aedbd499b
     Output bucket  : 0 (of 8)
     Quantization   : int16/int8 (QA=255, QB=64, scale=400)
     ```
