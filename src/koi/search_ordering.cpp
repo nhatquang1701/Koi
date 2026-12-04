@@ -48,31 +48,6 @@ int promotion_value(const Promotion promotion) noexcept {
     return 0;
 }
 
-// Ascending 64-bit packed candidate record:
-// - bits [63..32]: inverted sign-flipped priority (priority descending)
-// - bits [31..9]:  inj. move_tie_break_key (max 20,804 < 2^15, fits in 23 bits)
-// - bits [8..0]:   source_index in `moves_` (< 512)
-static_assert(((64U * 64U + 64U) * 5U + 4U) < (1ULL << 23U),
-              "tie_break key must fit in bits [31..9]");
-
-[[nodiscard]] constexpr std::uint64_t pack_candidate(
-    const int priority, const std::uint32_t tie_break, const std::size_t index) noexcept {
-    const std::uint32_t inverted = ~(static_cast<std::uint32_t>(priority) ^ 0x80000000U);
-    return (static_cast<std::uint64_t>(inverted) << 32U) |
-        (static_cast<std::uint64_t>(tie_break) << 9U) |
-        static_cast<std::uint64_t>(index);
-}
-
-[[nodiscard]] constexpr std::size_t candidate_source_index(
-    const std::uint64_t candidate) noexcept {
-    return static_cast<std::size_t>(candidate & 0x1FFU);
-}
-
-[[nodiscard]] constexpr int candidate_priority(const std::uint64_t candidate) noexcept {
-    return static_cast<int>(static_cast<std::int32_t>(
-        ~static_cast<std::uint32_t>(candidate >> 32U) ^ 0x80000000U));
-}
-
 [[nodiscard]] int capture_priority_with_see(
     const SearchOrderingTables& tables, const MoveMetadata& metadata,
     const bool has_see, const std::int16_t raw_see) noexcept {
@@ -479,19 +454,6 @@ void SearchMoveOrdering::record_parent_refuted(
     tables_.record_parent_refuted(side, move, piece, parent_ply, history_context, depth);
 }
 
-SearchMovePicker::SearchMovePicker(
-    const SearchMoveOrdering& ordering, const GameState& state,
-    const MoveMetadataList& moves, std::optional<Move> tt_move,
-    const SearchHistoryContext* history_context, const Mode mode,
-    const Move excluded_move, MoveMetadataList* const mutable_moves,
-    const std::optional<Color> side_to_move_hint) noexcept
-    : ordering_(ordering), state_(state), moves_(moves),
-      history_context_(history_context), tt_move_(tt_move),
-      excluded_move_(excluded_move), mode_(mode), stage_(first_stage()),
-      mutable_moves_(mutable_moves), defer_quiets_(mutable_moves != nullptr),
-      side_to_move_(side_to_move_hint.value_or(Color::white)),
-      side_to_move_ready_(side_to_move_hint.has_value()) {}
-
 bool SearchMovePicker::is_good_capture(const MoveMetadata& metadata) const noexcept {
     // A quiet promotion is still a forcing material transformation.  It has
     // no SEE score to certify it as a capture, so never defer it with poisoned
@@ -509,20 +471,6 @@ bool SearchMovePicker::is_good_capture(const MoveMetadata& metadata) const noexc
         7 * piece_value(metadata.captured_piece);
     const int threshold = std::clamp(-(capture_score / 18), -1024, 1024);
     return metadata.gives_check || metadata.see_score >= threshold;
-}
-
-SearchMovePicker::Stage SearchMovePicker::first_stage() const noexcept {
-    if (tt_move_.has_value()) {
-        return Stage::tt;
-    }
-    switch (mode_) {
-    case Mode::main:
-    case Mode::quiescence:
-        return Stage::good_captures;
-    case Mode::evasion:
-        return Stage::evasions;
-    }
-    return Stage::done;
 }
 
 MoveMetadata SearchMovePicker::materialize(const std::size_t index) {
@@ -704,6 +652,15 @@ void SearchMovePicker::prepare_main_quiets_impl(
     stage_cursor_[bad_rank] = stage_begin_[bad_rank];
 }
 
+void SearchMovePicker::prepare_main_quiets_deferred() {
+    if (defer_quiets_ && mutable_moves_ != nullptr) {
+        main_quiet_start_ = mutable_moves_->size();
+        state_.append_quiet_search_moves_with_metadata(*mutable_moves_);
+        defer_quiets_ = false;
+    }
+    prepare_main_quiets();
+}
+
 void SearchMovePicker::prepare_main_quiets() {
     quiets_prepared_ = true;
     const Color side = side_to_move();
@@ -732,77 +689,26 @@ void SearchMovePicker::score_quiescence_quiet_checks() {
     }
 }
 
-std::size_t SearchMovePicker::pick_next_in_stage(const std::size_t rank) noexcept {
-    // Pick incrementally for a short prefix so cutoffs on the first few moves
-    // avoid sorting the full stage, then sort any longer tail once. The packed
-    // 64-bit key is a strict total order, so emitted order matches full sort.
-    constexpr std::size_t kIncrementalPickPrefix = 6U;
-    const std::size_t begin = stage_begin_[rank];
-    const std::size_t end = stage_end_[rank];
+void SearchMovePicker::sort_stage_tail(const std::size_t rank) noexcept {
     const std::size_t cursor = stage_cursor_[rank];
-    const std::uint8_t rank_bit = static_cast<std::uint8_t>(1U << rank);
-    if ((stage_sorted_mask_ & rank_bit) == 0U) {
-        const std::size_t remaining = end - cursor;
-        if (remaining <= 1U) {
-            stage_sorted_mask_ |= rank_bit;
-        } else if (cursor - begin < kIncrementalPickPrefix) {
-            std::size_t best_slot = cursor;
-            Candidate best_key = staged_[cursor];
-            for (std::size_t probe = cursor + 1U; probe < end; ++probe) {
-                if (staged_[probe] < best_key) {
-                    best_key = staged_[probe];
-                    best_slot = probe;
-                }
+    const std::size_t end = stage_end_[rank];
+    const std::size_t remaining = end - cursor;
+    stage_sorted_mask_ |= static_cast<std::uint8_t>(1U << rank);
+    if (remaining <= 48U) {
+        for (std::size_t i = cursor + 1U; i < end; ++i) {
+            const Candidate value = staged_[i];
+            std::size_t j = i;
+            while (j > cursor && value < staged_[j - 1U]) {
+                staged_[j] = staged_[j - 1U];
+                --j;
             }
-            if (best_slot != cursor) {
-                std::swap(staged_[cursor], staged_[best_slot]);
-            }
-        } else {
-            stage_sorted_mask_ |= rank_bit;
-            if (remaining <= 48U) {
-                for (std::size_t i = cursor + 1U; i < end; ++i) {
-                    const Candidate value = staged_[i];
-                    std::size_t j = i;
-                    while (j > cursor && value < staged_[j - 1U]) {
-                        staged_[j] = staged_[j - 1U];
-                        --j;
-                    }
-                    staged_[j] = value;
-                }
-            } else {
-                std::sort(staged_.begin() + cursor, staged_.begin() + end,
-                          [](const Candidate lhs, const Candidate rhs) {
-                              return lhs < rhs;
-                          });
-            }
+            staged_[j] = value;
         }
-    }
-    stage_cursor_[rank] = static_cast<std::uint16_t>(cursor + 1U);
-    return cursor;
-}
-
-void SearchMovePicker::advance_stage() noexcept {
-    switch (stage_) {
-    case Stage::tt:
-        stage_ = mode_ == Mode::evasion ? Stage::evasions : Stage::good_captures;
-        break;
-    case Stage::good_captures:
-        stage_ = mode_ == Mode::quiescence ? Stage::quiet_checks : Stage::good_quiets;
-        break;
-    case Stage::good_quiets:
-        stage_ = Stage::bad_captures;
-        break;
-    case Stage::bad_captures:
-        stage_ = mode_ == Mode::main ? Stage::bad_quiets : Stage::done;
-        break;
-    case Stage::bad_quiets:
-    case Stage::quiet_checks:
-        stage_ = Stage::done;
-        break;
-    case Stage::evasions:
-    case Stage::done:
-        stage_ = Stage::done;
-        break;
+    } else {
+        std::sort(staged_.begin() + cursor, staged_.begin() + end,
+                  [](const Candidate lhs, const Candidate rhs) {
+                      return lhs < rhs;
+                  });
     }
 }
 
@@ -860,119 +766,98 @@ int SearchMovePicker::resolved_capture_priority(
     return capture_priority_no_tt(ordering_.tables_, emitted_metadata_);
 }
 
-const MoveMetadata* SearchMovePicker::next() {
+const MoveMetadata* SearchMovePicker::next_main() {
     for (;;) {
-        if (stage_ == Stage::done) {
-            return nullptr;
-        }
-        if (stage_ == Stage::tt) {
-            if (const MoveMetadata* tt = emit_tt(); tt != nullptr) {
-                advance_stage();
-                return tt;
+        if (stage_ == Stage::good_quiets) {
+            if (skip_quiets_) {
+                stage_ = Stage::bad_captures;
+                continue;
             }
-            advance_stage();
-            continue;
-        }
-        if (mode_ == Mode::quiescence) {
-            if (!captures_prepared_) {
-                prepare_quiescence_candidates();
+            if (!quiets_prepared_) [[unlikely]] {
+                prepare_main_quiets_deferred();
             }
-            const std::size_t rank = static_cast<std::size_t>(stage_);
-            if (stage_cursor_[rank] < stage_end_[rank]) {
-                if (stage_ == Stage::quiet_checks && !quiet_checks_scored_) {
-                    score_quiescence_quiet_checks();
-                }
-                const std::size_t slot = pick_next_in_stage(rank);
-                const Candidate candidate = staged_[slot];
-                const std::size_t source_index = candidate_source_index(candidate);
-                emitted_metadata_ = moves_[source_index];
-                if (emitted_metadata_.is_capture()) {
-                    emitted_metadata_.see_score = see_scores_[source_index];
-                    emitted_metadata_.see_computed = true;
-                }
-                emitted_metadata_.ordering_score = candidate_priority(candidate);
-                return &emitted_metadata_;
-            }
-            advance_stage();
-            continue;
-        }
-        // Quiet checks, killers, and proven counters receive large priority
-        // bonuses inside the good-quiet stage.  Once a cut node decides to
-        // skip quiets, the remaining quiet prefix and tail are both deferred;
-        // captures still flow through their own stages.
-        if (skip_quiets_ && (stage_ == Stage::good_quiets ||
-                             stage_ == Stage::bad_quiets)) {
-            advance_stage();
-            continue;
-        }
-        if (mode_ == Mode::evasion) {
-            if (!captures_prepared_) {
-                prepare_evasion_candidates();
-            }
-            const std::size_t rank = static_cast<std::size_t>(stage_);
+            constexpr std::size_t rank = static_cast<std::size_t>(Stage::good_quiets);
             if (stage_cursor_[rank] < stage_end_[rank]) {
                 const Candidate candidate = staged_[pick_next_in_stage(rank)];
                 emitted_metadata_ = moves_[candidate_source_index(candidate)];
                 emitted_metadata_.ordering_score = candidate_priority(candidate);
                 return &emitted_metadata_;
             }
-            advance_stage();
+            stage_ = Stage::bad_captures;
+            continue;
+        }
+        if (stage_ == Stage::good_captures) {
+            if (!captures_prepared_) [[unlikely]] {
+                prepare_main_captures();
+            }
+            constexpr std::size_t rank = static_cast<std::size_t>(Stage::good_captures);
+            if (stage_cursor_[rank] < stage_end_[rank]) {
+                const Candidate candidate = staged_[pick_next_in_stage(rank)];
+                const std::size_t source_index = candidate_source_index(candidate);
+                emitted_metadata_ = materialize(source_index);
+                if (emitted_metadata_.is_capture() && !is_good_capture(emitted_metadata_)) {
+                    // Safe in-place reuse: pick_next_in_stage already
+                    // advanced stage_cursor_[good_captures] past the slot
+                    // just popped, so deferred_bad_capture_count_ < cursor
+                    // always holds, quiet stages write above main_captures_end_,
+                    // and see_scores_ is unused elsewhere in Mode::main.
+                    if (deferred_bad_capture_count_ < staged_.size()) {
+                        staged_[deferred_bad_capture_count_++] = pack_candidate(
+                            resolved_capture_priority(source_index, candidate),
+                            0U, source_index);
+                        see_scores_[source_index] = emitted_metadata_.see_score;
+                    }
+                    continue;
+                }
+                emitted_metadata_.ordering_score = emitted_metadata_.is_capture()
+                    ? resolved_capture_priority(source_index, candidate)
+                    : candidate_priority(candidate);
+                return &emitted_metadata_;
+            }
+            stage_ = Stage::good_quiets;
             continue;
         }
         if (stage_ == Stage::bad_captures) {
             if (deferred_bad_capture_index_ < deferred_bad_capture_count_) {
-                const DeferredBadCapture& bad =
-                    deferred_bad_captures_[deferred_bad_capture_index_++];
-                emitted_metadata_ = moves_[bad.source_index];
-                emitted_metadata_.see_score = bad.see_score;
+                const Candidate bad = staged_[deferred_bad_capture_index_++];
+                const std::size_t source_index = candidate_source_index(bad);
+                emitted_metadata_ = moves_[source_index];
+                emitted_metadata_.see_score = see_scores_[source_index];
                 emitted_metadata_.see_computed = true;
                 emitted_metadata_.gives_check = false;
-                emitted_metadata_.ordering_score = bad.ordering_score;
+                emitted_metadata_.ordering_score = candidate_priority(bad);
                 return &emitted_metadata_;
             }
-            advance_stage();
+            stage_ = Stage::bad_quiets;
             continue;
         }
-        if (stage_ == Stage::good_captures) {
-            if (!captures_prepared_) {
-                prepare_main_captures();
+        if (stage_ == Stage::bad_quiets) {
+            if (skip_quiets_) {
+                stage_ = Stage::done;
+                return nullptr;
             }
-        } else if (!quiets_prepared_) {
-            if (defer_quiets_ && mutable_moves_ != nullptr) {
-                main_quiet_start_ = mutable_moves_->size();
-                state_.append_quiet_search_moves_with_metadata(*mutable_moves_);
-                defer_quiets_ = false;
+            if (!quiets_prepared_) [[unlikely]] {
+                prepare_main_quiets_deferred();
             }
-            prepare_main_quiets();
-        }
-        const std::size_t rank = static_cast<std::size_t>(stage_);
-        if (stage_cursor_[rank] < stage_end_[rank]) {
-            const std::size_t candidate_slot = pick_next_in_stage(rank);
-            const Candidate candidate = staged_[candidate_slot];
-            const std::size_t source_index = candidate_source_index(candidate);
-            const int priority = candidate_priority(candidate);
-            if (stage_ != Stage::good_captures) {
-                emitted_metadata_ = moves_[source_index];
-                emitted_metadata_.ordering_score = priority;
+            constexpr std::size_t rank = static_cast<std::size_t>(Stage::bad_quiets);
+            if (stage_cursor_[rank] < stage_end_[rank]) {
+                const Candidate candidate = staged_[pick_next_in_stage(rank)];
+                emitted_metadata_ = moves_[candidate_source_index(candidate)];
+                emitted_metadata_.ordering_score = candidate_priority(candidate);
                 return &emitted_metadata_;
             }
-            emitted_metadata_ = materialize(source_index);
-            if (emitted_metadata_.is_capture() && !is_good_capture(emitted_metadata_)) {
-                if (deferred_bad_capture_count_ < deferred_bad_captures_.size()) {
-                    deferred_bad_captures_[deferred_bad_capture_count_++] =
-                        DeferredBadCapture{
-                            static_cast<std::uint16_t>(source_index),
-                            emitted_metadata_.see_score,
-                            resolved_capture_priority(source_index, candidate)};
-                }
-                continue;
-            }
-            emitted_metadata_.ordering_score = emitted_metadata_.is_capture()
-                ? resolved_capture_priority(source_index, candidate)
-                : priority;
-            return &emitted_metadata_;
+            stage_ = Stage::done;
+            return nullptr;
         }
-        advance_stage();
+        if (stage_ == Stage::tt) {
+            if (const MoveMetadata* tt = emit_tt(); tt != nullptr) {
+                stage_ = Stage::good_captures;
+                return tt;
+            }
+            stage_ = Stage::good_captures;
+            continue;
+        }
+        return nullptr;
     }
 }
 

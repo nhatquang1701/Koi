@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "koi/detail/search_ordering_tables.hpp"
@@ -143,12 +144,102 @@ public:
                      const SearchHistoryContext* history_context, Mode mode,
                      Move excluded_move = Move::no_move(),
                      MoveMetadataList* mutable_moves = nullptr,
-                     std::optional<Color> side_to_move_hint = std::nullopt) noexcept;
+                     std::optional<Color> side_to_move_hint = std::nullopt) noexcept
+        : ordering_(ordering), state_(state), moves_(moves),
+          history_context_(history_context), tt_move_(tt_move),
+          excluded_move_(excluded_move), mode_(mode), stage_(first_stage()),
+          mutable_moves_(mutable_moves), defer_quiets_(mutable_moves != nullptr),
+          side_to_move_(side_to_move_hint.value_or(Color::white)),
+          side_to_move_ready_(side_to_move_hint.has_value()) {}
 
     void set_lazy_history(const HistoryInitFn fn, void* const ctx) noexcept {
         history_init_fn_ = fn;
         history_init_ctx_ = ctx;
     }
+
+    // Mode-specialized inline entry points used by quiescence() and negamax()
+    // where the picker mode is statically known at the call site. Keeping the
+    // hot stage checks and short incremental pick inline eliminates cross-TU
+    // dispatch overhead on every move while keeping cold preparation out of line.
+    [[nodiscard]] const MoveMetadata* next_quiescence() {
+        for (;;) {
+            if (stage_ == Stage::good_captures) {
+                if (!captures_prepared_) [[unlikely]] {
+                    prepare_quiescence_candidates();
+                }
+                constexpr std::size_t rank = static_cast<std::size_t>(Stage::good_captures);
+                if (stage_cursor_[rank] < stage_end_[rank]) {
+                    const Candidate candidate = staged_[pick_next_in_stage(rank)];
+                    const std::size_t source_index = candidate_source_index(candidate);
+                    emitted_metadata_ = moves_[source_index];
+                    if (emitted_metadata_.is_capture()) {
+                        emitted_metadata_.see_score = see_scores_[source_index];
+                        emitted_metadata_.see_computed = true;
+                    }
+                    emitted_metadata_.ordering_score = candidate_priority(candidate);
+                    return &emitted_metadata_;
+                }
+                stage_ = Stage::quiet_checks;
+                continue;
+            }
+            if (stage_ == Stage::quiet_checks) {
+                constexpr std::size_t rank = static_cast<std::size_t>(Stage::quiet_checks);
+                if (stage_cursor_[rank] < stage_end_[rank]) {
+                    if (!quiet_checks_scored_) [[unlikely]] {
+                        score_quiescence_quiet_checks();
+                    }
+                    const Candidate candidate = staged_[pick_next_in_stage(rank)];
+                    const std::size_t source_index = candidate_source_index(candidate);
+                    emitted_metadata_ = moves_[source_index];
+                    emitted_metadata_.ordering_score = candidate_priority(candidate);
+                    return &emitted_metadata_;
+                }
+                stage_ = Stage::done;
+                return nullptr;
+            }
+            if (stage_ == Stage::tt) {
+                if (const MoveMetadata* tt = emit_tt(); tt != nullptr) {
+                    stage_ = Stage::good_captures;
+                    return tt;
+                }
+                stage_ = Stage::good_captures;
+                continue;
+            }
+            return nullptr;
+        }
+    }
+
+    [[nodiscard]] const MoveMetadata* next_evasion() {
+        for (;;) {
+            if (stage_ == Stage::evasions) {
+                if (!captures_prepared_) [[unlikely]] {
+                    prepare_evasion_candidates();
+                }
+                constexpr std::size_t rank = static_cast<std::size_t>(Stage::evasions);
+                if (stage_cursor_[rank] < stage_end_[rank]) {
+                    const Candidate candidate = staged_[pick_next_in_stage(rank)];
+                    emitted_metadata_ = moves_[candidate_source_index(candidate)];
+                    emitted_metadata_.ordering_score = candidate_priority(candidate);
+                    return &emitted_metadata_;
+                }
+                stage_ = Stage::done;
+                return nullptr;
+            }
+            if (stage_ == Stage::tt) {
+                if (const MoveMetadata* tt = emit_tt(); tt != nullptr) {
+                    stage_ = Stage::evasions;
+                    return tt;
+                }
+                stage_ = Stage::evasions;
+                continue;
+            }
+            return nullptr;
+        }
+    }
+
+    // Kept out of line to avoid inflating negamax()'s register pressure while
+    // keeping quiescence() and evasion() hot paths inline.
+    [[nodiscard]] const MoveMetadata* next_main();
 
     // Emits the next candidate, or nullptr when no stage remains.  The
     // returned record lives in the picker's emission scratch and is valid
@@ -156,7 +247,17 @@ public:
     // iteration and finish with it before advancing the picker.  A picker
     // instance is driven from one place at a time, and recursive nodes use
     // their own picker objects, so live records never share scratch.
-    [[nodiscard]] const MoveMetadata* next();
+    [[nodiscard]] const MoveMetadata* next() {
+        switch (mode_) {
+        case Mode::main:
+            return next_main();
+        case Mode::quiescence:
+            return next_quiescence();
+        case Mode::evasion:
+            return next_evasion();
+        }
+        return nullptr;
+    }
 
     // Called by a cut node after enough forcing moves have been searched. The
     // current candidate is preserved, while later quiet stages are skipped in
@@ -196,19 +297,79 @@ private:
 #define KOI_PICKER_NOINLINE
 #endif
 
+    static constexpr std::size_t kIncrementalPickPrefix = 6U;
+
+    // Ascending 64-bit packed candidate record:
+    // - bits [63..32]: inverted sign-flipped priority (priority descending)
+    // - bits [31..9]:  inj. move_tie_break_key (max 20,804 < 2^15, fits in 23 bits)
+    // - bits [8..0]:   source_index in `moves_` (< 512)
+    static_assert(((64U * 64U + 64U) * 5U + 4U) < (1ULL << 23U),
+                  "tie_break key must fit in bits [31..9]");
+
+    [[nodiscard]] static constexpr Candidate pack_candidate(
+        const int priority, const std::uint32_t tie_break, const std::size_t index) noexcept {
+        const std::uint32_t inverted = ~(static_cast<std::uint32_t>(priority) ^ 0x80000000U);
+        return (static_cast<std::uint64_t>(inverted) << 32U) |
+            (static_cast<std::uint64_t>(tie_break) << 9U) |
+            static_cast<std::uint64_t>(index);
+    }
+
+    [[nodiscard]] static constexpr std::size_t candidate_source_index(
+        const Candidate candidate) noexcept {
+        return static_cast<std::size_t>(candidate & 0x1FFU);
+    }
+
+    [[nodiscard]] static constexpr int candidate_priority(const Candidate candidate) noexcept {
+        return static_cast<int>(static_cast<std::int32_t>(
+            ~static_cast<std::uint32_t>(candidate >> 32U) ^ 0x80000000U));
+    }
+
     [[nodiscard]] bool is_good_capture(const MoveMetadata& metadata) const noexcept;
-    [[nodiscard]] Stage first_stage() const noexcept;
+    [[nodiscard]] Stage first_stage() const noexcept {
+        if (tt_move_.has_value()) {
+            return Stage::tt;
+        }
+        return mode_ == Mode::evasion ? Stage::evasions : Stage::good_captures;
+    }
     [[nodiscard]] MoveMetadata materialize(std::size_t index);
     KOI_PICKER_NOINLINE void prepare_quiescence_candidates();
     KOI_PICKER_NOINLINE void prepare_evasion_candidates();
     KOI_PICKER_NOINLINE void prepare_main_captures();
+    KOI_PICKER_NOINLINE void prepare_main_quiets_deferred();
     KOI_PICKER_NOINLINE void prepare_main_quiets();
     template <bool AllCont, bool SkipLowPly>
     void prepare_main_quiets_impl(Color side, const SearchOrderingTables::QuietHistoryBatch& quiet_batch);
     KOI_PICKER_NOINLINE void score_quiescence_quiet_checks();
-    [[nodiscard]] std::size_t pick_next_in_stage(std::size_t rank) noexcept;
+    KOI_PICKER_NOINLINE void sort_stage_tail(std::size_t rank) noexcept;
+    [[nodiscard]] std::size_t pick_next_in_stage(const std::size_t rank) noexcept {
+        const std::size_t begin = stage_begin_[rank];
+        const std::size_t end = stage_end_[rank];
+        const std::size_t cursor = stage_cursor_[rank];
+        const std::uint8_t rank_bit = static_cast<std::uint8_t>(1U << rank);
+        if ((stage_sorted_mask_ & rank_bit) == 0U) {
+            const std::size_t remaining = end - cursor;
+            if (remaining <= 1U) {
+                stage_sorted_mask_ |= rank_bit;
+            } else if (cursor - begin < kIncrementalPickPrefix) {
+                std::size_t best_slot = cursor;
+                Candidate best_key = staged_[cursor];
+                for (std::size_t probe = cursor + 1U; probe < end; ++probe) {
+                    if (staged_[probe] < best_key) {
+                        best_key = staged_[probe];
+                        best_slot = probe;
+                    }
+                }
+                if (best_slot != cursor) {
+                    std::swap(staged_[cursor], staged_[best_slot]);
+                }
+            } else {
+                sort_stage_tail(rank);
+            }
+        }
+        stage_cursor_[rank] = static_cast<std::uint16_t>(cursor + 1U);
+        return cursor;
+    }
 #undef KOI_PICKER_NOINLINE
-    void advance_stage() noexcept;
     [[nodiscard]] const MoveMetadata* emit_tt();
     [[nodiscard]] int resolved_capture_priority(std::size_t source_index,
                                                 std::uint64_t candidate) const;
@@ -250,15 +411,6 @@ private:
     std::array<std::uint16_t, kStageRankCount> stage_end_;
     std::array<std::uint16_t, kStageRankCount> stage_cursor_;
     std::uint8_t stage_sorted_mask_ = 0;
-    struct DeferredBadCapture {
-        std::uint16_t source_index;
-        std::int16_t see_score;
-        int ordering_score;
-    };
-    // Keep deferred bad captures compactly with their materialized SEE and
-    // priority (checking captures stay in good_captures, so gives_check is
-    // always false here).
-    std::array<DeferredBadCapture, kMaximumLegalMoves> deferred_bad_captures_;
     // Emission scratch for next(): every return path writes it before the
     // pointer is handed out, and the following emitted record overwrites it.
     // Deliberately uninitialized: MoveMetadata has no meaningful empty value

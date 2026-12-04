@@ -876,7 +876,8 @@ int SearchContext::quiescence(GameState& state, int alpha, int beta, int ply,
         const int futility_base = !checked && best > -kMateThreshold ?
             best + kQuiescenceFutilityMargin : -kInfinity;
         int move_count = 0;
-        while (const MoveMetadata* candidate = picker.next()) {
+        while (const MoveMetadata* candidate =
+                   checked ? picker.next_evasion() : picker.next_quiescence()) {
             const MoveMetadata& metadata = *candidate;
             // The stop flags are already sampled once per node entry
             // (count_node above), so no per-candidate interrupt check is
@@ -1872,7 +1873,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                     picker->skip_quiet_moves();
                 }
             }
-            return picker->next();
+            return checked ? picker->next_evasion() : picker->next_main();
         };
         // A claimable draw is an implicit zero-valued option for the side to
         // move. Keep it as the initial floor while still searching every
