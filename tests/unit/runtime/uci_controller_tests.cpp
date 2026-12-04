@@ -105,7 +105,7 @@ ControllerResult run_controller_in_directory(std::string_view transcript,
     std::ostringstream output;
     std::ostringstream diagnostics;
     UciController controller(input, output, diagnostics, koi::SearchService{
-        std::make_shared<koi::test::MaterialEvaluator>()}, directory);
+        std::make_shared<koi::test::MaterialEvaluator>(), {}, 1}, directory);
     return {controller.run(), output.str(), diagnostics.str()};
 }
 
@@ -115,7 +115,7 @@ ControllerResult run_controller_with_autodiscovery(std::string_view transcript,
     std::ostringstream output;
     std::ostringstream diagnostics;
     UciController controller(input, output, diagnostics, koi::SearchService{
-        std::make_shared<koi::test::MaterialEvaluator>()}, {}, autodiscovered);
+        std::make_shared<koi::test::MaterialEvaluator>(), {}, 1}, {}, autodiscovered);
     return {controller.run(), output.str(), diagnostics.str()};
 }
 koi::GameState position_after(const std::vector<std::string_view>& moves) {
@@ -1509,7 +1509,7 @@ void test_ponderhit_continues_the_ponder_search_in_place() {
     int exit_code = -1;
     std::thread controller_thread([&] {
         UciController controller(input_stream, output, diagnostics,
-                                 koi::SearchService{std::make_shared<koi::test::MaterialEvaluator>()},
+                                 koi::SearchService{std::make_shared<koi::test::MaterialEvaluator>(), {}, 1},
                                  files.path());
         exit_code = controller.run();
     });
@@ -1561,7 +1561,7 @@ void test_large_hash_option_is_capped_without_crashing_the_controller() {
     std::ostringstream diagnostics;
     UciController controller(input, output, diagnostics,
                               koi::SearchService{std::make_shared<koi::test::MaterialEvaluator>(),
-                                                 std::move(policy)});
+                                                 std::move(policy), 1});
     require(controller.run() == 0, "a capped large hash request must not crash the controller");
     require(output.str().find("info string hash requested 4096 MB effective ") != std::string::npos,
             "a reduced large hash request must be reported as valid UCI info");
@@ -1590,7 +1590,7 @@ void test_hash_allocation_failure_preserves_table_and_controller() {
     std::ostringstream diagnostics;
     UciController controller(input, output, diagnostics,
                               koi::SearchService{std::make_shared<koi::test::MaterialEvaluator>(),
-                                                 std::move(policy)});
+                                                 std::move(policy), 1});
     require(controller.run() == 0,
             "a failed hash allocation must not crash the controller");
     require(diagnostics.str().empty(),
@@ -1617,7 +1617,7 @@ void test_immediate_ponderhit_without_observed_reply_still_answers() {
     int exit_code = -1;
     std::thread controller_thread([&] {
         UciController controller(input_stream, output, diagnostics,
-                                 koi::SearchService{evaluator});
+                                 koi::SearchService{evaluator, {}, 1});
         exit_code = controller.run();
     });
 
@@ -2178,7 +2178,7 @@ void test_network_overhead_is_learned_from_clock_discrepancy() {
     });
     UciController spaced_controller(
         spaced_in, spaced_out, spaced_diag,
-        koi::SearchService{std::make_shared<koi::test::MaterialEvaluator>()},
+        koi::SearchService{std::make_shared<koi::test::MaterialEvaluator>(), {}, 1},
         spaced_files.path());
     const int spaced_exit = spaced_controller.run();
     spaced_releaser.join();
@@ -2862,7 +2862,7 @@ void test_xboard_cecp_numeric_bounds_and_playother() {
     int exit_code = -1;
     std::thread controller_thread([&] {
         UciController controller(input_stream, output, diagnostics,
-                                 koi::SearchService{evaluator});
+                                 koi::SearchService{evaluator, {}, 1});
         exit_code = controller.run();
     });
     require(evaluator->wait_for_started(std::chrono::seconds(5)),
@@ -2900,7 +2900,7 @@ void test_cross_protocol_switch_stops_active_search_and_preserves_cyclone() {
         int exit_code = -1;
         std::thread controller_thread([&] {
             UciController controller(input_stream, output, diagnostics,
-                                     koi::SearchService{evaluator});
+                                     koi::SearchService{evaluator, {}, 1});
             exit_code = controller.run();
         });
         require(evaluator->wait_for_started(std::chrono::seconds(5)),
@@ -2959,7 +2959,7 @@ void test_xboard_terminal_and_failure_replies_stay_protocol_clean() {
             "quit\n");
         std::ostringstream output;
         std::ostringstream diagnostics;
-        UciController controller(input, output, diagnostics, koi::SearchService{evaluator});
+        UciController controller(input, output, diagnostics, koi::SearchService{evaluator, {}, 1});
         require(controller.run() == 0 && diagnostics.str().empty(),
                 "XBoard failing search must return cleanly without crashing");
         const std::vector<std::string> lines = output_lines(output.str());
@@ -3001,7 +3001,7 @@ void test_xboard_terminal_and_failure_replies_stay_protocol_clean() {
             "quit\n");
         std::ostringstream output;
         std::ostringstream diagnostics;
-        UciController controller(input, output, diagnostics, koi::SearchService{evaluator});
+        UciController controller(input, output, diagnostics, koi::SearchService{evaluator, {}, 1});
         require(controller.run() == 0 && diagnostics.str().empty(),
                 "failing ponder search followed by duplicate ponderhit must exit cleanly");
         const std::vector<std::string> lines = output_lines(output.str());
@@ -4235,7 +4235,7 @@ void test_utf8_uci_asset_paths_and_book_completion_idle_state() {
     std::ostringstream diagnostics;
     koi::UciController controller(
         input, output, diagnostics,
-        koi::SearchService(std::make_shared<koi::test::MaterialEvaluator>()), temp.path());
+        koi::SearchService(std::make_shared<koi::test::MaterialEvaluator>(), {}, 1), temp.path());
     const int exit_code = controller.run();
     const std::string text = output.str();
     require(exit_code == 0 && diagnostics.str().empty(),
@@ -4620,7 +4620,7 @@ void test_auto_syzygy_load_after_interrupted_perft_and_ponderhit_infinite_wait()
             std::ostringstream diagnostics;
             koi::UciController controller(
                 input, output, diagnostics,
-                koi::SearchService(std::make_shared<koi::test::MaterialEvaluator>()), temp.path());
+                koi::SearchService(std::make_shared<koi::test::MaterialEvaluator>(), {}, 1), temp.path());
             require(controller.run() == 0 && diagnostics.str().empty(),
                     "go perft 1 session must exit cleanly");
             const std::string text = output.str();
@@ -4635,7 +4635,7 @@ void test_auto_syzygy_load_after_interrupted_perft_and_ponderhit_infinite_wait()
             std::ostringstream diagnostics;
             koi::UciController controller(
                 input, output, diagnostics,
-                koi::SearchService(std::make_shared<koi::test::MaterialEvaluator>()), temp.path());
+                koi::SearchService(std::make_shared<koi::test::MaterialEvaluator>(), {}, 1), temp.path());
             require(controller.run() == 0 && diagnostics.str().empty(),
                     "go depth 1 interrupting perft must exit cleanly");
             const std::string text = output.str();
@@ -4700,7 +4700,7 @@ void test_syzygy_probe_limit_preserves_lazy_auto_discovery() {
         std::ostringstream diagnostics;
         koi::UciController controller(
             input, output, diagnostics,
-            koi::SearchService(std::make_shared<koi::test::MaterialEvaluator>()), temp.path());
+            koi::SearchService(std::make_shared<koi::test::MaterialEvaluator>(), {}, 1), temp.path());
         require(controller.run() == 0 && diagnostics.str().empty(),
                 "SyzygyProbeLimit followed by empty SyzygyPath must exit cleanly");
         const std::string text = output.str();
@@ -4721,7 +4721,7 @@ void test_syzygy_probe_limit_preserves_lazy_auto_discovery() {
         std::ostringstream diagnostics;
         koi::UciController controller(
             input, output, diagnostics,
-            koi::SearchService(std::make_shared<koi::test::MaterialEvaluator>()), temp.path());
+            koi::SearchService(std::make_shared<koi::test::MaterialEvaluator>(), {}, 1), temp.path());
         require(controller.run() == 0 && diagnostics.str().empty(),
                 "SyzygyProbeLimit before isready must exit cleanly");
         const std::string text = output.str();

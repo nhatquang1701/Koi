@@ -994,7 +994,7 @@ set_tests_properties(
 )
 set_tests_properties(transposition_table_tests PROPERTIES LABELS "unit;runtime")
 set_tests_properties(search_service_tests PROPERTIES LABELS "unit;search")
-set_tests_properties(koi_soak_tests PROPERTIES LABELS "unit;runtime")
+set_tests_properties(koi_soak_tests PROPERTIES LABELS "unit;runtime" PROCESSORS 2)
 set_tests_properties(cli_support_tests uci_controller_tests PROPERTIES LABELS "unit;runtime")
 set_tests_properties(
     koi_search_tests_1of4 koi_search_tests_2of4 koi_search_tests_3of4 koi_search_tests_4of4
