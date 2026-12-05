@@ -93,6 +93,89 @@ std::chrono::milliseconds nonnegative_difference(std::chrono::milliseconds left,
 constexpr std::chrono::milliseconds kSingleMoveOptimumCap{150};
 constexpr std::chrono::milliseconds kConfirmedMateOptimumCap{250};
 
+enum class PacingRegime {
+    normal,
+    scramble,
+    emergency,
+};
+
+[[nodiscard]] constexpr PacingRegime classify_regime(
+    const bool emergency_pacing, const bool sudden_death_scramble) noexcept {
+    if (emergency_pacing) {
+        return PacingRegime::emergency;
+    }
+    return sudden_death_scramble ? PacingRegime::scramble : PacingRegime::normal;
+}
+
+template <typename T>
+[[nodiscard]] constexpr T pick_by_regime(
+    const PacingRegime regime, const T emergency_val,
+    const T scramble_val, const T normal_val) noexcept {
+    switch (regime) {
+        case PacingRegime::emergency: return emergency_val;
+        case PacingRegime::scramble: return scramble_val;
+        case PacingRegime::normal: return normal_val;
+    }
+    return normal_val;
+}
+
+void scale_permille_by(std::uint64_t& scale_permille,
+                       const std::uint64_t factor_permille) noexcept {
+    scale_permille = (scale_permille * factor_permille) / 1000ULL;
+}
+
+[[nodiscard]] std::chrono::milliseconds single_move_optimum_budget(
+    const std::chrono::milliseconds soft_budget) noexcept {
+    return std::min(
+        soft_budget,
+        std::min(kSingleMoveOptimumCap,
+                 std::max(std::chrono::milliseconds{2}, soft_budget / 8)));
+}
+
+[[nodiscard]] std::chrono::milliseconds predicted_next_iteration(
+    const std::chrono::milliseconds last_iteration_elapsed,
+    const std::uint32_t branching_permille) noexcept {
+    return scale_fraction(last_iteration_elapsed, branching_permille, 1000);
+}
+
+[[nodiscard]] std::chrono::milliseconds compute_effective_overhead(
+    const std::chrono::milliseconds remaining,
+    const std::uint32_t move_overhead_ms,
+    const std::uint32_t observed_overhead_ms,
+    const bool dynamic_move_overhead) noexcept {
+    std::uint32_t effective_overhead_ms =
+        std::max(move_overhead_ms, observed_overhead_ms);
+    if (dynamic_move_overhead) {
+        // Scale proportionally on bullet clocks (2% of the remaining clock,
+        // 10..100 ms), while never undercutting observed GUI/network latency
+        // or an explicit Move Overhead configured above the 30 ms default.
+        const std::int64_t derived =
+            std::clamp<std::int64_t>(remaining.count() / 50, 10, 100);
+        const std::uint32_t floor_ms = std::max<std::uint32_t>(
+            observed_overhead_ms, move_overhead_ms > 30U ? move_overhead_ms : 0U);
+        effective_overhead_ms =
+            std::max(static_cast<std::uint32_t>(derived), floor_ms);
+    }
+    return std::chrono::milliseconds{
+        static_cast<std::chrono::milliseconds::rep>(std::min<std::uint64_t>(
+            effective_overhead_ms,
+            static_cast<std::uint64_t>(
+                std::numeric_limits<std::chrono::milliseconds::rep>::max())))};
+}
+
+[[nodiscard]] std::chrono::milliseconds compute_clock_reserve(
+    const std::chrono::milliseconds remaining,
+    const std::chrono::milliseconds overhead) noexcept {
+    // Always protect at least two effective move overheads (unbounded by the
+    // 750 ms proportional reserve cap) so high-latency network links keep a
+    // real buffer before flagging.
+    const auto two_overheads = saturating_add(overhead, overhead);
+    const auto proportional_reserve = std::min(
+        std::chrono::milliseconds{750},
+        std::max(std::chrono::milliseconds{50}, scale_duration(remaining, 3)));
+    return std::min(remaining, std::max(proportional_reserve, two_overheads));
+}
+
 std::uint32_t continuous_horizon(const bool has_increment, const int game_phase,
                                    const std::uint16_t fullmove) noexcept {
     if (game_phase < 0 || fullmove == 0) {
@@ -139,6 +222,139 @@ std::uint32_t continuous_horizon(const bool has_increment, const int game_phase,
         return mid_horizon - ((mid_horizon - end_horizon) * (fullmove - 32U) + 6U) / 12U;
     }
     return end_horizon;
+}
+
+[[nodiscard]] std::uint32_t compute_clock_horizon(
+    const SearchLimits& limits, const Color side_to_move,
+    const ClockLimit& clock, const RootTimingContext& root_context,
+    const std::chrono::milliseconds remaining,
+    const std::chrono::milliseconds usable) noexcept {
+    if (limits.moves_to_go.has_value()) {
+        return std::max<std::uint32_t>(1, *limits.moves_to_go);
+    }
+    const bool has_increment = clock.increment > std::chrono::milliseconds::zero();
+    std::uint32_t default_horizon = continuous_horizon(
+        has_increment, root_context.game_phase, root_context.fullmove_number);
+    const auto ramp_clock = std::min(
+        remaining, saturating_add(usable, std::chrono::milliseconds{750}));
+    if (!has_increment &&
+        ramp_clock > std::chrono::milliseconds{3'000} &&
+        ramp_clock < std::chrono::milliseconds{15'000}) {
+        // Sudden-death pre-emergency ramp (3..15 s): smoothly stretch the
+        // horizon up to +12% before emergency pacing engages so rapid or
+        // high-latency clocks do not hit the emergency floor at full burn rate.
+        const std::uint64_t deficit_ms =
+            static_cast<std::uint64_t>(15'000 - ramp_clock.count());
+        const std::uint64_t stretch_permille =
+            1000ULL + (deficit_ms * 120ULL) / 12'000ULL;
+        default_horizon = static_cast<std::uint32_t>(
+            (static_cast<std::uint64_t>(default_horizon) * stretch_permille + 500ULL) /
+            1000ULL);
+    }
+
+    const std::optional<ClockLimit>& opponent_clock = side_to_move == Color::white ?
+        limits.black_clock : limits.white_clock;
+    if (opponent_clock.has_value()) {
+        const auto opp_remaining = std::max(
+            opponent_clock->remaining, std::chrono::milliseconds::zero());
+        if (!has_increment &&
+            opp_remaining > std::chrono::milliseconds::zero() &&
+            opp_remaining <= std::chrono::milliseconds{5'000} &&
+            remaining >= std::chrono::milliseconds{15'000} &&
+            remaining >= scale_fraction(opp_remaining, 3, 1)) {
+            default_horizon = (default_horizon * 120U + 50U) / 100U;
+        } else if (remaining < opp_remaining / 2 &&
+                   remaining < std::chrono::milliseconds{60'000} &&
+                   opp_remaining >= std::chrono::milliseconds{10'000} &&
+                   clock.increment <= std::chrono::milliseconds{2'000}) {
+            default_horizon = (default_horizon * 115U + 50U) / 100U;
+        } else if (opp_remaining > std::chrono::milliseconds::zero() &&
+                   remaining > saturating_add(opp_remaining, opp_remaining) &&
+                   remaining >= std::chrono::milliseconds{30'000}) {
+            const std::uint32_t floor_h = has_increment ? 22U : 38U;
+            default_horizon = std::max(
+                floor_h, (default_horizon * 92U + 50U) / 100U);
+        }
+    }
+    return std::max<std::uint32_t>(1, default_horizon);
+}
+
+struct IncrementCredit {
+    std::chrono::milliseconds net_increment{0};
+    std::chrono::milliseconds credit{0};
+};
+
+[[nodiscard]] IncrementCredit compute_increment_credit(
+    const ClockLimit& clock, const std::chrono::milliseconds overhead,
+    const std::chrono::milliseconds remaining,
+    const std::chrono::milliseconds usable,
+    const bool has_moves_to_go) noexcept {
+    // The increment credit only spends net post-overhead increment when low on
+    // time (<= 15 increments remaining) or on high-latency links, and is
+    // capped at a quarter of usable time to prevent bleeding past zero.
+    const bool has_increment = clock.increment > std::chrono::milliseconds::zero();
+    const auto net_increment = nonnegative_difference(clock.increment, overhead);
+    const auto low_inc_threshold = scale_fraction(clock.increment, 15, 1);
+    const bool use_net_increment_credit = has_increment &&
+        (overhead > std::chrono::milliseconds{100} ||
+         (!has_moves_to_go && remaining <= low_inc_threshold));
+    const auto raw_inc_credit = use_net_increment_credit
+        ? three_quarters(net_increment)
+        : three_quarters(clock.increment);
+    return IncrementCredit{
+        net_increment,
+        std::min(raw_inc_credit, scale_fraction(usable, 1, 4))};
+}
+
+void apply_emergency_budget_cap(
+    const SearchLimits& limits, TimeManagementStats& timing,
+    const std::chrono::milliseconds increment_credit,
+    const bool hard_position) noexcept {
+    // A multi-move extension is unsafe when the entire remaining clock is only
+    // a few seconds. Pace low-clock searches tightly while giving verified
+    // hard positions a bounded extension.
+    const std::uint32_t emergency_horizon = limits.moves_to_go.has_value()
+        ? std::max<std::uint32_t>(2U, timing.horizon)
+        : std::max<std::uint32_t>(10U, timing.horizon / 2);
+    const auto emergency_base = timing.usable / emergency_horizon;
+    const auto emergency_soft = std::min(
+        timing.usable, saturating_add(emergency_base, increment_credit));
+    const auto emergency_extension = hard_position
+        ? std::max(std::chrono::milliseconds{15}, emergency_base * 2)
+        : std::max(std::chrono::milliseconds{5}, emergency_base / 2);
+    const auto emergency_hard = std::min(
+        timing.usable, saturating_add(emergency_soft, emergency_extension));
+    timing.soft_budget = std::min(timing.soft_budget, emergency_soft);
+    timing.hard_budget = std::min(timing.hard_budget, emergency_hard);
+    timing.hard_budget = std::max(timing.hard_budget, timing.soft_budget);
+}
+
+void apply_flag_proof_ceiling(
+    const SearchLimits& limits, const std::chrono::milliseconds remaining,
+    const std::chrono::milliseconds overhead,
+    TimeManagementStats& timing) noexcept {
+    // Applied last so no upstream heuristic can spend the whole usable clock:
+    // a single move may only ever spend its maximum fraction ceiling and must
+    // leave a safety margin covering overhead and teardown.
+    const auto hard_safety = std::max(
+        saturating_add(overhead, saturating_add(overhead, std::chrono::milliseconds{15})),
+        std::min(std::chrono::milliseconds{50}, remaining / 20));
+    const auto usable_ceiling = nonnegative_difference(timing.usable, hard_safety);
+    const std::uint64_t max_fraction_den =
+        (limits.moves_to_go.has_value() && *limits.moves_to_go <= 3U)
+            ? (*limits.moves_to_go == 1U ? 4ULL : (*limits.moves_to_go == 2U ? 2ULL : 3ULL))
+            : 4ULL;
+    const std::uint64_t max_fraction_num =
+        (limits.moves_to_go.has_value() && *limits.moves_to_go == 1U) ? 3ULL : 1ULL;
+    const auto fraction_ceiling = std::max(
+        std::chrono::milliseconds{5},
+        scale_fraction(timing.usable, max_fraction_num, max_fraction_den));
+    const auto capped_hard = std::min(
+        std::min(timing.hard_budget, fraction_ceiling), usable_ceiling);
+    // A one-millisecond floor keeps the deadline comparable and still fires on
+    // the first stop check rather than never.
+    timing.hard_budget = std::max(std::chrono::milliseconds{1}, capped_hard);
+    timing.soft_budget = std::min(timing.soft_budget, timing.hard_budget);
 }
 
 } // namespace
@@ -287,111 +503,28 @@ void TimeManager::initialize(Color side_to_move, std::uint8_t speed_percent,
     clock_mode_ = true;
     const auto remaining = std::max(clock->remaining, std::chrono::milliseconds::zero());
     remaining_clock_ = remaining;
-    std::uint32_t effective_overhead_ms = std::max(move_overhead_ms, observed_overhead_ms);
-    if (dynamic_move_overhead_) {
-        // Scale proportionally on bullet clocks (2% of the remaining clock,
-        // 10..100 ms), while never undercutting observed GUI/network latency
-        // or an explicit Move Overhead configured above the 30 ms default.
-        const std::int64_t derived =
-            std::clamp<std::int64_t>(remaining.count() / 50, 10, 100);
-        const std::uint32_t floor_ms = std::max<std::uint32_t>(
-            observed_overhead_ms, move_overhead_ms > 30U ? move_overhead_ms : 0U);
-        effective_overhead_ms = std::max(static_cast<std::uint32_t>(derived), floor_ms);
-    }
-    const auto overhead = std::chrono::milliseconds{
-        static_cast<std::chrono::milliseconds::rep>(std::min<std::uint64_t>(
-            effective_overhead_ms, static_cast<std::uint64_t>(
-                std::numeric_limits<std::chrono::milliseconds::rep>::max())))};
+    const auto overhead = compute_effective_overhead(
+        remaining, move_overhead_ms, observed_overhead_ms, dynamic_move_overhead_);
     timing_.overhead = overhead;
-    // Always protect at least two effective move overheads (unbounded by the
-    // 750 ms proportional reserve cap) so high-latency network links keep a real
-    // buffer before flagging.
-    const auto two_overheads = saturating_add(overhead, overhead);
-    const auto proportional_reserve = std::min(
-        std::chrono::milliseconds{750},
-        std::max(std::chrono::milliseconds{50}, scale_duration(remaining, 3)));
-    timing_.reserve = std::min(remaining, std::max(proportional_reserve, two_overheads));
+    timing_.reserve = compute_clock_reserve(remaining, overhead);
     timing_.usable = nonnegative_difference(remaining, timing_.reserve);
     emergency_pacing_ = remaining <= std::chrono::milliseconds{3000} ||
         timing_.usable <= std::chrono::milliseconds{2000};
     timing_.emergency_pacing = emergency_pacing_;
-    // Horizon: how many moves this allocation plans for.  A GUI may send
-    // `movestogo`, but lichess-bot and most GUIs do not, so the fallback decides
-    // the pacing.  A piecewise-linear ply/phase curve avoids sudden-cliff drops
-    // while pacing the opening calmly, opening up in complex middlegames, and
-    // reacting smoothly to large opponent-clock asymmetries.
-    const bool has_increment = clock->increment > std::chrono::milliseconds::zero();
-    std::uint32_t default_horizon = continuous_horizon(
-        has_increment, root_context_.game_phase, root_context_.fullmove_number);
-    const auto ramp_clock = std::min(
-        remaining, saturating_add(timing_.usable, std::chrono::milliseconds{750}));
-    if (!limits_.moves_to_go.has_value() && !has_increment &&
-        ramp_clock > std::chrono::milliseconds{3'000} &&
-        ramp_clock < std::chrono::milliseconds{15'000}) {
-        // Sudden-death pre-emergency ramp (3..15 s): smoothly stretch the
-        // horizon up to +12% before emergency pacing engages so rapid or
-        // high-latency clocks do not hit the emergency floor at full burn rate.
-        const std::uint64_t deficit_ms =
-            static_cast<std::uint64_t>(15'000 - ramp_clock.count());
-        const std::uint64_t stretch_permille =
-            1000ULL + (deficit_ms * 120ULL) / 12'000ULL;
-        default_horizon = static_cast<std::uint32_t>(
-            (static_cast<std::uint64_t>(default_horizon) * stretch_permille + 500ULL) / 1000ULL);
-    }
-    if (!limits_.moves_to_go.has_value()) {
-        const std::optional<ClockLimit>& opponent_clock = side_to_move == Color::white ?
-            limits_.black_clock : limits_.white_clock;
-        if (opponent_clock.has_value()) {
-            const auto opp_remaining = std::max(
-                opponent_clock->remaining, std::chrono::milliseconds::zero());
-            if (!has_increment &&
-                opp_remaining > std::chrono::milliseconds::zero() &&
-                opp_remaining <= std::chrono::milliseconds{5'000} &&
-                remaining >= std::chrono::milliseconds{15'000} &&
-                remaining >= scale_fraction(opp_remaining, 3, 1)) {
-                default_horizon = (default_horizon * 120U + 50U) / 100U;
-            } else if (remaining < opp_remaining / 2 &&
-                       remaining < std::chrono::milliseconds{60'000} &&
-                       opp_remaining >= std::chrono::milliseconds{10'000} &&
-                       clock->increment <= std::chrono::milliseconds{2'000}) {
-                default_horizon = (default_horizon * 115U + 50U) / 100U;
-            } else if (opp_remaining > std::chrono::milliseconds::zero() &&
-                       remaining > saturating_add(opp_remaining, opp_remaining) &&
-                       remaining >= std::chrono::milliseconds{30'000}) {
-                const std::uint32_t floor_h = has_increment ? 22U : 38U;
-                default_horizon = std::max(
-                    floor_h, (default_horizon * 92U + 50U) / 100U);
-            }
-        }
-    }
-    timing_.horizon = std::max<std::uint32_t>(
-        1, limits_.moves_to_go.value_or(default_horizon));
+    timing_.horizon = compute_clock_horizon(
+        limits_, side_to_move, *clock, root_context_, remaining, timing_.usable);
 
     const auto base_allocation = timing_.usable / timing_.horizon;
-    // The increment credit only spends net post-overhead increment when low on
-    // time (<= 15 increments remaining) and is capped at a quarter of usable
-    // time, preventing fast incremental endgames from bleeding past zero.
-    const auto net_increment = nonnegative_difference(clock->increment, overhead);
-    net_increment_clock_ = net_increment;
-    const auto low_inc_threshold = scale_fraction(clock->increment, 15, 1);
-    const bool use_net_increment_credit = has_increment &&
-        (overhead > std::chrono::milliseconds{100} ||
-         (!limits_.moves_to_go.has_value() && remaining <= low_inc_threshold));
-    const auto raw_inc_credit = use_net_increment_credit
-        ? three_quarters(net_increment)
-        : three_quarters(clock->increment);
-    const auto increment_credit = std::min(raw_inc_credit,
-                                           scale_fraction(timing_.usable, 1, 4));
-    const auto raw_soft = saturating_add(base_allocation, increment_credit);
-    // A single unstable move may only take two base units.  The old increment
-    // case allowed three, which let a 10+2 online game burn 70+ seconds twice in
-    // a row (two-thirds of the move's clock) before the GUI round trip was even
-    // paid; the increment is refunded over subsequent moves, not inside this
-    // one.  Emergency pacing still tightens the low-clock case separately.
+    const IncrementCredit inc = compute_increment_credit(
+        *clock, overhead, remaining, timing_.usable, limits_.moves_to_go.has_value());
+    net_increment_clock_ = inc.net_increment;
+    const auto raw_soft = saturating_add(base_allocation, inc.credit);
+    // A single unstable move may only take two base units on normal clocks
+    // (increment is refunded over subsequent moves, not inside this one).
     const auto hard_units = emergency_pacing_ ? 3 : 2;
     const auto raw_hard = saturating_add(
         scale_fraction(base_allocation, hard_units, 1),
-        scale_fraction(increment_credit, 3, 2));
+        scale_fraction(inc.credit, 3, 2));
     const auto scale_budget = [slow_mover_percent, speed_percent, this](
                                   std::chrono::milliseconds duration) {
         const auto slow = scale_duration(duration, slow_mover_percent);
@@ -401,59 +534,13 @@ void TimeManager::initialize(Color side_to_move, std::uint8_t speed_percent,
     timing_.hard_budget = scale_budget(std::min(raw_hard, timing_.usable));
     timing_.soft_budget = std::min(timing_.soft_budget, timing_.hard_budget);
 
-    // A three-move extension is useful with a normal clock, but it is unsafe
-    // when the entire remaining clock is only a few seconds. Pace low-clock
-    // searches tightly while giving verified hard positions a bounded extension.
     if (emergency_pacing_) {
-        const std::uint32_t emergency_horizon = limits_.moves_to_go.has_value()
-            ? std::max<std::uint32_t>(2U, timing_.horizon)
-            : std::max<std::uint32_t>(10U, timing_.horizon / 2);
-        const auto emergency_base = timing_.usable / emergency_horizon;
-        const auto emergency_soft = std::min(
-            timing_.usable, saturating_add(emergency_base, increment_credit));
-        const auto emergency_extension = hard_position_
-            ? std::max(std::chrono::milliseconds{15}, emergency_base * 2)
-            : std::max(std::chrono::milliseconds{5}, emergency_base / 2);
-        const auto emergency_hard = std::min(
-            timing_.usable, saturating_add(emergency_soft, emergency_extension));
-        timing_.soft_budget = std::min(timing_.soft_budget, emergency_soft);
-        timing_.hard_budget = std::min(timing_.hard_budget, emergency_hard);
-        timing_.hard_budget = std::max(timing_.hard_budget, timing_.soft_budget);
+        apply_emergency_budget_cap(limits_, timing_, inc.credit, hard_position_);
     }
-
-    // Flag-proof ceiling. Every heuristic above (increment credit, position
-    // hardness, a skipped emergency reduction) can raise the hard budget up to
-    // the whole usable clock, which would leave only the reserve between the
-    // engine and a flag once the teardown and the GUI round trip are paid for.
-    // These caps are applied last so nothing can bypass them: a single move may
-    // only ever spend a quarter of the usable clock, and it must always leave a
-    // safety margin that covers the move overhead and search teardown.
-    const auto hard_safety = std::max(
-        saturating_add(overhead, saturating_add(overhead, std::chrono::milliseconds{15})),
-        std::min(std::chrono::milliseconds{50}, remaining / 20));
-    const auto usable_ceiling = nonnegative_difference(timing_.usable, hard_safety);
-    const std::uint64_t max_fraction_den =
-        (limits_.moves_to_go.has_value() && *limits_.moves_to_go <= 3U)
-            ? (*limits_.moves_to_go == 1U ? 4ULL : (*limits_.moves_to_go == 2U ? 2ULL : 3ULL))
-            : 4ULL;
-    const std::uint64_t max_fraction_num =
-        (limits_.moves_to_go.has_value() && *limits_.moves_to_go == 1U) ? 3ULL : 1ULL;
-    const auto fraction_ceiling = std::max(
-        std::chrono::milliseconds{5},
-        scale_fraction(timing_.usable, max_fraction_num, max_fraction_den));
-    const auto capped_hard = std::min(std::min(timing_.hard_budget, fraction_ceiling),
-                                      usable_ceiling);
-    // A one-millisecond floor keeps the deadline comparable and still fires on
-    // the first stop check rather than never.
-    timing_.hard_budget = std::max(std::chrono::milliseconds{1}, capped_hard);
-    timing_.soft_budget = std::min(timing_.soft_budget, timing_.hard_budget);
-    timing_.optimum_budget = timing_.soft_budget;
-    if (root_context_.legal_move_count == 1) {
-        timing_.optimum_budget = std::min(
-            timing_.soft_budget,
-            std::min(kSingleMoveOptimumCap,
-                     std::max(std::chrono::milliseconds{2}, timing_.soft_budget / 8)));
-    }
+    apply_flag_proof_ceiling(limits_, remaining, overhead, timing_);
+    timing_.optimum_budget = root_context_.legal_move_count == 1
+        ? single_move_optimum_budget(timing_.soft_budget)
+        : timing_.soft_budget;
     if (preserve_observations && last_observed_depth_ > 0) {
         update_optimum_budget();
     }
@@ -554,12 +641,13 @@ bool TimeManager::should_stop(std::uint64_t nodes) const noexcept {
 void TimeManager::observe_iteration(const SearchIterationObservation& observation) noexcept {
     last_observed_depth_ = std::max(last_observed_depth_, observation.depth);
     last_aspiration_researched_ = observation.aspiration_researched;
-    const bool scramble = is_sudden_death_scramble();
+    const PacingRegime regime = classify_regime(emergency_pacing_, is_sudden_death_scramble());
+
     if (observation.iteration_elapsed > std::chrono::milliseconds::zero()) {
-        const auto min_branch_ms = emergency_pacing_
-            ? std::chrono::milliseconds{4}
-            : (scramble ? std::chrono::milliseconds{6} : std::chrono::milliseconds{10});
-        const int min_branch_depth = (emergency_pacing_ || scramble) ? 4 : 5;
+        const auto min_branch_ms = pick_by_regime(
+            regime, std::chrono::milliseconds{4}, std::chrono::milliseconds{6},
+            std::chrono::milliseconds{10});
+        const int min_branch_depth = pick_by_regime(regime, 4, 4, 5);
         if (observation.depth >= min_branch_depth &&
             last_iteration_elapsed_ >= min_branch_ms &&
             observation.iteration_elapsed >= min_branch_ms) {
@@ -602,11 +690,9 @@ void TimeManager::observe_iteration(const SearchIterationObservation& observatio
         score_swing = std::llabs(delta) >= 75;
     }
 
-    if (observation.best_move_changed) {
-        best_move_stability_ = 0;
-    } else {
-        best_move_stability_ = std::min<std::uint32_t>(8, best_move_stability_ + 1);
-    }
+    best_move_stability_ = observation.best_move_changed
+        ? 0U
+        : std::min<std::uint32_t>(8U, best_move_stability_ + 1U);
 
     const long long drop_from_prev_move =
         (observation.depth >= 4 && root_context_.previous_search_score.has_value())
@@ -635,19 +721,17 @@ void TimeManager::observe_iteration(const SearchIterationObservation& observatio
              static_cast<long long>(observation.score_cp)) / 3);
     }
 
-    const int min_effort_depth = (emergency_pacing_ || scramble) ? 4 : 5;
+    const int min_effort_depth = pick_by_regime(regime, 4, 4, 5);
     if (observation.depth >= min_effort_depth && observation.nodes > 0 &&
         observation.best_move_nodes > 0 &&
         observation.best_move_nodes <= observation.nodes) {
         const std::uint32_t permille = static_cast<std::uint32_t>(
             std::clamp<std::uint64_t>(
                 (observation.best_move_nodes * 1000ULL) / observation.nodes, 0ULL, 1000ULL));
-        if (!has_effort_sample_) {
-            best_move_effort_permille_ = permille;
-            has_effort_sample_ = true;
-        } else {
-            best_move_effort_permille_ = (best_move_effort_permille_ + permille * 2U) / 3U;
-        }
+        best_move_effort_permille_ = has_effort_sample_
+            ? (best_move_effort_permille_ + permille * 2U) / 3U
+            : permille;
+        has_effort_sample_ = true;
     }
 
     // PV growth is expected on every deeper iteration; treating the full-vector
@@ -656,15 +740,14 @@ void TimeManager::observe_iteration(const SearchIterationObservation& observatio
         observation.aspiration_researched;
     if (hard_evidence) {
         // The stop deadline is fixed when the search starts and the safety
-        // ceilings were applied there. Hard evidence must therefore not raise
-        // the hard budget here; it only feeds diagnostics and iteration pacing.
+        // ceilings were applied there. Hard evidence only feeds diagnostics
+        // and iteration pacing.
         stable_observations_ = 0;
         timing_.extended_for_hard_position = true;
         timing_.observed_hardness = std::max(timing_.observed_hardness, 100);
         // Shallow depths (<= 3) routinely swap best moves and re-search narrow
         // windows while move ordering warms up. Only treat deep instability or
-        // a genuine score drop as latching hard-position evidence; shallow
-        // turbulence is absorbed by the continuous optimum_budget scaling.
+        // a genuine score drop as latching hard-position evidence.
         const bool still_decided_eval =
             (observation.score_cp >= 600 || observation.score_cp <= -900) &&
             !observation.best_move_changed;
@@ -678,8 +761,6 @@ void TimeManager::observe_iteration(const SearchIterationObservation& observatio
             !observation.aspiration_researched) {
             ++stable_observations_;
             if (stable_observations_ >= 2) {
-                // Recent iterations are stable, so the position is no longer
-                // treated as hard and the dynamic soft budget may end the search.
                 hard_position_ = false;
             }
         } else {
@@ -698,17 +779,15 @@ void TimeManager::update_optimum_budget() noexcept {
         return;
     }
     if (root_context_.legal_move_count == 1) {
-        timing_.optimum_budget = std::min(
-            timing_.soft_budget,
-            std::min(kSingleMoveOptimumCap,
-                     std::max(std::chrono::milliseconds{2}, timing_.soft_budget / 8)));
+        timing_.optimum_budget = single_move_optimum_budget(timing_.soft_budget);
         return;
     }
+    const bool sudden_death_scramble = is_sudden_death_scramble();
+    const PacingRegime regime = classify_regime(emergency_pacing_, sudden_death_scramble);
     if (last_mate_sign_ > 0 && mate_stable_observations_ >= 2 && last_observed_depth_ >= 4) {
-        const auto min_mate_budget = emergency_pacing_
-            ? std::chrono::milliseconds{5}
-            : (is_sudden_death_scramble() ? std::chrono::milliseconds{10}
-                                          : std::chrono::milliseconds{20});
+        const auto min_mate_budget = pick_by_regime(
+            regime, std::chrono::milliseconds{5}, std::chrono::milliseconds{10},
+            std::chrono::milliseconds{20});
         timing_.optimum_budget = std::min(
             timing_.soft_budget,
             std::min(kConfirmedMateOptimumCap,
@@ -717,14 +796,10 @@ void TimeManager::update_optimum_budget() noexcept {
     }
 
     // Dynamic soft-budget scaling (in permille, 1000 = 1.00x soft_budget).
-    // Preserves the synthetic unit-test contract when no best-move node effort
-    // is supplied, while scaling real searches continuously by best-move
-    // stability, decayed cumulative instability, node-effort concentration,
-    // winning-endgame conversion speedup, and falling-vs-rising evaluation
-    // asymmetry.
-    const bool subsecond_sudden_death = is_subsecond_sudden_death();
-    const bool sudden_death_scramble = is_sudden_death_scramble();
-
+    // Scales continuously by best-move stability, decayed cumulative
+    // instability, node-effort concentration, eval drop/gain asymmetry,
+    // winning/hopeless conversion speedup, dead-drawn endgame savings, and
+    // ponderhit time-saved discounts.
     std::uint64_t scale_permille = 1000;
     if (last_observed_depth_ >= 4) {
         static constexpr std::uint32_t kStabilityPermille[6] = {
@@ -732,25 +807,24 @@ void TimeManager::update_optimum_budget() noexcept {
         };
         const std::size_t stability_idx =
             std::min<std::size_t>(best_move_stability_, 5);
-        scale_permille = (scale_permille * kStabilityPermille[stability_idx]) / 1000;
+        scale_permille_by(scale_permille, kStabilityPermille[stability_idx]);
         if (instability_permille_ > 0) {
-            const std::uint64_t instability_bonus = 1000ULL + (instability_permille_ * 200ULL) / 1000ULL;
-            scale_permille = (scale_permille * instability_bonus) / 1000;
+            const std::uint64_t instability_bonus =
+                1000ULL + (instability_permille_ * 200ULL) / 1000ULL;
+            scale_permille_by(scale_permille, instability_bonus);
         }
     }
 
-    const int min_effort_depth =
-        (emergency_pacing_ || sudden_death_scramble) ? 4 : 5;
+    const int min_effort_depth = pick_by_regime(regime, 4, 4, 5);
     if (has_effort_sample_ && last_observed_depth_ >= min_effort_depth) {
-        // High effort on the best move (e.g., 900 permille) means all sibling
-        // root moves failed low quickly -> scale down strongly. Low effort on
-        // the best move (e.g., 250 permille) means heavy competition among
-        // alternatives -> scale up.
+        // High effort on the best move means sibling root moves failed low
+        // quickly -> scale down; low effort means heavy competition -> scale up.
         const std::uint64_t effort_factor = static_cast<std::uint64_t>(
             std::clamp<int>(1480 - static_cast<int>(best_move_effort_permille_ * 82 / 100),
                             660, 1380));
-        scale_permille = (scale_permille * effort_factor) / 1000;
-    } else if (stable_observations_ >= 2 && score_drop_cp_ <= 15 && !last_aspiration_researched_) {
+        scale_permille_by(scale_permille, effort_factor);
+    } else if (stable_observations_ >= 2 && score_drop_cp_ <= 15 &&
+               !last_aspiration_researched_) {
         // Without a node-effort sample, cap stable quiet iterations at 1.00x
         // soft_budget so synthetic unit tests stop cleanly at soft_budget.
         scale_permille = std::min<std::uint64_t>(scale_permille, 1000);
@@ -765,22 +839,19 @@ void TimeManager::update_optimum_budget() noexcept {
         // a rising score only needs a modest check if the jump was tactical.
         const std::uint64_t drop_bonus = static_cast<std::uint64_t>(
             std::min(550, (score_drop_cp_ - 15) * 4));
-        scale_permille = (scale_permille * (1000 + drop_bonus)) / 1000;
+        scale_permille_by(scale_permille, 1000 + drop_bonus);
     } else if (score_gain_cp_ >= 80) {
-        scale_permille = (scale_permille * 1060) / 1000;
+        scale_permille_by(scale_permille, 1060);
     }
 
     if (last_aspiration_researched_) {
-        scale_permille = (scale_permille * 1120) / 1000;
+        scale_permille_by(scale_permille, 1120);
     }
 
-    // Asymmetric conversion speedup: clearly winning positions (>= +500 cp) and
-    // decisively hopeless positions (<= -700 cp) with a stable deep best move
-    // move faster so won games never flag, while -500..-699 cp still gets full
-    // defensive search time (`depth >= 5` under emergency pacing, `depth >= 6`
-    // in sudden-death scrambles, `depth >= 8` otherwise).
-    const int min_conversion_depth =
-        emergency_pacing_ ? 5 : (sudden_death_scramble ? 6 : 8);
+    // Asymmetric conversion speedup: clearly winning (>= +500 cp) and hopeless
+    // (<= -700 cp) positions with a stable deep best move move faster so won
+    // games never flag, while -500..-699 cp keeps full defensive time.
+    const int min_conversion_depth = pick_by_regime(regime, 5, 6, 8);
     if (previous_score_.has_value() && last_observed_depth_ >= min_conversion_depth &&
         best_move_stability_ >= 2 && score_drop_cp_ <= 25 &&
         !last_aspiration_researched_) {
@@ -793,45 +864,32 @@ void TimeManager::update_optimum_budget() noexcept {
                 remaining_clock_ <= std::chrono::milliseconds{20'000} ? 620ULL : 800ULL;
         }
         if (conversion_scale != 1000ULL) {
-            scale_permille = (scale_permille * conversion_scale) / 1000;
+            scale_permille_by(scale_permille, conversion_scale);
         }
     }
 
     // Dead-drawn simplified endgames (phase <= 4, |score| <= 15 cp) that have
-    // already reached a calm, stable line (`depth >= 10, stability >= 4`,
-    // `depth >= 7, stability >= 3` in sudden-death scrambles, or `depth >= 6,
-    // stability >= 2` under emergency pacing) do not need full middlegame think
-    // time; save 22% to bank clock for sudden-death finishes.
-    const int min_drawn_depth =
-        emergency_pacing_ ? 6 : (sudden_death_scramble ? 7 : 10);
-    const std::uint32_t min_drawn_stability =
-        emergency_pacing_ ? 2U : (sudden_death_scramble ? 3U : 4U);
+    // reached a calm, stable line save 22% to bank clock for sudden death.
     if (!hard_position_ &&
         root_context_.game_phase >= 0 && root_context_.game_phase <= 4 &&
         previous_score_.has_value() && std::abs(*previous_score_) <= 15 &&
-        last_observed_depth_ >= min_drawn_depth &&
-        best_move_stability_ >= min_drawn_stability &&
+        last_observed_depth_ >= pick_by_regime(regime, 6, 7, 10) &&
+        best_move_stability_ >= pick_by_regime(regime, 2U, 3U, 4U) &&
         score_drop_cp_ <= 10 && !last_aspiration_researched_) {
-        scale_permille = (scale_permille * 780ULL) / 1000ULL;
+        scale_permille_by(scale_permille, 780ULL);
     }
 
-    // Pondering already banked opponent think time: when the move arrives and
-    // our ponder search is calm and stable (`depth >= 6, stability >= 3`, or
-    // `depth >= 5, stability >= 2` under emergency pacing or sudden-death
-    // scrambles), save 20% on optimum_budget.
-    const int min_ponderhit_discount_depth =
-        (emergency_pacing_ || sudden_death_scramble) ? 5 : 6;
-    const std::uint32_t min_ponderhit_discount_stability =
-        (emergency_pacing_ || sudden_death_scramble) ? 2U : 3U;
+    // Pondering already banked opponent think time: calm, stable converted
+    // ponder lines save 20% on optimum_budget.
     if (ponderhit_converted_ && !hard_position_ &&
-        last_observed_depth_ >= min_ponderhit_discount_depth &&
-        best_move_stability_ >= min_ponderhit_discount_stability &&
+        last_observed_depth_ >= pick_by_regime(regime, 5, 5, 6) &&
+        best_move_stability_ >= pick_by_regime(regime, 2U, 2U, 3U) &&
         score_drop_cp_ <= 15 && !last_aspiration_researched_) {
-        scale_permille = (scale_permille * 800ULL) / 1000ULL;
+        scale_permille_by(scale_permille, 800ULL);
     }
 
     const std::uint64_t max_scale_permille =
-        subsecond_sudden_death ? 1000ULL : (sudden_death_scramble ? 1350ULL : 1850ULL);
+        is_subsecond_sudden_death() ? 1000ULL : (sudden_death_scramble ? 1350ULL : 1850ULL);
     scale_permille = std::clamp<std::uint64_t>(scale_permille, 380, max_scale_permille);
     const auto scaled = scale_fraction(timing_.soft_budget, scale_permille, 1000);
     const auto floor_budget = std::max(
@@ -884,20 +942,19 @@ bool TimeManager::clock_early_stop_reached(
     const std::chrono::milliseconds elapsed,
     const std::chrono::milliseconds budget,
     const std::chrono::milliseconds soft_target) const noexcept {
-    const bool sudden_death_scramble = is_sudden_death_scramble();
-    const int min_single_move_depth =
-        emergency_pacing_ ? 2 : (sudden_death_scramble ? 3 : 4);
-    const int min_ponderhit_mate_depth =
-        emergency_pacing_ ? 4 : (sudden_death_scramble ? 5 : 6);
+    const PacingRegime regime = classify_regime(emergency_pacing_, is_sudden_death_scramble());
+    const int min_single_move_depth = pick_by_regime(regime, 2, 3, 4);
+    const bool single_move_verified =
+        root_context_.legal_move_count == 1 && last_observed_depth_ >= min_single_move_depth;
+    const bool confirmed_winning_mate =
+        last_mate_sign_ > 0 && mate_stable_observations_ >= 2;
+
     if (ponderhit_converted_ &&
-        ((root_context_.legal_move_count == 1 && last_observed_depth_ >= min_single_move_depth) ||
-         (last_mate_sign_ > 0 && mate_stable_observations_ >= 2 &&
-          last_observed_depth_ >= min_ponderhit_mate_depth))) {
+        (single_move_verified ||
+         (confirmed_winning_mate && last_observed_depth_ >= pick_by_regime(regime, 4, 5, 6)))) {
         return true;
     }
-    if (((root_context_.legal_move_count == 1 && last_observed_depth_ >= min_single_move_depth) ||
-         (last_mate_sign_ > 0 && mate_stable_observations_ >= 2 &&
-          last_observed_depth_ >= 4)) &&
+    if ((single_move_verified || (confirmed_winning_mate && last_observed_depth_ >= 4)) &&
         elapsed >= soft_target) {
         return true;
     }
@@ -905,70 +962,53 @@ bool TimeManager::clock_early_stop_reached(
         elapsed >= soft_target) {
         return true;
     }
-    if (!hard_position_) {
-        const int min_ponderhit_doomed_depth =
-            emergency_pacing_ ? 6 : (sudden_death_scramble ? 7 : 8);
-        const std::uint32_t min_ponderhit_doomed_stability = emergency_pacing_ ? 2U : 3U;
-        const auto min_ponderhit_doomed_sample = emergency_pacing_
-            ? std::chrono::milliseconds{5}
-            : (sudden_death_scramble ? std::chrono::milliseconds{10} : std::chrono::milliseconds{20});
+
+    if (!hard_position_ && score_drop_cp_ <= 15 && !last_aspiration_researched_) {
+        const auto min_ponderhit_doomed_sample = pick_by_regime(
+            regime, std::chrono::milliseconds{5}, std::chrono::milliseconds{10},
+            std::chrono::milliseconds{20});
         if (ponderhit_converted_ &&
-            last_observed_depth_ >= min_ponderhit_doomed_depth &&
-            best_move_stability_ >= min_ponderhit_doomed_stability &&
-            score_drop_cp_ <= 15 && !last_aspiration_researched_ &&
+            last_observed_depth_ >= pick_by_regime(regime, 6, 7, 8) &&
+            best_move_stability_ >= pick_by_regime(regime, 2U, 3U, 3U) &&
             last_iteration_elapsed_ >= min_ponderhit_doomed_sample) {
-            const auto predicted_next = scale_fraction(
-                last_iteration_elapsed_, branching_permille_, 1000);
+            const auto predicted_next =
+                predicted_next_iteration(last_iteration_elapsed_, branching_permille_);
             if (saturating_add(elapsed, predicted_next) > saturating_add(budget, budget)) {
                 return true;
             }
         }
-        const int min_ponderhit_effort_depth =
-            emergency_pacing_ ? 6 : (sudden_death_scramble ? 8 : 10);
-        const std::uint32_t min_ponderhit_effort_stability =
-            emergency_pacing_ ? 2U : (sudden_death_scramble ? 3U : 4U);
-        if (ponderhit_converted_ && has_effort_sample_ &&
-            best_move_effort_permille_ >= 900U &&
-            last_observed_depth_ >= min_ponderhit_effort_depth &&
-            stable_observations_ >= 2 &&
-            best_move_stability_ >= min_ponderhit_effort_stability &&
-            score_drop_cp_ <= 15 && !last_aspiration_researched_ &&
-            elapsed >= scale_fraction(soft_target, 25, 100)) {
-            return true;
-        }
-        const int min_effort_depth = (emergency_pacing_ || sudden_death_scramble) ? 5 : 6;
-        if (has_effort_sample_ && best_move_effort_permille_ >= 900U &&
-            last_observed_depth_ >= min_effort_depth && stable_observations_ >= 2 &&
-            best_move_stability_ >= 2 && score_drop_cp_ <= 15 &&
-            !last_aspiration_researched_ &&
-            elapsed >= scale_fraction(soft_target, 60, 100)) {
-            return true;
-        }
-        if (last_observed_depth_ >= 6 && stable_observations_ >= 2 &&
-            best_move_stability_ >= 3 && score_drop_cp_ <= 15 &&
-            !last_aspiration_researched_ &&
-            elapsed >= scale_fraction(soft_target, 75, 100)) {
-            return true;
-        }
-        if ((emergency_pacing_ || sudden_death_scramble) &&
-            last_observed_depth_ >= 5 && stable_observations_ >= 2 &&
-            best_move_stability_ >= 2 && score_drop_cp_ <= 15 &&
-            !last_aspiration_researched_ &&
-            elapsed >= scale_fraction(soft_target, 70, 100)) {
-            return true;
+        if (stable_observations_ >= 2) {
+            if (ponderhit_converted_ && has_effort_sample_ &&
+                best_move_effort_permille_ >= 900U &&
+                last_observed_depth_ >= pick_by_regime(regime, 6, 8, 10) &&
+                best_move_stability_ >= pick_by_regime(regime, 2U, 3U, 4U) &&
+                elapsed >= scale_fraction(soft_target, 25, 100)) {
+                return true;
+            }
+            if (has_effort_sample_ && best_move_effort_permille_ >= 900U &&
+                last_observed_depth_ >= pick_by_regime(regime, 5, 5, 6) &&
+                best_move_stability_ >= 2 &&
+                elapsed >= scale_fraction(soft_target, 60, 100)) {
+                return true;
+            }
+            if (last_observed_depth_ >= 6 && best_move_stability_ >= 3 &&
+                elapsed >= scale_fraction(soft_target, 75, 100)) {
+                return true;
+            }
+            if (regime != PacingRegime::normal &&
+                last_observed_depth_ >= 5 && best_move_stability_ >= 2 &&
+                elapsed >= scale_fraction(soft_target, 70, 100)) {
+                return true;
+            }
         }
     }
-    // Even if shallow iterations had a best-move change or score jump, do not
-    // let a non-collapsing position burn all the way to the hard deadline once
-    // it has completed a reasonable depth and passed its scaled optimum target,
-    // unless the final iteration just required an aspiration re-search.
-    const int min_fallback_depth = (emergency_pacing_ || sudden_death_scramble) ? 4 : 5;
-    if (last_observed_depth_ >= min_fallback_depth && best_move_stability_ >= 1 &&
-        score_drop_cp_ < 40 && !last_aspiration_researched_ &&
-        elapsed >= soft_target) {
-        return true;
-    }
-    return false;
+
+    // Even if shallow iterations had a best-move change or score jump, stop a
+    // non-collapsing position once it reaches a reasonable depth and passes its
+    // scaled optimum target, unless the last iteration needed an aspiration retry.
+    return last_observed_depth_ >= pick_by_regime(regime, 4, 4, 5) &&
+        best_move_stability_ >= 1 && score_drop_cp_ < 40 &&
+        !last_aspiration_researched_ && elapsed >= soft_target;
 }
 
 bool TimeManager::should_stop_after_iteration() const noexcept {
@@ -1011,61 +1051,44 @@ bool TimeManager::should_start_next_iteration(std::chrono::milliseconds estimate
         return false;
     }
     const auto budget = std::chrono::milliseconds{budget_ms};
-    const bool scramble = is_sudden_death_scramble();
+    const PacingRegime regime = classify_regime(emergency_pacing_, is_sudden_death_scramble());
     if (clock_mode_) {
         if (clock_early_stop_reached(elapsed, budget, soft_target)) {
             return false;
         }
-        // Pre-iteration lookahead for stable clock searches: when adaptive
-        // branching shows the next ply will push past 1.2x soft_target after
-        // 55% elapsed, skip starting it (`depth >= 4` in emergency pacing or
-        // sudden-death scrambles, `depth >= 5` on healthy clocks).
-        const int min_lookahead_depth =
-            (emergency_pacing_ || scramble) ? 4 : 5;
-        if (!hard_position_ && last_observed_depth_ >= min_lookahead_depth &&
-            best_move_stability_ >= 2 &&
-            score_drop_cp_ <= 20 && !last_aspiration_researched_ &&
-            last_iteration_elapsed_ > std::chrono::milliseconds::zero()) {
-            const auto predicted_next = scale_fraction(
-                last_iteration_elapsed_, branching_permille_, 1000);
-            if (elapsed >= scale_fraction(soft_target, 55, 100) &&
-                saturating_add(elapsed, predicted_next) >
-                    scale_fraction(soft_target, 120, 100)) {
-                return false;
-            }
-        }
-    }
-    const auto min_doomed_sample = emergency_pacing_
-        ? std::chrono::milliseconds{5}
-        : (scramble ? std::chrono::milliseconds{10} : std::chrono::milliseconds{20});
-    const int min_doomed_depth = (emergency_pacing_ || scramble) ? 5 : 6;
-    if (clock_mode_ && last_observed_depth_ >= min_doomed_depth &&
-        score_drop_cp_ < 60 &&
-        last_iteration_elapsed_ >= min_doomed_sample &&
-        elapsed >= soft_target) {
-        const auto predicted_next = scale_fraction(
-            last_iteration_elapsed_, branching_permille_, 1000);
-        if (saturating_add(elapsed, predicted_next) > budget) {
+        const auto predicted_next =
+            predicted_next_iteration(last_iteration_elapsed_, branching_permille_);
+        // Pre-iteration lookahead for stable clock searches: skip starting a
+        // ply predicted to push past 1.2x soft_target after 55% elapsed.
+        if (!hard_position_ &&
+            last_observed_depth_ >= pick_by_regime(regime, 4, 4, 5) &&
+            best_move_stability_ >= 2 && score_drop_cp_ <= 20 &&
+            !last_aspiration_researched_ &&
+            last_iteration_elapsed_ > std::chrono::milliseconds::zero() &&
+            elapsed >= scale_fraction(soft_target, 55, 100) &&
+            saturating_add(elapsed, predicted_next) >
+                scale_fraction(soft_target, 120, 100)) {
             return false;
         }
-    }
-    // Hard positions whose optimum_budget expanded up to hard_budget can still
-    // finish a deep ply (`depth >= 7`, `depth >= 6` in sudden-death scrambles,
-    // or `depth >= 5` in emergency pacing) with >= 65% of hard_budget already
-    // spent and a next ply predicted to overrun hard_budget by > 40%. When the
-    // best move is stable and the score is not collapsing, skip that
-    // guaranteed-aborted ply to bank up to 35% of the move's clock instead of
-    // running into the hard deadline.
-    const int min_hard_overrun_depth = emergency_pacing_ ? 5 : (scramble ? 6 : 7);
-    if (clock_mode_ && last_observed_depth_ >= min_hard_overrun_depth &&
-        best_move_stability_ >= 1 && score_drop_cp_ < 40 &&
-        !last_aspiration_researched_ &&
-        last_iteration_elapsed_ >= min_doomed_sample &&
-        elapsed >= scale_fraction(budget, 65, 100)) {
-        const auto predicted_next = scale_fraction(
-            last_iteration_elapsed_, branching_permille_, 1000);
-        if (saturating_add(elapsed, predicted_next) >
-            scale_fraction(budget, 140, 100)) {
+        const auto min_doomed_sample = pick_by_regime(
+            regime, std::chrono::milliseconds{5}, std::chrono::milliseconds{10},
+            std::chrono::milliseconds{20});
+        if (last_observed_depth_ >= pick_by_regime(regime, 5, 5, 6) &&
+            score_drop_cp_ < 60 && last_iteration_elapsed_ >= min_doomed_sample &&
+            elapsed >= soft_target &&
+            saturating_add(elapsed, predicted_next) > budget) {
+            return false;
+        }
+        // Hard positions whose optimum_budget expanded up to hard_budget can
+        // still bank up to 35% of the move's clock when the next ply is
+        // predicted to overrun hard_budget by > 40% on a stable non-collapsing line.
+        if (last_observed_depth_ >= pick_by_regime(regime, 5, 6, 7) &&
+            best_move_stability_ >= 1 && score_drop_cp_ < 40 &&
+            !last_aspiration_researched_ &&
+            last_iteration_elapsed_ >= min_doomed_sample &&
+            elapsed >= scale_fraction(budget, 65, 100) &&
+            saturating_add(elapsed, predicted_next) >
+                scale_fraction(budget, 140, 100)) {
             return false;
         }
     }

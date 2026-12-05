@@ -175,23 +175,10 @@ private:
         }
     }
 
-    void helper_body(std::size_t helper_index) {
-        // A helper owns its own position copy, ordering tables and evaluator
-        // worker; only the transposition table and the time budget are shared.
-        // The published depth is re-read at the top of every iteration, so a
-        // helper that starts late does not re-walk the shallow iterations, and
-        // a helper already ahead keeps its own progress. The starting class
-        // comes from the helper index (never from a race on the published
-        // value), so the stagger is deterministic for a fixed thread count.
-        GameState state = root_;
-        auto context_storage = std::make_unique<SearchContext>(
-            evaluator_, table_, time_manager_, stop_requested_, nullptr, evaluator_mutex_,
-            &root_moves_, use_transposition_table_, quiet_history_side_hook_, tablebase_binding_,
-            root_color_, contempt_cp_);
-        SearchContext& context = *context_storage;
-        // Stagger depths and apply tight progressive aspiration windows per
-        // helper so threads diversify across d, d+1, and d+2 instead of colliding
-        // at full (-inf, +inf) bounds in lockstep.
+    [[nodiscard]] static int next_helper_depth(
+        int depth, const int published, const std::size_t helper_index) noexcept {
+        // Stagger depths across helpers so threads diversify across d, d+1, and
+        // d+2 instead of colliding at full bounds in lockstep.
         static constexpr std::array<int, 20> kSkipSize{
             1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4};
         static constexpr std::array<int, 20> kSkipPhase{
@@ -199,6 +186,111 @@ private:
         const std::size_t skip_slot = helper_index % kSkipSize.size();
         const int skip_size = kSkipSize[skip_slot];
         const int skip_phase = kSkipPhase[skip_slot];
+
+        if (depth < published) {
+            depth = published;
+        }
+        while (depth <= published + 2 && depth < kMaximumSearchDepth &&
+               (((depth + skip_phase) / skip_size) % 2) != 0) {
+            ++depth;
+        }
+        if (depth == published && (helper_index % 2) == 0 && depth < kMaximumSearchDepth) {
+            ++depth;
+        }
+        return depth;
+    }
+
+    [[nodiscard]] static AspirationState build_helper_aspiration(
+        const int depth, const std::size_t helper_index,
+        const std::optional<int>& previous_score,
+        const std::int64_t mean_squared_score) noexcept {
+        AspirationState aspiration = SearchPolicy::begin_aspiration(
+            depth, previous_score.has_value(), previous_score.value_or(0),
+            mean_squared_score, static_cast<int>((helper_index % 3) * 3));
+        if (aspiration.active) {
+            const int asymmetry = (helper_index & 1U) != 0U ? 2 : -2;
+            aspiration.alpha = std::max(-kInfinity, aspiration.alpha - std::max(0, -asymmetry));
+            aspiration.beta = std::min(kInfinity, aspiration.beta + std::max(0, asymmetry));
+        }
+        return aspiration;
+    }
+
+    [[nodiscard]] bool run_helper_iteration(
+        const std::size_t helper_index, SearchContext& context, GameState& state,
+        const int depth, AspirationState& aspiration, int& final_score,
+        PrincipalVariation& best_pv) {
+        for (;;) {
+            PrincipalVariation pv;
+            context.begin_iteration(&helper_abort_);
+            std::uint64_t flushed_nodes = 0;
+            std::uint64_t flushed_qnodes = 0;
+            std::uint64_t flushed_tt_hits = 0;
+            std::uint64_t flushed_tbhits = 0;
+            context.progress_probe = [this, &context, &flushed_nodes, &flushed_qnodes,
+                                      &flushed_tt_hits, &flushed_tbhits]() noexcept {
+                const std::uint64_t delta_nodes = context.stats.nodes - flushed_nodes;
+                const std::uint64_t delta_qnodes = context.stats.qnodes - flushed_qnodes;
+                if (delta_nodes + delta_qnodes < 4096ULL) {
+                    return;
+                }
+                const std::uint64_t delta_tt_hits = context.stats.tt_hits - flushed_tt_hits;
+                const std::uint64_t delta_tbhits = context.stats.tbhits - flushed_tbhits;
+                flushed_nodes = context.stats.nodes;
+                flushed_qnodes = context.stats.qnodes;
+                flushed_tt_hits = context.stats.tt_hits;
+                flushed_tbhits = context.stats.tbhits;
+                publish_live_deltas(delta_nodes, delta_qnodes, delta_tt_hits,
+                                    delta_tbhits, context.stats.seldepth);
+            };
+
+            const int attempt_depth = depth >= 8 ?
+                std::max(7, depth - std::min(2, aspiration.failed_high_count)) : depth;
+            const int score = context.negamax(
+                state, attempt_depth, aspiration.alpha, aspiration.beta, 0, pv);
+            publish_live_deltas(
+                context.stats.nodes - flushed_nodes,
+                context.stats.qnodes - flushed_qnodes,
+                context.stats.tt_hits - flushed_tt_hits,
+                context.stats.tbhits - flushed_tbhits,
+                context.stats.seldepth);
+            context.progress_probe = {};
+            accumulate_stats(helper_stats_[helper_index], context.stats);
+
+            if (stopping_.load(std::memory_order_relaxed) ||
+                stop_requested_.load(std::memory_order_relaxed) ||
+                context.aborted) {
+                return false;
+            }
+            if (pv.length > 0) {
+                best_pv = pv;
+            }
+            final_score = score;
+            const bool failed_low = aspiration.active &&
+                score <= aspiration.alpha && aspiration.alpha > -kInfinity;
+            const bool failed_high = aspiration.active &&
+                score >= aspiration.beta && aspiration.beta < kInfinity;
+            if (!SearchPolicy::step_aspiration(
+                    aspiration, failed_low, failed_high, score, true)) {
+                return true;
+            }
+            if (failed_high && pv.length > 0) {
+                context.root_move_hint = pv.moves[0];
+            }
+        }
+    }
+
+    void helper_body(std::size_t helper_index) {
+        // A helper owns its own position copy, ordering tables and evaluator
+        // worker; only the transposition table and the time budget are shared.
+        // The published depth is re-read at the top of every iteration so a
+        // late-starting helper skips shallow plies already finished by the main
+        // thread while a helper already ahead keeps its own progress.
+        GameState state = root_;
+        auto context_storage = std::make_unique<SearchContext>(
+            evaluator_, table_, time_manager_, stop_requested_, nullptr, evaluator_mutex_,
+            &root_moves_, use_transposition_table_, quiet_history_side_hook_, tablebase_binding_,
+            root_color_, contempt_cp_);
+        SearchContext& context = *context_storage;
         const std::uint64_t root_tt_key = detail::search_transposition_key(state);
 
         std::optional<int> previous_score;
@@ -212,16 +304,7 @@ private:
                !time_manager_.should_stop(0) && depth <= kMaximumSearchDepth) {
             context.table_access.refresh_pin_if_resized();
             const int published = std::max(1, main_depth_.load(std::memory_order_relaxed));
-            if (depth < published) {
-                depth = published;
-            }
-            while (depth <= published + 2 && depth < kMaximumSearchDepth &&
-                   (((depth + skip_phase) / skip_size) % 2) != 0) {
-                ++depth;
-            }
-            if (depth == published && (helper_index % 2) == 0 && depth < kMaximumSearchDepth) {
-                ++depth;
-            }
+            depth = next_helper_depth(depth, published, helper_index);
 
             const bool jumped_depths = (depth - last_completed_depth) > 1;
             if (jumped_depths) {
@@ -237,77 +320,12 @@ private:
                 context.root_move_hint = previous_best_move;
             }
 
-            AspirationState aspiration = SearchPolicy::begin_aspiration(
-                depth, previous_score.has_value(), previous_score.value_or(0),
-                mean_squared_score, static_cast<int>((helper_index % 3) * 3));
-            if (aspiration.active) {
-                const int asymmetry = (helper_index & 1U) != 0U ? 2 : -2;
-                aspiration.alpha = std::max(-kInfinity, aspiration.alpha - std::max(0, -asymmetry));
-                aspiration.beta = std::min(kInfinity, aspiration.beta + std::max(0, asymmetry));
-            }
-
+            AspirationState aspiration = build_helper_aspiration(
+                depth, helper_index, previous_score, mean_squared_score);
             int final_score = 0;
             PrincipalVariation best_pv;
-            bool iteration_completed = false;
-            for (;;) {
-                PrincipalVariation pv;
-                context.begin_iteration(&helper_abort_);
-                std::uint64_t flushed_nodes = 0;
-                std::uint64_t flushed_qnodes = 0;
-                std::uint64_t flushed_tt_hits = 0;
-                std::uint64_t flushed_tbhits = 0;
-                context.progress_probe = [this, &context, &flushed_nodes, &flushed_qnodes,
-                                          &flushed_tt_hits, &flushed_tbhits]() noexcept {
-                    const std::uint64_t delta_nodes = context.stats.nodes - flushed_nodes;
-                    const std::uint64_t delta_qnodes = context.stats.qnodes - flushed_qnodes;
-                    if (delta_nodes + delta_qnodes < 4096ULL) {
-                        return;
-                    }
-                    const std::uint64_t delta_tt_hits = context.stats.tt_hits - flushed_tt_hits;
-                    const std::uint64_t delta_tbhits = context.stats.tbhits - flushed_tbhits;
-                    flushed_nodes = context.stats.nodes;
-                    flushed_qnodes = context.stats.qnodes;
-                    flushed_tt_hits = context.stats.tt_hits;
-                    flushed_tbhits = context.stats.tbhits;
-                    publish_live_deltas(delta_nodes, delta_qnodes, delta_tt_hits,
-                                        delta_tbhits, context.stats.seldepth);
-                };
-                const int attempt_depth = depth >= 8 ?
-                    std::max(7, depth - std::min(2, aspiration.failed_high_count)) :
-                    depth;
-                const int score = context.negamax(
-                    state, attempt_depth, aspiration.alpha, aspiration.beta, 0, pv);
-                publish_live_deltas(
-                    context.stats.nodes - flushed_nodes,
-                    context.stats.qnodes - flushed_qnodes,
-                    context.stats.tt_hits - flushed_tt_hits,
-                    context.stats.tbhits - flushed_tbhits,
-                    context.stats.seldepth);
-                context.progress_probe = {};
-                accumulate_stats(helper_stats_[helper_index], context.stats);
-
-                if (stopping_.load(std::memory_order_relaxed) ||
-                    stop_requested_.load(std::memory_order_relaxed) ||
-                    context.aborted) {
-                    break;
-                }
-                if (pv.length > 0) {
-                    best_pv = pv;
-                }
-                final_score = score;
-                const bool failed_low = aspiration.active &&
-                    score <= aspiration.alpha && aspiration.alpha > -kInfinity;
-                const bool failed_high = aspiration.active &&
-                    score >= aspiration.beta && aspiration.beta < kInfinity;
-                if (!SearchPolicy::step_aspiration(
-                        aspiration, failed_low, failed_high, score, true)) {
-                    iteration_completed = true;
-                    break;
-                }
-                if (failed_high && pv.length > 0) {
-                    context.root_move_hint = pv.moves[0];
-                }
-            }
+            const bool iteration_completed = run_helper_iteration(
+                helper_index, context, state, depth, aspiration, final_score, best_pv);
             if (stopping_.load(std::memory_order_relaxed) ||
                 stop_requested_.load(std::memory_order_relaxed) ||
                 !iteration_completed) {
@@ -570,9 +588,259 @@ private:
         }
     }
 
+    struct RootMoveOutcome {
+        PrincipalVariation child_pv;
+        int score = 0;
+        int score_alpha = -kInfinity;
+        bool completed = false;
+        bool exact = false;
+        bool child_selective_bound = false;
+        bool child_lower_bound = false;
+    };
+
+    static void seed_worker_root_frame(SearchContext& context, const Job& job) noexcept {
+        // The serial root search initializes ply zero before descending into
+        // its children. Root-parallel workers start directly at ply one, so
+        // seed the same parent snapshot from the already computed root
+        // evaluation; this keeps improving/opponent-worsening and reduction
+        // hindsight identical without an extra evaluator call.
+        detail::SearchFrame& root_frame = context.stack.frame(0);
+        root_frame.static_eval = job.root_static_eval;
+        root_frame.static_eval_valid = true;
+        root_frame.in_check = job.root_in_check;
+        root_frame.previous_move = Move::no_move();
+        root_frame.current_move = Move::no_move();
+        root_frame.move_count = 0;
+        root_frame.reduction = 0;
+        root_frame.cutoff_count = 0;
+        root_frame.tt_pv = true;
+    }
+
+    [[nodiscard]] int compute_child_depth(
+        const Job& job, const MoveMetadata& root_move, GameState& child,
+        SearchContext& context) const {
+        int child_depth = job.depth - 1 + (job.root_check_extension ? 1 : 0);
+        if (job.depth == 1 && job.root_features.has_value() &&
+            !root_move.is_capture() && !root_move.gives_check &&
+            root_move.move.promotion() == Promotion::none &&
+            quiet_move_has_direct_forcing_target(*job.root_features, root_move)) {
+            QuietForcingAfterView after_view;
+            build_quiet_forcing_after_view(child, root_color_, after_view);
+            if (quiet_move_is_forcing(*job.root_features, child, after_view, root_move)) {
+                ++context.stats.quiet_forcing_extensions;
+                ++child_depth;
+            }
+        }
+        return child_depth;
+    }
+
+    static void compute_move_window(
+        const Job& job, const std::size_t move_index,
+        int& move_alpha, int& move_beta) noexcept {
+        move_alpha = job.window_alpha;
+        move_beta = job.window_beta;
+        // MultiPV per-move aspiration: narrow the window around this move's
+        // previous completed score when one exists. The full job window
+        // remains the outer bound so a failed aspiration widens in-place.
+        if (job.multi_pv &&
+            job.move_has_previous != nullptr &&
+            job.move_previous_scores != nullptr &&
+            move_index < job.move_has_previous->size() &&
+            move_index < job.move_previous_scores->size() &&
+            (*job.move_has_previous)[move_index]) {
+            const int aspiration_span =
+                kAspirationWindow + std::min(32, job.depth * 2);
+            move_alpha = std::max(
+                job.window_alpha, (*job.move_previous_scores)[move_index] - aspiration_span);
+            move_beta = std::min(
+                job.window_beta, (*job.move_previous_scores)[move_index] + aspiration_span);
+        }
+    }
+
+    [[nodiscard]] static RootMoveOutcome search_root_move_window(
+        SearchContext& context, const Job& job, GameState& child,
+        const MoveMetadata& root_move, const std::size_t move_index,
+        const int child_depth, const int check_extensions_remaining,
+        int move_alpha, int move_beta) {
+        RootMoveOutcome outcome;
+        outcome.score_alpha = move_alpha;
+        const int shared_alpha = job.root_alpha.load(std::memory_order_relaxed);
+        const bool scout =
+            job.use_root_pvs && move_index != 0 && shared_alpha > job.window_alpha;
+
+        if (scout) {
+            ++context.stats.root_pvs_searches;
+            outcome.score_alpha = shared_alpha;
+            bool scout_selective_bound = false;
+            outcome.score = -context.negamax(
+                child, child_depth, -shared_alpha - 1, -shared_alpha, 1,
+                outcome.child_pv, root_move.move, true, check_extensions_remaining,
+                Move::no_move(), nullptr, &scout_selective_bound, nullptr,
+                &outcome.child_lower_bound);
+            outcome.child_selective_bound = scout_selective_bound;
+            if (!context.aborted && outcome.score >= shared_alpha) {
+                ++context.stats.root_pvs_researches;
+                outcome.child_pv = {};
+                // A scout returning exactly root alpha may be an upper-bound
+                // hit rather than an exact tie. Re-search equality from the
+                // full aspiration floor so deterministic stable-index ranking
+                // sees every genuinely equal line.
+                const int research_alpha = outcome.score > shared_alpha ?
+                    shared_alpha : job.window_alpha;
+                outcome.score_alpha = research_alpha;
+                bool research_selective_bound = false;
+                outcome.score = -context.negamax(
+                    child, child_depth, -move_beta, -research_alpha, 1,
+                    outcome.child_pv, root_move.move, true, check_extensions_remaining,
+                    Move::no_move(), nullptr, &research_selective_bound, nullptr,
+                    &outcome.child_lower_bound);
+                outcome.child_selective_bound = research_selective_bound;
+                outcome.completed = !context.aborted &&
+                    outcome.score > research_alpha && outcome.score < move_beta;
+                outcome.exact = outcome.score > research_alpha &&
+                    outcome.score < move_beta && !outcome.child_selective_bound;
+            }
+            return outcome;
+        }
+
+        outcome.score = -context.negamax(
+            child, child_depth, -move_beta, -move_alpha, 1,
+            outcome.child_pv, root_move.move, true, check_extensions_remaining,
+            Move::no_move(), nullptr, &outcome.child_selective_bound, nullptr,
+            &outcome.child_lower_bound);
+        // A narrowed MultiPV per-move window that fails must widen inside the
+        // worker because the runner's aspiration retry does not rerun MultiPV
+        // iterations.
+        if (!context.aborted &&
+            (move_alpha > job.window_alpha || move_beta < job.window_beta) &&
+            (outcome.score <= move_alpha || outcome.score >= move_beta)) {
+            ++context.stats.root_pvs_researches;
+            outcome.child_pv = {};
+            bool widen_selective_bound = false;
+            outcome.score = -context.negamax(
+                child, child_depth, -job.window_beta, -job.window_alpha, 1,
+                outcome.child_pv, root_move.move, true, check_extensions_remaining,
+                Move::no_move(), nullptr, &widen_selective_bound, nullptr,
+                &outcome.child_lower_bound);
+            outcome.child_selective_bound = widen_selective_bound;
+            outcome.score_alpha = job.window_alpha;
+            move_alpha = job.window_alpha;
+            move_beta = job.window_beta;
+        }
+        outcome.completed =
+            !context.aborted && outcome.score > move_alpha && outcome.score < move_beta;
+        outcome.exact = outcome.score > move_alpha &&
+            outcome.score < move_beta && !outcome.child_selective_bound;
+        return outcome;
+    }
+
+    [[nodiscard]] static bool root_line_outranks(
+        const RootLine& candidate, const RootLine& incumbent) noexcept {
+        if (candidate.completed != incumbent.completed) {
+            return candidate.completed;
+        }
+        if (candidate.score != incumbent.score) {
+            return candidate.score > incumbent.score;
+        }
+        if (candidate.exact != incumbent.exact) {
+            return candidate.exact;
+        }
+        return candidate.stable_index < incumbent.stable_index;
+    }
+
+    void publish_root_line(
+        Job& job, const std::size_t move_index, const Move root_move,
+        const RootMoveOutcome& outcome) {
+        std::lock_guard line_lock(mutex_);
+        RootLine& line = (*job.lines)[move_index];
+        line.searched = true;
+        line.score = outcome.score;
+        line.stable_index = (*job.stable_root_indices)[move_index];
+        line.pv.prepend(root_move, outcome.child_pv);
+        line.completed = outcome.completed;
+        line.exact = outcome.exact;
+        line.selective_bound = outcome.child_selective_bound;
+        // A non-selective fail-low is an upper bound for this root move at the
+        // alpha used by its final search. A selective fail-low is safe only
+        // when the child explicitly proved a lower bound before negation.
+        line.safe_upper_bound = !outcome.exact && outcome.score <= outcome.score_alpha &&
+            (!outcome.child_selective_bound || outcome.child_lower_bound);
+        line.selective_upper_bound =
+            outcome.child_selective_bound && outcome.child_lower_bound;
+        if (move_index == 0) {
+            job.has_move_zero = true;
+        }
+        if (line.pv.length > 0) {
+            if (!job.best_line_index.has_value() ||
+                root_line_outranks(line, (*job.lines)[*job.best_line_index])) {
+                job.best_line_index = move_index;
+            }
+            const RootLine& job_best = (*job.lines)[*job.best_line_index];
+            if (!has_leader_pv_ || job.has_move_zero ||
+                (job_best.completed && job_best.score >= leader_score_)) {
+                leader_pv_ = job_best.pv;
+                leader_score_ = job_best.score;
+                has_leader_pv_ = true;
+            }
+        }
+    }
+
+    void search_root_move(
+        SearchContext& context, Job& job, const std::size_t move_index) {
+        const MoveMetadata& root_move = (*job.root_moves)[move_index];
+        try {
+            GameState child = *job.root;
+            if (!child.make_search_move(root_move)) {
+                // Root metadata is generated from the unchanged job position;
+                // a failed application signals a broken root contract.
+                context.request_abort();
+                job.aborted.store(true, std::memory_order_relaxed);
+                return;
+            }
+
+            const int child_depth = compute_child_depth(job, root_move, child, context);
+            const int check_extensions_remaining = job.root_check_extension ?
+                kMaximumCheckExtensionsPerPath - 1 : kMaximumCheckExtensionsPerPath;
+            int move_alpha = job.window_alpha;
+            int move_beta = job.window_beta;
+            compute_move_window(job, move_index, move_alpha, move_beta);
+
+            const RootMoveOutcome outcome = search_root_move_window(
+                context, job, child, root_move, move_index, child_depth,
+                check_extensions_remaining, move_alpha, move_beta);
+            // Match the serial and Lazy SMP drivers: any root move reaching
+            // the single-PV aspiration ceiling fails high and widens beta.
+            if (job.window_beta < kInfinity && outcome.score >= job.window_beta) {
+                job.window_failed_high.store(true, std::memory_order_relaxed);
+            }
+            if (context.aborted) {
+                job.aborted.store(true, std::memory_order_relaxed);
+                return;
+            }
+            if (!child.native_shadow_consistent()) {
+                context.request_abort();
+                job.aborted.store(true, std::memory_order_relaxed);
+                return;
+            }
+
+            int observed_alpha = job.root_alpha.load(std::memory_order_relaxed);
+            while (outcome.completed && outcome.score > observed_alpha &&
+                   !job.root_alpha.compare_exchange_weak(
+                       observed_alpha, outcome.score, std::memory_order_relaxed,
+                       std::memory_order_relaxed)) {
+            }
+
+            publish_root_line(job, move_index, root_move.move, outcome);
+        } catch (...) {
+            failed_.store(true, std::memory_order_relaxed);
+            context.request_abort();
+            job.aborted.store(true, std::memory_order_relaxed);
+        }
+    }
+
     void worker_body(std::size_t worker_index) {
-        // Root jobs are authoritative. The striped table keeps concurrent probe/store activity
-        // safe without requiring a serial confirmation search.
+        // Root jobs are authoritative. The striped table keeps concurrent
+        // probe/store activity safe without requiring a serial confirmation.
         auto context_storage = std::make_unique<SearchContext>(
             evaluator_, table_, time_manager_, stop_requested_, global_nodes_,
             evaluator_mutex_, nullptr, use_transposition_table_, quiet_history_side_hook_,
@@ -601,250 +869,16 @@ private:
             // yields a monotonic high-water mark for interim progress lines.
             const std::uint64_t job_base = cumulative_visited;
             context.begin_iteration(&job->aborted);
-            // The serial root search initializes ply zero before descending
-            // into its children. Root-parallel workers start directly at ply
-            // one, so seed the same parent snapshot from the already computed
-            // root evaluation; this keeps improving/opponent-worsening and
-            // reduction hindsight identical without an extra evaluator call.
-            detail::SearchFrame& root_frame = context.stack.frame(0);
-            root_frame.static_eval = job->root_static_eval;
-            root_frame.static_eval_valid = true;
-            root_frame.in_check = job->root_in_check;
-            root_frame.previous_move = Move::no_move();
-            root_frame.current_move = Move::no_move();
-            root_frame.move_count = 0;
-            root_frame.reduction = 0;
-            root_frame.cutoff_count = 0;
-            root_frame.tt_pv = true;
-
-            const auto search_root = [&context, &job, this](std::size_t move_index) {
-                const MoveMetadata& root_move = (*job->root_moves)[move_index];
-                try {
-                    GameState child = *job->root;
-                    if (!child.make_search_move(root_move)) {
-                        // Root metadata is generated from the unchanged job
-                        // position. A failed application therefore signals a
-                        // broken root contract, not a move that may simply be
-                        // omitted from an otherwise completed iteration.
-                        context.request_abort();
-                        job->aborted.store(true, std::memory_order_relaxed);
-                        return;
-                    }
-
-                    PrincipalVariation child_pv;
-                    int child_depth = job->depth - 1 +
-                        (job->root_check_extension ? 1 : 0);
-                    const int child_check_extensions_remaining =
-                        job->root_check_extension ? kMaximumCheckExtensionsPerPath - 1 :
-                            kMaximumCheckExtensionsPerPath;
-                    if (job->depth == 1 && job->root_features.has_value() &&
-                        !root_move.is_capture() && !root_move.gives_check &&
-                        root_move.move.promotion() == Promotion::none &&
-                        quiet_move_has_direct_forcing_target(*job->root_features, root_move)) {
-                        QuietForcingAfterView after_view;
-                        build_quiet_forcing_after_view(
-                            child, root_color_, after_view);
-                        if (quiet_move_is_forcing(
-                                *job->root_features, child, after_view, root_move)) {
-                            ++context.stats.quiet_forcing_extensions;
-                            ++child_depth;
-                        }
-                    }
-                    const int shared_alpha = job->root_alpha.load(std::memory_order_relaxed);
-                    // MultiPV per-move aspiration: narrow the window around
-                    // this move's previous completed score when one exists.
-                    // The full job window remains the outer bound, so a failed
-                    // aspiration re-searches exactly as the runner would.
-                    int move_alpha = job->window_alpha;
-                    int move_beta = job->window_beta;
-                    if (job->multi_pv &&
-                        job->move_has_previous != nullptr &&
-                        job->move_previous_scores != nullptr &&
-                        move_index < job->move_has_previous->size() &&
-                        move_index < job->move_previous_scores->size() &&
-                        (*job->move_has_previous)[move_index]) {
-                        const int aspiration_span =
-                            kAspirationWindow + std::min(32, job->depth * 2);
-                        move_alpha = std::max(job->window_alpha,
-                                              (*job->move_previous_scores)[move_index] - aspiration_span);
-                        move_beta = std::min(job->window_beta,
-                                             (*job->move_previous_scores)[move_index] + aspiration_span);
-                    }
-                    const bool scout = job->use_root_pvs && move_index != 0 &&
-                        shared_alpha > job->window_alpha;
-                    bool exact_score = false;
-                    bool completed_score = false;
-                    bool child_selective_bound = false;
-                    bool child_lower_bound = false;
-                    int score_alpha = move_alpha;
-                    int score = 0;
-                    if (scout) {
-                        ++context.stats.root_pvs_searches;
-                        score_alpha = shared_alpha;
-                        bool scout_selective_bound = false;
-                        score = -context.negamax(child, child_depth,
-                                                 -shared_alpha - 1, -shared_alpha, 1, child_pv,
-                                                 root_move.move, true,
-                                                 child_check_extensions_remaining,
-                                                 Move::no_move(), nullptr,
-                                                 &scout_selective_bound, nullptr,
-                                                 &child_lower_bound);
-                        child_selective_bound = scout_selective_bound;
-                        if (!context.aborted && score >= shared_alpha) {
-                            ++context.stats.root_pvs_researches;
-                            child_pv = {};
-                            // A scout that returns exactly the current root
-                            // alpha may be an upper-bound hit rather than an
-                            // exact tie.  Re-search equality from the full
-                            // aspiration floor so deterministic stable-index
-                            // ranking sees every genuinely equal line.
-                            const int research_alpha = score > shared_alpha ?
-                                shared_alpha : job->window_alpha;
-                            score_alpha = research_alpha;
-                            bool research_selective_bound = false;
-                            score = -context.negamax(child, child_depth,
-                                                     -move_beta, -research_alpha, 1,
-                                                     child_pv,
-                                                     root_move.move, true,
-                                                     child_check_extensions_remaining,
-                                                     Move::no_move(), nullptr,
-                                                     &research_selective_bound, nullptr,
-                                                     &child_lower_bound);
-                            child_selective_bound = research_selective_bound;
-                            completed_score = !context.aborted &&
-                                score > research_alpha && score < move_beta;
-                            exact_score = score > research_alpha &&
-                                score < move_beta && !child_selective_bound;
-                        }
-                    } else {
-                        score = -context.negamax(child, child_depth,
-                                                 -move_beta, -move_alpha, 1, child_pv,
-                                                 root_move.move, true,
-                                                 child_check_extensions_remaining,
-                                                 Move::no_move(), nullptr,
-                                                 &child_selective_bound, nullptr,
-                                                 &child_lower_bound);
-                        // A narrowed per-move window that fails must widen in
-                        // the worker: the runner's aspiration retry does not
-                        // rerun MultiPV iterations, so leaving a bound-clamped
-                        // score unwidened (even when selective pruning ran in
-                        // the subtree) marks the line incomplete and silently
-                        // drops the move from MultiPV ranking.
-                        if (!context.aborted &&
-                            (move_alpha > job->window_alpha || move_beta < job->window_beta) &&
-                            (score <= move_alpha || score >= move_beta)) {
-                            ++context.stats.root_pvs_researches;
-                            child_pv = {};
-                            bool widen_selective_bound = false;
-                            score = -context.negamax(child, child_depth,
-                                                     -job->window_beta, -job->window_alpha, 1,
-                                                     child_pv,
-                                                     root_move.move, true,
-                                                     child_check_extensions_remaining,
-                                                     Move::no_move(), nullptr,
-                                                     &widen_selective_bound, nullptr,
-                                                     &child_lower_bound);
-                            child_selective_bound = widen_selective_bound;
-                            score_alpha = job->window_alpha;
-                            move_alpha = job->window_alpha;
-                            move_beta = job->window_beta;
-                        }
-                        completed_score = !context.aborted &&
-                            score > move_alpha && score < move_beta;
-                        exact_score = score > move_alpha &&
-                            score < move_beta && !child_selective_bound;
-                    }
-                    // Match the serial and Lazy SMP drivers: any root move
-                    // reaching the single-PV aspiration ceiling fails high and
-                    // widens beta instead of leaving window_failed_high unset
-                    // (which otherwise caused run() to misclassify a selective
-                    // fail-high as a fail-low and halve beta in the wrong
-                    // direction).
-                    if (job->window_beta < kInfinity && score >= job->window_beta) {
-                        job->window_failed_high.store(true, std::memory_order_relaxed);
-                    }
-                    if (context.aborted) {
-                        job->aborted.store(true, std::memory_order_relaxed);
-                        return;
-                    }
-                    if (!child.native_shadow_consistent()) {
-                        context.request_abort();
-                        job->aborted.store(true, std::memory_order_relaxed);
-                        return;
-                    }
-
-                    int observed_alpha = job->root_alpha.load(std::memory_order_relaxed);
-                    while (completed_score && score > observed_alpha &&
-                           !job->root_alpha.compare_exchange_weak(
-                               observed_alpha, score, std::memory_order_relaxed,
-                               std::memory_order_relaxed)) {
-                    }
-
-                    { std::lock_guard line_lock(mutex_); RootLine& line = (*job->lines)[move_index];
-                    line.searched = true;
-                    line.score = score;
-                    line.stable_index = (*job->stable_root_indices)[move_index];
-                    line.pv.prepend(root_move.move, child_pv);
-                    // A scout fail-low is an upper bound for this root move,
-                    // not a completed comparable score. A full-window
-                    // selective result, however, is still useful when a
-                    // full-window fallback must rank otherwise incomplete
-                    // root lines. Keep that estimate out of exact aspiration
-                    // authority and shared-alpha publication.
-                    line.completed = completed_score;
-                    line.exact = exact_score;
-                    line.selective_bound = child_selective_bound;
-                    // A non-selective fail-low is an upper bound for this root
-                    // move at the alpha used by its final search. A selective
-                    // fail-low is safe only when the child explicitly proved
-                    // a lower bound before negation; unresolved/upper-bound
-                    // selective paths must block root authority.
-                    line.safe_upper_bound = !exact_score && score <= score_alpha &&
-                        (!child_selective_bound || child_lower_bound);
-                    line.selective_upper_bound = child_selective_bound && child_lower_bound;
-                    if (move_index == 0) {
-                        job->has_move_zero = true;
-                    }
-                    if (line.pv.length > 0) {
-                        const auto outranks = [](const RootLine& candidate,
-                                                 const RootLine& incumbent) noexcept {
-                            if (candidate.completed != incumbent.completed) {
-                                return candidate.completed;
-                            }
-                            if (candidate.score != incumbent.score) {
-                                return candidate.score > incumbent.score;
-                            }
-                            if (candidate.exact != incumbent.exact) {
-                                return candidate.exact;
-                            }
-                            return candidate.stable_index < incumbent.stable_index;
-                        };
-                        if (!job->best_line_index.has_value() ||
-                            outranks(line, (*job->lines)[*job->best_line_index])) {
-                            job->best_line_index = move_index;
-                        }
-                        const RootLine& job_best = (*job->lines)[*job->best_line_index];
-                        if (!has_leader_pv_ || job->has_move_zero ||
-                            (job_best.completed && job_best.score >= leader_score_)) {
-                            leader_pv_ = job_best.pv;
-                            leader_score_ = job_best.score;
-                            has_leader_pv_ = true;
-                        }
-                    } }
-                } catch (...) {
-                    failed_.store(true, std::memory_order_relaxed);
-                    context.request_abort();
-                    job->aborted.store(true, std::memory_order_relaxed);
-                }
-            };
+            seed_worker_root_frame(context, *job);
 
             while (!job->aborted.load(std::memory_order_relaxed) &&
                    !stop_requested_.load(std::memory_order_relaxed)) {
-                const std::size_t move_index = job->next_move.fetch_add(1, std::memory_order_relaxed);
+                const std::size_t move_index =
+                    job->next_move.fetch_add(1, std::memory_order_relaxed);
                 if (move_index >= job->root_moves->size()) {
                     break;
                 }
-                search_root(move_index);
+                search_root_move(context, *job, move_index);
                 // Refresh this worker's high-water mark so the runner's
                 // interim tick can sum live traffic without touching the
                 // worker-local context.
