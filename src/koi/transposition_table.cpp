@@ -444,6 +444,72 @@ void TranspositionTable::Lease::adopt_snapshot(const TranspositionTable& table) 
     storage_ = fallback_.get();
 }
 
+namespace {
+
+template <typename HazardArray, typename StoragePtr>
+[[nodiscard]] bool has_hazard_reference(const HazardArray& hazards,
+                                        const StoragePtr* target) noexcept {
+    for (const auto& hazard : hazards) {
+        if (hazard.storage.load(std::memory_order_seq_cst) == target) {
+            return true;
+        }
+    }
+    return false;
+}
+
+template <typename HazardArray, typename StoragePtr>
+void wait_for_hazard_drain(const HazardArray& hazards, const StoragePtr* target) noexcept {
+    for (const auto& hazard : hazards) {
+        while (hazard.storage.load(std::memory_order_seq_cst) == target) {
+            std::this_thread::yield();
+        }
+    }
+}
+
+template <typename StorageType>
+void populate_storage_stats(HashResizeResult& result, const StorageType* storage) noexcept {
+    result.effective_mb = storage == nullptr ? 0 : storage->size_mb;
+    result.allocated_bytes = storage == nullptr ? 0 : storage->allocated_bytes;
+    result.segment_count = storage == nullptr ? 0 : storage->segments.size();
+}
+
+[[nodiscard]] std::size_t compute_allowed_hash_bytes(const std::size_t requested_bytes,
+                                                     const std::size_t current_bytes,
+                                                     const HashMemoryPolicy& policy,
+                                                     HashResizeResult& result) noexcept {
+    HashMemorySnapshot memory;
+    try {
+        memory = policy.memory_provider ? policy.memory_provider() : default_memory_snapshot();
+    } catch (...) {
+        memory = {};
+    }
+    result.total_physical_bytes = memory.total_physical_bytes;
+    result.available_physical_bytes = memory.available_physical_bytes;
+    result.available_commit_bytes = memory.available_commit_bytes;
+
+    std::size_t allowed_bytes = requested_bytes;
+    if (memory.total_physical_bytes != 0) {
+        const std::size_t physical_cap = u64_to_size(memory.total_physical_bytes / 4ULL);
+        if (physical_cap < allowed_bytes) {
+            allowed_bytes = physical_cap;
+            result.reason = HashResizeReason::physical_memory_cap;
+        }
+    }
+    if (memory.available_commit_bytes != 0) {
+        const std::size_t available_commit = u64_to_size(memory.available_commit_bytes);
+        const std::size_t available_after_old =
+            available_commit > current_bytes ? available_commit - current_bytes : 0;
+        const std::size_t commit_cap = available_after_old / 2;
+        if (commit_cap < allowed_bytes) {
+            allowed_bytes = commit_cap;
+            result.reason = HashResizeReason::commit_cap;
+        }
+    }
+    return allowed_bytes;
+}
+
+} // namespace
+
 std::size_t TranspositionTable::normalized_size_mb(std::size_t megabytes) noexcept {
     return std::clamp(megabytes, kMinimumMegabytes, kMaximumMegabytes);
 }
@@ -461,11 +527,7 @@ HashResizeResult TranspositionTable::set_size_mb(std::size_t megabytes) noexcept
     // callback; if the resizer held the lock while spinning on that pin, the
     // callback would block on the same mutex and the resize would deadlock.
     if (retired != nullptr) {
-        for (const HazardSlot& hazard : hazards_) {
-            while (hazard.storage.load(std::memory_order_seq_cst) == retired.get()) {
-                std::this_thread::yield();
-            }
-        }
+        wait_for_hazard_drain(hazards_, retired.get());
     }
     return result;
 }
@@ -476,15 +538,7 @@ void TranspositionTable::reap_deferred_storage() noexcept {
         {
             std::lock_guard lock(maintenance_mutex_);
             for (std::size_t index = 0; index < deferred_retired_.size(); ++index) {
-                Storage* const candidate = deferred_retired_[index].get();
-                bool referenced = false;
-                for (const HazardSlot& hazard : hazards_) {
-                    if (hazard.storage.load(std::memory_order_seq_cst) == candidate) {
-                        referenced = true;
-                        break;
-                    }
-                }
-                if (!referenced) {
+                if (!has_hazard_reference(hazards_, deferred_retired_[index].get())) {
                     drained = std::move(deferred_retired_[index]);
                     deferred_retired_[index] = std::move(deferred_retired_.back());
                     deferred_retired_.pop_back();
@@ -509,38 +563,25 @@ HashResizeResult TranspositionTable::try_set_size_mb(std::size_t megabytes) noex
         std::lock_guard lock(maintenance_mutex_);
         result = resize_locked(megabytes, &retired);
     }
-    if (retired != nullptr) {
-        bool referenced = false;
-        for (const HazardSlot& hazard : hazards_) {
-            if (hazard.storage.load(std::memory_order_seq_cst) == retired.get()) {
-                referenced = true;
-                break;
-            }
+    if (retired != nullptr && has_hazard_reference(hazards_, retired.get())) {
+        // A reader still pins the old storage.  Keep the shared_ptr alive;
+        // readers only dereference after revalidating the live pointer, so
+        // a stale slot is safe, and reclamation waits for it to drain.
+        bool queued = false;
+        try {
+            std::lock_guard lock(maintenance_mutex_);
+            deferred_retired_.emplace_back(retired);
+            queued = true;
+        } catch (...) {
+            // Under memory exhaustion, avoid std::terminate inside noexcept
+            // by draining the pin synchronously outside maintenance_mutex_.
+            queued = false;
         }
-        if (referenced) {
-            // A reader still pins the old storage.  Keep the shared_ptr alive;
-            // readers only dereference after revalidating the live pointer, so
-            // a stale slot is safe, and reclamation waits for it to drain.
-            bool queued = false;
-            try {
-                std::lock_guard lock(maintenance_mutex_);
-                deferred_retired_.emplace_back(retired);
-                queued = true;
-            } catch (...) {
-                // Under memory exhaustion, avoid std::terminate inside noexcept
-                // by draining the pin synchronously outside maintenance_mutex_.
-                queued = false;
-            }
-            if (queued) {
-                retired.reset();
-                result.reclamation_deferred = true;
-            } else {
-                for (const HazardSlot& hazard : hazards_) {
-                    while (hazard.storage.load(std::memory_order_seq_cst) == retired.get()) {
-                        std::this_thread::yield();
-                    }
-                }
-            }
+        if (queued) {
+            retired.reset();
+            result.reclamation_deferred = true;
+        } else {
+            wait_for_hazard_drain(hazards_, retired.get());
         }
     }
     return result;
@@ -554,42 +595,11 @@ HashResizeResult TranspositionTable::resize_locked(std::size_t megabytes,
     const bool request_was_clamped = normalized != megabytes;
     std::shared_ptr<Storage> current = storage_;
     const std::size_t current_bytes = current == nullptr ? 0 : current->allocated_bytes;
-    const std::size_t requested_bytes = megabytes_to_bytes(normalized);
-    std::size_t allowed_bytes = requested_bytes;
-
-    HashMemorySnapshot memory;
-    try {
-        memory = memory_policy_.memory_provider ? memory_policy_.memory_provider() :
-            default_memory_snapshot();
-    } catch (...) {
-        memory = {};
-    }
-    result.total_physical_bytes = memory.total_physical_bytes;
-    result.available_physical_bytes = memory.available_physical_bytes;
-    result.available_commit_bytes = memory.available_commit_bytes;
-
-    if (memory.total_physical_bytes != 0) {
-        const std::size_t physical_cap = u64_to_size(memory.total_physical_bytes / 4ULL);
-        if (physical_cap < allowed_bytes) {
-            allowed_bytes = physical_cap;
-            result.reason = HashResizeReason::physical_memory_cap;
-        }
-    }
-    if (memory.available_commit_bytes != 0) {
-        const std::size_t available_commit = u64_to_size(memory.available_commit_bytes);
-        const std::size_t available_after_old = available_commit > current_bytes ?
-            available_commit - current_bytes : 0;
-        const std::size_t commit_cap = available_after_old / 2;
-        if (commit_cap < allowed_bytes) {
-            allowed_bytes = commit_cap;
-            result.reason = HashResizeReason::commit_cap;
-        }
-    }
+    const std::size_t allowed_bytes = compute_allowed_hash_bytes(
+        megabytes_to_bytes(normalized), current_bytes, memory_policy_, result);
 
     if (allowed_bytes < kBytesPerMegabyte) {
-        result.effective_mb = current == nullptr ? 0 : current->size_mb;
-        result.allocated_bytes = current == nullptr ? 0 : current->allocated_bytes;
-        result.segment_count = current == nullptr ? 0 : current->segments.size();
+        populate_storage_stats(result, current.get());
         result.status = current == nullptr ? HashResizeStatus::disabled : HashResizeStatus::unchanged;
         if (result.reason == HashResizeReason::none) {
             result.reason = current == nullptr ? HashResizeReason::startup_unavailable :
@@ -603,9 +613,7 @@ HashResizeResult TranspositionTable::resize_locked(std::size_t megabytes,
     const std::size_t candidate_mb = rounded_size_mb(
         std::max<std::size_t>(1, bytes_to_reported_megabytes(allowed_bytes)));
     if (current != nullptr && current->size_mb == candidate_mb) {
-        result.effective_mb = current->size_mb;
-        result.allocated_bytes = current->allocated_bytes;
-        result.segment_count = current->segments.size();
+        populate_storage_stats(result, current.get());
         result.status = candidate_mb < normalized || request_was_clamped ?
             HashResizeStatus::reduced : HashResizeStatus::unchanged;
         if (result.reason == HashResizeReason::none && request_was_clamped) {
@@ -616,42 +624,24 @@ HashResizeResult TranspositionTable::resize_locked(std::size_t megabytes,
 
     try {
         auto replacement = std::make_shared<Storage>(candidate_mb, memory_policy_.allocation_failure);
-        result.effective_mb = replacement->size_mb;
-        result.allocated_bytes = replacement->allocated_bytes;
-        result.segment_count = replacement->segments.size();
+        populate_storage_stats(result, replacement.get());
         result.status = candidate_mb < normalized || request_was_clamped ?
             HashResizeStatus::reduced : HashResizeStatus::applied;
         if (result.reason == HashResizeReason::none && request_was_clamped) {
             result.reason = HashResizeReason::request_clamped;
         }
+        // Publish the replacement first so no new reader can lease the retired
+        // storage.  The caller drains or defers `retired_out` outside the
+        // maintenance mutex so hashfull/size queries never stall.
         Storage* const raw = replacement.get();
-        try {
-            // Publish the replacement first so no new reader can lease the
-            // retired storage, then wait for every reader that already leased
-            // it.  The local `current` reference keeps the retired storage
-            // alive across the wait; afterwards the last owner drops it (unless
-            // a cold-path reader holds its own snapshot), so a descheduled
-            // reader can no longer keep a freed storage alive the way the old
-            // "keep the last two storages" cap could.
-            storage_ = std::move(replacement);
-            hot_storage_.store(raw, std::memory_order_seq_cst);
-            // The caller owns the wait (outside the maintenance lock) so it can
-            // keep the retired storage alive without stalling hashfull/size
-            // readers on the maintenance mutex.
-            if (retired_out != nullptr) {
-                *retired_out = std::move(current);
-            }
-        } catch (...) {
-            result.status = current == nullptr ? HashResizeStatus::disabled :
-                HashResizeStatus::unchanged;
-            result.reason = HashResizeReason::allocation_failed;
-            return result;
+        storage_ = std::move(replacement);
+        hot_storage_.store(raw, std::memory_order_seq_cst);
+        if (retired_out != nullptr) {
+            *retired_out = std::move(current);
         }
         return result;
     } catch (...) {
-        result.effective_mb = current == nullptr ? 0 : current->size_mb;
-        result.allocated_bytes = current == nullptr ? 0 : current->allocated_bytes;
-        result.segment_count = current == nullptr ? 0 : current->segments.size();
+        populate_storage_stats(result, current.get());
         result.status = current == nullptr ? HashResizeStatus::disabled : HashResizeStatus::unchanged;
         result.reason = HashResizeReason::allocation_failed;
         return result;
