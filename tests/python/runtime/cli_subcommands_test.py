@@ -741,7 +741,7 @@ class CliSubcommandsTest(unittest.TestCase):
         self.assertEqual(hce_nnue.stderr, "")
         self.assertIn("NNUE : inactive (EvalMode=hce)", hce_nnue.stdout)
 
-    def test_inline_cmd_session_and_options_batch(self) -> None:
+    def test_inline_cmd_session_moves_and_pgn(self) -> None:
         makemove_undo = self._run(
             [
                 "--hce",
@@ -802,6 +802,7 @@ class CliSubcommandsTest(unittest.TestCase):
         self.assertIn("feature ", xboard.stdout)
         self.assertIn("move ", xboard.stdout)
 
+    def test_inline_cmd_options_perft_and_validation(self) -> None:
         live_options = self._run(
             [
                 "--hce",
@@ -1086,7 +1087,7 @@ class CliSubcommandsTest(unittest.TestCase):
         )
         self.assertEqual(empty_bench_hash.returncode, 2, empty_bench_hash.stdout)
 
-    def test_koi_bench_epd_and_limit_cli(self) -> None:
+    def test_koi_bench_epd_parsing_and_error_handling(self) -> None:
         bench_exe = _resolve_tool("KOI_BENCH_EXE", "koi-bench", self.engine)
         with tempfile.TemporaryDirectory() as bench_tmp:
             bench_dir = pathlib.Path(bench_tmp)
@@ -1129,34 +1130,33 @@ class CliSubcommandsTest(unittest.TestCase):
                 ["d1a1", "d1b1", "d1c1", "d1d8"],
             )
 
-            bad_epd = bench_dir / "bad.epd"
-            bad_epd.write_text(
-                '6k1/5ppp/8/8/8/8/8/3R2K1 w - - bm Qh9#; id "Bad";\n',
+            for filename, content, expected_err in (
+                ("bad.epd", '6k1/5ppp/8/8/8/8/8/3R2K1 w - - bm Qh9#; id "Bad";\n', "illegal EPD bm move"),
+                ("bad_am.epd", '6k1/5ppp/8/8/8/8/8/3R2K1 w - - am Qh9#; id "BadAm";\n', "illegal EPD am move"),
+                ("bad_hmvc.epd", '6k1/5ppp/8/8/8/8/8/3R2K1 w - - hmvc abc; id "BadHmvc";\n', "invalid EPD hmvc value"),
+            ):
+                bad_file = bench_dir / filename
+                bad_file.write_text(content, encoding="utf-8")
+                bad_proc = subprocess.run(
+                    [str(bench_exe), "--hce", "--epd", str(bad_file), "--depth", "1"],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                self.assertNotEqual(bad_proc.returncode, 0)
+                self.assertIn(expected_err, bad_proc.stderr)
+
+    def test_koi_bench_epd_clocks_and_limit_cli(self) -> None:
+        bench_exe = _resolve_tool("KOI_BENCH_EXE", "koi-bench", self.engine)
+        with tempfile.TemporaryDirectory() as bench_tmp:
+            bench_dir = pathlib.Path(bench_tmp)
+            epd_file = bench_dir / "suite.epd"
+            epd_file.write_text(
+                '6k1/5ppp/8/8/8/8/8/3R2K1 w - - bm Rd8#; id "BackRankMate";\n'
+                '6k1/5ppp/8/8/8/8/8/3R2K1 w - - am Re1; id "AvoidRe1";\n'
+                "Opening | e4 e5 Nf3\n",
                 encoding="utf-8",
             )
-            bad_bench_epd = subprocess.run(
-                [str(bench_exe), "--hce", "--epd", str(bad_epd), "--depth", "1"],
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            self.assertNotEqual(bad_bench_epd.returncode, 0)
-            self.assertIn("illegal EPD bm move", bad_bench_epd.stderr)
-
-            bad_am_epd = bench_dir / "bad_am.epd"
-            bad_am_epd.write_text(
-                '6k1/5ppp/8/8/8/8/8/3R2K1 w - - am Qh9#; id "BadAm";\n',
-                encoding="utf-8",
-            )
-            bad_am_bench = subprocess.run(
-                [str(bench_exe), "--hce", "--epd", str(bad_am_epd), "--depth", "1"],
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            self.assertNotEqual(bad_am_bench.returncode, 0)
-            self.assertIn("illegal EPD am move", bad_am_bench.stderr)
-
             clocked_epd = bench_dir / "clocked.epd"
             clocked_epd.write_text(
                 '6k1/5ppp/8/8/8/8/8/3R2K1 w - - bm Rd8#; hmvc 12; fmvn 34; id "ClockedEpd";\n',
@@ -1184,20 +1184,6 @@ class CliSubcommandsTest(unittest.TestCase):
                 clocked_profile["positions"][0]["fen"],
                 "6k1/5ppp/8/8/8/8/8/3R2K1 w - - 12 34",
             )
-
-            bad_hmvc_epd = bench_dir / "bad_hmvc.epd"
-            bad_hmvc_epd.write_text(
-                '6k1/5ppp/8/8/8/8/8/3R2K1 w - - hmvc abc; id "BadHmvc";\n',
-                encoding="utf-8",
-            )
-            bad_hmvc_bench = subprocess.run(
-                [str(bench_exe), "--hce", "--epd", str(bad_hmvc_epd), "--depth", "1"],
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            self.assertNotEqual(bad_hmvc_bench.returncode, 0)
-            self.assertIn("invalid EPD hmvc value", bad_hmvc_bench.stderr)
 
             limit1_json = bench_dir / "limit1.json"
             bench_limit1 = subprocess.run(
@@ -1268,11 +1254,8 @@ class CliSubcommandsTest(unittest.TestCase):
                 self.assertIn("(", line)
                 self.assertIn(")", line)
 
-    def test_nnue_fixture_and_eval_features_cli_subcommands(self) -> None:
-        bench_exe = _resolve_tool("KOI_BENCH_EXE", "koi-bench", self.engine)
-        eval_features_exe = _resolve_tool("KOI_EVAL_FEATURES_EXE", "koi-eval-features", self.engine)
+    def test_nnue_fixture_generation_and_inspection_cli(self) -> None:
         nnue_fixture_exe = _resolve_tool("KOI_NNUE_FIXTURE_EXE", "koi-nnue-fixture", self.engine)
-
         with tempfile.TemporaryDirectory() as tmpdir:
             v9_path = pathlib.Path(tmpdir) / "fixture-v9.nnue"
             gen = subprocess.run(
@@ -1306,6 +1289,20 @@ class CliSubcommandsTest(unittest.TestCase):
             self.assertIn("Format version : v9", inspected_eq.stdout)
             self.assertIn("Status         : valid (checksum verified)", inspected_eq.stdout)
 
+    def test_eval_features_nnue_hce_epd_and_limit_cli(self) -> None:
+        bench_exe = _resolve_tool("KOI_BENCH_EXE", "koi-bench", self.engine)
+        eval_features_exe = _resolve_tool("KOI_EVAL_FEATURES_EXE", "koi-eval-features", self.engine)
+        nnue_fixture_exe = _resolve_tool("KOI_NNUE_FIXTURE_EXE", "koi-nnue-fixture", self.engine)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            v9_path = pathlib.Path(tmpdir) / "fixture-v9.nnue"
+            gen = subprocess.run(
+                [str(nnue_fixture_exe), "--arch", "v9", "--output", str(v9_path)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(gen.returncode, 0, gen.stderr)
+
             fen_txt = pathlib.Path(tmpdir) / "positions.fen"
             fen_txt.write_text(
                 "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1;0;e2e4\n",
@@ -1313,12 +1310,7 @@ class CliSubcommandsTest(unittest.TestCase):
             )
             csv_path = pathlib.Path(tmpdir) / "nnue_evals.csv"
             eval_nnue = subprocess.run(
-                [
-                    str(eval_features_exe),
-                    f"--nnue={v9_path}",
-                    f"--input={fen_txt}",
-                    f"--output={csv_path}",
-                ],
+                [str(eval_features_exe), f"--nnue={v9_path}", f"--input={fen_txt}", f"--output={csv_path}"],
                 capture_output=True,
                 text=True,
                 timeout=15,
@@ -1357,10 +1349,9 @@ class CliSubcommandsTest(unittest.TestCase):
             epd_lines = eval_epd.stdout.splitlines()
             self.assertEqual(len(epd_lines), 3, epd_lines)
             self.assertEqual(epd_lines[0], "fen,label_cp,hce_cp")
-            self.assertEqual(epd_lines[1].split(",")[1], "")
-            self.assertIsInstance(int(epd_lines[1].split(",")[2]), int)
-            self.assertEqual(epd_lines[2].split(",")[1], "")
-            self.assertIsInstance(int(epd_lines[2].split(",")[2]), int)
+            for row in epd_lines[1:]:
+                self.assertEqual(row.split(",")[1], "")
+                self.assertIsInstance(int(row.split(",")[2]), int)
 
             bom_epd_txt = pathlib.Path(tmpdir) / "bom_positions.epd"
             bom_epd_txt.write_text(
@@ -1394,10 +1385,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 "6k1/5ppp/8/8/8/8/8/3R2K1 w - -\n"
                 "4k3/8/8/8/8/8/4P3/4K3 w - -\n"
             )
-            for args_extra, expected_rows in (
-                (["--limit", "1"], 2),
-                (["--limit=2"], 3),
-            ):
+            for args_extra, expected_rows in ((["--limit", "1"], 2), (["--limit=2"], 3)):
                 limited = subprocess.run(
                     [str(eval_features_exe), "--hce", *args_extra],
                     input=limit_corpus,
@@ -1409,30 +1397,33 @@ class CliSubcommandsTest(unittest.TestCase):
                 self.assertEqual(limited.stderr, "")
                 self.assertEqual(len(limited.stdout.splitlines()), expected_rows, limited.stdout)
 
-            for bad_eval_args in (["--nnue"], ["--input="], ["--output"], ["--limit"], ["--limit", "0"], ["--limit=abc"]):
-                bad_eval = subprocess.run(
-                    [str(eval_features_exe), *bad_eval_args],
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                )
-                self.assertEqual(bad_eval.returncode, 2, bad_eval.stdout)
-                self.assertTrue("missing value for" in bad_eval.stderr or "invalid --limit" in bad_eval.stderr, bad_eval.stderr)
+    def test_eval_features_and_nnue_fixture_argument_validation(self) -> None:
+        eval_features_exe = _resolve_tool("KOI_EVAL_FEATURES_EXE", "koi-eval-features", self.engine)
+        nnue_fixture_exe = _resolve_tool("KOI_NNUE_FIXTURE_EXE", "koi-nnue-fixture", self.engine)
+        for bad_eval_args in (["--nnue"], ["--input="], ["--output"], ["--limit"], ["--limit", "0"], ["--limit=abc"]):
+            bad_eval = subprocess.run(
+                [str(eval_features_exe), *bad_eval_args],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(bad_eval.returncode, 2, bad_eval.stdout)
+            self.assertTrue("missing value for" in bad_eval.stderr or "invalid --limit" in bad_eval.stderr, bad_eval.stderr)
 
-            for bad_fixture_args, expected_err in (
-                (["--arch"], "missing value for --arch"),
-                (["--output="], "missing value for --output"),
-                (["--arch=v7", "--output=out.nnue"], "unsupported architecture"),
-                (["--bogus"], "unknown argument"),
-            ):
-                bad_fixture = subprocess.run(
-                    [str(nnue_fixture_exe), *bad_fixture_args],
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                )
-                self.assertEqual(bad_fixture.returncode, 2, bad_fixture.stdout)
-                self.assertIn(expected_err, bad_fixture.stderr)
+        for bad_fixture_args, expected_err in (
+            (["--arch"], "missing value for --arch"),
+            (["--output="], "missing value for --output"),
+            (["--arch=v7", "--output=out.nnue"], "unsupported architecture"),
+            (["--bogus"], "unknown argument"),
+        ):
+            bad_fixture = subprocess.run(
+                [str(nnue_fixture_exe), *bad_fixture_args],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(bad_fixture.returncode, 2, bad_fixture.stdout)
+            self.assertIn(expected_err, bad_fixture.stderr)
 
 
 if __name__ == "__main__":

@@ -149,6 +149,94 @@ def _is_valid_xboard_line(line: str) -> bool:
     return any(pattern.fullmatch(line) is not None for pattern in XBOARD_PURE_VALID_PATTERNS)
 
 
+def _check_version_cli_case(engine: str, env: dict[str, str], result: dict) -> None:
+    proc = subprocess.run([engine, "--version"], input=b"", capture_output=True, env=env, timeout=15)
+    result["exit"] = proc.returncode
+    stdout = proc.stdout.decode("utf-8", errors="replace").strip()
+    stderr = proc.stderr.decode("utf-8", errors="replace")
+    if proc.returncode != 0:
+        result["bad_stderr"].append(f"expected exit 0 for --version, got {proc.returncode}")
+    if not re.fullmatch(r"Koi \S+ \([^)]+\)", stdout):
+        result["bad_stdout"].append(f"unexpected --version output: {stdout!r}")
+    if stderr:
+        result["bad_stderr"].append(f"unexpected stderr on --version: {stderr!r}")
+
+
+def _check_engine_json_cli_case(engine: str, env: dict[str, str], result: dict) -> None:
+    proc = subprocess.run([engine, "--engine-json"], input=b"", capture_output=True, env=env, timeout=15)
+    result["exit"] = proc.returncode
+    stdout = proc.stdout.decode("utf-8", errors="replace")
+    stderr = proc.stderr.decode("utf-8", errors="replace")
+    if proc.returncode != 0:
+        result["bad_stderr"].append(f"expected exit 0 for --engine-json, got {proc.returncode}")
+    try:
+        payload = json.loads(stdout)
+        if not isinstance(payload, dict) or "name" not in payload:
+            result["bad_stdout"].append(f"incomplete --engine-json payload: {payload!r}")
+    except json.JSONDecodeError as exc:
+        result["bad_stdout"].append(f"invalid --engine-json JSON: {exc}")
+    if stderr:
+        result["bad_stderr"].append(f"unexpected stderr on --engine-json: {stderr!r}")
+
+
+def _check_unavailable_stderr_case(engine: str, env: dict[str, str], result: dict) -> None:
+    if sys.platform == "win32":
+        helper = (
+            "import ctypes, subprocess, sys\n"
+            "ctypes.windll.kernel32.SetStdHandle(-12, ctypes.c_void_p(0))\n"
+            "p = subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, "
+            "stdout=subprocess.PIPE, stderr=None, creationflags=0x08000008)\n"
+            "out, _ = p.communicate(b'uci\\nisready\\nposition startpos\\ngo depth 2\\nstop\\nquit\\n', timeout=20)\n"
+            "sys.stdout.buffer.write(out)\n"
+            "sys.exit(p.returncode)\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", helper, engine],
+            input=b"",
+            capture_output=True,
+            env=env,
+            timeout=25,
+        )
+    else:
+        proc = subprocess.run(
+            [engine],
+            input=b"uci\nisready\nposition startpos\ngo depth 2\nstop\nquit\n",
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            timeout=25,
+        )
+    result["exit"] = proc.returncode
+    stdout = proc.stdout.decode("utf-8", errors="replace")
+    stderr = proc.stderr.decode("utf-8", errors="replace") if proc.stderr else ""
+    if proc.returncode != 0:
+        result["bad_stderr"].append(f"expected exit 0 with unavailable stderr, got {proc.returncode}")
+    if stderr:
+        result["bad_stderr"].append(f"unexpected stderr in child helper: {stderr!r}")
+    if "uciok" not in stdout or "bestmove " not in stdout:
+        result["bad_stdout"].append(f"missing uciok/bestmove with unavailable stderr: {stdout!r}")
+
+
+def _check_cli_error_case(engine: str, case: int, env: dict[str, str], result: dict) -> None:
+    cli_cases = {
+        2: ([engine, "--protocol"], 2, "missing argument for --protocol"),
+        3: ([engine, "--protocol", "invalid_proto"], 2, "unknown protocol"),
+        4: ([engine, "--protocol=shogi"], 2, "unknown protocol"),
+        5: ([engine, "--bogus-cli-flag"], 2, "unknown option"),
+    }
+    argv, expected_rc, expected_err = cli_cases[case]
+    proc = subprocess.run(argv, input=b"", capture_output=True, env=env, timeout=15)
+    result["exit"] = proc.returncode
+    stdout = proc.stdout.decode("utf-8", errors="replace")
+    stderr = proc.stderr.decode("utf-8", errors="replace")
+    if proc.returncode != expected_rc:
+        result["bad_stderr"].append(f"expected exit {expected_rc}, got {proc.returncode}")
+    if stdout:
+        result["bad_stdout"].append(f"expected empty stdout on CLI error, got {stdout!r}")
+    if expected_err not in stderr:
+        result["bad_stderr"].append(f"expected {expected_err!r} in stderr, got {stderr!r}")
+
+
 def _run_cli_contract_case(engine: str, case: int) -> dict:
     result = {
         "case": case,
@@ -161,109 +249,70 @@ def _run_cli_contract_case(engine: str, case: int) -> dict:
     env = os.environ.copy()
     try:
         if case == 0:
-            proc = subprocess.run(
-                [engine, "--version"],
-                input=b"",
-                capture_output=True,
-                env=env,
-                timeout=15,
-            )
-            result["exit"] = proc.returncode
-            stdout = proc.stdout.decode("utf-8", errors="replace").strip()
-            stderr = proc.stderr.decode("utf-8", errors="replace")
-            if proc.returncode != 0:
-                result["bad_stderr"].append(f"expected exit 0 for --version, got {proc.returncode}")
-            if not re.fullmatch(r"Koi \S+ \([^)]+\)", stdout):
-                result["bad_stdout"].append(f"unexpected --version output: {stdout!r}")
-            if stderr:
-                result["bad_stderr"].append(f"unexpected stderr on --version: {stderr!r}")
+            _check_version_cli_case(engine, env, result)
         elif case == 1:
-            proc = subprocess.run(
-                [engine, "--engine-json"],
-                input=b"",
-                capture_output=True,
-                env=env,
-                timeout=15,
-            )
-            result["exit"] = proc.returncode
-            stdout = proc.stdout.decode("utf-8", errors="replace")
-            stderr = proc.stderr.decode("utf-8", errors="replace")
-            if proc.returncode != 0:
-                result["bad_stderr"].append(f"expected exit 0 for --engine-json, got {proc.returncode}")
-            try:
-                payload = json.loads(stdout)
-                if not isinstance(payload, dict) or "name" not in payload:
-                    result["bad_stdout"].append(f"incomplete --engine-json payload: {payload!r}")
-            except json.JSONDecodeError as exc:
-                result["bad_stdout"].append(f"invalid --engine-json JSON: {exc}")
-            if stderr:
-                result["bad_stderr"].append(f"unexpected stderr on --engine-json: {stderr!r}")
+            _check_engine_json_cli_case(engine, env, result)
         elif case == 6:
-            if sys.platform == "win32":
-                helper = (
-                    "import ctypes, subprocess, sys\n"
-                    "ctypes.windll.kernel32.SetStdHandle(-12, ctypes.c_void_p(0))\n"
-                    "p = subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, "
-                    "stdout=subprocess.PIPE, stderr=None, creationflags=0x08000008)\n"
-                    "out, _ = p.communicate(b'uci\\nisready\\nposition startpos\\ngo depth 2\\nstop\\nquit\\n', timeout=20)\n"
-                    "sys.stdout.buffer.write(out)\n"
-                    "sys.exit(p.returncode)\n"
-                )
-                proc = subprocess.run(
-                    [sys.executable, "-c", helper, engine],
-                    input=b"",
-                    capture_output=True,
-                    env=env,
-                    timeout=25,
-                )
-            else:
-                proc = subprocess.run(
-                    [engine],
-                    input=b"uci\nisready\nposition startpos\ngo depth 2\nstop\nquit\n",
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    env=env,
-                    timeout=25,
-                )
-            result["exit"] = proc.returncode
-            stdout = proc.stdout.decode("utf-8", errors="replace")
-            stderr = proc.stderr.decode("utf-8", errors="replace") if proc.stderr else ""
-            if proc.returncode != 0:
-                result["bad_stderr"].append(f"expected exit 0 with unavailable stderr, got {proc.returncode}")
-            if stderr:
-                result["bad_stderr"].append(f"unexpected stderr in child helper: {stderr!r}")
-            if "uciok" not in stdout or "bestmove " not in stdout:
-                result["bad_stdout"].append(f"missing uciok/bestmove with unavailable stderr: {stdout!r}")
+            _check_unavailable_stderr_case(engine, env, result)
         else:
-            cli_cases = {
-                2: ([engine, "--protocol"], 2, "missing argument for --protocol"),
-                3: ([engine, "--protocol", "invalid_proto"], 2, "unknown protocol"),
-                4: ([engine, "--protocol=shogi"], 2, "unknown protocol"),
-                5: ([engine, "--bogus-cli-flag"], 2, "unknown option"),
-            }
-            argv, expected_rc, expected_err = cli_cases[case]
-            proc = subprocess.run(argv, input=b"", capture_output=True, env=env, timeout=15)
-            result["exit"] = proc.returncode
-            stdout = proc.stdout.decode("utf-8", errors="replace")
-            stderr = proc.stderr.decode("utf-8", errors="replace")
-            if proc.returncode != expected_rc:
-                result["bad_stderr"].append(f"expected exit {expected_rc}, got {proc.returncode}")
-            if stdout:
-                result["bad_stdout"].append(f"expected empty stdout on CLI error, got {stdout!r}")
-            if expected_err not in stderr:
-                result["bad_stderr"].append(f"expected {expected_err!r} in stderr, got {stderr!r}")
+            _check_cli_error_case(engine, case, env, result)
     except subprocess.TimeoutExpired:
         result["timeout"] = True
         result["bad_stderr"].append("timeout")
     return result
 
 
-def run_case(config: dict) -> dict:
-    case = int(config["case"])
-    engine = str(config["engine"])
-    if case < 7:
-        return _run_cli_contract_case(engine, case)
+_PROTOCOL_TAILS: dict[int, list[bytes]] = {
+    0: [
+        b"uci",
+        b"setoption name OwnBook value false",
+        b"isready",
+        b"position startpos",
+        b"go depth 1",
+        b"stop",
+        b"quit",
+    ],
+    1: [
+        b"usi",
+        b"setoption name OwnBook value false",
+        b"isready",
+        b"position startpos",
+        b"go depth 1",
+        b"stop",
+        b"quit",
+    ],
+    2: [
+        b"ucci",
+        b"setoption OwnBook false",
+        b"isready",
+        b"position startpos",
+        b"go time 25",
+        b"stop",
+        b"bye",
+    ],
+    3: [
+        b"uci",
+        b"setoption name Protocol value ucicyclone",
+        b"ucci",
+        b"setoption name OwnBook value false",
+        b"isready",
+        b"position startpos",
+        b"go depth 1",
+        b"stop",
+        b"quit",
+    ],
+    4: [
+        b"new",
+        b"option OwnBook=false",
+        b"sd 1",
+        b"go",
+        b"ping 9999",
+        b"quit",
+    ],
+}
 
+
+def _build_fuzz_invocation(engine: str, case: int) -> tuple[list[str], dict[str, str], bytes, str, int, bool]:
     rng = random.Random(20261121 + case)
     end_mode = case % 5
     pure_xboard = end_mode == 4
@@ -285,10 +334,7 @@ def run_case(config: dict) -> dict:
 
     op_count = rng.randint(6, 18)
     for step in range(op_count):
-        if pure_xboard:
-            pool = XBOARD_OPS
-        else:
-            pool = XBOARD_OPS if rng.random() < 0.5 else UCI_LIKE_OPS
+        pool = XBOARD_OPS if (pure_xboard or rng.random() < 0.5) else UCI_LIKE_OPS
         cmd = rng.choice(pool).encode("utf-8")
         if rng.random() < 0.12:
             cmd = b"\x00" + cmd
@@ -299,103 +345,57 @@ def run_case(config: dict) -> dict:
             # Ensure cross-protocol switches happen cleanly in between storms.
             body.append(rng.choice([b"uci", b"usi", b"ucci", b"xboard\nprotover 2"]))
 
-    if end_mode == 0:
-        tail = [
-            b"uci",
-            b"setoption name OwnBook value false",
-            b"isready",
-            b"position startpos",
-            b"go depth 1",
-            b"stop",
-            b"quit",
-        ]
-    elif end_mode == 1:
-        tail = [
-            b"usi",
-            b"setoption name OwnBook value false",
-            b"isready",
-            b"position startpos",
-            b"go depth 1",
-            b"stop",
-            b"quit",
-        ]
-    elif end_mode == 2:
-        tail = [
-            b"ucci",
-            b"setoption OwnBook false",
-            b"isready",
-            b"position startpos",
-            b"go time 25",
-            b"stop",
-            b"bye",
-        ]
-    elif end_mode == 3:
-        tail = [
-            b"uci",
-            b"setoption name Protocol value ucicyclone",
-            b"ucci",
-            b"setoption name OwnBook value false",
-            b"isready",
-            b"position startpos",
-            b"go depth 1",
-            b"stop",
-            b"quit",
-        ]
-    else:
-        tail = [
-            b"new",
-            b"option OwnBook=false",
-            b"sd 1",
-            b"go",
-            b"ping 9999",
-            b"quit",
-        ]
+    lines_bytes = body + _PROTOCOL_TAILS[end_mode]
+    payload = b"".join(line + (b"\r\n" if rng.random() < 0.35 else b"\n") for line in lines_bytes)
+    mode_label = "xboard_pure" if pure_xboard else f"{start_proto}->end_{end_mode}"
+    return argv, env, payload, mode_label, end_mode, pure_xboard
 
-    lines_bytes = body + tail
-    payload_parts = [
-        line + (b"\r\n" if rng.random() < 0.35 else b"\n") for line in lines_bytes
-    ]
-    payload = b"".join(payload_parts)
 
+def _validate_fuzz_process_output(
+    proc: subprocess.CompletedProcess[bytes], end_mode: int, pure_xboard: bool, result: dict
+) -> None:
+    result["exit"] = proc.returncode
+    stdout = proc.stdout.decode("utf-8", errors="replace")
+    stderr = proc.stderr.decode("utf-8", errors="replace")
+    if proc.returncode != 0:
+        result["bad_stderr"].append(f"exit {proc.returncode}")
+    for err_line in stderr.splitlines():
+        if err_line and not err_line.startswith("UCI position error:"):
+            result["bad_stderr"].append(err_line)
+
+    out_lines = [line.rstrip("\r") for line in stdout.splitlines()]
+    validator = _is_valid_xboard_line if pure_xboard else _is_valid_protocol_line
+    for out_line in out_lines:
+        if out_line and not validator(out_line):
+            result["bad_stdout"].append(f"invalid protocol line: {out_line!r}")
+
+    if end_mode == 4:
+        if not any(line.startswith("move ") for line in out_lines):
+            result["bad_stdout"].append("missing CECP move reply after final XBoard go")
+        if "pong 9999" not in out_lines:
+            result["bad_stdout"].append("missing final pong 9999 after XBoard go")
+    elif not any(line.startswith("bestmove ") for line in out_lines):
+        result["bad_stdout"].append("missing bestmove reply after final search")
+
+
+def run_case(config: dict) -> dict:
+    case = int(config["case"])
+    engine = str(config["engine"])
+    if case < 7:
+        return _run_cli_contract_case(engine, case)
+
+    argv, env, payload, mode_label, end_mode, pure_xboard = _build_fuzz_invocation(engine, case)
     result = {
         "case": case,
-        "mode": "xboard_pure" if pure_xboard else f"{start_proto}->end_{end_mode}",
+        "mode": mode_label,
         "exit": None,
         "timeout": False,
         "bad_stderr": [],
         "bad_stdout": [],
     }
     try:
-        proc = subprocess.run(
-            argv,
-            input=payload,
-            capture_output=True,
-            env=env,
-            timeout=25,
-        )
-        result["exit"] = proc.returncode
-        stdout = proc.stdout.decode("utf-8", errors="replace")
-        stderr = proc.stderr.decode("utf-8", errors="replace")
-        if proc.returncode != 0:
-            result["bad_stderr"].append(f"exit {proc.returncode}")
-        for err_line in stderr.splitlines():
-            if err_line and not err_line.startswith("UCI position error:"):
-                result["bad_stderr"].append(err_line)
-
-        out_lines = [line.rstrip("\r") for line in stdout.splitlines()]
-        validator = _is_valid_xboard_line if pure_xboard else _is_valid_protocol_line
-        for out_line in out_lines:
-            if out_line and not validator(out_line):
-                result["bad_stdout"].append(f"invalid protocol line: {out_line!r}")
-
-        if end_mode == 4:
-            if not any(line.startswith("move ") for line in out_lines):
-                result["bad_stdout"].append("missing CECP move reply after final XBoard go")
-            if "pong 9999" not in out_lines:
-                result["bad_stdout"].append("missing final pong 9999 after XBoard go")
-        else:
-            if not any(line.startswith("bestmove ") for line in out_lines):
-                result["bad_stdout"].append("missing bestmove reply after final search")
+        proc = subprocess.run(argv, input=payload, capture_output=True, env=env, timeout=25)
+        _validate_fuzz_process_output(proc, end_mode, pure_xboard, result)
     except subprocess.TimeoutExpired:
         result["timeout"] = True
         result["bad_stderr"].append("timeout")
