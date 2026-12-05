@@ -800,6 +800,61 @@ void write_run_metrics(std::ostream& output, const BenchmarkRun& run, bool timed
     }
 }
 
+void write_json_string_array(std::ostream& output, const std::vector<std::string>& items) {
+    output << '[';
+    bool first = true;
+    for (const std::string& item : items) {
+        if (item.empty()) {
+            continue;
+        }
+        if (!first) {
+            output << ", ";
+        }
+        write_json_string(output, item);
+        first = false;
+    }
+    output << ']';
+}
+
+void write_profile_position_json(std::ostream& output, const BenchmarkConfig& config,
+                                 const PositionProfile& profile) {
+    const BenchPosition& position = profile.benchmark;
+    const BenchmarkRun& run = median_run(profile.runs);
+    output << "    {\"id\": ";
+    write_json_string(output, position.name);
+    output << ", \"fen\": ";
+    write_json_string(output, position.fen);
+    if (config.node_limit != 0) {
+        output << ", \"limits\": {\"nodes\": " << config.node_limit << "}";
+    } else {
+        output << ", \"limits\": {\"depth\": " << static_cast<unsigned>(profile.measured_depth) << "}";
+    }
+    output << ", \"expected_move\": ";
+    write_json_string(output, position.expected_move);
+    output << ", \"accepted_moves\": ";
+    write_json_string_array(output, position.accepted_moves);
+    if (!position.avoid_moves.empty()) {
+        output << ", \"avoid_moves\": ";
+        write_json_string_array(output, position.avoid_moves);
+    }
+    output << ", \"category\": ";
+    write_json_string(output, position.category);
+    output << ", \"hash_mb\": " << config.hash_mb << ", \"hash_state\": \""
+           << (config.warm_hash ? "warm" : "cold") << "\", \"threads\": " << config.threads
+           << ", \"speed\": " << static_cast<unsigned>(config.speed_percent) << ", ";
+    write_run_metrics(output, run, config.timed);
+    if (profile.runs.size() > 1) {
+        output << ", \"runs\": [";
+        for (std::size_t run_index = 0; run_index < profile.runs.size(); ++run_index) {
+            output << (run_index == 0 ? "{" : ", {");
+            write_run_metrics(output, profile.runs[run_index], config.timed);
+            output << '}';
+        }
+        output << ']';
+    }
+    output << '}';
+}
+
 void write_profile_json(const std::string& path, const BenchmarkConfig& config,
                         const std::vector<PositionProfile>& profiles) {
     std::ofstream output(path, std::ios::binary | std::ios::trunc);
@@ -841,68 +896,80 @@ void write_profile_json(const std::string& path, const BenchmarkConfig& config,
     }
     output << "  \"positions\": [\n";
     for (std::size_t index = 0; index < profiles.size(); ++index) {
-        const BenchPosition& position = profiles[index].benchmark;
-        const BenchmarkRun& run = median_run(profiles[index].runs);
-        output << "    {\"id\": ";
-        write_json_string(output, position.name);
-        output << ", \"fen\": ";
-        write_json_string(output, position.fen);
-        if (config.node_limit != 0) {
-            output << ", \"limits\": {\"nodes\": " << config.node_limit << "}";
-        } else {
-            output << ", \"limits\": {\"depth\": " << static_cast<unsigned>(profiles[index].measured_depth) << "}";
-        }
-        output << ", \"expected_move\": ";
-        write_json_string(output, position.expected_move);
-        output << ", \"accepted_moves\": [";
-        bool first_accepted_move = true;
-        for (const std::string& accepted_move : position.accepted_moves) {
-            if (accepted_move.empty()) {
-                continue;
-            }
-            if (!first_accepted_move) {
-                output << ", ";
-            }
-            write_json_string(output, accepted_move);
-            first_accepted_move = false;
-        }
-        output << "]";
-        if (!position.avoid_moves.empty()) {
-            output << ", \"avoid_moves\": [";
-            bool first_avoid_move = true;
-            for (const std::string& avoid_move : position.avoid_moves) {
-                if (avoid_move.empty()) {
-                    continue;
-                }
-                if (!first_avoid_move) {
-                    output << ", ";
-                }
-                write_json_string(output, avoid_move);
-                first_avoid_move = false;
-            }
-            output << "]";
-        }
-        output << ", \"category\": ";
-        write_json_string(output, position.category);
-        output << ", \"hash_mb\": " << config.hash_mb << ", \"hash_state\": \""
-               << (config.warm_hash ? "warm" : "cold") << "\", \"threads\": " << config.threads
-               << ", \"speed\": " << static_cast<unsigned>(config.speed_percent) << ", ";
-        write_run_metrics(output, run, config.timed);
-        if (profiles[index].runs.size() > 1) {
-            output << ", \"runs\": [";
-            for (std::size_t run_index = 0; run_index < profiles[index].runs.size(); ++run_index) {
-                output << (run_index == 0 ? "{" : ", {");
-                write_run_metrics(output, profiles[index].runs[run_index], config.timed);
-                output << '}';
-            }
-            output << ']';
-        }
-        output << '}' << (index + 1 == profiles.size() ? '\n' : ',') << '\n';
+        write_profile_position_json(output, config, profiles[index]);
+        output << (index + 1 == profiles.size() ? '\n' : ',') << '\n';
     }
     output << "  ]\n}\n";
     if (!output) {
         throw std::runtime_error("failed while writing benchmark profile JSON");
     }
+}
+
+void write_iteration_entry_json(std::ostream& output,
+                                const koi::SearchIterationProfile& iteration) {
+    const koi::SearchStats& stats = iteration.stats;
+    output << "      {\"depth\": " << iteration.depth
+           << ", \"state\": \""
+           << (iteration.completed ? "complete" : "in_flight") << "\""
+           << ", \"elapsed_ms\": " << iteration.elapsed.count()
+           << ", \"iteration_nodes\": " << iteration.iteration_nodes
+           << ", \"iteration_qnodes\": " << iteration.iteration_qnodes
+           << ", \"nodes\": " << stats.nodes
+           << ", \"qnodes\": " << stats.qnodes
+           << ", \"visited\": " << stats.nodes + stats.qnodes
+           << ", \"tt_hits\": " << stats.tt_hits
+           << ", \"pvs_researches\": " << stats.pvs_researches
+           << ", \"root_pvs_researches\": " << stats.root_pvs_researches
+           << ", \"aspiration_researches\": " << stats.aspiration_researches
+           << ", \"root_selective_candidates\": " << stats.root_selective_candidates
+           << ", \"root_selective_researches\": " << stats.root_selective_researches
+           << ", \"check_extensions\": " << stats.check_extensions
+           << ", \"quiet_forcing_extensions\": " << stats.quiet_forcing_extensions
+           << ", \"king_safety_extensions\": " << stats.king_safety_extensions
+           << ", \"singular_searches\": " << stats.singular_searches
+           << ", \"singular_extensions\": " << stats.singular_extensions
+           << ", \"internal_iterative_deepening\": " << stats.internal_iterative_deepening
+           << ", \"qchecks\": " << stats.qchecks
+           << ", \"delta_prunes\": " << stats.delta_prunes
+           << ", \"see_prunes\": " << stats.see_prunes
+           << ", \"qsearch_move_generations\": " << stats.qsearch_move_generations
+           << ", \"qsearch_tt_cutoffs\": " << stats.qsearch_tt_cutoffs
+           << ", \"qnodes_by_depth\": [";
+    for (std::size_t qdepth = 0; qdepth < iteration.qnodes_by_depth.size(); ++qdepth) {
+        if (qdepth != 0) {
+            output << ',';
+        }
+        output << iteration.qnodes_by_depth[qdepth];
+    }
+    output << "]"
+           << ", \"current_root_move\": ";
+    if (iteration.current_root_move.is_no_move()) {
+        output << "null";
+    } else {
+        write_json_string(output, iteration.current_root_move.uci());
+    }
+    output << ", \"current_root_move_number\": " << iteration.current_root_move_number
+           << ", \"current_root_move_nodes\": " << iteration.current_root_move_nodes
+           << ", \"current_root_move_qnodes\": " << iteration.current_root_move_qnodes
+           << ", \"current_root_move_tt_hits\": " << iteration.current_root_move_tt_hits
+           << ", \"current_root_move_elapsed_ms\": " << iteration.current_root_move_elapsed.count()
+           << ", \"root_moves\": [";
+    for (std::size_t move_index = 0; move_index < iteration.root_moves.size(); ++move_index) {
+        const koi::SearchRootMoveProfile& move = iteration.root_moves[move_index];
+        if (move_index != 0) {
+            output << ',';
+        }
+        output << "{\"pass\": " << move.pass
+               << ", \"move_number\": " << move.move_number
+               << ", \"move\": ";
+        write_json_string(output, move.move.uci());
+        output << ", \"nodes\": " << move.nodes
+               << ", \"qnodes\": " << move.qnodes
+               << ", \"tt_hits\": " << move.tt_hits
+               << ", \"elapsed_ms\": " << move.elapsed.count()
+               << ", \"completed\": " << (move.completed ? "true" : "false") << '}';
+    }
+    output << "]}";
 }
 
 void write_iteration_profile_json(const std::string& path,
@@ -937,79 +1004,8 @@ void write_iteration_profile_json(const std::string& path,
                << ", \"iterations\": [\n";
         for (std::size_t iteration_index = 0;
              iteration_index < run.iteration_profiles.size(); ++iteration_index) {
-            const koi::SearchIterationProfile& iteration =
-                run.iteration_profiles[iteration_index];
-            const koi::SearchStats& stats = iteration.stats;
-            output << "      {\"depth\": " << iteration.depth
-                   << ", \"state\": \""
-                   << (iteration.completed ? "complete" : "in_flight") << "\""
-                   << ", \"elapsed_ms\": " << iteration.elapsed.count()
-                   << ", \"iteration_nodes\": " << iteration.iteration_nodes
-                   << ", \"iteration_qnodes\": " << iteration.iteration_qnodes
-                   << ", \"nodes\": " << stats.nodes
-                   << ", \"qnodes\": " << stats.qnodes
-                   << ", \"visited\": " << stats.nodes + stats.qnodes
-                   << ", \"tt_hits\": " << stats.tt_hits
-                   << ", \"pvs_researches\": " << stats.pvs_researches
-                   << ", \"root_pvs_researches\": " << stats.root_pvs_researches
-                   << ", \"aspiration_researches\": " << stats.aspiration_researches
-                   << ", \"root_selective_candidates\": " << stats.root_selective_candidates
-                   << ", \"root_selective_researches\": " << stats.root_selective_researches
-                   << ", \"check_extensions\": " << stats.check_extensions
-                   << ", \"quiet_forcing_extensions\": " << stats.quiet_forcing_extensions
-                   << ", \"king_safety_extensions\": " << stats.king_safety_extensions
-                   << ", \"singular_searches\": " << stats.singular_searches
-                   << ", \"singular_extensions\": " << stats.singular_extensions
-                   << ", \"internal_iterative_deepening\": " << stats.internal_iterative_deepening
-                   << ", \"qchecks\": " << stats.qchecks
-                   << ", \"delta_prunes\": " << stats.delta_prunes
-                   << ", \"see_prunes\": " << stats.see_prunes
-                   << ", \"qsearch_move_generations\": " << stats.qsearch_move_generations
-                   << ", \"qsearch_tt_cutoffs\": " << stats.qsearch_tt_cutoffs
-                   << ", \"qnodes_by_depth\": [";
-            for (std::size_t qdepth = 0; qdepth < iteration.qnodes_by_depth.size(); ++qdepth) {
-                if (qdepth != 0) {
-                    output << ',';
-                }
-                output << iteration.qnodes_by_depth[qdepth];
-            }
-            output << "]"
-                   << ", \"current_root_move\": ";
-            if (iteration.current_root_move.is_no_move()) {
-                output << "null";
-            } else {
-                write_json_string(output, iteration.current_root_move.uci());
-            }
-            output << ", \"current_root_move_number\": "
-                   << iteration.current_root_move_number
-                   << ", \"current_root_move_nodes\": "
-                   << iteration.current_root_move_nodes
-                   << ", \"current_root_move_qnodes\": "
-                   << iteration.current_root_move_qnodes
-                   << ", \"current_root_move_tt_hits\": "
-                   << iteration.current_root_move_tt_hits
-                   << ", \"current_root_move_elapsed_ms\": "
-                   << iteration.current_root_move_elapsed.count()
-                   << ", \"root_moves\": [";
-            for (std::size_t move_index = 0;
-                 move_index < iteration.root_moves.size(); ++move_index) {
-                const koi::SearchRootMoveProfile& move = iteration.root_moves[move_index];
-                if (move_index != 0) {
-                    output << ',';
-                }
-                output << "{\"pass\": " << move.pass
-                       << ", \"move_number\": " << move.move_number
-                       << ", \"move\": ";
-                write_json_string(output, move.move.uci());
-                output << ", \"nodes\": " << move.nodes
-                       << ", \"qnodes\": " << move.qnodes
-                       << ", \"tt_hits\": " << move.tt_hits
-                       << ", \"elapsed_ms\": " << move.elapsed.count()
-                       << ", \"completed\": " << (move.completed ? "true" : "false") << '}';
-            }
-            output << "]}"
-                   << (iteration_index + 1 == run.iteration_profiles.size() ? '\n' : ',')
-                   << '\n';
+            write_iteration_entry_json(output, run.iteration_profiles[iteration_index]);
+            output << (iteration_index + 1 == run.iteration_profiles.size() ? '\n' : ',') << '\n';
         }
         output << "    ]}"
                << (position_index + 1 == profiles.size() ? '\n' : ',') << '\n';

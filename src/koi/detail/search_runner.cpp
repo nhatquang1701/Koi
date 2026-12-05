@@ -711,6 +711,94 @@ void confirm_shallow_quiet_check_root(SerialRootConfirmationState& state) {
         true, true, true, state.score);
 }
 
+[[nodiscard]] std::vector<std::pair<int, MoveMetadata>> collect_king_escape_candidates(
+    SerialRootConfirmationState& state, const PositionFeatures& root_features,
+    const std::size_t own_side) {
+    std::vector<std::pair<int, MoveMetadata>> candidates;
+    for (const SearchContext::RootMoveScore& root_score : state.root_score_snapshot) {
+        if (root_score.move == *state.result.best_move) {
+            continue;
+        }
+        const MoveMetadata* const metadata = find_legal_move(state.legal_moves, root_score.move);
+        if (metadata == nullptr || metadata->moving_piece != PieceType::king ||
+            !is_quiet_non_checking_move(*metadata)) {
+            continue;
+        }
+        if (!state.root.make_search_move(*metadata)) {
+            continue;
+        }
+        const PositionFeatures after_features = state.root.position_features();
+        (void)state.root.unmake_move();
+        if (after_features.king_zone_attacks[own_side] <
+            root_features.king_zone_attacks[own_side]) {
+            candidates.emplace_back(root_score.score, *metadata);
+        }
+    }
+    std::stable_sort(
+        candidates.begin(), candidates.end(),
+        [](const auto& left, const auto& right) { return left.first > right.first; });
+    if (candidates.size() > kMaximumRootKingSafetyCandidates) {
+        candidates.resize(kMaximumRootKingSafetyCandidates);
+    }
+    return candidates;
+}
+
+struct ConfirmedKingEscapeSelection {
+    Move move{};
+    bool from_estimate = false;
+    bool valid = false;
+};
+
+[[nodiscard]] ConfirmedKingEscapeSelection evaluate_king_escape_candidates(
+    SerialRootConfirmationState& state, const MoveMetadata& best_metadata,
+    const SearchContext::RootVerification& best_verification,
+    const std::vector<std::pair<int, MoveMetadata>>& defensive_candidates) {
+    int selected_score = best_verification.score;
+    Move selected_move = best_metadata.move;
+    bool found_escape_estimate = false;
+    int escape_estimate_score = -kInfinity;
+
+    for (const auto& [unused_shallow_score, candidate] : defensive_candidates) {
+        (void)unused_shallow_score;
+        if (state.context.aborted) {
+            break;
+        }
+        ++state.context.stats.root_selective_candidates;
+        const SearchContext::RootVerification verification =
+            state.context.selectively_research_root_move(
+                state.root, candidate, kRootKingSafetySelectiveDepth);
+        if (state.context.aborted) {
+            break;
+        }
+        if (best_verification.authoritative) {
+            if (!verification.authoritative) {
+                continue;
+            }
+            if (verification.score > selected_score ||
+                verification.score >= best_verification.score - kRootKingSafetyTieMargin) {
+                selected_score = verification.score;
+                selected_move = candidate.move;
+            }
+        } else {
+            // Without a proven incumbent score, let any completed non-losing
+            // king escape compete rather than letting an estimate veto it.
+            if (!verification.line_complete || verification.proves_losing_mate()) {
+                continue;
+            }
+            if (!found_escape_estimate || verification.score > escape_estimate_score) {
+                found_escape_estimate = true;
+                escape_estimate_score = verification.score;
+                selected_move = candidate.move;
+            }
+        }
+    }
+
+    const bool from_estimate = !best_verification.authoritative && found_escape_estimate;
+    const bool valid = !state.context.aborted &&
+        (best_verification.authoritative || from_estimate);
+    return ConfirmedKingEscapeSelection{selected_move, from_estimate, valid};
+}
+
 // Confirms quiet king escapes that shed king-zone pressure against a shallow
 // depth-3 non-forcing incumbent before publishing the fixed-depth result.
 void confirm_shallow_king_safety_root(SerialRootConfirmationState& state) {
@@ -732,32 +820,8 @@ void confirm_shallow_king_safety_root(SerialRootConfirmationState& state) {
         return;
     }
 
-    std::vector<std::pair<int, MoveMetadata>> defensive_candidates;
-    for (const SearchContext::RootMoveScore& root_score : state.root_score_snapshot) {
-        if (root_score.move == *state.result.best_move) {
-            continue;
-        }
-        const MoveMetadata* const metadata = find_legal_move(state.legal_moves, root_score.move);
-        if (metadata == nullptr || metadata->moving_piece != PieceType::king ||
-            !is_quiet_non_checking_move(*metadata)) {
-            continue;
-        }
-        if (!state.root.make_search_move(*metadata)) {
-            continue;
-        }
-        const PositionFeatures after_features = state.root.position_features();
-        (void)state.root.unmake_move();
-        if (after_features.king_zone_attacks[own_side] <
-            root_features.king_zone_attacks[own_side]) {
-            defensive_candidates.emplace_back(root_score.score, *metadata);
-        }
-    }
-    std::stable_sort(
-        defensive_candidates.begin(), defensive_candidates.end(),
-        [](const auto& left, const auto& right) { return left.first > right.first; });
-    if (defensive_candidates.size() > kMaximumRootKingSafetyCandidates) {
-        defensive_candidates.resize(kMaximumRootKingSafetyCandidates);
-    }
+    const auto defensive_candidates =
+        collect_king_escape_candidates(state, root_features, own_side);
     if (defensive_candidates.empty()) {
         return;
     }
@@ -772,80 +836,26 @@ void confirm_shallow_king_safety_root(SerialRootConfirmationState& state) {
         return;
     }
 
-    int selected_score = best_verification.score;
-    Move selected_move = best_metadata->move;
-    PrincipalVariation selected_pv = best_verification.pv;
-    bool selected_from_estimate = false;
-    if (best_verification.authoritative) {
-        for (const auto& [unused_shallow_score, candidate] : defensive_candidates) {
-            (void)unused_shallow_score;
-            if (state.context.aborted) {
-                break;
-            }
-            ++state.context.stats.root_selective_candidates;
-            const SearchContext::RootVerification verification =
-                state.context.selectively_research_root_move(
-                    state.root, candidate, kRootKingSafetySelectiveDepth);
-            if (state.context.aborted) {
-                break;
-            }
-            if (!verification.authoritative) {
-                continue;
-            }
-            if (verification.score > selected_score ||
-                verification.score >= best_verification.score - kRootKingSafetyTieMargin) {
-                selected_score = verification.score;
-                selected_move = candidate.move;
-                selected_pv = verification.pv;
-            }
-        }
-    } else {
-        // Without a proven incumbent score, let any completed non-losing
-        // king escape compete rather than letting an estimate veto it.
-        bool found_escape_estimate = false;
-        int escape_estimate_score = -kInfinity;
-        for (const auto& [unused_shallow_score, candidate] : defensive_candidates) {
-            (void)unused_shallow_score;
-            if (state.context.aborted) {
-                break;
-            }
-            ++state.context.stats.root_selective_candidates;
-            const SearchContext::RootVerification verification =
-                state.context.selectively_research_root_move(
-                    state.root, candidate, kRootKingSafetySelectiveDepth);
-            if (state.context.aborted || !verification.line_complete ||
-                verification.proves_losing_mate()) {
-                continue;
-            }
-            if (!found_escape_estimate || verification.score > escape_estimate_score) {
-                found_escape_estimate = true;
-                escape_estimate_score = verification.score;
-                selected_score = verification.score;
-                selected_move = candidate.move;
-                selected_pv = verification.pv;
-            }
-        }
-        selected_from_estimate = found_escape_estimate;
-    }
-    if (state.context.aborted ||
-        (!best_verification.authoritative && !selected_from_estimate)) {
+    const ConfirmedKingEscapeSelection selection = evaluate_king_escape_candidates(
+        state, *best_metadata, best_verification, defensive_candidates);
+    if (!selection.valid) {
         return;
     }
     const auto nominal = nominal_root_verification(
-        state, selected_move, state.depth, selected_from_estimate);
+        state, selection.move, state.depth, selection.from_estimate);
     if (!nominal.has_value()) {
         return;
     }
     const bool nominal_score_usable = nominal->authoritative ||
-        (selected_from_estimate && nominal->line_complete);
-    if (selected_from_estimate || !nominal->authoritative) {
+        (selection.from_estimate && nominal->line_complete);
+    if (selection.from_estimate || !nominal->authoritative) {
         state.root_authoritative = false;
     }
     if (!nominal_score_usable || state.context.aborted) {
         return;
     }
     apply_confirmed_root_choice(
-        state, selected_move, nominal->score, nominal->pv,
+        state, selection.move, nominal->score, nominal->pv,
         true, true, true, state.result.score_cp);
 }
 
