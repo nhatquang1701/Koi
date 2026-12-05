@@ -141,7 +141,7 @@ class CliSubcommandsTest(unittest.TestCase):
         self.assertEqual(unquoted.returncode, 0, unquoted.stderr)
         self.assertIn("Nodes searched: 2039", unquoted.stdout)
 
-    def test_position_inspection_subcommands_without_network(self) -> None:
+    def test_display_key_and_moves_subcommands_without_network(self) -> None:
         disp = self._run(["d"], disable_nnue=True)
         self.assertEqual(disp.returncode, 0, disp.stderr)
         self.assertIn("Moves : 20", disp.stdout)
@@ -206,6 +206,7 @@ class CliSubcommandsTest(unittest.TestCase):
             self.assertEqual(bad.returncode, 2)
             self.assertIn("invalid FEN", bad.stderr)
 
+    def test_fen_flip_and_see_subcommands_without_network(self) -> None:
         fen_start = self._run(["fen"], disable_nnue=True)
         self.assertEqual(fen_start.returncode, 0, fen_start.stderr)
         self.assertEqual(
@@ -301,6 +302,7 @@ class CliSubcommandsTest(unittest.TestCase):
         self.assertEqual(see_san.returncode, 0, see_san.stderr)
         self.assertEqual(see_san.stdout.strip(), "SEE e4d5 : +0 cp")
 
+    def test_pgn_and_history_subcommands_without_network(self) -> None:
         pgn_open = self._run(["pgn", "moves", "e2e4", "e7e5", "g1f3"], disable_nnue=True)
         self.assertEqual(pgn_open.returncode, 0, pgn_open.stderr)
         self.assertIn('[Event "Koi Session"]', pgn_open.stdout)
@@ -352,6 +354,7 @@ class CliSubcommandsTest(unittest.TestCase):
         self.assertEqual(history_bad_fen.returncode, 2)
         self.assertIn("invalid FEN", history_bad_fen.stderr)
 
+    def test_epd_and_perft_suite_subcommands_without_network(self) -> None:
         fen_4field = self._run(["fen", "6k1/5ppp/8/8/8/8/8/3R2K1 w - -"], disable_nnue=True)
         self.assertEqual(fen_4field.returncode, 0, fen_4field.stderr)
         self.assertEqual(fen_4field.stdout.strip(), "6k1/5ppp/8/8/8/8/8/3R2K1 w - - 0 1")

@@ -529,28 +529,12 @@ double move_accuracy_percent(const double win_prob_before,
     return std::clamp(raw, 0.0, 100.0);
 }
 
-MoveAnnotation classify_move_annotation(const MoveClassificationInput& input) noexcept {
-    if (input.legal_move_count == 1) {
-        return MoveAnnotation::forced;
-    }
+namespace {
 
-    const int cpl = compute_centipawn_loss(input.best_eval, input.played_eval);
-    const double best_wp = win_probability_from_eval(input.best_eval);
-    const double played_wp = win_probability_from_eval(input.played_eval);
-    const double delta_wp = std::max(0.0, best_wp - played_wp);
-
-    const bool has_winning_mate = input.best_eval.mate.has_value() && *input.best_eval.mate > 0;
-    const bool played_winning_mate =
-        input.played_eval.mate.has_value() && *input.played_eval.mate > 0;
-    const bool played_allows_mate =
-        input.played_eval.mate.has_value() && *input.played_eval.mate <= 0;
-
-    if (input.is_book_move && !played_allows_mate && delta_wp < 0.10 &&
-        (!has_winning_mate || played_winning_mate)) {
-        return MoveAnnotation::book;
-    }
-
-    // 1. Tactical/severe error bands checked from worst to mildest.
+[[nodiscard]] std::optional<MoveAnnotation> classify_negative_annotation(
+    const double best_wp, const double played_wp, const double delta_wp, const int cpl,
+    const bool has_winning_mate, const bool played_winning_mate,
+    const bool played_allows_mate) noexcept {
     if (has_winning_mate && played_allows_mate) {
         return MoveAnnotation::blunder;
     }
@@ -573,16 +557,13 @@ MoveAnnotation classify_move_annotation(const MoveClassificationInput& input) no
     if (delta_wp >= 0.05 || (cpl >= 50 && delta_wp >= 0.03)) {
         return MoveAnnotation::inaccuracy;
     }
+    return std::nullopt;
+}
 
-    // 2. Strong/top move classifications.
-    const bool exact_best_move =
-        !input.best_move.is_no_move() && input.played_move == input.best_move;
-    const bool equal_mate_best =
-        !has_winning_mate ||
-        (played_winning_mate && *input.played_eval.mate <= *input.best_eval.mate);
-    const bool is_top_choice =
-        exact_best_move || (cpl == 0 && delta_wp <= 0.005 && equal_mate_best);
-
+[[nodiscard]] MoveAnnotation classify_positive_annotation(
+    const MoveClassificationInput& input, const double best_wp, const double played_wp,
+    const double delta_wp, const int cpl, const bool is_top_choice,
+    const bool played_winning_mate) noexcept {
     const bool has_second_best = input.second_best_eval.has_value();
     const double second_wp =
         has_second_best ? win_probability_from_eval(*input.second_best_eval) : 0.0;
@@ -626,6 +607,47 @@ MoveAnnotation classify_move_annotation(const MoveClassificationInput& input) no
         return MoveAnnotation::excellent;
     }
     return MoveAnnotation::good;
+}
+
+} // namespace
+
+MoveAnnotation classify_move_annotation(const MoveClassificationInput& input) noexcept {
+    if (input.legal_move_count == 1) {
+        return MoveAnnotation::forced;
+    }
+
+    const int cpl = compute_centipawn_loss(input.best_eval, input.played_eval);
+    const double best_wp = win_probability_from_eval(input.best_eval);
+    const double played_wp = win_probability_from_eval(input.played_eval);
+    const double delta_wp = std::max(0.0, best_wp - played_wp);
+
+    const bool has_winning_mate = input.best_eval.mate.has_value() && *input.best_eval.mate > 0;
+    const bool played_winning_mate =
+        input.played_eval.mate.has_value() && *input.played_eval.mate > 0;
+    const bool played_allows_mate =
+        input.played_eval.mate.has_value() && *input.played_eval.mate <= 0;
+
+    if (input.is_book_move && !played_allows_mate && delta_wp < 0.10 &&
+        (!has_winning_mate || played_winning_mate)) {
+        return MoveAnnotation::book;
+    }
+
+    if (const auto negative = classify_negative_annotation(
+            best_wp, played_wp, delta_wp, cpl, has_winning_mate,
+            played_winning_mate, played_allows_mate);
+        negative.has_value()) {
+        return *negative;
+    }
+
+    const bool exact_best_move =
+        !input.best_move.is_no_move() && input.played_move == input.best_move;
+    const bool equal_mate_best =
+        !has_winning_mate ||
+        (played_winning_mate && *input.played_eval.mate <= *input.best_eval.mate);
+    const bool is_top_choice =
+        exact_best_move || (cpl == 0 && delta_wp <= 0.005 && equal_mate_best);
+    return classify_positive_annotation(
+        input, best_wp, played_wp, delta_wp, cpl, is_top_choice, played_winning_mate);
 }
 
 namespace {
