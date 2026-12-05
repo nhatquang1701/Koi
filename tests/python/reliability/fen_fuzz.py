@@ -6,9 +6,9 @@ position.  Expected outcomes: exit 0, no hang, at most position-error diagnostic
 on stderr, and exactly one legal bestmove from the final healthy startpos search.
 Wrongly accepted FENs are fine as long as the engine stays safe.
 
-    python artifacts/plans/reliability-2026-10-31/fen_fuzz.py \
-        --engine build/full-release/koi.exe --cases 2000 \
-        --workers 6 --out artifacts/plans/reliability-2026-10-31/fen-fuzz.json
+    python tests/python/reliability/fen_fuzz.py \
+        --engine build/release/koi.exe --cases 2000 \
+        --workers 6 --out build/tmp/fen-fuzz.json
 """
 
 from __future__ import annotations
@@ -87,14 +87,18 @@ def string_guard() -> str:
     return PIECES + "12345678/- wKQkqabcdefgh0"
 
 
-FIXTURE_FENS: list[str] = []
-
-
 def _load_fixture_lines(path: Path) -> list[str]:
     try:
         return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     except OSError:
         return []
+
+
+# Load at import time so spawned multiprocessing workers (Windows/macOS)
+# receive the fixture corpus rather than falling back to startpos.
+FIXTURE_FENS: list[str] = _load_fixture_lines(
+    Path(__file__).resolve().parents[3] / "tests/data/reliability/valid-fens.txt"
+)
 
 
 def make_valid_fen(rng: random.Random) -> str:
@@ -214,6 +218,7 @@ def main() -> int:
         "accepted_without_position_error": sum(
             1 for r in results if not r["position_error"] and r["exit"] == 0 and r["bestmoves"]
         ),
+        "fixture_fens": len(FIXTURE_FENS),
         "results_file": args.out,
     }
     with open(args.out, "w", encoding="utf-8") as stream:
@@ -223,7 +228,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    FIXTURE_FENS = _load_fixture_lines(
-        Path(__file__).resolve().parents[3] / "tests/data/reliability/valid-fens.txt"
-    )
     sys.exit(main())

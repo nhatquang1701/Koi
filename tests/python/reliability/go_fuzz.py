@@ -4,9 +4,9 @@
 Feeds random search-limit combinations and interleaved lifecycle commands, then
 a deterministic healthy search and checks crash/hang/protocol invariants.
 
-    python artifacts/plans/reliability-2026-10-31/go_fuzz.py \
-        --engine build/full-release/koi.exe --cases 1000 \
-        --workers 6 --out artifacts/plans/reliability-2026-10-31/go-fuzz.json
+    python tests/python/reliability/go_fuzz.py \
+        --engine build/release/koi.exe --cases 1000 \
+        --workers 6 --out build/tmp/go-fuzz.json
 """
 
 from __future__ import annotations
@@ -57,14 +57,18 @@ def random_go(rng: random.Random) -> str:
     return "go " + " ".join(tokens)
 
 
-FIXTURE_FENS: list[str] = []
-
-
 def _load_fixture_lines(path: Path) -> list[str]:
     try:
         return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     except OSError:
         return []
+
+
+# Load at import time so spawned multiprocessing workers (Windows/macOS)
+# exercise non-startpos fixture FENs rather than always using startpos.
+FIXTURE_FENS: list[str] = _load_fixture_lines(
+    Path(__file__).resolve().parents[3] / "tests/data/reliability/valid-fens.txt"
+)
 
 
 def random_position(rng: random.Random) -> str:
@@ -101,10 +105,12 @@ def run_case(config: dict) -> dict:
         result["bestmoves"] = [line for line in stdout.splitlines() if line.startswith("bestmove ")]
         if not result["bestmoves"]:
             result["bad_stdout"].append("expected at least one bestmove")
-        if result["bestmoves"] and not re.fullmatch(
-            r"bestmove ([a-h][1-8][a-h][1-8][nbrq]?|0000)( ponder [a-h][1-8][a-h][1-8][nbrq]?)?",
-            result["bestmoves"][0]):
-            result["bad_stdout"].append(f"invalid bestmove: {result['bestmoves'][0]}")
+        for move in result["bestmoves"]:
+            if not re.fullmatch(
+                r"bestmove ([a-h][1-8][a-h][1-8][nbrq]?|0000)( ponder [a-h][1-8][a-h][1-8][nbrq]?)?",
+                move,
+            ):
+                result["bad_stdout"].append(f"invalid bestmove: {move}")
         for line in stdout.splitlines():
             if line and not (
                 line.startswith("id ") or line.startswith("option name ")
@@ -149,6 +155,7 @@ def main() -> int:
         "nonzero_exits": sum(1 for r in results if r["exit"] not in (0, None)),
         "unexpected_stderr": sum(1 for r in results if r["bad_stderr"]),
         "bad_stdout": sum(1 for r in results if r["bad_stdout"]),
+        "fixture_fens": len(FIXTURE_FENS),
         "results_file": args.out,
     }
     with open(args.out, "w", encoding="utf-8") as stream:
@@ -159,7 +166,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    FIXTURE_FENS = _load_fixture_lines(
-        Path(__file__).resolve().parents[3] / "tests/data/reliability/valid-fens.txt"
-    )
     sys.exit(main())

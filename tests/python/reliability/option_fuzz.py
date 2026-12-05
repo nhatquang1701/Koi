@@ -6,9 +6,9 @@ setoption syntax, control bytes, quotes, long strings) before a final healthy
 search.  Hash/Threads are intentionally excluded (their valid numeric values can
 allocate aggressively); the goal is parser/state robustness, not resource bombs.
 
-    python artifacts/plans/reliability-2026-10-31/option_fuzz.py \
-        --engine build/full-release/koi.exe --cases 1000 \
-        --workers 6 --out artifacts/plans/reliability-2026-10-31/option-fuzz.json
+    python tests/python/reliability/option_fuzz.py \
+        --engine build/release/koi.exe --cases 1000 \
+        --workers 6 --out build/tmp/option-fuzz.json
 """
 
 from __future__ import annotations

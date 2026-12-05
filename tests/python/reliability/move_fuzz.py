@@ -5,9 +5,9 @@ Feeds mutated move sequences to `position startpos moves ...` and verifies the
 engine never crashes or hangs: exit 0, stderr only `UCI position error:` lines,
 and exactly one legal bestmove from the retained position.
 
-    python artifacts/plans/reliability-2026-10-31/move_fuzz.py \
-        --engine build/full-release/koi.exe --cases 2000 \
-        --workers 6 --out artifacts/plans/reliability-2026-10-31/move-fuzz.json
+    python tests/python/reliability/move_fuzz.py \
+        --engine build/release/koi.exe --cases 2000 \
+        --workers 6 --out build/tmp/move-fuzz.json
 """
 
 from __future__ import annotations
@@ -46,14 +46,22 @@ def random_token(rng: random.Random) -> str:
     return rng.choice(["", " ", "\t"])
 
 
-FIXTURE_MOVE_LISTS: list[list[str]] = []
-
-
 def _load_fixture_lines(path: Path) -> list[str]:
     try:
         return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     except OSError:
         return []
+
+
+# Load at import time so spawned multiprocessing workers (Windows/macOS)
+# receive the real game move-list corpus instead of random fallback tokens.
+FIXTURE_MOVE_LISTS: list[list[str]] = [
+    line.split()
+    for line in _load_fixture_lines(
+        Path(__file__).resolve().parents[3]
+        / "tests/data/reliability/valid-move-lists.txt"
+    )
+]
 
 
 def random_game_moves(rng: random.Random) -> list[str]:
@@ -180,6 +188,7 @@ def main() -> int:
         "accepted_without_position_error": sum(
             1 for r in results if not r["position_error"] and r["exit"] == 0 and r["bestmoves"]
         ),
+        "fixture_move_lists": len(FIXTURE_MOVE_LISTS),
         "max_tokens": max((r["token_count"] for r in results), default=0),
         "results_file": args.out,
     }
@@ -195,11 +204,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    FIXTURE_MOVE_LISTS = [
-        line.split()
-        for line in _load_fixture_lines(
-            Path(__file__).resolve().parents[3]
-            / "tests/data/reliability/valid-move-lists.txt"
-        )
-    ]
     sys.exit(main())
