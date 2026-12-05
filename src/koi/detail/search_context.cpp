@@ -2078,7 +2078,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                 !repetition_sensitive && move_number > 0 &&
                 best_score > -kMateThreshold && parent_has_non_pawn_material &&
                 metadata.is_capture() && !is_tt_move;
-            std::optional<LateMoveDecision> pre_capture_lmr_decision;
+            std::optional<LateMoveDecision> pre_lmr_decision;
             if (capture_pruning_candidate) {
                 const LateMoveDecision pre_lmr = !lmr_candidate ?
                     LateMoveDecision{} :
@@ -2114,22 +2114,40 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                     frame.move_count = move_number;
                     continue;
                 }
-                pre_capture_lmr_decision = pre_lmr;
+                pre_lmr_decision = pre_lmr;
             }
             if (!claimable_draw && ply > 0 && !pv_node && !checked &&
                 !defer_depth_one_quiet_futility &&
                 move_number > 0 && !metadata.is_capture() && !metadata.gives_check &&
                 move.promotion() == Promotion::none && !is_tt_move) {
-                const int pre_lmr_depth = std::max(0, full_child_depth);
+                // Interior non-checking quiets have exact check flags before
+                // make and skip attack-map forcing guards, so the final LMR
+                // depth is known here and futile moves avoid make/unmake.
+                const LateMoveDecision pre_lmr = (excluded_search || !lmr_candidate) ?
+                    LateMoveDecision{} :
+                    SearchPolicy::dynamic_late_move(
+                        depth, next_move_number, full_child_depth, history_score,
+                        continuation_score, capture_history, root_pawn_move,
+                        checked, false, false, false, false, is_killer_move,
+                        true, false, pv_node, cut_node, improving, prior_child_fail_high,
+                        ply + 1 < static_cast<int>(SearchStack::kCapacity) ?
+                            stack.frame(static_cast<std::size_t>(ply + 1)).cutoff_count : 0,
+                        tt_move.has_value(), frame.tt_pv);
+                const int pre_lmr_depth = std::max(
+                    0, full_child_depth - (pre_lmr.reduced ? pre_lmr.reduction : 0));
                 if (pre_lmr_depth < kChildFutilityMaximumLmrDepth &&
                     static_eval + kChildFutilityBaseMargin +
                         kChildFutilityDepthMargin * pre_lmr_depth <= alpha) {
+                    if (pre_lmr.reduced) {
+                        ++stats.lmr_reductions;
+                    }
                     selective_pruning = true;
                     ++stats.quiet_futility_prunes;
                     ++move_number;
                     frame.move_count = move_number;
                     continue;
                 }
+                pre_lmr_decision = pre_lmr;
             }
             if (depth_one_quiet_candidate && !pv_node &&
                 !defer_depth_one_quiet_futility &&
@@ -2255,8 +2273,8 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                 }
             }
             const int child_extension_budget = child_check_extensions_remaining;
-            const LateMoveDecision lmr_decision = pre_capture_lmr_decision.has_value() ?
-                *pre_capture_lmr_decision :
+            const LateMoveDecision lmr_decision = pre_lmr_decision.has_value() ?
+                *pre_lmr_decision :
                 (excluded_search || claimable_draw || !lmr_candidate ?
                 LateMoveDecision{} :
                 SearchPolicy::dynamic_late_move(
@@ -2291,7 +2309,8 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             // plausible continuation still receives an authoritative search.
             // The reference envelope is keyed to the reduced depth, so late
             // reduced moves at deeper nodes are also covered.
-            const bool child_futility = !claimable_draw && !pv_node && !checked &&
+            const bool child_futility = (ply == 0 || defer_depth_one_quiet_futility) &&
+                !claimable_draw && !pv_node && !checked &&
                 move_number > 0 && !metadata.is_capture() &&
                 !metadata.gives_check &&
                 move.promotion() == Promotion::none && !is_tt_move &&
