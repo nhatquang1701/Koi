@@ -1498,29 +1498,69 @@ class BestCheckpointTracker:
             log(f"{saved_prefix} {float_out}")
 
 
-def main_v5(args, rng) -> int:
-    """Train, quantize, and export a v5 network (threats + dual-perspective head)."""
-    device, hidden_units, l1_units = prepare_dual_training(args, check_l1=True)
+def _load_dual_training_corpus(
+    args,
+    binary_loader,
+    text_loader,
+    *,
+    range_label: str | None = None,
+    limit: int | None = None,
+    prepack: bool = False,
+):
+    started = time.perf_counter()
+    row_limit = args.rows if limit is None else limit
     if args.dataset:
         (own_indices, own_offsets, opp_indices, opp_offsets, scores,
-         buckets) = load_binary_dataset_v2(pathlib.Path(args.dataset), args.rows)
+         buckets) = binary_loader(pathlib.Path(args.dataset), row_limit)
     else:
         (own_indices, own_offsets, opp_indices, opp_offsets, scores,
-         buckets) = load_text_corpus_v5(pathlib.Path(args.corpus), args.rows)
+         buckets) = text_loader(pathlib.Path(args.corpus), row_limit)
     rows = own_offsets.size - 1
     if rows <= 0:
         raise TrainerError("no training rows were loaded")
     buckets = np.asarray(buckets, dtype=np.int64)
-    if buckets.size != rows or int(buckets.min()) < 0 or int(buckets.max()) >= OUTPUT_BUCKETS:
-        raise TrainerError("piece-count buckets are outside the v5 head range")
+    if range_label is not None and (
+        buckets.size != rows or int(buckets.min()) < 0 or int(buckets.max()) >= OUTPUT_BUCKETS
+    ):
+        raise TrainerError(f"piece-count buckets are outside the {range_label} head range")
     own_active = int(np.max(own_offsets[1:] - own_offsets[:-1]))
     opp_active = int(np.max(opp_offsets[1:] - opp_offsets[:-1]))
     pad_length = max(own_active, opp_active, 1)
-    started = time.perf_counter()
+    prepacked_dual = None
+    if prepack:
+        all_own_flat, all_own_w = _prepack_padded(own_indices, own_offsets, pad_length)
+        all_opp_flat, all_opp_w = _prepack_padded(opp_indices, opp_offsets, pad_length)
+        prepacked_dual = (all_own_flat, all_own_w, all_opp_flat, all_opp_w)
     log(f"loaded {rows} rows ({own_active} own, {opp_active} opp, pad {pad_length}) "
         f"in {time.perf_counter() - started:.2f}s")
-    val_order, train_order, targets = split_train_val(rows, args.val_fraction, rng, scores)
-    model = KoiNetV5(hidden_units, l1_units)
+    return (
+        own_indices,
+        own_offsets,
+        opp_indices,
+        opp_offsets,
+        scores,
+        buckets,
+        rows,
+        pad_length,
+        prepacked_dual,
+    )
+
+
+def _train_dual_smooth_l1(
+    model,
+    own_indices,
+    own_offsets,
+    opp_indices,
+    opp_offsets,
+    scores,
+    buckets,
+    targets,
+    train_order,
+    val_order,
+    pad_length: int,
+    args,
+    device,
+) -> tuple[BestCheckpointTracker, int]:
     if args.float_in:
         model.load_state_dict(torch.load(args.float_in, map_location="cpu"))
         log(f"loaded float checkpoint from {args.float_in}")
@@ -1531,6 +1571,7 @@ def main_v5(args, rng) -> int:
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))
     loss_fn = torch.nn.SmoothL1Loss(reduction="sum")
     tracker = BestCheckpointTracker()
+    epochs_run = 0
     for epoch in range(1, epochs + 1):
         model.train()
         epoch_started = time.perf_counter()
@@ -1554,6 +1595,7 @@ def main_v5(args, rng) -> int:
             loss_total += float(loss.detach())
             seen += int(own_flat.shape[0])
         scheduler.step()
+        epochs_run = epoch
         train_loss = loss_total / max(1, seen)
         val_prediction = validate_v5(model, own_indices, own_offsets, opp_indices,
                                      opp_offsets, buckets, targets, val_order,
@@ -1565,10 +1607,21 @@ def main_v5(args, rng) -> int:
         if tracker.observe(epoch, val_mae, model, args.early_stop_patience):
             break
     tracker.finalize(model, device, args.float_out, empty_cuda_cache=True)
+    return tracker, epochs_run
 
-    tune_order = val_order
-    if args.tune_samples and args.tune_samples < tune_order.size:
-        tune_order = rng.choice(tune_order, size=args.tune_samples, replace=False)
+
+def _select_v5_quantization(
+    model,
+    own_indices,
+    own_offsets,
+    opp_indices,
+    opp_offsets,
+    scores,
+    buckets,
+    tune_order,
+    hidden_units: int,
+    args,
+):
     output_weight = model.output_weight.detach().numpy().astype(np.float64)
     output_bias = model.output_bias.detach().numpy().astype(np.float64)
     best = None
@@ -1606,7 +1659,152 @@ def main_v5(args, rng) -> int:
                     best_hidden_saturated = hidden_saturated
     if best is None:
         raise TrainerError("no quantization candidate was evaluated")
-    best_mae, best_hidden_shift, best_l1_shift, best_output_shift, best_params = best
+    return best
+
+
+def _select_v6_quantization(
+    model,
+    own_indices,
+    own_offsets,
+    opp_indices,
+    opp_offsets,
+    scores,
+    buckets,
+    tune_order,
+    hidden_units: int,
+    args,
+):
+    output_weight = model.output_weight.detach().numpy().astype(np.float64)
+    output_bias = model.output_bias.detach().numpy().astype(np.float64)
+    best = None
+    best_output_saturated = False
+    best_hidden_saturated = False
+    best_pair_zero_high = False
+    # v6 only works with hidden shift 7: shift 6 compresses the whole pipeline
+    # ~2x and shift 8 clips the hidden CReLU at 127.
+    if list(args.hidden_shifts) != [7]:
+        log("hidden shift pinned to 7 for v6 (only self-consistent value)")
+    # The pair and diff channels have independent integer scales, so the export
+    # searches their shifts separately: the pair weights need sp >= 8 to stop
+    # rounding to zero in bulk, while the diff weights are already 127x finer
+    # and need only sd = 8..10.  k3 keeps the historical 4..8 range.
+    for hidden_shift in [7]:
+        feature_params = quantize_v6(model, hidden_shift, 8, 8)
+        own_hidden, opp_hidden = hidden_activations_dual(
+            feature_params, own_indices, own_offsets, opp_indices, opp_offsets,
+            tune_order, hidden_units)
+        for l1_shift in range(8, 15):
+            for l1_diff_shift in range(8, 11):
+                params = quantize_v6(model, hidden_shift, l1_shift, l1_diff_shift)
+                l1_sat = l1_saturation_v6(params, own_hidden, opp_hidden)
+                for output_shift in range(4, 9):
+                    params["output_weights"] = np.clip(
+                        np.rint(output_weight * TARGET_SCALE * float(2**output_shift) / 127.0),
+                        -L1_LIMIT, L1_LIMIT).astype(np.int64)
+                    params["output_bias"] = np.rint(
+                        output_bias * TARGET_SCALE * float(2**output_shift)).astype(np.int64)
+                    params["output_shift"] = output_shift
+                    candidate = integer_scores_v6(params, own_hidden, opp_hidden,
+                                                  buckets[tune_order])
+                    mae = float(np.mean(np.abs(candidate - scores[tune_order])))
+                    w1_sat, l1_pair_sat, l1_diff_sat, w2_sat, pair_zero_sat = (
+                        saturation_fractions_v6(params))
+                    output_saturated = w2_sat > 0.0
+                    hidden_saturated = max(w1_sat, l1_pair_sat, l1_diff_sat) > 0.05
+                    pair_zero_high = pair_zero_sat > 0.10
+                    log(f"quantization v6 s1={hidden_shift} sp={l1_shift} "
+                        f"sd={l1_diff_shift} k3={output_shift} val_mae_cp {mae:.2f} "
+                        f"saturation {w1_sat:.4f},{l1_pair_sat:.4f},"
+                        f"{l1_diff_sat:.4f},{w2_sat:.4f} pair_zero "
+                        f"{pair_zero_sat:.4f} l1_sat {l1_sat:.4f}")
+                    if best is None or (
+                            (output_saturated, hidden_saturated, pair_zero_high, mae)
+                            < (best_output_saturated, best_hidden_saturated,
+                               best_pair_zero_high, best[0])):
+                        best = (mae, hidden_shift, l1_shift, l1_diff_shift,
+                                output_shift, dict(params))
+                        best_output_saturated = output_saturated
+                        best_hidden_saturated = hidden_saturated
+                        best_pair_zero_high = pair_zero_high
+    if best is None:
+        raise TrainerError("no quantization candidate was evaluated")
+    return best
+
+
+def _select_v4_dual_quantization(
+    model,
+    own_indices,
+    own_offsets,
+    opp_indices,
+    opp_offsets,
+    scores,
+    buckets,
+    tune_order,
+    hidden_units: int,
+    args,
+):
+    best = None
+    output_weight = model.output_weight.detach().numpy().astype(np.float64)
+    output_bias = model.output_bias.detach().numpy().astype(np.float64)
+    for hidden_shift in args.hidden_shifts:
+        params = quantize_v4(model, hidden_shift, 0)
+        own_hidden, opp_hidden = hidden_activations_v4_dual(
+            params, own_indices, own_offsets, opp_indices, opp_offsets,
+            tune_order, hidden_units
+        )
+        for output_shift in args.output_shifts:
+            for out_scale in args.output_scales:
+                eff_scale = TARGET_SCALE * float(out_scale)
+                params["output_weights"] = np.clip(
+                    np.rint(output_weight * eff_scale * (2.0**output_shift)
+                            / (2.0 ** (2 * hidden_shift))),
+                    -W2_LIMIT, W2_LIMIT
+                ).astype(np.int64)
+                params["output_bias"] = np.rint(
+                    output_bias * eff_scale * (2.0**output_shift)
+                ).astype(np.int64)
+                params["output_shift"] = output_shift
+                candidate = integer_scores_v4_dual(
+                    params, own_hidden, opp_hidden, buckets[tune_order], hidden_units
+                )
+                mae = float(np.mean(np.abs(candidate - scores[tune_order])))
+                w1_sat, w2_sat = saturation_fractions(params, hidden_units)
+                output_saturated = w2_sat > 0.0
+                log(f"quantization v4-dual s1={hidden_shift} k3={output_shift} "
+                    f"scale={out_scale:.2f} val_mae_cp {mae:.2f} sat {w1_sat:.4f},{w2_sat:.4f}")
+                key_tuple = (output_saturated, mae)
+                if best is None or key_tuple < best[0]:
+                    best = (key_tuple, mae, hidden_shift, output_shift, out_scale, {
+                        k: (v.copy() if isinstance(v, np.ndarray) else v)
+                        for k, v in params.items()
+                    })
+    assert best is not None
+    return best[1:]
+
+
+def main_v5(args, rng) -> int:
+    """Train, quantize, and export a v5 network (threats + dual-perspective head)."""
+    device, hidden_units, l1_units = prepare_dual_training(args, check_l1=True)
+    (own_indices, own_offsets, opp_indices, opp_offsets, scores, buckets,
+     rows, pad_length, _) = _load_dual_training_corpus(
+        args, load_binary_dataset_v2, load_text_corpus_v5, range_label="v5"
+    )
+    val_order, train_order, targets = split_train_val(rows, args.val_fraction, rng, scores)
+    model = KoiNetV5(hidden_units, l1_units)
+    _train_dual_smooth_l1(
+        model, own_indices, own_offsets, opp_indices, opp_offsets, scores,
+        buckets, targets, train_order, val_order, pad_length, args, device,
+    )
+
+    tune_order = val_order
+    if args.tune_samples and args.tune_samples < tune_order.size:
+        tune_order = rng.choice(tune_order, size=args.tune_samples, replace=False)
+    best_mae, best_hidden_shift, best_l1_shift, best_output_shift, best_params = (
+        _select_v5_quantization(
+            model, own_indices, own_offsets, opp_indices, opp_offsets, scores,
+            buckets, tune_order, hidden_units, args,
+        )
+    )
     log(f"selected v5 s1={best_hidden_shift} s_l1={best_l1_shift} k3={best_output_shift} "
         f"val_mae_cp {best_mae:.2f}")
 
@@ -1665,143 +1863,25 @@ def main_v6(args, rng, *, format_version: int = V6_VERSION,
             arch_label: str = "v6") -> int:
     """Train, quantize, and export a v6 network (v5 head plus the diff channel)."""
     device, hidden_units, l1_units = prepare_dual_training(args, check_l1=True)
-    if args.dataset:
-        (own_indices, own_offsets, opp_indices, opp_offsets, scores,
-         buckets) = load_binary_dataset_v2(pathlib.Path(args.dataset), args.rows)
-    else:
-        (own_indices, own_offsets, opp_indices, opp_offsets, scores,
-         buckets) = load_text_corpus_v5(pathlib.Path(args.corpus), args.rows)
-    rows = own_offsets.size - 1
-    if rows <= 0:
-        raise TrainerError("no training rows were loaded")
-    buckets = np.asarray(buckets, dtype=np.int64)
-    if buckets.size != rows or int(buckets.min()) < 0 or int(buckets.max()) >= OUTPUT_BUCKETS:
-        raise TrainerError("piece-count buckets are outside the v6 head range")
-    own_active = int(np.max(own_offsets[1:] - own_offsets[:-1]))
-    opp_active = int(np.max(opp_offsets[1:] - opp_offsets[:-1]))
-    pad_length = max(own_active, opp_active, 1)
-    started = time.perf_counter()
-    log(f"loaded {rows} rows ({own_active} own, {opp_active} opp, pad {pad_length}) "
-        f"in {time.perf_counter() - started:.2f}s")
+    (own_indices, own_offsets, opp_indices, opp_offsets, scores, buckets,
+     rows, pad_length, _) = _load_dual_training_corpus(
+        args, load_binary_dataset_v2, load_text_corpus_v5, range_label="v6"
+    )
     val_order, train_order, targets = split_train_val(rows, args.val_fraction, rng, scores)
     model = KoiNetV6(hidden_units, l1_units)
-    if args.float_in:
-        model.load_state_dict(torch.load(args.float_in, map_location="cpu"))
-        log(f"loaded float checkpoint from {args.float_in}")
-    model.to(device)
-    epochs = 0 if args.float_in else max(1, args.epochs)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate,
-                                  weight_decay=args.weight_decay)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))
-    loss_fn = torch.nn.SmoothL1Loss(reduction="sum")
-    tracker = BestCheckpointTracker()
-    epochs_run = 0
-    for epoch in range(1, epochs + 1):
-        model.train()
-        epoch_started = time.perf_counter()
-        loss_total = 0.0
-        seen = 0
-        for (own_flat, own_weights, opp_flat, opp_weights, batch_buckets,
-             batch_targets) in batches_dual(
-                own_indices, own_offsets, opp_indices, opp_offsets, buckets, targets,
-                train_order, args.batch_size, pad_length):
-            own_flat = own_flat.to(device)
-            own_weights = own_weights.to(device)
-            opp_flat = opp_flat.to(device)
-            opp_weights = opp_weights.to(device)
-            batch_buckets = batch_buckets.to(device)
-            batch_targets = batch_targets.to(device)
-            optimizer.zero_grad()
-            prediction = model(own_flat, own_weights, opp_flat, opp_weights, batch_buckets)
-            loss = loss_fn(prediction, batch_targets)
-            loss.backward()
-            optimizer.step()
-            loss_total += float(loss.detach())
-            seen += int(own_flat.shape[0])
-        scheduler.step()
-        epochs_run = epoch
-        train_loss = loss_total / max(1, seen)
-        val_prediction = validate_v5(model, own_indices, own_offsets, opp_indices,
-                                     opp_offsets, buckets, targets, val_order,
-                                     args.batch_size, pad_length, device)
-        val_loss = float(np.mean(np.abs(val_prediction / TARGET_SCALE - targets[val_order])))
-        val_mae = float(np.mean(np.abs(val_prediction - scores[val_order])))
-        log(f"epoch {epoch}/{epochs} train_loss {train_loss:.5f} val_loss {val_loss:.5f} "
-            f"val_mae_cp {val_mae:.2f} time {time.perf_counter() - epoch_started:.1f}s")
-        if tracker.observe(epoch, val_mae, model, args.early_stop_patience):
-            break
-    tracker.finalize(model, device, args.float_out, empty_cuda_cache=True)
+    tracker, epochs_run = _train_dual_smooth_l1(
+        model, own_indices, own_offsets, opp_indices, opp_offsets, scores,
+        buckets, targets, train_order, val_order, pad_length, args, device,
+    )
 
     tune_order = val_order
     if args.tune_samples and args.tune_samples < tune_order.size:
         tune_order = rng.choice(tune_order, size=args.tune_samples, replace=False)
-    output_weight = model.output_weight.detach().numpy().astype(np.float64)
-    output_bias = model.output_bias.detach().numpy().astype(np.float64)
-    best = None
-    best_output_saturated = False
-    best_hidden_saturated = False
-    best_pair_zero_high = False
-    # v6 only works with hidden shift 7: shift 6 compresses the whole pipeline
-    # ~2x and shift 8 clips the hidden CReLU at 127.
-    if list(args.hidden_shifts) != [7]:
-        log("hidden shift pinned to 7 for v6 (only self-consistent value)")
-    # The pair and diff channels have independent integer scales, so the export
-    # searches their shifts separately: the pair weights need sp >= 8 to stop
-    # rounding to zero in bulk, while the diff weights are already 127x finer
-    # and need only sd = 8..10.  k3 keeps the historical 4..8 range.
-    for hidden_shift in [7]:
-        # Hidden activations depend only on the hidden shift, so quantize the
-        # shared feature layer once instead of per (sp, sd) candidate.
-        feature_params = quantize_v6(model, hidden_shift, 8, 8)
-        own_hidden, opp_hidden = hidden_activations_dual(
-            feature_params, own_indices, own_offsets, opp_indices, opp_offsets,
-            tune_order, hidden_units)
-        for l1_shift in range(8, 15):
-            for l1_diff_shift in range(8, 11):
-                params = quantize_v6(model, hidden_shift, l1_shift, l1_diff_shift)
-                l1_sat = l1_saturation_v6(params, own_hidden, opp_hidden)
-                for output_shift in range(4, 9):
-                    params["output_weights"] = np.clip(
-                        np.rint(output_weight * TARGET_SCALE * float(2**output_shift) / 127.0),
-                        -L1_LIMIT, L1_LIMIT).astype(np.int64)
-                    params["output_bias"] = np.rint(
-                        output_bias * TARGET_SCALE * float(2**output_shift)).astype(np.int64)
-                    params["output_shift"] = output_shift
-                    candidate = integer_scores_v6(params, own_hidden, opp_hidden,
-                                                  buckets[tune_order])
-                    mae = float(np.mean(np.abs(candidate - scores[tune_order])))
-                    # An output layer that clips silently destroys the
-                    # evaluator, so any candidate without output saturation
-                    # beats one with it.  The pair and diff heads saturate
-                    # independently, so all three hidden fractions count; small
-                    # amounts (<= 5%) are tolerated instead of discarding a
-                    # good candidate.
-                    w1_sat, l1_pair_sat, l1_diff_sat, w2_sat, pair_zero_sat = (
-                        saturation_fractions_v6(params))
-                    output_saturated = w2_sat > 0.0
-                    hidden_saturated = max(w1_sat, l1_pair_sat, l1_diff_sat) > 0.05
-                    # A pair shift that still rounds most pair weights to zero
-                    # is as harmful as clipping, so treat pair_zero > 10% as
-                    # unhealthy.
-                    pair_zero_high = pair_zero_sat > 0.10
-                    log(f"quantization v6 s1={hidden_shift} sp={l1_shift} "
-                        f"sd={l1_diff_shift} k3={output_shift} val_mae_cp {mae:.2f} "
-                        f"saturation {w1_sat:.4f},{l1_pair_sat:.4f},"
-                        f"{l1_diff_sat:.4f},{w2_sat:.4f} pair_zero "
-                        f"{pair_zero_sat:.4f} l1_sat {l1_sat:.4f}")
-                    if best is None or (
-                            (output_saturated, hidden_saturated, pair_zero_high, mae)
-                            < (best_output_saturated, best_hidden_saturated,
-                               best_pair_zero_high, best[0])):
-                        best = (mae, hidden_shift, l1_shift, l1_diff_shift,
-                                output_shift, dict(params))
-                        best_output_saturated = output_saturated
-                        best_hidden_saturated = hidden_saturated
-                        best_pair_zero_high = pair_zero_high
-    if best is None:
-        raise TrainerError("no quantization candidate was evaluated")
     (best_mae, best_hidden_shift, best_l1_shift, best_l1_diff_shift,
-     best_output_shift, best_params) = best
+     best_output_shift, best_params) = _select_v6_quantization(
+        model, own_indices, own_offsets, opp_indices, opp_offsets, scores,
+        buckets, tune_order, hidden_units, args,
+    )
     log(f"selected v6 s1={best_hidden_shift} sp={best_l1_shift} "
         f"sd={best_l1_diff_shift} k3={best_output_shift} val_mae_cp {best_mae:.2f}")
 
@@ -1868,26 +1948,12 @@ def main_v6(args, rng, *, format_version: int = V6_VERSION,
 def main_v4_dual(args, rng) -> int:
     """Train, quantize, and export a Dual-Perspective HalfKA v4 network ([9216 -> H]x2 -> 8)."""
     device, hidden_units, _ = prepare_dual_training(args)
-    started = time.perf_counter()
     limit = args.rows if args.rows > 0 else 0
-    if args.dataset is not None:
-        (own_indices, own_offsets, opp_indices, opp_offsets, scores,
-         buckets) = load_binary_dataset_v4_dual(pathlib.Path(args.dataset), limit)
-    else:
-        (own_indices, own_offsets, opp_indices, opp_offsets, scores,
-         buckets) = load_text_corpus_v4_dual(pathlib.Path(args.corpus), limit)
-    rows = own_offsets.size - 1
-    if rows <= 0:
-        raise TrainerError("no training rows were loaded")
-    buckets = np.asarray(buckets, dtype=np.int64)
-    own_active = int(np.max(own_offsets[1:] - own_offsets[:-1]))
-    opp_active = int(np.max(opp_offsets[1:] - opp_offsets[:-1]))
-    pad_length = max(own_active, opp_active, 1)
-    all_own_flat, all_own_w = _prepack_padded(own_indices, own_offsets, pad_length)
-    all_opp_flat, all_opp_w = _prepack_padded(opp_indices, opp_offsets, pad_length)
-    prepacked_dual = (all_own_flat, all_own_w, all_opp_flat, all_opp_w)
-    log(f"loaded {rows} rows ({own_active} own, {opp_active} opp, pad {pad_length}) "
-        f"in {time.perf_counter() - started:.2f}s")
+    (own_indices, own_offsets, opp_indices, opp_offsets, scores, buckets,
+     rows, pad_length, prepacked_dual) = _load_dual_training_corpus(
+        args, load_binary_dataset_v4_dual, load_text_corpus_v4_dual,
+        limit=limit, prepack=True,
+    )
     val_order, train_order, targets = split_train_val(rows, args.val_fraction, rng, scores)
 
     model = KoiNetV4Dual(hidden_units)
@@ -1955,43 +2021,10 @@ def main_v4_dual(args, rng) -> int:
 
     tune_order = val_order if val_order.size <= args.tune_samples else \
         rng.choice(val_order, size=args.tune_samples, replace=False)
-    best = None
-    output_weight = model.output_weight.detach().numpy().astype(np.float64)
-    output_bias = model.output_bias.detach().numpy().astype(np.float64)
-    for hidden_shift in args.hidden_shifts:
-        params = quantize_v4(model, hidden_shift, 0)
-        own_hidden, opp_hidden = hidden_activations_v4_dual(
-            params, own_indices, own_offsets, opp_indices, opp_offsets,
-            tune_order, hidden_units
-        )
-        for output_shift in args.output_shifts:
-            for out_scale in args.output_scales:
-                eff_scale = TARGET_SCALE * float(out_scale)
-                params["output_weights"] = np.clip(
-                    np.rint(output_weight * eff_scale * (2.0**output_shift)
-                            / (2.0 ** (2 * hidden_shift))),
-                    -W2_LIMIT, W2_LIMIT
-                ).astype(np.int64)
-                params["output_bias"] = np.rint(
-                    output_bias * eff_scale * (2.0**output_shift)
-                ).astype(np.int64)
-                params["output_shift"] = output_shift
-                candidate = integer_scores_v4_dual(
-                    params, own_hidden, opp_hidden, buckets[tune_order], hidden_units
-                )
-                mae = float(np.mean(np.abs(candidate - scores[tune_order])))
-                w1_sat, w2_sat = saturation_fractions(params, hidden_units)
-                output_saturated = w2_sat > 0.0
-                log(f"quantization v4-dual s1={hidden_shift} k3={output_shift} "
-                    f"scale={out_scale:.2f} val_mae_cp {mae:.2f} sat {w1_sat:.4f},{w2_sat:.4f}")
-                key_tuple = (output_saturated, mae)
-                if best is None or key_tuple < best[0]:
-                    best = (key_tuple, mae, hidden_shift, output_shift, out_scale, {
-                        k: (v.copy() if isinstance(v, np.ndarray) else v)
-                        for k, v in params.items()
-                    })
-    assert best is not None
-    _, mae, hidden_shift, output_shift, best_out_scale, params = best
+    mae, hidden_shift, output_shift, best_out_scale, params = _select_v4_dual_quantization(
+        model, own_indices, own_offsets, opp_indices, opp_offsets, scores,
+        buckets, tune_order, hidden_units, args,
+    )
     log(f"selected v4-dual s1={hidden_shift} k3={output_shift} scale={best_out_scale:.2f} "
         f"val_mae_cp {mae:.2f}")
     float_prediction = validate_v5(
