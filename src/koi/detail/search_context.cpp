@@ -101,10 +101,8 @@ namespace {
 
 class FrameScratchLease {
 public:
-    explicit FrameScratchLease(SearchContext::FrameScratch& scratch)
-        : scratch_(scratch),
-          index_(scratch.depth++),
-          slot_(scratch.slot_at(index_)) {}
+    explicit FrameScratchLease(SearchContext::FrameScratch& scratch) noexcept
+        : scratch_(scratch) {}
 
     FrameScratchLease(const FrameScratchLease&) = delete;
     FrameScratchLease& operator=(const FrameScratchLease&) = delete;
@@ -113,29 +111,34 @@ public:
         if (picker_ != nullptr) {
             std::destroy_at(picker_);
         }
-        --scratch_.depth;
+        if (slot_ != nullptr) {
+            --scratch_.depth;
+        }
     }
 
-    [[nodiscard]] SearchContext::FrameScratch::Slot& slot() noexcept {
-        return slot_;
+    [[nodiscard]] SearchContext::FrameScratch::Slot& slot() {
+        if (slot_ == nullptr) [[unlikely]] {
+            slot_ = &scratch_.slot_at(scratch_.depth++);
+        }
+        return *slot_;
     }
 
     template <typename... Args>
-    SearchMovePicker& emplace_picker(Args&&... args) noexcept {
+    SearchMovePicker& emplace_picker(Args&&... args) {
+        SearchContext::FrameScratch::Slot& target = slot();
         if (picker_ != nullptr) {
             std::destroy_at(picker_);
             picker_ = nullptr;
         }
         picker_ = std::construct_at(
-            reinterpret_cast<SearchMovePicker*>(slot_.picker_storage.data()),
+            reinterpret_cast<SearchMovePicker*>(target.picker_storage.data()),
             std::forward<Args>(args)...);
         return *picker_;
     }
 
 private:
     SearchContext::FrameScratch& scratch_;
-    std::size_t index_;
-    SearchContext::FrameScratch::Slot& slot_;
+    SearchContext::FrameScratch::Slot* slot_ = nullptr;
     SearchMovePicker* picker_ = nullptr;
 };
 
@@ -168,17 +171,17 @@ KOI_CTX_NOINLINE Color SearchContext::history_side_slow(
 KOI_CTX_NOINLINE void SearchContext::reinforce_tt_lower_quiet(
     const GameState& state, const Move tt_best_move, const int depth, const int ply,
     const std::optional<Move> previous_move, const Color side_to_move,
-    const bool moves_generated, const MoveMetadataList& moves,
+    const MoveMetadataList* const moves,
     bool& history_ready, SearchHistoryContext& history_out,
-    const std::uint64_t node_pawn_key) noexcept {
+    const SearchNodeInfo& node_info) noexcept {
     MoveMetadata quiet_metadata{};
     const MoveMetadata* target = nullptr;
-    if (moves_generated) {
+    if (moves != nullptr) {
         const auto tt_metadata = std::find_if(
-            moves.begin(), moves.end(), [tt_best_move](const MoveMetadata& metadata) {
+            moves->begin(), moves->end(), [tt_best_move](const MoveMetadata& metadata) {
                 return metadata.move == tt_best_move;
             });
-        if (tt_metadata != moves.end() && !tt_metadata->is_capture() &&
+        if (tt_metadata != moves->end() && !tt_metadata->is_capture() &&
             tt_metadata->move.promotion() == Promotion::none) {
             target = &*tt_metadata;
         }
@@ -195,7 +198,7 @@ KOI_CTX_NOINLINE void SearchContext::reinforce_tt_lower_quiet(
     }
     if (!history_ready) {
         history_ready = true;
-        init_history_context(history_out, ply, previous_move, node_pawn_key);
+        init_history_context(history_out, ply, previous_move, node_info.pawn_key());
     }
     const Color moving_side = history_side(side_to_move, false);
     ordering.record_quiet_cutoff(
@@ -1192,8 +1195,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
         // Fetch node-entry state in one cross-TU call instead of seven separate
         // PIMPL queries, and run draw_status / repetition detection once.
         const SearchNodeInfo node_info = state.search_node_info();
-        const std::size_t repetitions = node_info.repetition_count;
-        path_repetition_sensitive = repetitions >= 2;
+        path_repetition_sensitive = node_info.repetition_sensitive;
         const std::uint64_t position_key = node_info.position_key;
         const int halfmove_clock = node_info.halfmove_clock;
         const std::uint64_t transposition_key = search_transposition_key(
@@ -1207,8 +1209,6 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
         const bool repetition_sensitive = path_repetition_sensitive;
         const Color side_to_move = node_info.side_to_move;
         const std::size_t node_piece_count = node_info.piece_count;
-        const bool parent_has_non_pawn_material = node_info.has_non_pawn_material;
-        const bool opponent_has_non_pawn_material = node_info.opponent_has_non_pawn_material;
         SearchFrame& frame = stack.frame(static_cast<std::size_t>(std::max(ply, 0)));
         // Singular probes recurse at the same ply while temporarily excluding
         // the current TT move.  Stockfish 19 keeps the parent node's
@@ -1243,12 +1243,14 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             stack.frame(static_cast<std::size_t>(ply + 1)).cutoff_count = 0;
         }
         FrameScratchLease lease(*frame_scratch);
-        MoveMetadataList& moves = lease.slot().moves;
-        moves.clear();
+        MoveMetadataList* moves_ptr = nullptr;
         bool moves_generated = false;
         const auto ensure_moves = [&]() -> const MoveMetadataList& {
             if (!moves_generated) {
                 moves_generated = true;
+                MoveMetadataList& moves = lease.slot().moves;
+                moves_ptr = &moves;
+                moves.clear();
                 if (ply == 0 && root_moves != nullptr) {
                     moves = *root_moves;
                 } else {
@@ -1268,12 +1270,12 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                     moves.resize(write_index);
                 }
             }
-            return moves;
+            return *moves_ptr;
         };
         const DrawStatus draw_status = node_info.draw_status;
         const bool claimable_draw = is_claimable_draw_status(draw_status);
         if (ply == 0 || excluded_search) {
-            (void)ensure_moves();
+            const MoveMetadataList& moves = ensure_moves();
             if (moves.empty() && !excluded_search) {
                 return terminal_score(checked, side_to_move, ply);
             }
@@ -1394,12 +1396,20 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
         const int original_alpha = alpha;
         const int original_beta = beta;
         NoInitArray<SearchHistoryContext, 1> history_storage;
-        const std::uint64_t node_pawn_key = node_info.pawn_key;
+        bool pawn_key_ready = false;
+        std::uint64_t cached_pawn_key = 0;
+        const auto ensure_pawn_key = [&]() noexcept -> std::uint64_t {
+            if (!pawn_key_ready) {
+                pawn_key_ready = true;
+                cached_pawn_key = node_info.pawn_key();
+            }
+            return cached_pawn_key;
+        };
         bool history_ready = false;
         const auto ensure_history = [&]() -> const SearchHistoryContext& {
             if (!history_ready) {
                 history_ready = true;
-                init_history_context(history_storage[0], ply, previous_move, node_pawn_key);
+                init_history_context(history_storage[0], ply, previous_move, ensure_pawn_key());
             }
             return history_storage[0];
         };
@@ -1440,8 +1450,8 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                         !tt_entry->best_move.is_no_move()) {
                         reinforce_tt_lower_quiet(
                             state, tt_entry->best_move, depth, ply, previous_move,
-                            side_to_move, moves_generated, moves, history_ready,
-                            history_storage[0], node_pawn_key);
+                            side_to_move, moves_ptr, history_ready,
+                            history_storage[0], node_info);
                     }
                     // A bound-only TT cutoff is a valid window result, but
                     // it is not an exact nominal-depth score for the caller.
@@ -1454,9 +1464,9 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             }
         }
         if (ply == 0 && !excluded_search && root_move_hint.has_value() &&
-            std::find_if(moves.begin(), moves.end(), [this](const MoveMetadata& metadata) {
+            std::find_if(moves_ptr->begin(), moves_ptr->end(), [this](const MoveMetadata& metadata) {
                 return metadata.move == *root_move_hint;
-            }) != moves.end()) {
+            }) != moves_ptr->end()) {
             tt_move = root_move_hint;
         }
         // The child uses this to tell whether the first searched move here was
@@ -1498,7 +1508,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             const Move two_ply_ago_move = ply >= 2 ?
                 stack.frame(static_cast<std::size_t>(ply - 1)).previous_move :
                 Move::no_move();
-            init_correction_keys(*node_info.piece_bitboards, side_to_move, node_pawn_key,
+            init_correction_keys(*node_info.piece_bitboards, side_to_move, ensure_pawn_key(),
                                  correction_keys, &frame, two_ply_ago_move);
             correction_keys_valid = true;
             static_eval = raw_eval + ordering.correction_value(
@@ -1630,6 +1640,9 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                 depth, alpha, beta, checked, null_move_shape_allowed).eligible) {
             ++stats.null_repetition_skips;
         }
+        const bool parent_has_non_pawn_material = node_info.has_non_pawn_material(side_to_move);
+        const bool opponent_has_non_pawn_material =
+            node_info.has_non_pawn_material(opposite(side_to_move));
         const bool pawn_endgame = !parent_has_non_pawn_material ||
             !opponent_has_non_pawn_material;
         const DynamicNullMoveDecision null_move_decision = SearchPolicy::dynamic_null_move(
@@ -1777,7 +1790,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             int cutoff_score = 0;
             if (run_probcut(state, ply, beta, probcut.beta, probcut.depth, static_eval,
                             raw_static_eval, position_key, transposition_key,
-                            moves_generated ? &moves : nullptr,
+                            moves_ptr,
                             excluded_move, tt_move, lease.slot().child_pv,
                             *lease.slot().aux_moves, child_check_extensions_remaining,
                             path_repetition_sensitive, path_selective_bound,
@@ -1851,6 +1864,9 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                                         const Move picker_excluded) {
             if (!moves_generated && !checked) {
                 moves_generated = true;
+                MoveMetadataList& moves = lease.slot().moves;
+                moves_ptr = &moves;
+                moves.clear();
                 const bool tactical_only_deferred =
                     state.legal_tactical_only_search_moves_with_metadata(moves);
                 picker = &lease.emplace_picker(
@@ -1861,7 +1877,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                     tactical_only_deferred ? &moves : nullptr, side_to_move);
                 return;
             }
-            (void)ensure_moves();
+            const MoveMetadataList& moves = ensure_moves();
             picker = &lease.emplace_picker(
                 ordering, state, moves, picker_tt, &ensure_history(),
                 checked ? SearchMovePicker::Mode::evasion : SearchMovePicker::Mode::main,
@@ -1895,7 +1911,6 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
         int move_number = 0;
         bool prior_child_fail_high = false;
         bool singular_probe_done = false;
-        auto& failed_moves = lease.slot().failed_moves;
         std::size_t failed_move_count = 0;
         MoveMetadata best_metadata{};
         Color best_history_side = side_to_move;
@@ -2509,8 +2524,8 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                 history_side(moving_side, true) : moving_side;
 
             if (score > best_score) {
-                if (best_metadata_valid && failed_move_count < failed_moves.size()) {
-                    failed_moves[failed_move_count++] =
+                if (best_metadata_valid && failed_move_count < kMaximumLegalMoves) {
+                    lease.slot().failed_moves[failed_move_count++] =
                         DeferredHistoryMove::from(
                             best_metadata, best_history_side, best_score_authoritative);
                 }
@@ -2533,8 +2548,8 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                     // the node would publish a proven score with an
                     // unproven PV/TT move.
                     if (!best_score_authoritative && best_metadata_valid) {
-                        if (failed_move_count < failed_moves.size()) {
-                            failed_moves[failed_move_count++] =
+                        if (failed_move_count < kMaximumLegalMoves) {
+                            lease.slot().failed_moves[failed_move_count++] =
                                 DeferredHistoryMove::from(
                                     best_metadata, best_history_side,
                                     best_score_authoritative);
@@ -2553,8 +2568,8 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                     best_score_safe_lower_bound = best_score_safe_lower_bound ||
                         child_score_safe_lower_bound;
                 }
-                if (!promoted_equal_authoritative && failed_move_count < failed_moves.size()) {
-                    failed_moves[failed_move_count++] =
+                if (!promoted_equal_authoritative && failed_move_count < kMaximumLegalMoves) {
+                    lease.slot().failed_moves[failed_move_count++] =
                         DeferredHistoryMove::from(
                             metadata, history_side_after_unmake,
                             child_score_nominally_authoritative);
@@ -2600,10 +2615,10 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                 }
             }
             const auto metadata = std::find_if(
-                moves.begin(), moves.end(), [&fallback](const MoveMetadata& candidate) {
+                moves_ptr->begin(), moves_ptr->end(), [&fallback](const MoveMetadata& candidate) {
                     return candidate.move == fallback->move;
                 });
-            if (metadata != moves.end()) {
+            if (metadata != moves_ptr->end()) {
                 best_move = fallback->move;
                 best_metadata = *metadata;
                 best_metadata_valid = true;
@@ -2655,6 +2670,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
         // earlier searched moves that failed to beat alpha are penalized even
         // when later siblings were reduced or pruned.
         if (ply > 0 && best_history_feedback && failed_move_count > 0) {
+            const auto& failed_moves = lease.slot().failed_moves;
             for (std::size_t index = 0; index < failed_move_count; ++index) {
                 const DeferredHistoryMove& failed = failed_moves[index];
                 const MoveMetadata failed_metadata = failed.metadata();
@@ -2776,7 +2792,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
         }
         if (root_authoritative_path != nullptr && ply == 0 && !excluded_search) {
             compute_root_authoritative(
-                moves.size(), best_move, best_score, best_metadata_valid,
+                moves_ptr->size(), best_move, best_score, best_metadata_valid,
                 best_score_authoritative, best_score_safe_lower_bound,
                 claimable_draw, *root_authoritative_path);
         }

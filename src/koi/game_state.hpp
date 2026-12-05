@@ -38,8 +38,6 @@ enum class DrawStatus : std::uint8_t {
 
 struct SearchNodeInfo {
     std::uint64_t position_key = 0;
-    std::uint64_t pawn_key = 0;
-    std::size_t repetition_count = 0;
     const std::array<std::array<std::uint64_t, 7>, 2>* piece_bitboards = nullptr;
     std::uint16_t halfmove_clock = 0;
     Color side_to_move = Color::white;
@@ -47,10 +45,35 @@ struct SearchNodeInfo {
     std::uint8_t piece_count = 0;
     bool in_check = false;
     bool has_quick_legal_move = false;
-    bool repetition_history_suppressed = false;
-    bool has_non_pawn_material = false;
-    bool opponent_has_non_pawn_material = false;
+    bool repetition_history_suppressed : 1 = false;
+    bool repetition_sensitive : 1 = false;
+
+    [[nodiscard]] constexpr bool has_non_pawn_material(const Color color) const noexcept {
+        if (piece_bitboards == nullptr) {
+            return false;
+        }
+        const auto& side = (*piece_bitboards)[color == Color::white ? 0U : 1U];
+        return (side[static_cast<std::size_t>(PieceType::knight)] |
+                side[static_cast<std::size_t>(PieceType::bishop)] |
+                side[static_cast<std::size_t>(PieceType::rook)] |
+                side[static_cast<std::size_t>(PieceType::queen)]) != 0ULL;
+    }
+
+    [[nodiscard]] constexpr std::uint64_t pawn_key() const noexcept {
+        if (piece_bitboards == nullptr) {
+            return 0ULL;
+        }
+        constexpr std::size_t pawn = static_cast<std::size_t>(PieceType::pawn);
+        std::uint64_t value = (*piece_bitboards)[0][pawn] ^
+            (*piece_bitboards)[1][pawn] * 0xD6E8FEB86659FD93ULL;
+        value += 0x9E3779B97F4A7C15ULL;
+        value = (value ^ (value >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+        value = (value ^ (value >> 27U)) * 0x94D049BB133111EBULL;
+        return value ^ (value >> 31U);
+    }
 };
+static_assert(sizeof(SearchNodeInfo) == 24U,
+              "SearchNodeInfo must stay compact (24 bytes)");
 
 struct QuiescenceNodeInfo {
     std::uint64_t position_key = 0;

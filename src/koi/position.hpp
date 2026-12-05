@@ -169,8 +169,6 @@ public:
     [[nodiscard]] DrawStatus draw_status(std::size_t repetitions) const noexcept;
     struct NodeEntrySnapshot {
         std::uint64_t position_key = 0;
-        std::uint64_t pawn_key = 0;
-        std::size_t repetition_count = 0;
         const std::array<std::array<std::uint64_t, 7>, 2>* piece_bitboards = nullptr;
         std::uint16_t halfmove_clock = 0;
         Color side_to_move = Color::white;
@@ -178,10 +176,11 @@ public:
         std::uint8_t piece_count = 0;
         bool in_check = false;
         bool has_quick_legal_move = false;
-        bool repetition_history_suppressed = false;
-        bool has_non_pawn_material = false;
-        bool opponent_has_non_pawn_material = false;
+        bool repetition_history_suppressed : 1 = false;
+        bool repetition_sensitive : 1 = false;
     };
+    static_assert(sizeof(NodeEntrySnapshot) == 24U,
+                  "NodeEntrySnapshot must stay compact (24 bytes)");
     struct QuiescenceSnapshot {
         std::uint64_t position_key = 0;
         std::uint16_t halfmove_clock = 0;

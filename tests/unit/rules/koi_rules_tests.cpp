@@ -1424,8 +1424,13 @@ void test_quiescence_node_info_matches_search_node_info() {
                     q.in_check == full.in_check &&
                     q.has_quick_legal_move == full.has_quick_legal_move &&
                     q.repetition_history_suppressed == full.repetition_history_suppressed &&
-                    q.repetition_sensitive == (full.repetition_count >= 2U),
-                std::string("quiescence_node_info must match search_node_info on ") + context);
+                    q.repetition_sensitive == full.repetition_sensitive &&
+                    full.pawn_key() == state.pawn_key() &&
+                    full.has_non_pawn_material(koi::Color::white) ==
+                        state.has_non_pawn_material(koi::Color::white) &&
+                    full.has_non_pawn_material(koi::Color::black) ==
+                        state.has_non_pawn_material(koi::Color::black),
+                std::string("quiescence_node_info and search_node_info derived helpers must match on ") + context);
     };
 
     koi::GameState start;

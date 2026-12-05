@@ -478,9 +478,9 @@ struct SearchContext {
     [[nodiscard]] bool poll_clock_slow() noexcept;
     void reinforce_tt_lower_quiet(const GameState& state, Move best_move, int depth, int ply,
                                   std::optional<Move> previous_move, Color side_to_move,
-                                  bool moves_generated, const MoveMetadataList& moves,
+                                  const MoveMetadataList* moves,
                                   bool& history_ready, SearchHistoryContext& history_out,
-                                  std::uint64_t node_pawn_key) noexcept;
+                                  const SearchNodeInfo& node_info) noexcept;
     void compute_root_authoritative(std::size_t legal_move_count, Move best_move, int best_score,
                                     bool best_metadata_valid, bool best_score_authoritative,
                                     bool best_score_safe_lower_bound, bool claimable_draw,
