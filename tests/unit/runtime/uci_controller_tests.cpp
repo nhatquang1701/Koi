@@ -4921,6 +4921,74 @@ void test_xboard_result_stops_active_search_and_infinite_nodes_wait_completes() 
     }
 }
 
+void test_ponderhit_terminal_infinite_and_fast_completion_preserve_controller_state() {
+    // 1. A terminal `go ponder infinite` converted via `ponderhit` must remain
+    //    parked in infinite mode until `stop` so `wait` sees the unbounded
+    //    active search BEFORE `bestmove 0000` is emitted on `stop`.
+    {
+        const ControllerResult result = run_controller(
+            "position fen 7k/6Q1/6K1/8/8/8/8/8 b - - 0 1\n"
+            "go ponder infinite\n"
+            "isready\n"
+            "ponderhit\n"
+            "wait\n"
+            "stop\n"
+            "quit\n");
+        require(result.exit_code == 0 && result.diagnostics.empty(),
+                "terminal ponder infinite -> ponderhit -> wait -> stop must shut down cleanly");
+        const std::vector<std::string> lines = output_lines(result.output);
+        const std::size_t wait_idx =
+            line_index(lines, "info string wait ignored: active search has no finite limit");
+        const std::size_t bestmove_idx = line_index(lines, "bestmove 0000");
+        const std::vector<std::string> bestmoves = lines_starting_with(lines, "bestmove ");
+        require(bestmoves.size() == 1 && wait_idx != std::numeric_limits<std::size_t>::max() &&
+                    bestmove_idx != std::numeric_limits<std::size_t>::max() &&
+                    wait_idx < bestmove_idx,
+                "terminal ponder infinite -> ponderhit must keep waiting until stop so wait "
+                "reports unbounded before bestmove 0000; got:\n" +
+                    result.output);
+    }
+
+    // 2. Depth-satisfied `go ponder depth 1` -> `ponderhit` triggers an
+    //    immediate completion race; committing the controller state before
+    //    waking the worker keeps subsequent `wait` and `isready` clean.
+    for (int round = 0; round < 6; ++round) {
+        GatedInputBuffer input(
+            "position startpos\n"
+            "go ponder depth 1\n",
+            "ponderhit\n"
+            "wait\n"
+            "isready\n"
+            "quit\n");
+        std::istream input_stream(&input);
+        ReleaseOnDepthBuffer output_buffer(input, 1);
+        std::ostream output(&output_buffer);
+        std::ostringstream diagnostics;
+        int exit_code = -1;
+        std::thread controller_thread([&] {
+            auto controller_holder = koi::test::make_uci_controller(input_stream, output, diagnostics);
+            exit_code = controller_holder->run();
+        });
+        const bool marker_seen = input.wait_for_marker(std::chrono::seconds(5));
+        if (!marker_seen) {
+            input.release();
+        }
+        controller_thread.join();
+
+        const std::string text = output_buffer.str();
+        const std::vector<std::string> lines = output_lines(text);
+        const std::vector<std::string> bestmoves = lines_starting_with(lines, "bestmove ");
+        require(marker_seen && exit_code == 0 && diagnostics.str().empty(),
+                "depth-satisfied ponderhit -> wait -> isready must complete cleanly");
+        require(text.find("wait ignored") == std::string::npos,
+                "wait after depth-satisfied ponderhit must not report unbounded; got:\n" + text);
+        require(bestmoves.size() == 1 && is_legal_move(Position{}, first_bestmove_move(bestmoves[0])),
+                "depth-satisfied ponderhit must emit exactly one legal bestmove; got:\n" + text);
+        require(line_index(lines, "readyok") != std::numeric_limits<std::size_t>::max(),
+                "isready after depth-satisfied ponderhit must reply readyok; got:\n" + text);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -5029,6 +5097,8 @@ int main(int argc, char** argv) {
          test_explicit_syzygy_path_clears_auto_detected_flag},
         {"XBoard result stops search and infinite nodes wait completes",
          test_xboard_result_stops_active_search_and_infinite_nodes_wait_completes},
+        {"Ponderhit terminal infinite and fast completion controller state",
+         test_ponderhit_terminal_infinite_and_fast_completion_preserve_controller_state},
     };
 
     return koi::test::run_tests(tests, argc, argv);

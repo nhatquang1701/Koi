@@ -2011,16 +2011,13 @@ void UciController::handle_ponderhit() {
             std::lock_guard lock(output_mutex_);
             current_generation = generation_;
         }
-        note_clock_baseline(position_, converted_for_timing, current_generation, ponderhit_now);
-        {
-            std::lock_guard lock(output_mutex_);
-            observed_overhead = observed_gui_overhead_ms_;
-        }
-        active_search_->request_ponderhit(std::move(converted), observed_overhead);
-        // The worker consumes the conversion only at the next iteration
-        // boundary; until then the pondering search has no deadline even though
-        // the GUI clock is running. Arm a hard-budget fallback timer so a long
-        // in-flight iteration cannot flag the engine.
+        note_clock_baseline(position_, converted_for_timing, current_generation, ponderhit_now,
+                            &observed_overhead);
+        // Compute the fallback hard deadline before waking the worker so the
+        // controller state transition below happens strictly before any
+        // immediate ponderhit completion (e.g. a depth-satisfied or parked
+        // ponder search) can run write_search_completion() -> Idle.
+        std::optional<std::chrono::milliseconds> fallback_budget;
         try {
             koi::RootTimingContext ponder_ctx;
             ponder_ctx.game_phase = position_.game_phase();
@@ -2036,12 +2033,7 @@ void UciController::handle_ponderhit() {
                 observed_overhead);
             if (const auto budget = converted_timing.time_budget();
                 budget.has_value() && budget->count() > 0) {
-                // The timer is only a fallback until the worker consumes the
-                // conversion at its next iteration boundary.  Do not add slack:
-                // the budget already includes the flag-proof safety ceiling, and
-                // an extra 50 ms was enough to flag a low-clock ponderhit when
-                // the GUI round trip was slow.
-                active_search_->stop_after(*budget);
+                fallback_budget = *budget;
             }
         } catch (...) {
         }
@@ -2054,6 +2046,22 @@ void UciController::handle_ponderhit() {
                 (converted_for_timing.infinite && !converted_for_timing.nodes.has_value());
             state_ = ControllerState::Searching;
             generation = generation_;
+        }
+        active_search_->request_ponderhit(std::move(converted), observed_overhead);
+        // The worker consumes the conversion only at the next iteration
+        // boundary; until then the pondering search has no deadline even though
+        // the GUI clock is running. Arm a hard-budget fallback timer so a long
+        // in-flight iteration cannot flag the engine.
+        if (fallback_budget.has_value()) {
+            try {
+                // The timer is only a fallback until the worker consumes the
+                // conversion at its next iteration boundary.  Do not add slack:
+                // the budget already includes the flag-proof safety ceiling, and
+                // an extra 50 ms was enough to flag a low-clock ponderhit when
+                // the GUI round trip was slow.
+                active_search_->stop_after(*fallback_budget);
+            } catch (...) {
+            }
         }
         debug_json_event("ponderhit",
                          "\"continued\":true,\"generation\":" + std::to_string(generation));

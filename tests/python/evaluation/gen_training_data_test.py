@@ -419,6 +419,70 @@ class GenTrainingDataTest(unittest.TestCase):
             finally:
                 gen_training_data.Labeler = original
 
+    def test_play_games_excludes_terminal_positions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            positions = Path(temporary) / "positions.txt"
+            terminal_reached = {"count": 0}
+
+            class _TerminalMoveLabeler:
+                def __init__(self, *_a, **_kw):
+                    pass
+
+                def best_move(self, board, _depth):
+                    for move in board.legal_moves:
+                        board.push(move)
+                        is_over = board.is_game_over(claim_draw=False)
+                        board.pop()
+                        if is_over:
+                            terminal_reached["count"] += 1
+                            return move
+                    # Prefer reversing the last move's piece back to force a
+                    # quick fivefold repetition (or mate) cleanly inside MAX_PLIES.
+                    if board.move_stack:
+                        last_to = board.move_stack[-1].to_square
+                        for move in board.legal_moves:
+                            if move.from_square == last_to:
+                                return move
+                    return next(iter(board.legal_moves))
+
+                def close(self):
+                    pass
+
+            original_labeler = gen_training_data.Labeler
+            original_min_plies = gen_training_data.MIN_PLIES
+            try:
+                gen_training_data.Labeler = _TerminalMoveLabeler
+                gen_training_data.MIN_PLIES = 1
+                args = gen_training_data.build_parser().parse_args(
+                    [
+                        "games",
+                        "--positions",
+                        str(positions),
+                        "--games",
+                        "3",
+                        "--workers",
+                        "1",
+                        "--noise-fraction",
+                        "0",
+                        "--seed",
+                        "7",
+                    ]
+                )
+                self.assertEqual(gen_training_data.run_games_stage(args), 0)
+            finally:
+                gen_training_data.Labeler = original_labeler
+                gen_training_data.MIN_PLIES = original_min_plies
+
+            self.assertGreater(terminal_reached["count"], 0)
+            written = [ln for ln in positions.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertGreater(len(written), 0)
+            for row in written:
+                fen = row.split(";", 1)[0]
+                self.assertFalse(
+                    chess.Board(fen).is_game_over(claim_draw=False),
+                    f"play_games must not write terminal position: {row}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

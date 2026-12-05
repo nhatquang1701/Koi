@@ -224,7 +224,7 @@ def play_games(
                     break
                 board.push(move)
                 plies += 1
-                if plies >= MIN_PLIES:
+                if plies >= MIN_PLIES and not board.is_game_over(claim_draw=False):
                     positions.append(board.copy(stack=True))
             if not aborted:
                 with counters["lock"]:

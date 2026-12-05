@@ -797,6 +797,46 @@ void test_root_worker_pool_exception_reports_helper_failure() {
             "a failing RootWorkerPool search must still return a legal fallback move");
 }
 
+void test_terminal_ponder_infinite_waits_for_stop_after_ponderhit() {
+    SearchService service(std::make_shared<koi::test::MaterialEvaluator>(), {}, 1);
+    const auto parsed = GameState::from_fen("7k/6Q1/6K1/8/8/8/8/8 b - - 0 1");
+    require(parsed.has_value(), "checkmate test FEN must parse");
+    const GameState root = *parsed;
+
+    std::atomic<int> completions{0};
+    std::optional<SearchResult> result;
+    SearchEventSink sink;
+    sink.on_complete = [&completions, &result](const SearchResult& completed) {
+        result = completed;
+        completions.fetch_add(1, std::memory_order_release);
+    };
+
+    SearchLimits limits;
+    limits.ponder = true;
+    limits.infinite = true;
+    auto handle = service.start(root, limits, sink);
+
+    // Give the worker a moment to park in wait_until_stopped_or_ponderhit().
+    std::this_thread::sleep_for(20ms);
+    require(handle.running() && completions.load(std::memory_order_acquire) == 0,
+            "terminal ponder infinite search must stay parked before ponderhit");
+
+    SearchLimits converted;
+    converted.infinite = true;
+    handle.request_ponderhit(converted);
+
+    const bool finished_early = wait_for(
+        [&completions] { return completions.load(std::memory_order_acquire) > 0; }, 80ms);
+    require(!finished_early && handle.running(),
+            "terminal ponder infinite converted via ponderhit must wait for explicit stop");
+
+    handle.stop();
+    handle.wait();
+    require(completions.load(std::memory_order_acquire) == 1 && result.has_value() &&
+                !result->best_move.has_value(),
+            "terminal ponder infinite must emit exactly one no-move completion after stop");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -821,6 +861,8 @@ int main(int argc, char** argv) {
         {"search service stop_after ponderhit races", test_stop_after_and_ponderhit_races_complete_cleanly},
         {"search service concurrent stop_after race-free", test_concurrent_stop_after_rearm_is_race_free},
         {"root worker pool failure propagation", test_root_worker_pool_exception_reports_helper_failure},
+        {"terminal ponder infinite waits after ponderhit",
+         test_terminal_ponder_infinite_waits_for_stop_after_ponderhit},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

@@ -2640,12 +2640,15 @@ void SearchRunner::run_impl() {
             // ponder root has nothing to deepen, and a node-limited ponder has
             // already spent its budget, so both wait here; a time/infinite
             // ponder only reaches this point after stop/ponderhit or hitting
-            // kMaximumSearchDepth. The conversion (if any) is consumed so the
-            // caller can see the converted limits.
+            // kMaximumSearchDepth. Adopt any converted limits so a `go ponder
+            // infinite` converted via `ponderhit` still waits for explicit `stop`.
             session->wait_until_stopped_or_ponderhit();
-            (void)session->take_ponderhit();
-        } else if (limits.infinite && !limits.nodes.has_value() &&
-                   !session->stop_requested().load(std::memory_order_relaxed)) {
+            if (auto conversion = session->take_ponderhit(); conversion.has_value()) {
+                limits = std::move(conversion->limits);
+            }
+        }
+        if (limits.infinite && !limits.nodes.has_value() &&
+            !session->stop_requested().load(std::memory_order_relaxed)) {
             // Pure infinite search (without a node cap) must wait for explicit
             // cancellation once deepening stops at kMaximumSearchDepth or a
             // terminal/forced-draw root rather than spinning or exiting early.
