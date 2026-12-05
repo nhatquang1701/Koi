@@ -39,6 +39,11 @@ if [ ! -x "$reference" ]; then
     exit 3
 fi
 
+cleanup() {
+    git checkout -- src/ 2>/dev/null || true
+}
+trap cleanup EXIT
+
 git checkout -- src/ 2>/dev/null || true
 if [ -d "$dir/src" ]; then
     cp -R "$dir/src/." src/
@@ -47,9 +52,19 @@ cmake --build build/release --target koi koi_replay -j 6 > "$dir/build.log" 2>&1
 
 awk '!/^[[:space:]]*(#|$)/' "$openings" | head -n "$half" > "$dir/openings.txt"
 
-match_args=()
+match_args=(-KoiOwnBook false -OpponentOwnBook false)
 if [ -n "$eval_file" ]; then
-    match_args=(-KoiEvalFile "$eval_file")
+    python3 - "$eval_file" "$dir/opponent-options.json" <<'PY'
+import json
+import pathlib
+import sys
+
+pathlib.Path(sys.argv[2]).write_text(
+    json.dumps({"EvalFile": sys.argv[1]}) + "\n",
+    encoding="utf-8",
+)
+PY
+    match_args+=(-KoiEvalFile "$eval_file" -OpponentOptionsJsonPath "$dir/opponent-options.json")
 fi
 
 for color in white black; do
@@ -86,8 +101,10 @@ for match_dir in sys.argv[1:3]:
             value = scores[result]
             total += value if color == "white" else 1.0 - value
             count += 1
+if count == 0:
+    raise SystemExit("spsa_runner: no completed games produced a score")
 pathlib.Path(sys.argv[3]).write_text(
-    json.dumps({"score": total / count if count else 0.5, "games": count})
+    json.dumps({"score": total / count, "games": count})
 )
 PY
 echo "VARIANT-SCORE $tag $(cat "$dir/score.json")"
