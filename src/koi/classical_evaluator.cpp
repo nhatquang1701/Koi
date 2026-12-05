@@ -446,14 +446,8 @@ struct EvalBoard {
     std::array<std::array<std::uint8_t, 4>, 2> king_ring_attackers{};
 };
 
-[[nodiscard]] EvalBoard make_eval_board(const GameState& state) noexcept {
-    EvalBoard eval;
-    const ExchangeSnapshot snap = state.exchange_snapshot();
-    eval.pieces = *snap.piece_bitboards;
-    eval.occupied = snap.occupied;
-    eval.side_to_move = snap.side_to_move;
-
-    std::array<std::uint64_t, 2> ext_ring{};
+void populate_color_occupancy_and_king_rings(
+    EvalBoard& eval, std::array<std::uint64_t, 2>& ext_ring) noexcept {
     for (std::size_t color = 0; color < 2; ++color) {
         std::uint64_t occ_color = 0;
         for (std::size_t pt = 1; pt <= 6; ++pt) {
@@ -469,7 +463,9 @@ struct EvalBoard {
             ext_ring[color] = kr | (color == kWhite ? (kr << 8) : (kr >> 8));
         }
     }
+}
 
+[[nodiscard]] std::uint8_t compute_board_phase(const EvalBoard& eval) noexcept {
     const int phase =
         std::popcount(eval.pieces[kWhite][type_index(PieceType::knight)] |
                       eval.pieces[kBlack][type_index(PieceType::knight)] |
@@ -479,19 +475,23 @@ struct EvalBoard {
                           eval.pieces[kBlack][type_index(PieceType::rook)]) +
         4 * std::popcount(eval.pieces[kWhite][type_index(PieceType::queen)] |
                           eval.pieces[kBlack][type_index(PieceType::queen)]);
-    eval.phase = static_cast<std::uint8_t>(std::min(phase, kPhaseMaximum));
+    return static_cast<std::uint8_t>(std::min(phase, kPhaseMaximum));
+}
 
+void populate_minor_development(EvalBoard& eval) noexcept {
+    constexpr std::array<std::uint64_t, 2> kHomeMinors{
+        0x0000000000000066ULL,   // b1/c1/f1/g1
+        0x6600000000000000ULL};  // b8/c8/f8/g8
     for (std::size_t color = 0; color < 2; ++color) {
-        constexpr std::array<std::uint64_t, 2> kHomeMinors{
-            0x0000000000000066ULL,   // b1/c1/f1/g1
-            0x6600000000000000ULL};  // b8/c8/f8/g8
         const std::uint64_t minors =
             eval.pieces[color][type_index(PieceType::knight)] |
             eval.pieces[color][type_index(PieceType::bishop)];
         eval.development[color] = static_cast<std::uint8_t>(
             std::popcount(minors & ~kHomeMinors[color]));
     }
+}
 
+void populate_pawn_attacks(EvalBoard& eval) noexcept {
     constexpr std::uint64_t kNotFileA = 0xFEFEFEFEFEFEFEFEULL;
     constexpr std::uint64_t kNotFileH = 0x7F7F7F7F7F7F7F7FULL;
     const std::uint64_t white_pawns = eval.pieces[kWhite][type_index(PieceType::pawn)];
@@ -500,100 +500,108 @@ struct EvalBoard {
         ((white_pawns & kNotFileA) << 7) | ((white_pawns & kNotFileH) << 9);
     eval.pawn_attacks[kBlack] =
         ((black_pawns & kNotFileA) >> 9) | ((black_pawns & kNotFileH) >> 7);
+}
 
+void populate_side_attacks_and_mobility(
+    EvalBoard& eval, const std::size_t color,
+    const std::array<std::uint64_t, 2>& ext_ring) noexcept {
+    constexpr std::uint64_t kNotFileA = 0xFEFEFEFEFEFEFEFEULL;
+    constexpr std::uint64_t kNotFileH = 0x7F7F7F7F7F7F7F7FULL;
+    const bool white = color == kWhite;
+    const std::size_t enemy = 1 - color;
+    const std::uint64_t own_pawns = eval.pieces[color][type_index(PieceType::pawn)];
+    const std::uint64_t low_ranks = white ? 0x0000000000FFFF00ULL : 0x00FFFF0000000000ULL;
+    const std::uint64_t blocked_pawns =
+        white ? (own_pawns & (eval.occupied >> 8)) : (own_pawns & (eval.occupied << 8));
+    const std::uint64_t excluded_pawns = own_pawns & (low_ranks | blocked_pawns);
+    const std::uint64_t mob_area = ~(
+        eval.pieces[color][type_index(PieceType::king)] |
+        eval.pieces[color][type_index(PieceType::queen)] |
+        excluded_pawns |
+        eval.pawn_attacks[enemy]);
+
+    const std::uint64_t double_pawn_att = white
+        ? (((own_pawns & kNotFileA) << 7) & ((own_pawns & kNotFileH) << 9))
+        : (((own_pawns & kNotFileA) >> 9) & ((own_pawns & kNotFileH) >> 7));
+    std::uint64_t attacks = eval.pawn_attacks[color];
+    std::uint64_t by2 = double_pawn_att;
+    eval.attacks_by[color][type_index(PieceType::pawn)] = eval.pawn_attacks[color];
+
+    const auto scan_piece_group = [&](const PieceType piece_type,
+                                      const std::size_t slot,
+                                      const int max_mobility,
+                                      const auto& mobility_table,
+                                      const auto& attack_fn,
+                                      const auto& mobility_fn) noexcept {
+        for (std::uint64_t bb = eval.pieces[color][type_index(piece_type)]; bb != 0;) {
+            const int sq = std::countr_zero(bb);
+            bb &= bb - 1;
+            const std::uint64_t piece_attacks = attack_fn(sq);
+            by2 |= attacks & piece_attacks;
+            attacks |= piece_attacks;
+            eval.attacks_by[color][type_index(piece_type)] |= piece_attacks;
+            if ((piece_attacks & ext_ring[enemy]) != 0) {
+                ++eval.king_ring_attackers[enemy][slot];
+            }
+            const int mob = std::min(max_mobility, std::popcount(mobility_fn(sq, piece_attacks) & mob_area));
+            eval.mobility_scores[color][slot] += mobility_table[static_cast<std::size_t>(mob)];
+        }
+    };
+
+    scan_piece_group(
+        PieceType::knight, 0, 8, kKnightMobility,
+        [](const int sq) noexcept { return detail::knight_attacks(sq); },
+        [](int, const std::uint64_t pa) noexcept { return pa; });
+
+    const std::uint64_t bishop_xray_occ =
+        eval.occupied ^ eval.pieces[color][type_index(PieceType::queen)];
+    scan_piece_group(
+        PieceType::bishop, 1, 13, kBishopMobility,
+        [&](const int sq) noexcept { return detail::bishop_attacks(sq, eval.occupied); },
+        [&](const int sq, std::uint64_t) noexcept {
+            return detail::bishop_attacks(sq, bishop_xray_occ);
+        });
+
+    const std::uint64_t rook_xray_occ =
+        bishop_xray_occ ^ eval.pieces[color][type_index(PieceType::rook)];
+    scan_piece_group(
+        PieceType::rook, 2, 14, kRookMobility,
+        [&](const int sq) noexcept { return detail::rook_attacks(sq, eval.occupied); },
+        [&](const int sq, std::uint64_t) noexcept {
+            return detail::rook_attacks(sq, rook_xray_occ);
+        });
+
+    scan_piece_group(
+        PieceType::queen, 3, 27, kQueenMobility,
+        [&](const int sq) noexcept { return detail::queen_attacks(sq, eval.occupied); },
+        [](int, const std::uint64_t pa) noexcept { return pa; });
+
+    if (eval.kings[color] >= 0) {
+        const std::uint64_t ka = detail::king_attacks(eval.kings[color]);
+        by2 |= attacks & ka;
+        attacks |= ka;
+        eval.attacks_by[color][type_index(PieceType::king)] = ka;
+    }
+    eval.attacked_squares[color] = attacks;
+    eval.attacked_by2[color] = by2;
+    eval.center_control[color] =
+        static_cast<std::uint8_t>(std::popcount(attacks & kCenterMask));
+}
+
+[[nodiscard]] EvalBoard make_eval_board(const GameState& state) noexcept {
+    EvalBoard eval;
+    const ExchangeSnapshot snap = state.exchange_snapshot();
+    eval.pieces = *snap.piece_bitboards;
+    eval.occupied = snap.occupied;
+    eval.side_to_move = snap.side_to_move;
+
+    std::array<std::uint64_t, 2> ext_ring{};
+    populate_color_occupancy_and_king_rings(eval, ext_ring);
+    eval.phase = compute_board_phase(eval);
+    populate_minor_development(eval);
+    populate_pawn_attacks(eval);
     for (std::size_t color = 0; color < 2; ++color) {
-        const bool white = color == kWhite;
-        const std::size_t enemy = 1 - color;
-        const std::uint64_t own_pawns = eval.pieces[color][type_index(PieceType::pawn)];
-        const std::uint64_t low_ranks = white ? 0x0000000000FFFF00ULL : 0x00FFFF0000000000ULL;
-        const std::uint64_t blocked_pawns =
-            white ? (own_pawns & (eval.occupied >> 8)) : (own_pawns & (eval.occupied << 8));
-        const std::uint64_t excluded_pawns = own_pawns & (low_ranks | blocked_pawns);
-        const std::uint64_t mob_area = ~(
-            eval.pieces[color][type_index(PieceType::king)] |
-            eval.pieces[color][type_index(PieceType::queen)] |
-            excluded_pawns |
-            eval.pawn_attacks[enemy]);
-
-        const std::uint64_t double_pawn_att = white
-            ? (((own_pawns & kNotFileA) << 7) & ((own_pawns & kNotFileH) << 9))
-            : (((own_pawns & kNotFileA) >> 9) & ((own_pawns & kNotFileH) >> 7));
-        std::uint64_t attacks = eval.pawn_attacks[color];
-        std::uint64_t by2 = double_pawn_att;
-        eval.attacks_by[color][type_index(PieceType::pawn)] = eval.pawn_attacks[color];
-
-        for (std::uint64_t bb = eval.pieces[color][type_index(PieceType::knight)]; bb != 0;) {
-            const int sq = std::countr_zero(bb);
-            bb &= bb - 1;
-            const std::uint64_t pa = detail::knight_attacks(sq);
-            by2 |= attacks & pa;
-            attacks |= pa;
-            eval.attacks_by[color][type_index(PieceType::knight)] |= pa;
-            if ((pa & ext_ring[enemy]) != 0) {
-                ++eval.king_ring_attackers[enemy][0];
-            }
-            const int mob = std::min(8, std::popcount(pa & mob_area));
-            eval.mobility_scores[color][0] += kKnightMobility[static_cast<std::size_t>(mob)];
-        }
-
-        const std::uint64_t bishop_xray_occ =
-            eval.occupied ^ eval.pieces[color][type_index(PieceType::queen)];
-        for (std::uint64_t bb = eval.pieces[color][type_index(PieceType::bishop)]; bb != 0;) {
-            const int sq = std::countr_zero(bb);
-            bb &= bb - 1;
-            const std::uint64_t pa = detail::bishop_attacks(sq, eval.occupied);
-            by2 |= attacks & pa;
-            attacks |= pa;
-            eval.attacks_by[color][type_index(PieceType::bishop)] |= pa;
-            if ((pa & ext_ring[enemy]) != 0) {
-                ++eval.king_ring_attackers[enemy][1];
-            }
-            const std::uint64_t mob_bb = detail::bishop_attacks(sq, bishop_xray_occ);
-            const int mob = std::min(13, std::popcount(mob_bb & mob_area));
-            eval.mobility_scores[color][1] += kBishopMobility[static_cast<std::size_t>(mob)];
-        }
-
-        const std::uint64_t rook_xray_occ =
-            bishop_xray_occ ^ eval.pieces[color][type_index(PieceType::rook)];
-        for (std::uint64_t bb = eval.pieces[color][type_index(PieceType::rook)]; bb != 0;) {
-            const int sq = std::countr_zero(bb);
-            bb &= bb - 1;
-            const std::uint64_t pa = detail::rook_attacks(sq, eval.occupied);
-            by2 |= attacks & pa;
-            attacks |= pa;
-            eval.attacks_by[color][type_index(PieceType::rook)] |= pa;
-            if ((pa & ext_ring[enemy]) != 0) {
-                ++eval.king_ring_attackers[enemy][2];
-            }
-            const std::uint64_t mob_bb = detail::rook_attacks(sq, rook_xray_occ);
-            const int mob = std::min(14, std::popcount(mob_bb & mob_area));
-            eval.mobility_scores[color][2] += kRookMobility[static_cast<std::size_t>(mob)];
-        }
-
-        for (std::uint64_t bb = eval.pieces[color][type_index(PieceType::queen)]; bb != 0;) {
-            const int sq = std::countr_zero(bb);
-            bb &= bb - 1;
-            const std::uint64_t pa = detail::queen_attacks(sq, eval.occupied);
-            by2 |= attacks & pa;
-            attacks |= pa;
-            eval.attacks_by[color][type_index(PieceType::queen)] |= pa;
-            if ((pa & ext_ring[enemy]) != 0) {
-                ++eval.king_ring_attackers[enemy][3];
-            }
-            const int mob = std::min(27, std::popcount(pa & mob_area));
-            eval.mobility_scores[color][3] += kQueenMobility[static_cast<std::size_t>(mob)];
-        }
-
-        if (eval.kings[color] >= 0) {
-            const std::uint64_t ka = detail::king_attacks(eval.kings[color]);
-            by2 |= attacks & ka;
-            attacks |= ka;
-            eval.attacks_by[color][type_index(PieceType::king)] = ka;
-        }
-        eval.attacked_squares[color] = attacks;
-        eval.attacked_by2[color] = by2;
-        eval.center_control[color] =
-            static_cast<std::uint8_t>(std::popcount(attacks & kCenterMask));
+        populate_side_attacks_and_mobility(eval, color, ext_ring);
     }
     return eval;
 }

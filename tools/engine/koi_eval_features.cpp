@@ -88,107 +88,113 @@ bool consume_value_flag(const std::string_view argument, const std::string_view 
     return false;
 }
 
-} // namespace
-
-int main(int argc, char** argv) {
+struct EvalFeaturesConfig {
     std::string input_path;
     std::string output_path;
     std::string nnue_path;
-    std::string limit_text;
     std::optional<std::uint64_t> limit;
     bool use_hce = false;
+    bool early_exit = false;
+    int exit_code = 0;
+};
+
+[[nodiscard]] EvalFeaturesConfig parse_arguments(int argc, char** argv) {
+    EvalFeaturesConfig config;
+    std::string limit_text;
     for (int index = 1; index < argc; ++index) {
         const std::string_view argument = argv[index];
         std::string parse_error;
-        if (consume_value_flag(argument, "--input", index, argc, argv, input_path, parse_error) ||
-            consume_value_flag(argument, "--output", index, argc, argv, output_path, parse_error) ||
-            consume_value_flag(argument, "--nnue", index, argc, argv, nnue_path, parse_error)) {
+        if (consume_value_flag(argument, "--input", index, argc, argv, config.input_path, parse_error) ||
+            consume_value_flag(argument, "--output", index, argc, argv, config.output_path, parse_error) ||
+            consume_value_flag(argument, "--nnue", index, argc, argv, config.nnue_path, parse_error)) {
             if (!parse_error.empty()) {
                 std::cerr << "koi-eval-features: " << parse_error << '\n';
-                return 2;
+                config.early_exit = true;
+                config.exit_code = 2;
+                return config;
             }
         } else if (consume_value_flag(argument, "--limit", index, argc, argv, limit_text,
                                       parse_error)) {
             if (!parse_error.empty()) {
                 std::cerr << "koi-eval-features: " << parse_error << '\n';
-                return 2;
+                config.early_exit = true;
+                config.exit_code = 2;
+                return config;
             }
             std::uint64_t parsed_limit = 0;
             if (!koi::detail::parse_uint64(limit_text, parsed_limit) || parsed_limit == 0) {
                 std::cerr << "koi-eval-features: invalid --limit '" << limit_text
                           << "' (expected positive integer)\n";
-                return 2;
+                config.early_exit = true;
+                config.exit_code = 2;
+                return config;
             }
-            limit = parsed_limit;
+            config.limit = parsed_limit;
         } else if (argument == "--hce") {
-            use_hce = true;
+            config.use_hce = true;
         } else if (argument == "-h" || argument == "--help") {
             std::cout << "usage: koi-eval-features (--nnue NET | --hce) [--input FILE] [--output FILE] [--limit N]\n"
                          "  reads FEN, EPD, or FEN;cp;... rows (stdin by default) and writes\n"
                          "  CSV rows fen,label_cp,<evaluator>_cp from the side-to-move perspective\n";
-            return 0;
+            config.early_exit = true;
+            return config;
         } else if (argument == "-v" || argument == "--version") {
             std::cout << "koi-eval-features " << KOI_ENGINE_BUILD_VERSION << " (" << KOI_ENGINE_BUILD_COMMIT << ")\n";
-            return 0;
+            config.early_exit = true;
+            return config;
         } else {
             std::cerr << "koi-eval-features: unknown argument " << argument << '\n';
-            return 2;
+            config.early_exit = true;
+            config.exit_code = 2;
+            return config;
         }
     }
-    if (use_hce && !nnue_path.empty()) {
+    if (config.use_hce && !config.nnue_path.empty()) {
         std::cerr << "koi-eval-features: --hce and --nnue are mutually exclusive\n";
-        return 2;
+        config.early_exit = true;
+        config.exit_code = 2;
+        return config;
     }
-    if (nnue_path.empty() && !use_hce) {
+    if (config.nnue_path.empty() && !config.use_hce) {
         std::cerr << "koi-eval-features: --nnue NET or --hce is required\n";
-        return 2;
+        config.early_exit = true;
+        config.exit_code = 2;
+        return config;
     }
+    return config;
+}
+
+[[nodiscard]] std::optional<koi::EvaluatorSelection> load_evaluator(
+    const EvalFeaturesConfig& config) {
     koi::EvaluatorSelection selection;
-    if (use_hce) {
+    if (config.use_hce) {
         selection.evaluator = std::make_shared<koi::ClassicalEvaluator>();
-    } else {
-        try {
-            selection = koi::make_evaluator(std::optional<std::filesystem::path>(nnue_path));
-        } catch (const std::exception& error) {
-            std::cerr << "koi-eval-features: cannot load network: " << error.what() << '\n';
-            return 2;
-        }
-        if (selection.evaluator == nullptr) {
-            std::cerr << "koi-eval-features: rejected network";
-            if (selection.nnue_error.has_value()) {
-                std::cerr << " (" << selection.nnue_error->message << ")";
-            }
-            std::cerr << '\n';
-            return 2;
-        }
+        return selection;
     }
-
-    std::ifstream file_input;
-    if (!input_path.empty()) {
-        file_input.open(input_path);
-        if (!file_input) {
-            std::cerr << "koi-eval-features: cannot open " << input_path << '\n';
-            return 2;
-        }
+    try {
+        selection = koi::make_evaluator(std::optional<std::filesystem::path>(config.nnue_path));
+    } catch (const std::exception& error) {
+        std::cerr << "koi-eval-features: cannot load network: " << error.what() << '\n';
+        return std::nullopt;
     }
-    std::istream* input = input_path.empty() ? &std::cin : &file_input;
-
-    std::ofstream file_output;
-    if (!output_path.empty()) {
-        file_output.open(output_path, std::ios::trunc);
-        if (!file_output) {
-            std::cerr << "koi-eval-features: cannot write " << output_path << '\n';
-            return 2;
+    if (selection.evaluator == nullptr) {
+        std::cerr << "koi-eval-features: rejected network";
+        if (selection.nnue_error.has_value()) {
+            std::cerr << " (" << selection.nnue_error->message << ")";
         }
+        std::cerr << '\n';
+        return std::nullopt;
     }
-    std::ostream* output = output_path.empty() ? &std::cout : &file_output;
+    return selection;
+}
 
-    *output << (use_hce ? "fen,label_cp,hce_cp\n" : "fen,label_cp,nnue_cp\n");
-    const koi::Evaluator& evaluator = *selection.evaluator;
+int stream_evaluated_csv(const EvalFeaturesConfig& config, const koi::Evaluator& evaluator,
+                         std::istream& input, std::ostream& output) {
+    output << (config.use_hce ? "fen,label_cp,hce_cp\n" : "fen,label_cp,nnue_cp\n");
     const std::unique_ptr<koi::EvaluatorWorker> worker = evaluator.create_worker();
     std::string line;
     std::uint64_t emitted = 0;
-    while ((!limit.has_value() || emitted < *limit) && std::getline(*input, line)) {
+    while ((!config.limit.has_value() || emitted < *config.limit) && std::getline(input, line)) {
         if (!line.empty() && line.back() == '\r') {
             line.pop_back();
         }
@@ -214,13 +220,47 @@ int main(int argc, char** argv) {
         const int score = worker
             ? worker->evaluate(parsed->state, parsed->state.side_to_move())
             : evaluator.evaluate(parsed->state, parsed->state.side_to_move());
-        *output << parsed->fen << ',' << parsed->label << ',' << score << '\n';
+        output << parsed->fen << ',' << parsed->label << ',' << score << '\n';
         ++emitted;
     }
-    output->flush();
-    if (!*output) {
+    output.flush();
+    if (!output) {
         std::cerr << "koi-eval-features: failed writing CSV output\n";
         return 1;
     }
     return 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    const EvalFeaturesConfig config = parse_arguments(argc, argv);
+    if (config.early_exit) {
+        return config.exit_code;
+    }
+    const std::optional<koi::EvaluatorSelection> selection = load_evaluator(config);
+    if (!selection.has_value()) {
+        return 2;
+    }
+
+    std::ifstream file_input;
+    if (!config.input_path.empty()) {
+        file_input.open(config.input_path);
+        if (!file_input) {
+            std::cerr << "koi-eval-features: cannot open " << config.input_path << '\n';
+            return 2;
+        }
+    }
+    std::istream& input = config.input_path.empty() ? std::cin : file_input;
+
+    std::ofstream file_output;
+    if (!config.output_path.empty()) {
+        file_output.open(config.output_path, std::ios::trunc);
+        if (!file_output) {
+            std::cerr << "koi-eval-features: cannot write " << config.output_path << '\n';
+            return 2;
+        }
+    }
+    std::ostream& output = config.output_path.empty() ? std::cout : file_output;
+    return stream_evaluated_csv(config, *selection->evaluator, input, output);
 }
