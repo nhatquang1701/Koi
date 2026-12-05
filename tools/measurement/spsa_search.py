@@ -20,8 +20,8 @@ Usage:
         --runner "bash tools/measurement/spsa_runner.sh {dir} {tag} {params}"
 
 The default manifest tunes the razor, child-futility, reverse-futility,
-prob-cut and null-move margins carried by ``search_constants.hpp`` plus the
-null-move and late-move shapes in ``search_policy.hpp``.
+prob-cut, null-move, and late-move constants centralized in
+``search_constants.hpp``.
 """
 
 from __future__ import annotations
@@ -88,38 +88,38 @@ DEFAULT_PARAMETERS = (
     ),
     Parameter(
         "null_move_min_depth",
-        "src/koi/detail/search_policy.hpp",
-        r"depth < (\d+) \|\| pawn_endgame",
+        "src/koi/detail/search_constants.hpp",
+        r"kNullMoveMinDepth = (\d+)",
         4, 3, 6, 1,
     ),
     Parameter(
         "null_move_base_reduction",
-        "src/koi/detail/search_policy.hpp",
-        r"(\d+) \+ depth / 3 \+ std::min\(excess",
+        "src/koi/detail/search_constants.hpp",
+        r"kNullMoveBaseReduction = (\d+)",
         3, 2, 5, 1,
     ),
     Parameter(
         "null_move_excess_divisor",
-        "src/koi/detail/search_policy.hpp",
-        r"excess / (\d+), 3\)",
+        "src/koi/detail/search_constants.hpp",
+        r"kNullMoveExcessDivisor = (\d+)",
         200, 128, 320, 16,
     ),
     Parameter(
         "lmr_step_one_depth",
-        "src/koi/detail/search_policy.hpp",
-        r"depth >= (\d+) && move_number >= 7\) \{",
+        "src/koi/detail/search_constants.hpp",
+        r"kLmrStepOneDepth = (\d+)",
         7, 5, 10, 1,
     ),
     Parameter(
         "lmr_step_two_depth",
-        "src/koi/detail/search_policy.hpp",
-        r"depth >= (\d+) && move_number >= 14\) \{",
+        "src/koi/detail/search_constants.hpp",
+        r"kLmrStepTwoDepth = (\d+)",
         11, 8, 15, 1,
     ),
     Parameter(
         "lmr_step_three_depth",
-        "src/koi/detail/search_policy.hpp",
-        r"depth >= (\d+) && move_number >= 24\) \{",
+        "src/koi/detail/search_constants.hpp",
+        r"kLmrStepThreeDepth = (\d+)",
         16, 12, 22, 1,
     ),
 )

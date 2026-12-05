@@ -1532,12 +1532,12 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
         // singular probes, whose depth is intentionally controlled by the
         // singular gate itself.
         if (!excluded_search && static_eval_valid && parent_frame.static_eval_valid) {
-            if (prior_reduction >= 3 && !opponent_worsening &&
+            if (prior_reduction >= kHindsightExtendMinReduction && !opponent_worsening &&
                 depth < kMaximumSearchDepth) {
                 ++depth;
             }
-            if (prior_reduction >= 2 && depth >= 2 &&
-                static_eval + parent_frame.static_eval > 166) {
+            if (prior_reduction >= kHindsightReduceMinReduction && depth >= 2 &&
+                static_eval + parent_frame.static_eval > kHindsightReduceEvalSumThreshold) {
                 --depth;
             }
         }
@@ -1747,7 +1747,9 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             // direction is therefore unknown to a parent after negation.
             path_lower_bound = false;
             ++stats.reverse_futility_prunes;
-            return (661 * beta + 363 * static_eval) / 1024;
+            return (kReverseFutilityBetaBlendWeight * beta +
+                    kReverseFutilityEvalBlendWeight * static_eval) /
+                kReverseFutilityBlendDenominator;
         }
 
         // Internal iterative reduction trims one ply when move ordering lacks a
@@ -1764,9 +1766,11 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             ((!tt_move.has_value() &&
               depth >= ((frame.tt_pv || pawn_endgame ||
                          node_piece_count <= kNullMoveSparsePieceLimit)
-                        ? kInternalIterativeReductionMinimumDepth : 4)) ||
+                        ? kInternalIterativeReductionMinimumDepth
+                        : kInternalIterativeReductionDenseMinimumDepth)) ||
              (cut_node && !frame.tt_pv && !pawn_endgame &&
-              node_piece_count > kNullMoveSparsePieceLimit && depth >= 4 &&
+              node_piece_count > kNullMoveSparsePieceLimit &&
+              depth >= kInternalIterativeReductionDenseMinimumDepth &&
               tt_entry.has_value() && tt_entry->depth <= depth - 4))) {
             path_selective_bound = true;
             --depth;
@@ -1950,17 +1954,16 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
              tt_entry->bound == TranspositionBound::exact);
         const bool singular_candidate = !claimable_draw && !excluded_search && !checked &&
             !pawn_endgame && ply > 0 &&
-            depth >= 8 && !repetition_sensitive &&
+            depth >= kSingularMinimumDepth && !repetition_sensitive &&
             tt_move.has_value() && singular_tt_bound &&
-            tt_entry->depth >= depth - 3 &&
+            tt_entry->depth >= depth - kSingularTtDepthSlack &&
             std::abs(tt_entry->score) < kMateThreshold;
         bool lmr_parent_features_ready = false;
         const Color moving_side = history_side(side_to_move, false);
         // The denominator is 1 when `improving` and 2 otherwise, and the
-        // numerator 3 + depth^2 is always positive, so the integer division is
-        // replaced by the equivalent branch/shift: x / 1 == x and x / 2 ==
-        // x >> 1 for non-negative x.
-        const int quiet_skip_numerator = 3 + depth * depth;
+        // numerator kQuietSkipBaseMoves + depth^2 is always positive, so the
+        // integer division is replaced by the equivalent branch/shift.
+        const int quiet_skip_numerator = kQuietSkipBaseMoves + depth * depth;
         const int quiet_skip_threshold = improving ? quiet_skip_numerator :
             (quiet_skip_numerator >> 1);
         const int full_child_depth = depth - 1;
@@ -2071,7 +2074,9 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                 singular_probe_done = true;
                 ++stats.singular_searches;
                 const int singular_margin =
-                    (192 + 64 * (frame.tt_pv && !pv_node)) * depth / 64;
+                    (kSingularMarginBase +
+                     kSingularMarginTtPvBonus * (frame.tt_pv && !pv_node)) *
+                    depth / kSingularMarginDivisor;
                 const int singular_beta = tt_entry->score - singular_margin;
                 const int singular_depth = std::max(1, (depth - 1) / 2);
                 bool excluded_repetition_sensitive = false;
@@ -2126,12 +2131,14 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                         tt_move.has_value(), frame.tt_pv);
                 const int pre_lmr_depth = std::max(
                     0, full_child_depth - (pre_lmr.reduced ? pre_lmr.reduction : 0));
-                const bool capture_futility = pre_lmr_depth < 8 &&
-                    static_eval + 234 + 247 * pre_lmr_depth +
+                const bool capture_futility = pre_lmr_depth < kCaptureFutilityMaxLmrDepth &&
+                    static_eval + kCaptureFutilityBaseMargin +
+                        kCaptureFutilityDepthMargin * pre_lmr_depth +
                         piece_value(metadata.captured_piece) +
-                        capture_history_score / 32 <= alpha;
-                const int see_margin = std::max(0, 177 * depth +
-                                                    capture_history_score / 128);
+                        capture_history_score / kCaptureFutilityHistoryDivisor <= alpha;
+                const int see_margin = std::max(
+                    0, kCaptureSeeDepthMargin * depth +
+                        capture_history_score / kCaptureSeeHistoryDivisor);
                 const bool capture_see = alpha >= 0 && metadata.see_score < -see_margin;
                 if (capture_futility || capture_see) {
                     if (pre_lmr.reduced) {
@@ -2770,8 +2777,10 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             !(bound == TranspositionBound::upper && best_score >= static_eval) &&
             !(bound == TranspositionBound::lower && best_score <= static_eval) &&
             std::abs(best_score) < kMateThreshold) {
-            const int scaled_depth = std::min(depth, 8);
-            const int bonus = std::clamp((best_score - static_eval) * scaled_depth / 8, -48, 48);
+            const int scaled_depth = std::min(depth, kCorrectionUpdateMaxDepth);
+            const int bonus = std::clamp(
+                (best_score - static_eval) * scaled_depth / kCorrectionUpdateMaxDepth,
+                -kCorrectionUpdateMaxBonus, kCorrectionUpdateMaxBonus);
             if (bonus != 0) {
                 ordering.update_correction(correction_keys.pawn, correction_keys.material,
                                            correction_keys.king, correction_keys.minor,

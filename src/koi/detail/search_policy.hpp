@@ -93,14 +93,16 @@ public:
         // null-move cutoff, and clamp the reduction so depth >= 4 probes
         // always search at least one regular ply (preventing 0-ply qsearch
         // blindness to one-move quiet threats).
-        if (!base.eligible || depth < 4 || pawn_endgame || beta < -2'000 ||
-            static_eval < beta) {
+        if (!base.eligible || depth < kNullMoveMinDepth || pawn_endgame ||
+            beta < kNullMoveBetaFloor || static_eval < beta) {
             return {};
         }
 
         const int excess = std::max(0, static_eval - beta);
         const int reduction = std::min(
-            depth - 1, 3 + depth / 3 + std::min(excess / 200, 3));
+            depth - 1,
+            kNullMoveBaseReduction + depth / kNullMoveDepthReductionDivisor +
+                std::min(excess / kNullMoveExcessDivisor, kNullMoveMaxExcessReduction));
         // Verification is reserved for deep nodes, matching Stockfish 19's
         // depth gate.  At those depths the reduced probe is a substantial
         // search of the null-free position, so an unverified fail-high could
@@ -155,13 +157,13 @@ public:
         }
 
         int reduction = capture ? 0 : 1;
-        if (depth >= 7 && move_number >= 7) {
+        if (depth >= kLmrStepOneDepth && move_number >= kLmrStepOneMove) {
             ++reduction;
         }
-        if (depth >= 11 && move_number >= 14) {
+        if (depth >= kLmrStepTwoDepth && move_number >= kLmrStepTwoMove) {
             ++reduction;
         }
-        if (depth >= 16 && move_number >= 24) {
+        if (depth >= kLmrStepThreeDepth && move_number >= kLmrStepThreeMove) {
             ++reduction;
         }
         if (cut_node) {
@@ -201,17 +203,17 @@ public:
         // Moves with history_score >= kHighHistoryLmrExclusionThreshold (4,096)
         // are excluded from reduction via high_history_exclusion above, so only
         // negative history increases LMR here.
-        if (history_score < -512) {
+        if (history_score < -kLmrHistoryStepThreshold) {
             ++reduction;
         }
-        if (continuation_score > 512) {
+        if (continuation_score > kLmrHistoryStepThreshold) {
             --reduction;
-        } else if (continuation_score < -512) {
+        } else if (continuation_score < -kLmrHistoryStepThreshold) {
             ++reduction;
         }
-        if (capture_history_score < -512) {
+        if (capture_history_score < -kLmrHistoryStepThreshold) {
             ++reduction;
-        } else if (capture && capture_history_score > 512) {
+        } else if (capture && capture_history_score > kLmrHistoryStepThreshold) {
             --reduction;
         }
         // Stockfish 19 still performs the late-move probe on PV nodes; its
@@ -230,15 +232,18 @@ public:
         const bool checked, const bool improving, const bool excluded_move,
         const bool repetition_sensitive) noexcept {
         const bool eligible = !checked && !excluded_move && !repetition_sensitive &&
-            depth >= 3 && std::abs(beta) < kMateThreshold &&
+            depth >= kProbCutMinDepth && std::abs(beta) < kMateThreshold &&
             beta > -kInfinity + 512 && beta < kInfinity - 512 &&
-            static_eval >= beta - 160 - depth * 16;
+            static_eval >= beta - kProbCutStaticEvalBaseOffset -
+                depth * kProbCutStaticEvalDepthOffset;
         if (!eligible) {
             return {};
         }
-        const int margin = 241 - (improving ? 64 : 0);
-        return ProbCutDecision{true, beta + margin,
-                               std::max(0, depth - (improving ? 5 : 3))};
+        const int margin = kProbCutBaseMargin - (improving ? kProbCutImprovingDiscount : 0);
+        return ProbCutDecision{
+            true, beta + margin,
+            std::max(0, depth - (improving ? kProbCutImprovingDepthReduction
+                                           : kProbCutBaseDepthReduction))};
     }
 
     // Reverse futility is a static fail-high shortcut.  It is useful when a
@@ -272,7 +277,8 @@ public:
     [[nodiscard]] static constexpr bool quiet_futility_window(
         const int move_number, const int static_eval,
         const int depth, const int alpha) noexcept {
-        return move_number > 0 && static_eval + 80 + depth * 60 <= alpha;
+        return move_number > 0 &&
+            static_eval + kQuietFutilityBaseMargin + depth * kQuietFutilityDepthMargin <= alpha;
     }
 
     [[nodiscard]] static constexpr bool quiet_futility(
@@ -309,7 +315,7 @@ public:
         if (see_score < kQuiescenceSeeThreshold) {
             return QuiescenceCapturePrune::static_exchange;
         }
-        return best + captured_piece_value + 100 < alpha ?
+        return best + captured_piece_value + kQuiescenceDeltaMargin < alpha ?
             QuiescenceCapturePrune::delta : QuiescenceCapturePrune::none;
     }
 
@@ -333,7 +339,8 @@ public:
         }
         const std::int64_t clamped_sq = mean_squared_score > 0 ? mean_squared_score : 0;
         const int variance_bonus = static_cast<int>(
-            std::min<std::int64_t>(kAspirationMaximumDynamicExtra, clamped_sq / 2500));
+            std::min<std::int64_t>(kAspirationMaximumDynamicExtra,
+                                   clamped_sq / kAspirationVarianceDivisor));
         const int delta = kAspirationBaseDelta + variance_bonus + std::max(0, extra_delta);
         return AspirationState{
             std::max(-kInfinity, previous_score - delta),
@@ -355,7 +362,8 @@ public:
             return false;
         }
         ++state.retries;
-        if (state.retries > 5 || state.delta >= kAspirationMaxDeltaBeforeFullWindow) {
+        if (state.retries > kAspirationMaxRetries ||
+            state.delta >= kAspirationMaxDeltaBeforeFullWindow) {
             state.alpha = -kInfinity;
             state.beta = kInfinity;
             state.failed_high_count = 0;
@@ -372,7 +380,8 @@ public:
             state.beta = std::min(kInfinity, anchor + state.delta);
             ++state.failed_high_count;
         }
-        state.delta = std::min(kInfinity / 4, state.delta + state.delta / 3 + 4);
+        state.delta = std::min(
+            kInfinity / 4, state.delta + state.delta / 3 + kAspirationBackoffAdditive);
         return true;
     }
 };
