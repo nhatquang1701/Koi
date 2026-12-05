@@ -341,6 +341,10 @@ private:
     std::atomic_bool stopping_{false};
     std::atomic_bool helper_abort_{false};
     std::atomic_bool failed_{false};
+    // Keep read-mostly control atomics (checked every 256 nodes by every
+    // worker) on a separate cache line from write-heavy helper telemetry
+    // counters on both 64-byte x86-64 and 128-byte Apple Silicon lines.
+    [[maybe_unused]] std::array<std::uint8_t, 128> control_counter_pad_{};
     std::atomic<std::uint64_t> live_nodes_{0};
     std::atomic<std::uint64_t> live_qnodes_{0};
     std::atomic<std::uint64_t> live_tt_hits_{0};
