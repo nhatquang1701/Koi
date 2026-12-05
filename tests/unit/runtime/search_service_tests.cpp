@@ -318,6 +318,97 @@ void test_request_ponderhit_converts_a_running_ponder_search() {
     require(completions.load() == 1, "the converted search must publish exactly one completion");
 }
 
+class ThrottleableMaterialEvaluator final : public Evaluator {
+public:
+    int evaluate(const GameState& state, Color perspective) const override {
+        if (throttled_.load(std::memory_order_acquire)) {
+            throttled_calls_.fetch_add(1, std::memory_order_release);
+            std::this_thread::sleep_for(5ms);
+        }
+        return inner_.evaluate(state, perspective);
+    }
+
+    [[nodiscard]] bool supports_concurrent_evaluation() const noexcept override { return true; }
+
+    void set_throttled(bool enabled) noexcept {
+        throttled_.store(enabled, std::memory_order_release);
+    }
+
+    [[nodiscard]] std::uint64_t throttled_calls() const noexcept {
+        return throttled_calls_.load(std::memory_order_acquire);
+    }
+
+private:
+    koi::test::MaterialEvaluator inner_;
+    std::atomic_bool throttled_{false};
+    mutable std::atomic<std::uint64_t> throttled_calls_{0};
+};
+
+void test_ponderhit_aborts_surplus_ponder_depth_immediately() {
+    for (const bool multi_pv : {false, true}) {
+        auto evaluator = std::make_shared<ThrottleableMaterialEvaluator>();
+        SearchService service(evaluator, {}, 16);
+        const GameState root = GameState::startpos();
+
+        std::atomic_bool reached_surplus_depth{false};
+        std::atomic<int> completions{0};
+        std::optional<SearchResult> result;
+        SearchEventSink sink;
+        sink.on_info = [&evaluator, &reached_surplus_depth](const SearchInfo& info) {
+            if (info.depth >= 3 && !reached_surplus_depth.exchange(true, std::memory_order_acq_rel)) {
+                evaluator->set_throttled(true);
+            }
+        };
+        sink.on_complete = [&completions, &result](const SearchResult& completed) {
+            result = completed;
+            completions.fetch_add(1, std::memory_order_release);
+        };
+
+        SearchLimits limits;
+        limits.ponder = true;
+        limits.depth = 2;
+        SearchOptions options;
+        if (multi_pv) {
+            options.threads = 2;
+            options.multi_pv = 2;
+        }
+        auto handle = service.start(root, limits, sink, options);
+        const bool entered_deeper_ply = wait_for(
+            [&] {
+                return reached_surplus_depth.load(std::memory_order_acquire) &&
+                    evaluator->throttled_calls() > 0;
+            },
+            15s);
+        if (!entered_deeper_ply) {
+            evaluator->set_throttled(false);
+            handle.stop();
+            handle.wait();
+        }
+        require(entered_deeper_ply,
+                "ponder search must advance past its target depth into a deeper ply");
+
+        SearchLimits converted = limits;
+        converted.ponder = false;
+        handle.request_ponderhit(converted);
+
+        const bool finished_promptly = wait_for([&handle] { return !handle.running(); }, 2s);
+        evaluator->set_throttled(false);
+        if (!finished_promptly) {
+            handle.stop();
+        }
+        handle.wait();
+
+        require(finished_promptly,
+                "ponderhit must abort a surplus deeper ply immediately once target depth is met");
+        require(completions.load(std::memory_order_acquire) == 1 && result.has_value(),
+                "aborted surplus ponder search must publish one completion");
+        require(result->completed_depth == 3,
+                "aborted surplus ponder search must preserve the completed depth-3 result");
+        require(result->best_move.has_value() && root.is_legal(*result->best_move),
+                "aborted surplus ponder search must return a legal best move");
+    }
+}
+
 void test_search_forwards_advisory_incremental_hooks() {
     auto evaluator = std::make_shared<HookCountingEvaluator>();
     SearchService service(evaluator, {}, 16);
@@ -718,6 +809,7 @@ int main(int argc, char** argv) {
         {"search service hash controls", test_hash_controls_are_observable},
         {"search service sinkless search", test_search_without_a_sink_still_completes},
         {"search service ponderhit conversion", test_request_ponderhit_converts_a_running_ponder_search},
+        {"search service ponderhit surplus depth abort", test_ponderhit_aborts_surplus_ponder_depth_immediately},
         {"search service incremental hooks", test_search_forwards_advisory_incremental_hooks},
         {"interior tablebase hook cutoff", test_interior_tablebase_hook_cuts_off_a_decisive_score},
         {"interior tablebase hook non-decisive", test_interior_tablebase_hook_ignores_non_decisive_results},

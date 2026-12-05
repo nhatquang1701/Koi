@@ -1671,6 +1671,7 @@ void SearchRunner::run_impl() {
                     // and can hide forced mates discovered later.
                     info.bound = SearchInfo::Bound::estimate;
                 }
+                session->note_completed_depth(depth);
                 publish_iteration_lines(sink, interim_state, std::vector<SearchInfo>{info});
                 report_profile(true, true);
                 const int iteration_observation_score = bounded_fallback_result ?
@@ -2569,6 +2570,7 @@ void SearchRunner::run_impl() {
                     }
                     iteration_lines.push_back(info);
                 }
+                session->note_completed_depth(depth);
                 publish_iteration_lines(sink, interim_state, std::move(iteration_lines));
                 const auto iteration_elapsed = std::max(
                     std::chrono::milliseconds{1}, elapsed - previous_report_elapsed);

@@ -50,9 +50,13 @@ public:
 
     // Records a UCI ponderhit conversion for the running worker. The worker
     // consumes it at the top of the next iteration and re-arms timing from
-    // `received_at`.
+    // `received_at`. If the converted search already satisfied its depth cap
+    // during pondering, an in-flight deeper iteration is aborted immediately.
     void request_ponderhit(SearchLimits limits,
                            std::optional<std::uint32_t> observed_overhead_ms = std::nullopt);
+    void note_completed_depth(int depth) noexcept {
+        completed_depth_.store(depth, std::memory_order_release);
+    }
     // Arms a bounded fallback deadline: the search is stopped after `delay`
     // unless it completed or was stopped earlier.  A jthread timer owned by the
     // session; re-arming joins the previous timer.
@@ -70,6 +74,7 @@ private:
     std::atomic_bool stop_requested_ = false;
     std::atomic_bool running_ = false;
     std::atomic_bool ponderhit_requested_ = false;
+    std::atomic<int> completed_depth_{0};
     CompletionOnce completion_once_;
     std::mutex stop_mutex_;
     std::condition_variable stop_condition_;

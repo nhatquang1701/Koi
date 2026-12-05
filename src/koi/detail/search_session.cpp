@@ -1,8 +1,10 @@
 #include "koi/detail/search_session.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
+#include "koi/detail/search_constants.hpp"
 #include "koi/detail/thread_stack.hpp"
 
 namespace koi::detail {
@@ -102,14 +104,35 @@ void SearchSession::request_ponderhit(
     // The stop mutex serializes with the wait predicates so a conversion
     // signalled between a predicate check and its wait is never lost.
     const auto received_at = std::chrono::steady_clock::now();
-    std::lock_guard stop_lock(stop_mutex_);
+    const bool depth_already_satisfied =
+        limits_.ponder && limits.depth.has_value() && !limits.infinite && !limits.ponder &&
+        completed_depth_.load(std::memory_order_acquire) >=
+            std::min(kMaximumSearchDepth, std::max(1, *limits.depth));
     {
-        std::lock_guard ponderhit_lock(ponderhit_mutex_);
-        ponderhit_conversion_ = PonderhitConversion{
-            std::move(limits), received_at, observed_overhead_ms};
+        std::lock_guard stop_lock(stop_mutex_);
+        {
+            std::lock_guard ponderhit_lock(ponderhit_mutex_);
+            ponderhit_conversion_ = PonderhitConversion{
+                std::move(limits), received_at, observed_overhead_ms};
+        }
+        ponderhit_requested_.store(true, std::memory_order_release);
+        if (depth_already_satisfied) {
+            // While pondering, a depth limit is treated as a target rather than a
+            // cap, so the worker may already be deep inside a heavier ply. Abort
+            // that surplus iteration immediately instead of stalling until it ends.
+            stop_requested_.store(true, std::memory_order_release);
+        }
+        stop_condition_.notify_all();
     }
-    ponderhit_requested_.store(true, std::memory_order_release);
-    stop_condition_.notify_all();
+    if (depth_already_satisfied) {
+        try {
+            std::lock_guard timer_lock(stop_timer_mutex_);
+            if (stop_timer_.joinable()) {
+                stop_timer_.request_stop();
+            }
+        } catch (...) {
+        }
+    }
 }
 
 void SearchSession::request_stop_after(std::chrono::milliseconds delay) {
