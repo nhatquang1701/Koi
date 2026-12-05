@@ -262,6 +262,74 @@ def nnue_v2_features(fen: str) -> list[int]:
     return encoded
 
 
+def _clamp_round(value: float, lower: int, upper: int) -> int:
+    return max(lower, min(upper, int(round(value))))
+
+
+def _compute_legacy_bottleneck_activations(
+    sample_features: list[list[int]],
+    feature_weights: list[int],
+    hidden_bias: list[int],
+    bottleneck_weights: list[int],
+    bottleneck_bias: list[int],
+    bottleneck_shift: int,
+) -> list[list[int]]:
+    activations: list[list[int]] = []
+    for active in sample_features:
+        hidden_sums = list(hidden_bias)
+        for feature, is_active in enumerate(active):
+            if not is_active:
+                continue
+            base = feature * 256
+            for hidden in range(256):
+                hidden_sums[hidden] += feature_weights[base + hidden]
+        hidden_values = [min(127, max(0, value)) for value in hidden_sums]
+        bottleneck_sums = [0] * 32
+        for hidden, value in enumerate(hidden_values):
+            if value == 0:
+                continue
+            base = hidden * 32
+            for bottleneck in range(32):
+                bottleneck_sums[bottleneck] += value * bottleneck_weights[base + bottleneck]
+        activations.append(
+            [
+                min(127, max(0, (value >> bottleneck_shift) + bias))
+                for value, bias in zip(bottleneck_sums, bottleneck_bias)
+            ]
+        )
+    return activations
+
+
+def _select_legacy_output_shift(
+    output: list[float],
+    output_bias: float,
+    activations: list[list[int]],
+    reference: list[float],
+    hidden_scale: float,
+    score_scale: float,
+) -> tuple[float, int, list[int], int]:
+    best: tuple[float, int, list[int], int] | None = None
+    for output_shift in (3, 4, 5, 6, 7):
+        final_scale = score_scale * float(2 ** output_shift) / hidden_scale
+        candidate_weights = [_clamp_round(value * final_scale, -128, 127) for value in output]
+        candidate_bias = _clamp_round(
+            output_bias * score_scale * float(2 ** output_shift),
+            -2147483648,
+            2147483647,
+        )
+        error = 0.0
+        for values, target in zip(activations, reference):
+            score = candidate_bias
+            for value, weight in zip(values, candidate_weights):
+                score += value * weight
+            error += abs((score >> output_shift) - target)
+        mae = error / max(1, len(activations))
+        if best is None or mae < best[0]:
+            best = (mae, output_shift, candidate_weights, candidate_bias)
+    assert best is not None
+    return best
+
+
 def torch_nnue_payload(
     rows: list[tuple[str, str]], seed: int, device_name: str
 ) -> tuple[bytes, str, dict[str, int | float]]:
@@ -327,53 +395,35 @@ def torch_nnue_payload(
     hidden_scale = float(2 ** hidden_shift)
     bottleneck_scale = float(2 ** bottleneck_shift)
 
-    def quantized(value: float, lower: int, upper: int) -> int:
-        return max(lower, min(upper, int(round(value))))
-
     feature_weights = [
-        quantized(first[hidden][feature] * hidden_scale, -32768, 32767)
+        _clamp_round(first[hidden][feature] * hidden_scale, -32768, 32767)
         for feature in range(960)
         for hidden in range(256)
     ]
     hidden_bias = [
-        quantized(value * hidden_scale, -2147483648, 2147483647) for value in first_bias
+        _clamp_round(value * hidden_scale, -2147483648, 2147483647) for value in first_bias
     ]
     bottleneck_weights = [
-        quantized(second[bottleneck][hidden] * bottleneck_scale, -128, 127)
+        _clamp_round(second[bottleneck][hidden] * bottleneck_scale, -128, 127)
         for hidden in range(256)
         for bottleneck in range(32)
     ]
     bottleneck_bias = [
-        quantized(value * hidden_scale, -2147483648, 2147483647) for value in second_bias
+        _clamp_round(value * hidden_scale, -2147483648, 2147483647) for value in second_bias
     ]
 
     # Hidden and bottleneck activations do not depend on the output shift, so
     # compute them once and grid-search only the final layer.
     sample_size = min(len(rows), 32)
     sample_features = [nnue_v2_features(fen) for fen, _ in rows[:sample_size]]
-    activations: list[list[int]] = []
-    for active in sample_features:
-        hidden_sums = list(hidden_bias)
-        for feature, is_active in enumerate(active):
-            if not is_active:
-                continue
-            base = feature * 256
-            for hidden in range(256):
-                hidden_sums[hidden] += feature_weights[base + hidden]
-        hidden_values = [min(127, max(0, value)) for value in hidden_sums]
-        bottleneck_sums = [0] * 32
-        for hidden, value in enumerate(hidden_values):
-            if value == 0:
-                continue
-            base = hidden * 32
-            for bottleneck in range(32):
-                bottleneck_sums[bottleneck] += value * bottleneck_weights[base + bottleneck]
-        activations.append(
-            [
-                min(127, max(0, (value >> bottleneck_shift) + bias))
-                for value, bias in zip(bottleneck_sums, bottleneck_bias)
-            ]
-        )
+    activations = _compute_legacy_bottleneck_activations(
+        sample_features,
+        feature_weights,
+        hidden_bias,
+        bottleneck_weights,
+        bottleneck_bias,
+        bottleneck_shift,
+    )
 
     model.eval()
     with torch.no_grad():
@@ -382,26 +432,9 @@ def torch_nnue_payload(
             for row in model(inputs[:sample_size]).detach().cpu().tolist()
         ]
 
-    best: tuple[float, int, list[int], int] | None = None
-    for output_shift in (3, 4, 5, 6, 7):
-        final_scale = score_scale * float(2 ** output_shift) / hidden_scale
-        candidate_weights = [quantized(value * final_scale, -128, 127) for value in output]
-        candidate_bias = quantized(
-            output_bias * score_scale * float(2 ** output_shift),
-            -2147483648,
-            2147483647,
-        )
-        error = 0.0
-        for values, target in zip(activations, reference):
-            score = candidate_bias
-            for value, weight in zip(values, candidate_weights):
-                score += value * weight
-            error += abs((score >> output_shift) - target)
-        mae = error / max(1, len(activations))
-        if best is None or mae < best[0]:
-            best = (mae, output_shift, candidate_weights, candidate_bias)
-    assert best is not None
-    mae, output_shift, output_weights, output_bias_q = best
+    mae, output_shift, output_weights, output_bias_q = _select_legacy_output_shift(
+        output, output_bias, activations, reference, hidden_scale, score_scale
+    )
 
     payload = nnue_payload(
         feature_weights,
