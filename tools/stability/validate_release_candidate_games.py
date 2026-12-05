@@ -332,6 +332,115 @@ def _validate_uci_game_moves(
             errors.append(f"game {index} ply {ply} used the Koi opening book")
 
 
+_ALLOWED_UCI_TERMINATIONS = frozenset({
+    "max plies", "checkmate", "stalemate", "threefold repetition",
+    "fivefold repetition", "fifty-move rule", "75-move rule",
+    "insufficient material", "resignation", "rule draw",
+})
+
+_UCI_GAME_FAILURE_KEYS = (
+    "failure", "failures", "errors", "protocol_errors", "crashes",
+    "illegal_moves", "missing_bestmoves", "duplicate_bestmoves",
+)
+
+
+def _validate_uci_game_record(
+    index: int,
+    game: object,
+    pgn_games: list[dict],
+    openings: dict[str, tuple[str, ...]],
+    opening_fens: dict[str, str],
+    opening_counts: Counter[str],
+    *,
+    expected_color: str,
+    expected_max_moves: int,
+    errors: list[str],
+) -> None:
+    if not isinstance(game, dict):
+        errors.append(f"report game {index} is not an object")
+        return
+    game_moves = game.get("moves")
+    if not isinstance(game_moves, list):
+        errors.append(f"report game {index} has no move array")
+        game_moves = []
+    if index <= len(pgn_games):
+        pgn_game = pgn_games[index - 1]
+        json_moves = [record.get("move") for record in game_moves if isinstance(record, dict)]
+        if pgn_game["moves"] != json_moves:
+            errors.append(f"PGN game {index} moves do not match the JSON move records")
+        if pgn_game["result"] != game.get("result"):
+            errors.append(f"PGN game {index} result does not match the JSON move record")
+
+    initial_fen = game.get("initial_fen", game.get("position", "startpos"))
+    try:
+        board = chess.Board() if initial_fen == "startpos" else chess.Board(str(initial_fen))
+    except ValueError as error:
+        errors.append(f"game {index} has invalid initial FEN: {error}")
+        return
+
+    move_texts = [record.get("move") for record in game_moves if isinstance(record, dict)]
+    opening_name = None
+    opening_plies = 0
+    if openings:
+        recorded_name = game.get("position")
+        if recorded_name not in openings:
+            errors.append(f"report game {index} names an unknown curated opening {recorded_name!r}")
+        else:
+            opening_moves = openings[recorded_name]
+            if initial_fen != "startpos" and board.fen() == opening_fens[recorded_name]:
+                opening_name = recorded_name
+            elif tuple(move_texts[: len(opening_moves)]) == opening_moves:
+                opening_name = recorded_name
+                opening_plies = len(opening_moves)
+        if opening_name is None:
+            errors.append(f"report game {index} does not match a curated opening")
+        else:
+            opening_counts[opening_name] += 1
+
+    plies_after_opening = len(game_moves) - opening_plies
+    if plies_after_opening < 1:
+        errors.append(f"game {index} has no engine moves after its opening")
+
+    termination = game.get("termination")
+    result = game.get("result")
+    if game.get("koi_color") != expected_color:
+        errors.append(
+            f"game {index} Koi color is {game.get('koi_color')!r}; expected {expected_color!r}"
+        )
+    if termination not in _ALLOWED_UCI_TERMINATIONS:
+        errors.append(f"game {index} has failing or unknown termination {termination!r}")
+    for key in _UCI_GAME_FAILURE_KEYS:
+        if game.get(key):
+            errors.append(f"game {index} reports {key.replace('_', ' ')}")
+    if result == "*":
+        if termination != "max plies" or plies_after_opening != expected_max_moves:
+            errors.append(
+                f"game {index} is unfinished without reaching the configured max-plies termination"
+            )
+    elif result not in RESULTS:
+        errors.append(f"game {index} has invalid result {result!r}")
+    if termination == "max plies" and plies_after_opening != expected_max_moves:
+        errors.append(
+            f"game {index} ended at {plies_after_opening} plies after its opening; "
+            f"expected exactly {expected_max_moves}"
+        )
+    if plies_after_opening > expected_max_moves:
+        errors.append(f"game {index} exceeds the {expected_max_moves}-ply cap")
+
+    process_status = game.get("process_status")
+    if not isinstance(process_status, dict) or not process_status:
+        errors.append(f"game {index} has no engine process status")
+    elif any(label not in process_status for label in ("koi", "opponent")):
+        missing = ", ".join(label for label in ("koi", "opponent") if label not in process_status)
+        errors.append(f"game {index} is missing {missing} process status")
+    elif any(status != "clean shutdown" for status in process_status.values()):
+        errors.append(f"game {index} has an engine crash or unclean process status")
+
+    _validate_uci_game_moves(
+        index, board, game_moves, opening_plies, opening_name is not None, errors
+    )
+
+
 def _validate_uci_match(
     pgn_file: pathlib.Path,
     report: dict,
@@ -387,97 +496,17 @@ def _validate_uci_match(
 
     opening_fens = _opening_fens(openings)
     opening_counts: Counter[str] = Counter()
-    allowed_terminations = {
-        "max plies", "checkmate", "stalemate", "threefold repetition",
-        "fivefold repetition", "fifty-move rule", "75-move rule",
-        "insufficient material", "resignation", "rule draw",
-    }
     for index, game in enumerate(games, 1):
-        if not isinstance(game, dict):
-            errors.append(f"report game {index} is not an object")
-            continue
-        game_moves = game.get("moves")
-        if not isinstance(game_moves, list):
-            errors.append(f"report game {index} has no move array")
-            game_moves = []
-        if index <= len(pgn_games):
-            pgn_game = pgn_games[index - 1]
-            json_moves = [record.get("move") for record in game_moves if isinstance(record, dict)]
-            if pgn_game["moves"] != json_moves:
-                errors.append(f"PGN game {index} moves do not match the JSON move records")
-            if pgn_game["result"] != game.get("result"):
-                errors.append(f"PGN game {index} result does not match the JSON move record")
-
-        initial_fen = game.get("initial_fen", game.get("position", "startpos"))
-        try:
-            board = chess.Board() if initial_fen == "startpos" else chess.Board(str(initial_fen))
-        except ValueError as error:
-            errors.append(f"game {index} has invalid initial FEN: {error}")
-            continue
-        move_texts = [
-            record.get("move") for record in game_moves if isinstance(record, dict)
-        ]
-        opening_name = None
-        opening_plies = 0
-        if openings:
-            recorded_name = game.get("position")
-            if recorded_name not in openings:
-                errors.append(f"report game {index} names an unknown curated opening {recorded_name!r}")
-            else:
-                opening_moves = openings[recorded_name]
-                if initial_fen != "startpos" and board.fen() == opening_fens[recorded_name]:
-                    opening_name = recorded_name
-                elif tuple(move_texts[: len(opening_moves)]) == opening_moves:
-                    opening_name = recorded_name
-                    opening_plies = len(opening_moves)
-            if opening_name is None:
-                errors.append(f"report game {index} does not match a curated opening")
-            else:
-                opening_counts[opening_name] += 1
-        plies_after_opening = len(game_moves) - opening_plies
-        if plies_after_opening < 1:
-            errors.append(f"game {index} has no engine moves after its opening")
-
-        termination = game.get("termination")
-        result = game.get("result")
-        if game.get("koi_color") != expected_color:
-            errors.append(
-                f"game {index} Koi color is {game.get('koi_color')!r}; expected {expected_color!r}"
-            )
-        if termination not in allowed_terminations:
-            errors.append(f"game {index} has failing or unknown termination {termination!r}")
-        for key in (
-            "failure", "failures", "errors", "protocol_errors", "crashes",
-            "illegal_moves", "missing_bestmoves", "duplicate_bestmoves",
-        ):
-            if game.get(key):
-                errors.append(f"game {index} reports {key.replace('_', ' ')}")
-        if result == "*":
-            if termination != "max plies" or plies_after_opening != expected_max_moves:
-                errors.append(
-                    f"game {index} is unfinished without reaching the configured max-plies termination"
-                )
-        elif result not in RESULTS:
-            errors.append(f"game {index} has invalid result {result!r}")
-        if termination == "max plies" and plies_after_opening != expected_max_moves:
-            errors.append(
-                f"game {index} ended at {plies_after_opening} plies after its opening; "
-                f"expected exactly {expected_max_moves}"
-            )
-        if plies_after_opening > expected_max_moves:
-            errors.append(f"game {index} exceeds the {expected_max_moves}-ply cap")
-
-        process_status = game.get("process_status")
-        if not isinstance(process_status, dict) or not process_status:
-            errors.append(f"game {index} has no engine process status")
-        elif any(label not in process_status for label in ("koi", "opponent")):
-            missing = ", ".join(label for label in ("koi", "opponent") if label not in process_status)
-            errors.append(f"game {index} is missing {missing} process status")
-        elif any(status != "clean shutdown" for status in process_status.values()):
-            errors.append(f"game {index} has an engine crash or unclean process status")
-
-        _validate_uci_game_moves(
-            index, board, game_moves, opening_plies, opening_name is not None, errors
+        _validate_uci_game_record(
+            index,
+            game,
+            pgn_games,
+            openings,
+            opening_fens,
+            opening_counts,
+            expected_color=expected_color,
+            expected_max_moves=expected_max_moves,
+            errors=errors,
         )
 
     missing_openings = sorted(set(openings) - set(opening_counts))
@@ -504,6 +533,117 @@ def _opening_match(
         if tuple(played_moves[: len(uci_moves)]) == uci_moves:
             return name, len(uci_moves)
     return None
+
+
+def _validate_cutechess_report(
+    report: dict,
+    *,
+    expected_games: int,
+    expected_color: str,
+    expected_time_control: str,
+    expected_threads: int,
+    expected_max_moves: int,
+    errors: list[str],
+) -> None:
+    if report.get("schema") != "koi-cutechess-stability-v1":
+        errors.append("stability report has an unexpected schema")
+    configuration = report.get("configuration")
+    results = report.get("results")
+    if not isinstance(configuration, dict):
+        errors.append("stability report has no configuration object")
+        configuration = {}
+    if not isinstance(results, dict):
+        errors.append("stability report has no results object")
+        results = {}
+
+    expected_configuration = {
+        "games": expected_games,
+        "koi_color": expected_color,
+        "time_control": expected_time_control,
+        "threads": expected_threads,
+        "max_moves": expected_max_moves,
+        "own_book": False,
+    }
+    for key, value in expected_configuration.items():
+        if configuration.get(key) != value:
+            errors.append(
+                f"configuration {key} is {configuration.get(key)!r}; expected {value!r}"
+            )
+
+    if results.get("exit_code") != 0:
+        errors.append(f"Cute Chess process exit code is {results.get('exit_code')!r}; expected 0")
+    if results.get("termination_classification") != "completed":
+        errors.append(
+            "Cute Chess termination is "
+            f"{results.get('termination_classification')!r}; expected 'completed'"
+        )
+    for key in ("started_games", "finished_games"):
+        if results.get(key) != expected_games:
+            errors.append(f"report {key} is {results.get(key)!r}; expected {expected_games}")
+    if results.get("failures") != 0:
+        errors.append(f"report records {results.get('failures')!r} failures; expected 0")
+    if results.get("failure_lines"):
+        errors.append("report contains failure lines")
+    expected_white = expected_games if expected_color == "white" else 0
+    expected_black = expected_games if expected_color == "black" else 0
+    if (results.get("koi_white") != expected_white or
+            results.get("koi_black") != expected_black):
+        errors.append(
+            "actual Koi color counts are "
+            f"white={results.get('koi_white')!r}, black={results.get('koi_black')!r}; "
+            f"expected white={expected_white}, black={expected_black}"
+        )
+
+
+def _validate_cutechess_pgn_games(
+    games: list,
+    openings: dict[str, tuple[str, ...]],
+    *,
+    expected_color: str,
+    expected_max_moves: int,
+    errors: list[str],
+) -> None:
+    fen_to_opening = {fen: name for name, fen in _opening_fens(openings).items()}
+    opening_counts: Counter[str] = Counter()
+    # Cute Chess 1.5.1's GameAdjudicator::addEval returns before checking
+    # -maxmoves when an engine reports no search depth. Real completed matches
+    # can thus contain one extra ply from either starting side.
+    max_engine_plies = 2 * expected_max_moves + 1
+
+    for index, game in enumerate(games, 1):
+        actual_koi_color = (
+            "white" if game.headers.get("White") == "Koi" else
+            "black" if game.headers.get("Black") == "Koi" else "missing"
+        )
+        if actual_koi_color != expected_color:
+            errors.append(
+                f"PGN game {index} has Koi as {actual_koi_color}; expected {expected_color}"
+            )
+        if game.errors:
+            errors.append(f"PGN game {index} contains illegal or unparseable moves: {game.errors[0]}")
+        result = game.headers.get("Result", "*")
+        if result not in RESULTS:
+            errors.append(f"PGN game {index} is unfinished or has invalid result {result!r}")
+        opening_plies_in_movetext = 0
+        if openings:
+            opening_match = _opening_match(game, openings, fen_to_opening)
+            if opening_match is None:
+                errors.append(f"PGN game {index} does not match a curated opening")
+            else:
+                opening_name, opening_plies_in_movetext = opening_match
+                opening_counts[opening_name] += 1
+        ply_count = sum(1 for _ in game.mainline()) - opening_plies_in_movetext
+        if ply_count < 1:
+            errors.append(f"PGN game {index} has no engine moves after its opening")
+        if ply_count > max_engine_plies:
+            errors.append(
+                f"PGN game {index} has {ply_count} plies after its opening; "
+                f"expected at most {max_engine_plies}"
+            )
+
+    missing_openings = sorted(set(openings) - set(opening_counts))
+    if missing_openings:
+        errors.append("PGN does not cover curated openings: " + ", ".join(missing_openings))
 
 
 def validate_match_artifacts(
@@ -580,96 +720,22 @@ def validate_match_artifacts(
         errors.append(f"PGN contains {len(games)} games; expected {expected_games}")
 
     if report is not None:
-        if report.get("schema") != "koi-cutechess-stability-v1":
-            errors.append("stability report has an unexpected schema")
-        configuration = report.get("configuration")
-        results = report.get("results")
-        if not isinstance(configuration, dict):
-            errors.append("stability report has no configuration object")
-            configuration = {}
-        if not isinstance(results, dict):
-            errors.append("stability report has no results object")
-            results = {}
-
-        expected_configuration = {
-            "games": expected_games,
-            "koi_color": expected_color,
-            "time_control": expected_time_control,
-            "threads": expected_threads,
-            "max_moves": expected_max_moves,
-            "own_book": False,
-        }
-        for key, value in expected_configuration.items():
-            if configuration.get(key) != value:
-                errors.append(
-                    f"configuration {key} is {configuration.get(key)!r}; expected {value!r}"
-                )
-
-        if results.get("exit_code") != 0:
-            errors.append(f"Cute Chess process exit code is {results.get('exit_code')!r}; expected 0")
-        if results.get("termination_classification") != "completed":
-            errors.append(
-                "Cute Chess termination is "
-                f"{results.get('termination_classification')!r}; expected 'completed'"
-            )
-        for key in ("started_games", "finished_games"):
-            if results.get(key) != expected_games:
-                errors.append(f"report {key} is {results.get(key)!r}; expected {expected_games}")
-        if results.get("failures") != 0:
-            errors.append(f"report records {results.get('failures')!r} failures; expected 0")
-        if results.get("failure_lines"):
-            errors.append("report contains failure lines")
-        expected_white = expected_games if expected_color == "white" else 0
-        expected_black = expected_games if expected_color == "black" else 0
-        if (results.get("koi_white") != expected_white or
-                results.get("koi_black") != expected_black):
-            errors.append(
-                "actual Koi color counts are "
-                f"white={results.get('koi_white')!r}, black={results.get('koi_black')!r}; "
-                f"expected white={expected_white}, black={expected_black}"
-            )
-
-    fen_to_opening = {fen: name for name, fen in _opening_fens(openings).items()}
-    opening_counts: Counter[str] = Counter()
-    for index, game in enumerate(games, 1):
-        actual_koi_color = (
-            "white" if game.headers.get("White") == "Koi" else
-            "black" if game.headers.get("Black") == "Koi" else "missing"
+        _validate_cutechess_report(
+            report,
+            expected_games=expected_games,
+            expected_color=expected_color,
+            expected_time_control=expected_time_control,
+            expected_threads=expected_threads,
+            expected_max_moves=expected_max_moves,
+            errors=errors,
         )
-        if actual_koi_color != expected_color:
-            errors.append(
-                f"PGN game {index} has Koi as {actual_koi_color}; expected {expected_color}"
-            )
-        if game.errors:
-            errors.append(f"PGN game {index} contains illegal or unparseable moves: {game.errors[0]}")
-        result = game.headers.get("Result", "*")
-        if result not in RESULTS:
-            errors.append(f"PGN game {index} is unfinished or has invalid result {result!r}")
-        opening_plies_in_movetext = 0
-        if openings:
-            opening_match = _opening_match(game, openings, fen_to_opening)
-            if opening_match is None:
-                errors.append(f"PGN game {index} does not match a curated opening")
-            else:
-                opening_name, opening_plies_in_movetext = opening_match
-                opening_counts[opening_name] += 1
-        ply_count = sum(1 for _ in game.mainline()) - opening_plies_in_movetext
-        if ply_count < 1:
-            errors.append(f"PGN game {index} has no engine moves after its opening")
-        # Cute Chess 1.5.1's GameAdjudicator::addEval returns before checking
-        # -maxmoves when an engine reports no search depth. Real completed
-        # matches can thus contain one extra ply from either starting side.
-        # Permit one delayed check, but still reject a longer overrun.
-        max_engine_plies = 2 * expected_max_moves + 1
-        if ply_count > max_engine_plies:
-            errors.append(
-                f"PGN game {index} has {ply_count} plies after its opening; "
-                f"expected at most {max_engine_plies}"
-            )
-
-    missing_openings = sorted(set(openings) - set(opening_counts))
-    if missing_openings:
-        errors.append("PGN does not cover curated openings: " + ", ".join(missing_openings))
+    _validate_cutechess_pgn_games(
+        games,
+        openings,
+        expected_color=expected_color,
+        expected_max_moves=expected_max_moves,
+        errors=errors,
+    )
     return errors
 
 

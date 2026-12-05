@@ -1187,6 +1187,124 @@ def _position_record(position: dict[str, Any]) -> dict[str, Any]:
     return copy.deepcopy(position)
 
 
+def _mover_perspective_eval(
+    score: UciScore, moving_side: str, is_child: bool
+) -> tuple[int, int | None]:
+    mover_cp = score.normalized_cp if moving_side == "white" else -score.normalized_cp
+    if score.score_type != "mate":
+        return mover_cp, None
+    if not is_child:
+        return mover_cp, score.value
+    return mover_cp, (1 if score.value == 0 else -score.value)
+
+
+def _candidate_move_entry(
+    move_uci: str,
+    san: str,
+    resulting_fen: str,
+    child_result: SearchResult,
+    cpl: int,
+    annotation: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "uci": move_uci,
+        "san": san,
+        "resulting_fen": resulting_fen,
+        "stockfish_resulting_position": _result_dict(child_result),
+        "cpl": cpl,
+        "classification": classify_cpl(cpl),
+        "annotation": annotation["annotation"],
+        "glyph": annotation["glyph"],
+        "nag": annotation["nag"],
+        "win_prob_before": annotation["win_prob_before"],
+        "win_prob_after": annotation["win_prob_after"],
+        "accuracy_percent": annotation["accuracy_percent"],
+    }
+
+
+def _analyze_search_position(
+    chess: Any,
+    koi: UciEngine,
+    stockfish: UciEngine,
+    position: dict[str, Any],
+    movetime_ms: int,
+    koi_options: dict[str, Any],
+    stockfish_options: dict[str, Any],
+) -> tuple[dict[str, Any], int, int]:
+    fen = position["fen"]
+    root_side = _side_from_fen(fen)
+    if root_side != position["side"]:
+        raise OracleError(
+            f"Extracted side '{position['side']}' disagrees with FEN side '{root_side}' at ply {position['ply']}."
+        )
+
+    koi_result = koi.search(fen, root_side, movetime_ms, koi_options, require_score=False)
+    koi_child_fen, koi_san = _child_position(chess, fen, koi_result.bestmove, "Koi")
+    root_result = stockfish.search(fen, root_side, movetime_ms, stockfish_options, require_score=True)
+    actual_child_fen, actual_san = _child_position(
+        chess, fen, position["actual_move_uci"], "PGN actual move"
+    )
+    actual_result = stockfish.search(
+        actual_child_fen, _side_from_fen(actual_child_fen), movetime_ms,
+        stockfish_options, require_score=True,
+    )
+    koi_child_result = stockfish.search(
+        koi_child_fen, _side_from_fen(koi_child_fen), movetime_ms,
+        stockfish_options, require_score=True,
+    )
+
+    root_score = _scored_result(root_result, "Stockfish root search")
+    actual_score = _scored_result(actual_result, "Stockfish actual-move search")
+    koi_score = _scored_result(koi_child_result, "Stockfish Koi-move search")
+    moving_side = position["side"]
+    actual_cpl = calculate_cpl(root_score.normalized_cp, actual_score.normalized_cp, moving_side)
+    koi_cpl = calculate_cpl(root_score.normalized_cp, koi_score.normalized_cp, moving_side)
+
+    sf_best_move = (
+        root_result.final_info.pv[0]
+        if root_result.final_info and root_result.final_info.pv
+        else root_result.bestmove
+    )
+    best_side_cp, best_side_mate = _mover_perspective_eval(root_score, moving_side, False)
+    actual_side_cp, actual_side_mate = _mover_perspective_eval(actual_score, moving_side, True)
+    koi_side_cp, koi_side_mate = _mover_perspective_eval(koi_score, moving_side, True)
+    legal_count = len(chess.Board(fen).legal_moves)
+
+    actual_annotation = annotate_move_eval(
+        best_side_cp, actual_side_cp,
+        best_mate=best_side_mate, played_mate=actual_side_mate,
+        legal_move_count=legal_count,
+        played_move=position["actual_move_uci"], best_move=sf_best_move,
+    )
+    koi_annotation = annotate_move_eval(
+        best_side_cp, koi_side_cp,
+        best_mate=best_side_mate, played_mate=koi_side_mate,
+        legal_move_count=legal_count,
+        played_move=koi_result.bestmove, best_move=sf_best_move,
+    )
+
+    record = _position_record(position)
+    record["search"] = {
+        "koi_search": _result_dict(koi_result),
+        "stockfish_root": _result_dict(root_result),
+        "actual_game_move": _candidate_move_entry(
+            position["actual_move_uci"], actual_san, actual_child_fen,
+            actual_result, actual_cpl, actual_annotation,
+        ),
+        "koi_suggested_move": _candidate_move_entry(
+            koi_result.bestmove, koi_san, koi_child_fen,
+            koi_child_result, koi_cpl, koi_annotation,
+        ),
+        "timings_ms": {
+            "koi_search": koi_result.elapsed_ms,
+            "stockfish_root": root_result.elapsed_ms,
+            "stockfish_actual_move": actual_result.elapsed_ms,
+            "stockfish_koi_move": koi_child_result.elapsed_ms,
+        },
+    }
+    return record, actual_cpl, koi_cpl
+
+
 def run_search_analysis(
     games: list[dict[str, Any]],
     pgn_path: Path,
@@ -1213,134 +1331,11 @@ def run_search_analysis(
         for game in games:
             result_positions: list[dict[str, Any]] = []
             for position in game["positions"]:
-                fen = position["fen"]
-                root_side = _side_from_fen(fen)
-                if root_side != position["side"]:
-                    raise OracleError(
-                        f"Extracted side '{position['side']}' disagrees with FEN side '{root_side}' at ply {position['ply']}."
-                    )
-
-                koi_result = koi.search(
-                    fen, root_side, movetime_ms, koi_options, require_score=False
-                )
-                koi_child_fen, koi_san = _child_position(
-                    chess, fen, koi_result.bestmove, "Koi"
-                )
-                root_result = stockfish.search(
-                    fen, root_side, movetime_ms, stockfish_options, require_score=True
-                )
-                actual_child_fen, actual_san = _child_position(
-                    chess, fen, position["actual_move_uci"], "PGN actual move"
-                )
-                actual_child_side = _side_from_fen(actual_child_fen)
-                koi_child_side = _side_from_fen(koi_child_fen)
-                actual_result = stockfish.search(
-                    actual_child_fen,
-                    actual_child_side,
-                    movetime_ms,
-                    stockfish_options,
-                    require_score=True,
-                )
-                koi_child_result = stockfish.search(
-                    koi_child_fen,
-                    koi_child_side,
-                    movetime_ms,
-                    stockfish_options,
-                    require_score=True,
-                )
-
-                root_score = _scored_result(root_result, "Stockfish root search")
-                actual_score = _scored_result(actual_result, "Stockfish actual-move search")
-                koi_score = _scored_result(koi_child_result, "Stockfish Koi-move search")
-                moving_side = position["side"]
-                actual_cpl = calculate_cpl(
-                    root_score.normalized_cp,
-                    actual_score.normalized_cp,
-                    moving_side,
-                )
-                koi_cpl = calculate_cpl(
-                    root_score.normalized_cp,
-                    koi_score.normalized_cp,
-                    moving_side,
+                record, actual_cpl, koi_cpl = _analyze_search_position(
+                    chess, koi, stockfish, position, movetime_ms, koi_options, stockfish_options
                 )
                 actual_cpls.append(actual_cpl)
                 koi_cpls.append(koi_cpl)
-
-                def _mover_eval(score: UciScore, is_child: bool) -> tuple[int, int | None]:
-                    mover_cp = (
-                        score.normalized_cp if moving_side == "white" else -score.normalized_cp
-                    )
-                    if score.score_type != "mate":
-                        return mover_cp, None
-                    if not is_child:
-                        return mover_cp, score.value
-                    return mover_cp, (1 if score.value == 0 else -score.value)
-
-                sf_best_move = (
-                    root_result.final_info.pv[0]
-                    if root_result.final_info and root_result.final_info.pv
-                    else root_result.bestmove
-                )
-                best_side_cp, best_side_mate = _mover_eval(root_score, False)
-                actual_side_cp, actual_side_mate = _mover_eval(actual_score, True)
-                koi_side_cp, koi_side_mate = _mover_eval(koi_score, True)
-                legal_count = len(chess.Board(fen).legal_moves)
-
-                def _annotation_for(played_move: str, played_cp: int, played_mate: int | None) -> dict[str, Any]:
-                    return annotate_move_eval(
-                        best_side_cp,
-                        played_cp,
-                        best_mate=best_side_mate,
-                        played_mate=played_mate,
-                        legal_move_count=legal_count,
-                        played_move=played_move,
-                        best_move=sf_best_move,
-                    )
-
-                def _candidate_move_entry(
-                    move_uci: str,
-                    san: str,
-                    resulting_fen: str,
-                    child_result: SearchResult,
-                    cpl: int,
-                    annotation: dict[str, Any],
-                ) -> dict[str, Any]:
-                    return {
-                        "uci": move_uci,
-                        "san": san,
-                        "resulting_fen": resulting_fen,
-                        "stockfish_resulting_position": _result_dict(child_result),
-                        "cpl": cpl,
-                        "classification": classify_cpl(cpl),
-                        "annotation": annotation["annotation"],
-                        "glyph": annotation["glyph"],
-                        "nag": annotation["nag"],
-                        "win_prob_before": annotation["win_prob_before"],
-                        "win_prob_after": annotation["win_prob_after"],
-                        "accuracy_percent": annotation["accuracy_percent"],
-                    }
-                actual_annotation = _annotation_for(position["actual_move_uci"], actual_side_cp, actual_side_mate)
-                koi_annotation = _annotation_for(koi_result.bestmove, koi_side_cp, koi_side_mate)
-
-                record = _position_record(position)
-                record["search"] = {
-                    "koi_search": _result_dict(koi_result),
-                    "stockfish_root": _result_dict(root_result),
-                    "actual_game_move": _candidate_move_entry(
-                        position["actual_move_uci"], actual_san, actual_child_fen,
-                        actual_result, actual_cpl, actual_annotation,
-                    ),
-                    "koi_suggested_move": _candidate_move_entry(
-                        koi_result.bestmove, koi_san, koi_child_fen,
-                        koi_child_result, koi_cpl, koi_annotation,
-                    ),
-                    "timings_ms": {
-                        "koi_search": koi_result.elapsed_ms,
-                        "stockfish_root": root_result.elapsed_ms,
-                        "stockfish_actual_move": actual_result.elapsed_ms,
-                        "stockfish_koi_move": koi_child_result.elapsed_ms,
-                    },
-                }
                 result_positions.append(record)
             result_games.append(
                 {
@@ -1376,6 +1371,80 @@ def run_search_analysis(
     return report
 
 
+def _audit_book_position(
+    chess: Any,
+    koi: UciEngine,
+    stockfish: UciEngine,
+    game_index: int,
+    position: dict[str, Any],
+    movetime_ms: int,
+    koi_options: dict[str, Any],
+    stockfish_options: dict[str, Any],
+) -> tuple[dict[str, Any], int, int | None]:
+    fen = position["fen"]
+    root_side = _side_from_fen(fen)
+    koi_result = koi.search(fen, root_side, movetime_ms, koi_options, require_score=False)
+    root_result = stockfish.search(fen, root_side, movetime_ms, stockfish_options, require_score=True)
+    actual_child_fen, _actual_san = _child_position(
+        chess, fen, position["actual_move_uci"], "PGN actual move"
+    )
+    actual_child_result = stockfish.search(
+        actual_child_fen, _side_from_fen(actual_child_fen), movetime_ms,
+        stockfish_options, require_score=True,
+    )
+    root_score = _scored_result(root_result, "Stockfish root search")
+    actual_score = _scored_result(actual_child_result, "Stockfish actual-move search")
+    actual_cpl = calculate_cpl(root_score.normalized_cp, actual_score.normalized_cp, position["side"])
+
+    book_move: str | None = None
+    book_ply: int | None = None
+    book_san: str | None = None
+    book_child_fen: str | None = None
+    book_result: SearchResult | None = None
+    book_cpl: int | None = None
+    if koi_result.book_used:
+        book_move = koi_result.book_move
+        book_ply = koi_result.book_ply
+        if book_move is None or book_ply is None:
+            raise OracleError(
+                f"Koi reported book_used without a move and ply at game {game_index} ply {position['ply']}."
+            )
+        if koi_result.bestmove != book_move:
+            raise OracleError(
+                f"Koi book marker '{book_move}' disagrees with bestmove '{koi_result.bestmove}'."
+            )
+        book_child_fen, book_san = _child_position(chess, fen, book_move, "Koi book")
+        book_result = stockfish.search(
+            book_child_fen, _side_from_fen(book_child_fen), movetime_ms,
+            stockfish_options, require_score=True,
+        )
+        book_score = _scored_result(book_result, "Stockfish book-move search")
+        book_cpl = calculate_cpl(root_score.normalized_cp, book_score.normalized_cp, position["side"])
+
+    record = _position_record(position)
+    record["book_audit"] = {
+        "book_used": koi_result.book_used,
+        "book_move": book_move,
+        "book_ply": book_ply,
+        "book_move_san": book_san,
+        "stockfish_cpl": book_cpl,
+        "actual_game_move_stockfish_cpl": actual_cpl,
+        "actual_game_move_classification": classify_cpl(actual_cpl),
+        "koi_book_search": _result_dict(koi_result, include_book=True),
+        "stockfish_root": _result_dict(root_result),
+        "timings_ms": {
+            "koi_book_search": koi_result.elapsed_ms,
+            "stockfish_root": root_result.elapsed_ms,
+            "stockfish_actual_move": actual_child_result.elapsed_ms,
+            "stockfish_book_move": book_result.elapsed_ms if book_result else None,
+        },
+    }
+    if book_result is not None:
+        record["book_audit"]["book_resulting_fen"] = book_child_fen
+        record["book_audit"]["stockfish_book_resulting_position"] = _result_dict(book_result)
+    return record, actual_cpl, book_cpl
+
+
 def run_book_audit(
     games: list[dict[str, Any]],
     pgn_path: Path,
@@ -1407,92 +1476,14 @@ def run_book_audit(
         for game in games:
             result_positions: list[dict[str, Any]] = []
             for position in game["positions"]:
-                fen = position["fen"]
-                root_side = _side_from_fen(fen)
-                koi_result = koi.search(
-                    fen, root_side, movetime_ms, koi_options, require_score=False
-                )
-                root_result = stockfish.search(
-                    fen, root_side, movetime_ms, stockfish_options, require_score=True
-                )
-                actual_child_fen, actual_san = _child_position(
-                    chess, fen, position["actual_move_uci"], "PGN actual move"
-                )
-                actual_child_result = stockfish.search(
-                    actual_child_fen,
-                    _side_from_fen(actual_child_fen),
-                    movetime_ms,
-                    stockfish_options,
-                    require_score=True,
-                )
-                root_score = _scored_result(root_result, "Stockfish root search")
-                actual_score = _scored_result(
-                    actual_child_result, "Stockfish actual-move search"
-                )
-                actual_cpl = calculate_cpl(
-                    root_score.normalized_cp,
-                    actual_score.normalized_cp,
-                    position["side"],
+                record, actual_cpl, book_cpl = _audit_book_position(
+                    chess, koi, stockfish, game["game_index"], position,
+                    movetime_ms, koi_options, stockfish_options,
                 )
                 actual_cpls.append(actual_cpl)
-
-                book_move: str | None = None
-                book_ply: int | None = None
-                book_san: str | None = None
-                book_child_fen: str | None = None
-                book_result: SearchResult | None = None
-                book_cpl: int | None = None
-                if koi_result.book_used:
+                if book_cpl is not None:
                     book_hits += 1
-                    book_move = koi_result.book_move
-                    book_ply = koi_result.book_ply
-                    if book_move is None or book_ply is None:
-                        raise OracleError(
-                            f"Koi reported book_used without a move and ply at game {game['game_index']} ply {position['ply']}."
-                        )
-                    if koi_result.bestmove != book_move:
-                        raise OracleError(
-                            f"Koi book marker '{book_move}' disagrees with bestmove '{koi_result.bestmove}'."
-                        )
-                    book_child_fen, book_san = _child_position(
-                        chess, fen, book_move, "Koi book"
-                    )
-                    book_result = stockfish.search(
-                        book_child_fen,
-                        _side_from_fen(book_child_fen),
-                        movetime_ms,
-                        stockfish_options,
-                        require_score=True,
-                    )
-                    book_score = _scored_result(book_result, "Stockfish book-move search")
-                    book_cpl = calculate_cpl(
-                        root_score.normalized_cp,
-                        book_score.normalized_cp,
-                        position["side"],
-                    )
                     book_cpls.append(book_cpl)
-
-                record = _position_record(position)
-                record["book_audit"] = {
-                    "book_used": koi_result.book_used,
-                    "book_move": book_move,
-                    "book_ply": book_ply,
-                    "book_move_san": book_san,
-                    "stockfish_cpl": book_cpl,
-                    "actual_game_move_stockfish_cpl": actual_cpl,
-                    "actual_game_move_classification": classify_cpl(actual_cpl),
-                    "koi_book_search": _result_dict(koi_result, include_book=True),
-                    "stockfish_root": _result_dict(root_result),
-                    "timings_ms": {
-                        "koi_book_search": koi_result.elapsed_ms,
-                        "stockfish_root": root_result.elapsed_ms,
-                        "stockfish_actual_move": actual_child_result.elapsed_ms,
-                        "stockfish_book_move": book_result.elapsed_ms if book_result else None,
-                    },
-                }
-                if book_result is not None:
-                    record["book_audit"]["book_resulting_fen"] = book_child_fen
-                    record["book_audit"]["stockfish_book_resulting_position"] = _result_dict(book_result)
                 result_positions.append(record)
             result_games.append(
                 {
