@@ -593,26 +593,26 @@ bool nnue_network_is_usable(const NnueNetwork& network) {
 
 } // namespace detail
 
-std::expected<std::vector<std::uint8_t>, NnueError> NnueLoader::serialize(
-    const NnueNetwork& network) {
+namespace {
+
+[[nodiscard]] std::optional<NnueError> validate_serialize_metadata(const NnueNetwork& network) {
     if (const auto error = detail::validate_nnue_manifest(network.manifest); error.has_value()) {
-        return std::unexpected(*error);
+        return error;
     }
     if (network.manifest.version < kKoiNnuePerspectiveV3FormatVersion &&
         (network.hidden_shift != 0 || network.bottleneck_shift != 0 ||
          network.output_shift != 0)) {
-        return std::unexpected(make_error(
-            NnueErrorCode::malformed_manifest,
-            "NNUE v1/v2 containers cannot carry nonzero shifts"));
+        return make_error(NnueErrorCode::malformed_manifest,
+                          "NNUE v1/v2 containers cannot carry nonzero shifts");
     }
     if (detail::uses_halfka_hm_v2(network.manifest)) {
         if (network.qa == 0 || network.qb == 0 ||
             network.eval_scale == 0 || network.eval_scale > kKoiNnueMaximumEvalScale ||
             network.hidden_shift != 0 || network.bottleneck_shift != 0 ||
             network.output_shift != 0 || network.l1_shift != 0 || network.l1_diff_shift != 0) {
-            return std::unexpected(make_error(
+            return make_error(
                 NnueErrorCode::malformed_manifest,
-                "NNUE v9/v10/v11/v12 must carry valid qa/qb/eval_scale and zero shift fields"));
+                "NNUE v9/v10/v11/v12 must carry valid qa/qb/eval_scale and zero shift fields");
         }
     } else if (detail::uses_halfka_threat_features(network.manifest)) {
         if (network.hidden_shift > kKoiNnueMaximumShift ||
@@ -620,43 +620,41 @@ std::expected<std::vector<std::uint8_t>, NnueError> NnueLoader::serialize(
             network.l1_shift > kKoiNnueMaximumShift ||
             network.l1_diff_shift > kKoiNnueMaximumShift ||
             network.bottleneck_shift != 0) {
-            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
-                                              "NNUE v5/v6 shift is out of range"));
+            return make_error(NnueErrorCode::malformed_manifest,
+                              "NNUE v5/v6 shift is out of range");
         }
         // The v6 split shift packs into the byte v5 reserved, so a v5 network
         // must leave it at zero.
         if (!detail::is_halfka_threat_v6(network.manifest) &&
             !detail::is_halfka_threat_v8(network.manifest) && network.l1_diff_shift != 0) {
-            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
-                                              "NNUE v5 containers cannot carry a diff shift"));
+            return make_error(NnueErrorCode::malformed_manifest,
+                              "NNUE v5 containers cannot carry a diff shift");
         }
     } else if (detail::is_halfka_king_bucket_v1(network.manifest)) {
         if (network.hidden_shift > kKoiNnueMaximumShift ||
             network.output_shift > kKoiNnueMaximumShift ||
             network.bottleneck_shift != 0) {
-            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
-                                              "NNUE v4 shift is out of range"));
+            return make_error(NnueErrorCode::malformed_manifest,
+                              "NNUE v4 shift is out of range");
         }
     } else if (network.manifest.version >= kKoiNnuePerspectiveV3FormatVersion &&
                (network.hidden_shift > kKoiNnueMaximumShift ||
                 network.bottleneck_shift > kKoiNnueMaximumShift ||
                 network.output_shift > kKoiNnueMaximumShift)) {
-        return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
-                                          "NNUE v3 shift is out of range"));
-    }
-    const auto expected_payload_size = payload_size_for(network.manifest);
-    if (!expected_payload_size.has_value() || !detail::nnue_arrays_match_manifest(network)) {
-        return std::unexpected(make_error(
-            NnueErrorCode::invalid_dimensions, "NNUE weight arrays do not match the manifest"));
+        return make_error(NnueErrorCode::malformed_manifest,
+                          "NNUE v3 shift is out of range");
     }
     if (network.manifest.feature_set.size() > std::numeric_limits<std::uint16_t>::max() ||
         network.manifest.quantization.size() > std::numeric_limits<std::uint16_t>::max()) {
-        return std::unexpected(make_error(
-            NnueErrorCode::malformed_manifest, "NNUE feature-set name is too long"));
+        return make_error(NnueErrorCode::malformed_manifest, "NNUE feature-set name is too long");
     }
+    return std::nullopt;
+}
 
+[[nodiscard]] std::vector<std::uint8_t> encode_nnue_payload(const NnueNetwork& network,
+                                                            const std::size_t expected_size) {
     std::vector<std::uint8_t> payload;
-    payload.reserve(*expected_payload_size);
+    payload.reserve(expected_size);
     append_little_endian_span<std::int16_t>(payload, network.feature_weights);
     append_little_endian_span<std::int32_t>(payload, network.hidden_bias);
     if (detail::uses_halfka_threat_features(network.manifest)) {
@@ -681,19 +679,10 @@ std::expected<std::vector<std::uint8_t>, NnueError> NnueLoader::serialize(
         append_little_endian_span<std::int8_t>(payload, network.output_weights);
         append_little_endian(payload, network.output_bias);
     }
-    if (payload.size() != *expected_payload_size) {
-        return std::unexpected(invalid_file_size_error());
-    }
-    const auto checksum = sha256(payload);
+    return payload;
+}
 
-    std::vector<std::uint8_t> container;
-    container.reserve(kContainerHeaderBytes + network.manifest.quantization.size() +
-                      network.manifest.feature_set.size() + payload.size());
-    container.insert(container.end(), kKoiNnueMagic.begin(), kKoiNnueMagic.end());
-    append_little_endian(container, network.manifest.version);
-    for (const std::uint32_t layer_size : network.manifest.layer_sizes) {
-        append_little_endian(container, layer_size);
-    }
+void append_nnue_scale_header(std::vector<std::uint8_t>& container, const NnueNetwork& network) {
     if (detail::uses_halfka_hm_v2(network.manifest)) {
         container.push_back(network.qa);
         container.push_back(network.qb);
@@ -716,6 +705,36 @@ std::expected<std::vector<std::uint8_t>, NnueError> NnueLoader::serialize(
         container.push_back(network.output_shift);
         container.push_back(0);
     }
+}
+
+} // namespace
+
+std::expected<std::vector<std::uint8_t>, NnueError> NnueLoader::serialize(
+    const NnueNetwork& network) {
+    if (const auto error = validate_serialize_metadata(network); error.has_value()) {
+        return std::unexpected(*error);
+    }
+    const auto expected_payload_size = payload_size_for(network.manifest);
+    if (!expected_payload_size.has_value() || !detail::nnue_arrays_match_manifest(network)) {
+        return std::unexpected(make_error(
+            NnueErrorCode::invalid_dimensions, "NNUE weight arrays do not match the manifest"));
+    }
+
+    const std::vector<std::uint8_t> payload = encode_nnue_payload(network, *expected_payload_size);
+    if (payload.size() != *expected_payload_size) {
+        return std::unexpected(invalid_file_size_error());
+    }
+    const auto checksum = sha256(payload);
+
+    std::vector<std::uint8_t> container;
+    container.reserve(kContainerHeaderBytes + network.manifest.quantization.size() +
+                      network.manifest.feature_set.size() + payload.size());
+    container.insert(container.end(), kKoiNnueMagic.begin(), kKoiNnueMagic.end());
+    append_little_endian(container, network.manifest.version);
+    for (const std::uint32_t layer_size : network.manifest.layer_sizes) {
+        append_little_endian(container, layer_size);
+    }
+    append_nnue_scale_header(container, network);
     append_little_endian(container, static_cast<std::uint16_t>(network.manifest.quantization.size()));
     append_little_endian(container, static_cast<std::uint16_t>(network.manifest.feature_set.size()));
     append_little_endian(container, static_cast<std::uint64_t>(payload.size()));

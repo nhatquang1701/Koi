@@ -330,17 +330,9 @@ def _select_legacy_output_shift(
     return best
 
 
-def torch_nnue_payload(
+def _train_legacy_torch_model(
     rows: list[tuple[str, str]], seed: int, device_name: str
-) -> tuple[bytes, str, dict[str, int | float]]:
-    """Train the legacy torch model and export a version-3 container.
-
-    The version-2 container has a single shared quantization scale, so a trained
-    model's weights round to zero and the integer forward pass degenerates.
-    Version 3 stores explicit per-layer shifts instead: s1/s2 are fixed and the
-    output shift k3 is grid-searched so the integer forward pass reproduces the
-    float model on a sample of the training rows.
-    """
+) -> tuple[object, object, object]:
     try:
         import torch  # type: ignore
     except ImportError as error:
@@ -378,22 +370,20 @@ def torch_nnue_payload(
         loss = loss_function(model(inputs), labels)
         loss.backward()
         optimizer.step()
+    return torch, model, inputs
 
-    state = model.state_dict()
+
+def _quantize_legacy_hidden_and_bottleneck(
+    state: dict[str, object],
+    hidden_scale: float,
+    bottleneck_scale: float,
+) -> tuple[list[int], list[int], list[int], list[int], list[float], float]:
     first = state["0.weight"].detach().cpu().tolist()
     first_bias = state["0.bias"].detach().cpu().tolist()
     second = state["2.weight"].detach().cpu().tolist()
     second_bias = state["2.bias"].detach().cpu().tolist()
     output = state["4.weight"].detach().cpu().tolist()[0]
     output_bias = state["4.bias"].detach().cpu().tolist()[0]
-
-    # A result unit of +-1 maps to +-score_scale centipawns; the shifts give the
-    # int8 bottleneck/output layers enough resolution to carry that scale.
-    hidden_shift = 7
-    bottleneck_shift = 7
-    score_scale = 400.0
-    hidden_scale = float(2 ** hidden_shift)
-    bottleneck_scale = float(2 ** bottleneck_shift)
 
     feature_weights = [
         _clamp_round(first[hidden][feature] * hidden_scale, -32768, 32767)
@@ -411,6 +401,40 @@ def torch_nnue_payload(
     bottleneck_bias = [
         _clamp_round(value * hidden_scale, -2147483648, 2147483647) for value in second_bias
     ]
+    return feature_weights, hidden_bias, bottleneck_weights, bottleneck_bias, output, output_bias
+
+
+def torch_nnue_payload(
+    rows: list[tuple[str, str]], seed: int, device_name: str
+) -> tuple[bytes, str, dict[str, int | float]]:
+    """Train the legacy torch model and export a version-3 container.
+
+    The version-2 container has a single shared quantization scale, so a trained
+    model's weights round to zero and the integer forward pass degenerates.
+    Version 3 stores explicit per-layer shifts instead: s1/s2 are fixed and the
+    output shift k3 is grid-searched so the integer forward pass reproduces the
+    float model on a sample of the training rows.
+    """
+    torch, model, inputs = _train_legacy_torch_model(rows, seed, device_name)
+
+    # A result unit of +-1 maps to +-score_scale centipawns; the shifts give the
+    # int8 bottleneck/output layers enough resolution to carry that scale.
+    hidden_shift = 7
+    bottleneck_shift = 7
+    score_scale = 400.0
+    hidden_scale = float(2 ** hidden_shift)
+    bottleneck_scale = float(2 ** bottleneck_shift)
+
+    (
+        feature_weights,
+        hidden_bias,
+        bottleneck_weights,
+        bottleneck_bias,
+        output,
+        output_bias,
+    ) = _quantize_legacy_hidden_and_bottleneck(
+        model.state_dict(), hidden_scale, bottleneck_scale
+    )
 
     # Hidden and bottleneck activations do not depend on the output shift, so
     # compute them once and grid-search only the final layer.

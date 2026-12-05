@@ -221,65 +221,25 @@ def _stream(command: list[str], env: dict[str, str]) -> int:
         return process.wait()
 
 
-def run_pipeline(args: argparse.Namespace) -> int:
-    out_dir = args.out
-    data_dir = args.data_dir
-    checkpoint_dir = args.checkpoint_dir or (out_dir / "checkpoints")
-    net_name = args.net_name
-    meta_name = Path(net_name).with_suffix(".metadata.json").name
-    arch = args.arch
-    hidden = args.hidden if args.hidden > 0 else (1536 if arch == "v5" else 1024)
-    l1_units = args.l1_units
-    net_id = args.net_id or ("koi-v5" if arch == "v5" else "koi-v4")
-
-    trainer = find_trainer(args.trainer)
-    data = args.train_data
-    validation_text = args.validation
-
+def _build_bullet_env() -> dict[str, str]:
     env = dict(os.environ)
     cuda_bin = cuda_bin_directory()
     if cuda_bin is not None:
         env["PATH"] = str(cuda_bin) + os.pathsep + env.get("PATH", "")
+    return env
 
-    convert_command = None
-    if data is None:
-        convert_command = build_convert_command(args.corpus, data_dir, args.val_fraction, args.rows)
-        data = data_dir / "train.data"
-        validation_text = validation_text or (data_dir / "validation.txt")
 
-    train_command = build_train_command(
-        trainer, data, checkpoint_dir, net_id, hidden, args.batch,
-        args.batches_per_superbatch, args.superbatches, args.lr, args.final_lr,
-        args.seed, args.threads, args.save_rate, arch, l1_units,
-    )
-    export_command = build_export_command(
-        checkpoint_dir, validation_text, out_dir / net_name, out_dir / meta_name,
-        hidden, args.hidden_shifts, args.output_shifts, args.tune_samples,
-        arch, l1_units, args.l1_shifts,
-    )
-
-    if args.dry_run:
-        if convert_command is not None:
-            print("dry-run convert: " + subprocess.list2cmdline(convert_command))
-        print("dry-run train: " + subprocess.list2cmdline(train_command))
-        print("dry-run export: " + subprocess.list2cmdline(export_command))
-        return 0
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    if convert_command is not None:
-        if not args.corpus.is_file():
-            raise BulletRunError(f"corpus not found at {args.corpus}")
-        code = _stream(convert_command, env)
-        if code != 0:
-            raise BulletRunError(f"dataset conversion failed with exit code {code}")
-        if not data.is_file():
-            raise BulletRunError(f"converted dataset missing at {data}")
-
-    if not data.is_file():
-        raise BulletRunError(f"training dataset not found at {data}")
-
-    latest_raw = None
+def _stream_bullet_training(
+    train_command: list[str],
+    env: dict[str, str],
+    checkpoint_dir: Path,
+    validation_text: Path | None,
+    hidden: int,
+    arch: str,
+    l1_units: int,
+    superbatches: int,
+) -> Path:
+    latest_raw: Path | None = None
     last_superbatch: dict | None = None
     with subprocess.Popen(
         train_command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, bufsize=1
@@ -306,8 +266,8 @@ def run_pipeline(args: argparse.Namespace) -> int:
                     loss = last_superbatch["loss"] if last_superbatch else 0.0
                     seconds = last_superbatch["seconds"] if last_superbatch else 0.0
                     print(format_epoch_line(
-                        _saved_index(latest_name, args.superbatches),
-                        args.superbatches,
+                        _saved_index(latest_name, superbatches),
+                        superbatches,
                         loss,
                         mae,
                         seconds,
@@ -318,7 +278,66 @@ def run_pipeline(args: argparse.Namespace) -> int:
         raise BulletRunError(f"bullet training failed with exit code {code}")
     if latest_raw is None:
         raise BulletRunError(f"no checkpoint found under {checkpoint_dir}")
+    return latest_raw
 
+
+def run_pipeline(args: argparse.Namespace) -> int:
+    out_dir = args.out
+    data_dir = args.data_dir
+    checkpoint_dir = args.checkpoint_dir or (out_dir / "checkpoints")
+    net_name = args.net_name
+    meta_name = Path(net_name).with_suffix(".metadata.json").name
+    arch = args.arch
+    hidden = args.hidden if args.hidden > 0 else (1536 if arch == "v5" else 1024)
+    l1_units = args.l1_units
+    net_id = args.net_id or ("koi-v5" if arch == "v5" else "koi-v4")
+
+    trainer = find_trainer(args.trainer)
+    data = args.train_data
+    validation_text = args.validation
+    env = _build_bullet_env()
+
+    convert_command = None
+    if data is None:
+        convert_command = build_convert_command(args.corpus, data_dir, args.val_fraction, args.rows)
+        data = data_dir / "train.data"
+        validation_text = validation_text or (data_dir / "validation.txt")
+
+    train_command = build_train_command(
+        trainer, data, checkpoint_dir, net_id, hidden, args.batch,
+        args.batches_per_superbatch, args.superbatches, args.lr, args.final_lr,
+        args.seed, args.threads, args.save_rate, arch, l1_units,
+    )
+    export_command = build_export_command(
+        checkpoint_dir, validation_text, out_dir / net_name, out_dir / meta_name,
+        hidden, args.hidden_shifts, args.output_shifts, args.tune_samples,
+        arch, l1_units, args.l1_shifts,
+    )
+
+    if args.dry_run:
+        if convert_command is not None:
+            print("dry-run convert: " + subprocess.list2cmdline(convert_command))
+        print("dry-run train: " + subprocess.list2cmdline(train_command))
+        print("dry-run export: " + subprocess.list2cmdline(export_command))
+        return 0
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if convert_command is not None:
+        if not args.corpus.is_file():
+            raise BulletRunError(f"corpus not found at {args.corpus}")
+        code = _stream(convert_command, env)
+        if code != 0:
+            raise BulletRunError(f"dataset conversion failed with exit code {code}")
+        if not data.is_file():
+            raise BulletRunError(f"converted dataset missing at {data}")
+
+    if not data.is_file():
+        raise BulletRunError(f"training dataset not found at {data}")
+
+    latest_raw = _stream_bullet_training(
+        train_command, env, checkpoint_dir, validation_text,
+        hidden, arch, l1_units, args.superbatches,
+    )
     print(f"run_bullet: exporting {latest_raw}")
     code = _stream(export_command, env)
     if code != 0:
