@@ -1053,11 +1053,22 @@ class CliSubcommandsTest(unittest.TestCase):
             epd_file.write_text(
                 '6k1/5ppp/8/8/8/8/8/3R2K1 w - - bm Rd8#; id "BackRankMate";\n'
                 '6k1/5ppp/8/8/8/8/8/3R2K1 w - - am Re1; id "AvoidRe1";\n'
+                '6k1/5ppp/8/8/8/8/8/3R2K1 w - - c0 "note; with | pipe"; bm Ra1 Rb1 Rc1 Rd8#; id "Quoted;Pipe|4bm";\n'
                 "Opening | e4 e5 Nf3\n",
                 encoding="utf-8",
             )
+            epd_profile_json = bench_dir / "suite_epd.json"
             bench_epd = subprocess.run(
-                [str(bench_exe), "--hce", "--epd", str(epd_file), "--depth", "2"],
+                [
+                    str(bench_exe),
+                    "--hce",
+                    "--epd",
+                    str(epd_file),
+                    "--depth",
+                    "2",
+                    "--profile-json",
+                    str(epd_profile_json),
+                ],
                 capture_output=True,
                 text=True,
                 timeout=15,
@@ -1067,7 +1078,15 @@ class CliSubcommandsTest(unittest.TestCase):
             self.assertIn("expected d1d8 move d1d8 match 1", bench_epd.stdout)
             self.assertIn("position AvoidRe1 ", bench_epd.stdout)
             self.assertIn("avoid d1e1 move d1d8 match 1", bench_epd.stdout)
+            self.assertIn("position Quoted;Pipe|4bm ", bench_epd.stdout)
+            self.assertIn("expected d1a1 move d1d8 match 1", bench_epd.stdout)
             self.assertIn("position Opening ", bench_epd.stdout)
+            epd_profile = json.loads(epd_profile_json.read_text(encoding="utf-8"))
+            self.assertEqual(epd_profile["positions"][2]["id"], "Quoted;Pipe|4bm")
+            self.assertEqual(
+                epd_profile["positions"][2]["accepted_moves"],
+                ["d1a1", "d1b1", "d1c1", "d1d8"],
+            )
 
             bad_epd = bench_dir / "bad.epd"
             bad_epd.write_text(

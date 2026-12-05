@@ -72,8 +72,8 @@ struct BenchPosition {
     std::string name;
     std::string fen;
     std::string expected_move;
-    std::array<std::string, 3> accepted_moves{};
-    std::array<std::string, 3> avoid_moves{};
+    std::vector<std::string> accepted_moves;
+    std::vector<std::string> avoid_moves;
     std::string category;
     std::uint8_t depth = 0;
 };
@@ -322,8 +322,10 @@ std::vector<BenchPosition> load_suite_positions(const bool optional) {
         position.name = std::string(fixture.name);
         position.fen = std::string(fixture.fen);
         position.expected_move = std::string(fixture.expected_move);
-        for (std::size_t index = 0; index < position.accepted_moves.size(); ++index) {
-            position.accepted_moves[index] = std::string(fixture.accepted_moves[index]);
+        for (const std::string_view accepted : fixture.accepted_moves) {
+            if (!accepted.empty()) {
+                position.accepted_moves.emplace_back(accepted);
+            }
         }
         position.category = std::string(fixture.category);
         position.depth = fixture.depth;
@@ -332,24 +334,69 @@ std::vector<BenchPosition> load_suite_positions(const bool optional) {
     return positions;
 }
 
+std::size_t find_epd_operation_end(const std::string_view ops) noexcept {
+    bool in_quotes = false;
+    bool escaped = false;
+    for (std::size_t idx = 0; idx < ops.size(); ++idx) {
+        const char ch = ops[idx];
+        if (in_quotes) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch == '\\') {
+                escaped = true;
+            } else if (ch == '"') {
+                in_quotes = false;
+            }
+        } else if (ch == '"') {
+            in_quotes = true;
+        } else if (ch == ';') {
+            return idx;
+        }
+    }
+    return std::string_view::npos;
+}
+
+std::string unquote_epd_string(const std::string_view operand) {
+    if (operand.size() < 2 || operand.front() != '"' || operand.back() != '"') {
+        return std::string(operand);
+    }
+    std::string out;
+    out.reserve(operand.size() - 2);
+    bool escaped = false;
+    for (std::size_t idx = 1; idx + 1 < operand.size(); ++idx) {
+        const char ch = operand[idx];
+        if (escaped) {
+            out.push_back(ch);
+            escaped = false;
+        } else if (ch == '\\') {
+            escaped = true;
+        } else {
+            out.push_back(ch);
+        }
+    }
+    if (escaped) {
+        out.push_back('\\');
+    }
+    return out;
+}
+
 void parse_epd_move_list(const koi::GameState& state, std::string_view operand,
                          std::string_view opcode, std::string_view payload,
-                         std::array<std::string, 3>& destination,
+                         std::vector<std::string>& destination,
                          std::string* first_move) {
-    std::size_t move_count = 0;
     while (const auto move_tok = koi::detail::next_ascii_token(operand)) {
         const auto move = koi::detail::parse_move_uci_or_san(state, *move_tok);
         if (!move.has_value()) {
             throw std::runtime_error("illegal EPD " + std::string(opcode) + " move '" +
                                      std::string(*move_tok) + "' in: " + std::string(payload));
         }
-        if (move_count == 0 && first_move != nullptr) {
-            *first_move = move->uci();
+        std::string uci = move->uci();
+        if (destination.empty() && first_move != nullptr) {
+            *first_move = uci;
         }
-        if (move_count < destination.size()) {
-            destination[move_count] = move->uci();
+        if (std::find(destination.begin(), destination.end(), uci) == destination.end()) {
+            destination.push_back(std::move(uci));
         }
-        ++move_count;
     }
 }
 
@@ -374,8 +421,13 @@ std::vector<BenchPosition> load_fen_positions(const std::string& path) {
         std::string_view payload = trimmed;
         const std::size_t separator = trimmed.find('|');
         if (separator != std::string_view::npos) {
-            name = koi::detail::trim_ascii(trimmed.substr(0, separator));
-            payload = koi::detail::trim_ascii(trimmed.substr(separator + 1));
+            const std::string_view prefix = trimmed.substr(0, separator);
+            if (prefix.find('/') == std::string_view::npos &&
+                prefix.find(';') == std::string_view::npos &&
+                prefix.find('"') == std::string_view::npos) {
+                name = koi::detail::trim_ascii(prefix);
+                payload = koi::detail::trim_ascii(trimmed.substr(separator + 1));
+            }
         }
         if (payload.empty()) {
             throw std::runtime_error("empty benchmark position in FEN file: " + path);
@@ -404,7 +456,7 @@ std::vector<BenchPosition> load_fen_positions(const std::string& path) {
                     std::uint64_t fullmove_number = 1;
                     bool has_epd_clocks = false;
                     while (!ops.empty()) {
-                        const std::size_t semi = ops.find(';');
+                        const std::size_t semi = find_epd_operation_end(ops);
                         std::string_view op = koi::detail::trim_ascii(
                             semi == std::string_view::npos ? ops : ops.substr(0, semi));
                         ops = semi == std::string_view::npos
@@ -417,13 +469,9 @@ std::vector<BenchPosition> load_fen_positions(const std::string& path) {
                         const std::string_view opcode = *opcode_opt;
                         const std::string_view operand = koi::detail::trim_ascii(op);
                         if (opcode == "id" && !operand.empty()) {
-                            std::string_view cleaned = operand;
-                            if (cleaned.size() >= 2 && cleaned.front() == '"' &&
-                                cleaned.back() == '"') {
-                                cleaned = cleaned.substr(1, cleaned.size() - 2);
-                            }
+                            std::string cleaned = unquote_epd_string(operand);
                             if (!cleaned.empty()) {
-                                epd_id = std::string(cleaned);
+                                epd_id = std::move(cleaned);
                             }
                         } else if (opcode == "bm" && !operand.empty()) {
                             parse_epd_move_list(*parsed_state, operand, "bm", payload,
@@ -780,7 +828,7 @@ void write_profile_json(const std::string& path, const BenchmarkConfig& config,
             first_accepted_move = false;
         }
         output << "]";
-        if (!position.avoid_moves[0].empty()) {
+        if (!position.avoid_moves.empty()) {
             output << ", \"avoid_moves\": [";
             bool first_avoid_move = true;
             for (const std::string& avoid_move : position.avoid_moves) {
@@ -1196,7 +1244,7 @@ int main(int argc, char** argv) {
                         std::cout << " expected " << benchmark.expected_move
                                   << " move " << (result.best_move.has_value() ? result.best_move->uci() : "0000")
                                   << " match " << (matched ? 1 : 0);
-                    } else if (!benchmark.avoid_moves[0].empty()) {
+                    } else if (!benchmark.avoid_moves.empty()) {
                         const bool avoided = result.best_move.has_value() &&
                             !avoids_move(benchmark, *result.best_move);
                         std::cout << " avoid " << benchmark.avoid_moves[0]
