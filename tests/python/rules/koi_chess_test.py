@@ -281,6 +281,33 @@ class SanTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             promo_board.parse_san("a8=k")
 
+    def test_parse_san_accepts_over_disambiguated_hyphenated_and_rejects_ambiguous(self):
+        start = chess.Board()
+        self.assertEqual(start.parse_san("Ngf3"), chess.Move.from_uci("g1f3"))
+        self.assertEqual(start.parse_san("N1f3"), chess.Move.from_uci("g1f3"))
+        self.assertEqual(start.parse_san("Ng1f3"), chess.Move.from_uci("g1f3"))
+        self.assertEqual(start.parse_san("Ng1-f3"), chess.Move.from_uci("g1f3"))
+        self.assertEqual(start.parse_san("e2-e4"), chess.Move.from_uci("e2e4"))
+        with self.assertRaises(ValueError):
+            start.parse_san("Nxf3")
+
+        ambig = chess.Board("8/8/8/8/8/8/8/N1N1K2k w - - 0 1")
+        with self.assertRaises(ValueError):
+            ambig.parse_san("Nb3")
+        self.assertEqual(ambig.parse_san("Nab3"), chess.Move.from_uci("a1b3"))
+        self.assertEqual(ambig.parse_san("Na1b3"), chess.Move.from_uci("a1b3"))
+
+        ep = chess.Board("8/8/8/3pP3/8/8/8/4K2k w - d6 0 2")
+        self.assertEqual(ep.parse_san("exd6 e.p.+"), chess.Move.from_uci("e5d6"))
+        self.assertEqual(ep.parse_san("ed6"), chess.Move.from_uci("e5d6"))
+        with self.assertRaises(ValueError):
+            ep.parse_san("ee6")
+
+        castle = chess.Board(CASTLING_FEN)
+        self.assertEqual(castle.parse_san("o-o"), chess.Move.from_uci("e1g1"))
+        with self.assertRaises(ValueError):
+            castle.parse_san("Kg1")
+
 
 class OutcomeTests(unittest.TestCase):
     def test_checkmate(self):

@@ -94,6 +94,13 @@ _CASTLING_MASKS = _build_castling_masks()
 _SAN_SUFFIX_RE = re.compile(r"[+#]+$")
 _SAN_GLYPH_RE = re.compile(r"[!?]+$")
 _SAN_EP_RE = re.compile(r"\s*e\.?\s*p\.?\s*$", re.IGNORECASE)
+_SAN_TRAILING_RE = re.compile(r"(?:\s*e\.?\s*p\.?|[+#!?])+\s*$", re.IGNORECASE)
+_SAN_MOVE_RE = re.compile(
+    r"^(?P<piece>[NBRQK])?(?P<from_file>[a-h])?(?P<from_rank>[1-8])?"
+    r"(?P<sep>[x\-])?(?P<to>[a-h][1-8])(?:=?(?P<promo>[NBRQnbrq]))?$"
+)
+_SAN_PIECE_MAP = {"N": KNIGHT, "B": BISHOP, "R": ROOK, "Q": QUEEN, "K": KING}
+_SAN_PROMO_MAP = {"n": KNIGHT, "b": BISHOP, "r": ROOK, "q": QUEEN}
 
 
 class Termination(enum.Enum):
@@ -908,30 +915,87 @@ class Board:
             san += square_name(move.to_square)
             if move.promotion:
                 san += "=" + PIECE_SYMBOLS[move.promotion]
-        after = self.copy(stack=False)
-        after.push(move)
-        if after.is_check():
-            san += "#" if not after.legal_moves else "+"
+        undo = self._apply(move)
+        try:
+            if self.is_check():
+                san += "#" if not any(self.generate_legal_moves()) else "+"
+        finally:
+            self._undo(move, undo)
         return san
 
     def parse_san(self, san: str) -> Move:
         if not isinstance(san, str):
             raise ValueError(f"expected a san string, got {san!r}")
-        token = san.strip()
-        token = _SAN_EP_RE.sub("", token)
-        token = _SAN_GLYPH_RE.sub("", token)
-        token = _SAN_SUFFIX_RE.sub("", token)
-        if token in ("0-0", "0-0-0"):
-            token = token.replace("0", "O")
-        if len(token) >= 2 and token[-1] in "nbrq" and (token[-2] == "=" or token[-2] in "18"):
-            token = token[:-1] + token[-1].upper()
+        token = _SAN_TRAILING_RE.sub("", san.strip())
+        if not token:
+            raise ValueError(f"invalid san: {san!r}")
+
+        upper = token.upper()
+        if upper in ("O-O", "0-0", "O-O-O", "0-0-0"):
+            target_file = 6 if len(upper) == 3 else 2
+            for move in self.generate_legal_moves():
+                if self.is_castling(move) and square_file(move.to_square) == target_file:
+                    return move
+            raise ValueError(f"invalid san: {san!r}")
+
+        match = _SAN_MOVE_RE.match(token)
+        if match is None:
+            raise ValueError(f"invalid san: {san!r}")
+
+        piece_char = match.group("piece")
+        from_file_char = match.group("from_file")
+        from_rank_char = match.group("from_rank")
+        sep = match.group("sep")
+        to_square = parse_square(match.group("to"))
+        promo_char = match.group("promo")
+
+        piece_type = _SAN_PIECE_MAP[piece_char] if piece_char is not None else PAWN
+        promotion = _SAN_PROMO_MAP[promo_char.lower()] if promo_char is not None else None
+        if piece_type != PAWN and promotion is not None:
+            raise ValueError(f"invalid san: {san!r}")
+
+        from_file = ord(from_file_char) - ord("a") if from_file_char is not None else None
+        from_rank = ord(from_rank_char) - ord("1") if from_rank_char is not None else None
+
+        if piece_type == PAWN:
+            if sep == "x" and from_file is None:
+                raise ValueError(f"invalid san: {san!r}")
+            if from_file is None and from_rank is not None:
+                raise ValueError(f"invalid san: {san!r}")
+
+        matches = []
         for move in self.generate_legal_moves():
-            candidate = _SAN_SUFFIX_RE.sub("", self.san(move))
-            if candidate == token:
-                return move
-            if "=" in candidate and candidate.replace("=", "") == token:
-                return move
-        raise ValueError(f"invalid san: {san!r}")
+            if move.to_square != to_square or move.promotion != promotion:
+                continue
+            if self._piece_type_at(move.from_square) != piece_type:
+                continue
+            if piece_type == KING and self.is_castling(move):
+                continue
+            if from_file is not None and square_file(move.from_square) != from_file:
+                continue
+            if from_rank is not None and square_rank(move.from_square) != from_rank:
+                continue
+            capture = self.is_capture(move)
+            if sep == "x":
+                if not capture:
+                    continue
+            elif sep == "-":
+                if capture:
+                    continue
+            elif piece_type == PAWN:
+                if from_file is None:
+                    if capture:
+                        continue
+                elif from_rank is None:
+                    if not capture:
+                        continue
+            elif capture:
+                continue
+            matches.append(move)
+
+        if len(matches) != 1:
+            raise ValueError(f"invalid san: {san!r}")
+        return matches[0]
 
     # -- misc --------------------------------------------------------------
 
