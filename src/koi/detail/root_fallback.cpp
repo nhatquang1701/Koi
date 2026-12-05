@@ -938,6 +938,495 @@ std::optional<ShortFallbackChoice> scored_safe_checking_capture(
     return std::nullopt;
 }
 
+namespace {
+
+struct FallbackScanContext {
+    const GameState& root;
+    Color root_color = Color::white;
+    bool root_in_check = false;
+    PositionFeatures root_features{};
+    const Evaluator& evaluator;
+    std::mutex* evaluator_mutex = nullptr;
+    SearchStats* stats = nullptr;
+    bool allow_deep_checked_fallback = true;
+    const FallbackControl* control = nullptr;
+    bool permit_overdue_shallow = true;
+    bool reject_hanging_major_checks = true;
+};
+
+struct FallbackCandidateEvaluation {
+    int score = 0;
+    bool is_terminal = false;
+    bool hanging_major_check = false;
+    bool rejected = false;
+    bool interrupted_deadline = false;
+    bool exposes_immediate_check = false;
+    std::size_t forcing_reply_count = 0;
+};
+
+struct FallbackSelectionState {
+    std::optional<Move> best_move;
+    int best_score = -kInfinity;
+    int best_king_escape_risk = kInfinity;
+    bool best_is_king_evasion = false;
+    bool best_king_evasion_is_capture = false;
+    bool best_is_safe_capture = false;
+    bool best_is_safe_forcing_capture = false;
+    bool best_is_safe_equal_non_pawn_exchange = false;
+    bool best_is_forcing_check = false;
+    bool best_is_hanging_major_check = false;
+
+    std::optional<Move> best_quiet_forcing_move;
+    int best_quiet_forcing_score = -kInfinity;
+    std::optional<Move> broad_check_fallback_move;
+    int broad_check_fallback_score = -kInfinity;
+    bool broad_check_fallback_is_major = false;
+    std::size_t quiet_forcing_researches = 0;
+
+    std::optional<Move> unsafe_best_move;
+    int unsafe_best_score = -kInfinity;
+    bool unsafe_best_is_quiet = false;
+    std::optional<Move> first_unsafe_quiet_move;
+    int first_unsafe_quiet_score = -kInfinity;
+    std::optional<Move> best_safe_pawn_capture;
+    int best_safe_pawn_capture_score = -kInfinity;
+
+    [[nodiscard]] std::optional<ShortFallbackChoice> finalize_choice() const noexcept {
+        if (best_quiet_forcing_move.has_value() &&
+            !best_is_safe_capture &&
+            (!best_is_safe_equal_non_pawn_exchange ||
+             best_quiet_forcing_score > best_score + kEmergencySafeExchangeTieMargin) &&
+            (!best_is_forcing_check ||
+             best_quiet_forcing_score > best_score + kEmergencyQuietForcingMargin) &&
+            (!best_move.has_value() ||
+             best_quiet_forcing_score >= best_score - kEmergencyQuietForcingMargin)) {
+            return ShortFallbackChoice{*best_quiet_forcing_move, best_quiet_forcing_score};
+        }
+        const bool broad_check_can_replace_competitive_move =
+            broad_check_fallback_move.has_value() && broad_check_fallback_is_major &&
+            best_move.has_value() &&
+            !best_is_safe_capture && !best_is_safe_forcing_capture &&
+            !best_is_safe_equal_non_pawn_exchange &&
+            broad_check_fallback_score >= best_score - kEmergencyBroadCheckReplacementMargin;
+        if (broad_check_can_replace_competitive_move ||
+            (broad_check_fallback_move.has_value() && broad_check_fallback_is_major &&
+             !best_move.has_value() &&
+             (!unsafe_best_move.has_value() ||
+              broad_check_fallback_score >=
+                  unsafe_best_score - kEmergencyBroadCheckReplacementMargin))) {
+            return ShortFallbackChoice{*broad_check_fallback_move, broad_check_fallback_score};
+        }
+        if (!best_move.has_value() && best_safe_pawn_capture.has_value() &&
+            first_unsafe_quiet_move.has_value()) {
+            // If every positive-SEE pawn capture was quarantined and all useful
+            // quiet alternatives expose immediate checks, retain stable move
+            // ordering instead of promoting the least-bad unsafe quiet score.
+            return ShortFallbackChoice{*first_unsafe_quiet_move, first_unsafe_quiet_score};
+        }
+        if (unsafe_best_move.has_value() &&
+            (unsafe_best_is_quiet || best_is_hanging_major_check) &&
+            (!best_move.has_value() ||
+             unsafe_best_score >= best_score + kEmergencyQuietForcingMargin)) {
+            return ShortFallbackChoice{*unsafe_best_move, unsafe_best_score};
+        }
+        if (broad_check_fallback_move.has_value() && broad_check_fallback_is_major &&
+            !best_move.has_value()) {
+            return ShortFallbackChoice{*broad_check_fallback_move, broad_check_fallback_score};
+        }
+        if (best_move.has_value()) {
+            return ShortFallbackChoice{*best_move, best_score};
+        }
+        if (unsafe_best_move.has_value()) {
+            return ShortFallbackChoice{*unsafe_best_move, unsafe_best_score};
+        }
+        return std::nullopt;
+    }
+};
+
+[[nodiscard]] FallbackCandidateEvaluation score_initial_fallback_candidate(
+    const FallbackScanContext& ctx, const MoveMetadata& metadata,
+    const GameState& after_move, const bool after_move_in_check,
+    const bool deadline_seen, const bool perform_deep_fallback,
+    const bool bounded_shallow_fallback) {
+    FallbackCandidateEvaluation eval;
+    const auto move_terminal = fallback_terminal_or_draw_score(after_move, ctx.root_color, 1);
+    eval.is_terminal = move_terminal.has_value();
+
+    if (eval.is_terminal) {
+        // A fallback move reaching a terminal position or forced rule draw must
+        // not be replaced by a static evaluation; immediate checkmate wins over draw.
+        eval.score = *move_terminal;
+    } else if (after_move_in_check) {
+        if (!after_move.has_legal_move()) {
+            eval.score = kMateScore - 1;
+        } else if (perform_deep_fallback) {
+            eval.score = checked_root_fallback_score(
+                after_move, ctx.root_color, ctx.evaluator, ctx.evaluator_mutex, ctx.control);
+        } else {
+            // A post-deadline shallow pass is bounded to legal evasions of this
+            // check so useful checks remain distinguishable from hanging ones.
+            const FallbackControl* shallow_control =
+                ctx.permit_overdue_shallow && (deadline_seen || bounded_shallow_fallback)
+                    ? nullptr : ctx.control;
+            eval.score = shallow_checked_root_fallback_score(
+                after_move, metadata, ctx.root_color, ctx.evaluator, ctx.evaluator_mutex,
+                shallow_control);
+        }
+        eval.hanging_major_check = hanging_major_piece_check(after_move, metadata);
+        if (ctx.reject_hanging_major_checks && eval.hanging_major_check && !metadata.is_capture()) {
+            eval.rejected = true;
+            return eval;
+        }
+    } else if (ctx.root_in_check) {
+        // Judge non-checking evasions against the opponent's immediate forcing
+        // replies so static material never prefers walking into a checking net.
+        const FallbackControl* evasion_control =
+            ctx.permit_overdue_shallow && (deadline_seen || bounded_shallow_fallback)
+                ? nullptr : ctx.control;
+        eval.score = metadata.moving_piece == PieceType::king
+            ? king_evasion_fallback_score(
+                  after_move, ctx.root_color, ctx.evaluator, ctx.evaluator_mutex,
+                  metadata.is_capture(), evasion_control)
+            : root_evasion_fallback_score(
+                  after_move, ctx.root_color, ctx.evaluator, ctx.evaluator_mutex,
+                  evasion_control);
+    } else {
+        eval.score = short_fallback_evaluate(
+            ctx.evaluator, after_move, ctx.root_color, ctx.evaluator_mutex);
+    }
+
+    // A bounded reply scanner returns -kInfinity as an interruption sentinel;
+    // never let it feed scores or tie-breaks.
+    if (eval.score <= -kInfinity) {
+        eval.rejected = true;
+        eval.interrupted_deadline = ctx.control != nullptr && ctx.control->interrupted();
+    }
+    return eval;
+}
+
+void scan_deep_fallback_consequences(
+    const FallbackScanContext& ctx, const MoveMetadata& metadata,
+    const GameState& after_move, FallbackCandidateEvaluation& eval) {
+    MoveMetadataList opponent_moves;
+    after_move.legal_moves_with_metadata(
+        opponent_moves, true, true, CheckFlagMode::all_moves);
+    if (quiet_move_leaves_safe_capture(metadata, opponent_moves)) {
+        eval.rejected = true;
+        return;
+    }
+
+    bool incomplete = false;
+    for (const MoveMetadata& opponent_move : opponent_moves) {
+        if (ctx.control != nullptr && ctx.control->interrupted()) {
+            incomplete = true;
+            break;
+        }
+        if (!is_forcing_move(opponent_move)) {
+            continue;
+        }
+        ++eval.forcing_reply_count;
+        if (opponent_move.gives_check) {
+            eval.exposes_immediate_check = true;
+        }
+        GameState after_reply = after_move;
+        if (!after_reply.make_search_move(opponent_move)) {
+            continue;
+        }
+        const int forcing_score = opponent_move.gives_check
+            ? checked_reply_fallback_score(
+                  after_reply, ctx.root_color, ctx.evaluator, ctx.evaluator_mutex, ctx.control)
+            : forcing_reply_fallback_score(
+                  after_reply, ctx.root_color, ctx.evaluator, ctx.evaluator_mutex,
+                  opponent_move.captured_piece, ctx.control);
+        if (forcing_score <= -kInfinity) {
+            incomplete = true;
+            break;
+        }
+        eval.score = std::min(eval.score, forcing_score);
+    }
+    if (incomplete) {
+        // Partial minima from an interrupted consequence scan are not reliably
+        // comparable between root moves; revert to the static score.
+        eval.score = short_fallback_evaluate(
+            ctx.evaluator, after_move, ctx.root_color, ctx.evaluator_mutex);
+    }
+}
+
+[[nodiscard]] std::size_t select_overdue_forcing_replies(
+    const MoveMetadata& metadata, const MoveMetadataList& opponent_moves,
+    std::array<const MoveMetadata*, 6>& selected_replies) noexcept {
+    std::size_t selected_count = 0;
+    const auto already_selected = [&](const MoveMetadata& move) noexcept {
+        return std::find(selected_replies.begin(),
+                         selected_replies.begin() + selected_count,
+                         &move) != selected_replies.begin() + selected_count;
+    };
+    const auto has_check_from_source = [&](const Square from) noexcept {
+        return std::any_of(selected_replies.begin(),
+                           selected_replies.begin() + selected_count,
+                           [from](const MoveMetadata* prior) noexcept {
+                               return prior != nullptr && prior->gives_check &&
+                                   prior->move.from() == from;
+                           });
+    };
+    const auto append_reply = [&](const auto& predicate,
+                                  const bool prefer_distinct_source = false) {
+        if (selected_count >= selected_replies.size()) {
+            return;
+        }
+        auto selected = std::find_if(
+            opponent_moves.begin(), opponent_moves.end(),
+            [&](const MoveMetadata& move) {
+                if (already_selected(move)) {
+                    return false;
+                }
+                if (prefer_distinct_source && has_check_from_source(move.move.from())) {
+                    return false;
+                }
+                return predicate(move);
+            });
+        if (selected == opponent_moves.end() && prefer_distinct_source) {
+            // If all checks come from one source, retain the bounded probe
+            // rather than dropping it.
+            selected = std::find_if(
+                opponent_moves.begin(), opponent_moves.end(),
+                [&](const MoveMetadata& move) {
+                    return !already_selected(move) && predicate(move);
+                });
+        }
+        if (selected != opponent_moves.end()) {
+            selected_replies[selected_count++] = &*selected;
+        }
+    };
+
+    // Probe immediate recaptures on the destination square first, then up to
+    // three checking replies (preferring distinct sources), then two valuable
+    // non-pawn captures or promotions.
+    const auto is_major_capture_or_promo = [](const MoveMetadata& move) noexcept {
+        return (move.is_capture() && move.captured_piece != PieceType::pawn) ||
+            move.move.promotion() != Promotion::none;
+    };
+    append_reply([&metadata](const MoveMetadata& move) noexcept {
+        return move.is_capture() && move.move.to() == metadata.move.to();
+    });
+    append_reply([](const MoveMetadata& move) noexcept { return move.gives_check; });
+    append_reply([](const MoveMetadata& move) noexcept { return move.gives_check; }, true);
+    append_reply([](const MoveMetadata& move) noexcept { return move.gives_check; }, true);
+    append_reply(is_major_capture_or_promo);
+    append_reply(is_major_capture_or_promo);
+    if (selected_count == 0) {
+        append_reply(is_forcing_move);
+    }
+    return selected_count;
+}
+
+void scan_overdue_fallback_consequences(
+    const FallbackScanContext& ctx, const MoveMetadata& metadata,
+    const GameState& after_move, FallbackCandidateEvaluation& eval) {
+    // Once the deadline has fired (or deep fallback is explicitly disabled),
+    // probe a bounded set of opponent forcing replies and our forcing answers
+    // to catch poisoned captures or immediate checks without starting the full
+    // recursive reply tree.
+    MoveMetadataList opponent_moves;
+    after_move.legal_moves_with_metadata(
+        opponent_moves, true, true, CheckFlagMode::all_moves);
+    if (!(ctx.root_in_check && metadata.moving_piece == PieceType::king) &&
+        quiet_move_leaves_safe_capture(metadata, opponent_moves)) {
+        eval.rejected = true;
+        return;
+    }
+
+    std::array<const MoveMetadata*, 6> selected_replies{};
+    const std::size_t selected_count =
+        select_overdue_forcing_replies(metadata, opponent_moves, selected_replies);
+    for (std::size_t reply_index = 0; reply_index < selected_count; ++reply_index) {
+        const MoveMetadata& opponent_move = *selected_replies[reply_index];
+        ++eval.forcing_reply_count;
+        eval.exposes_immediate_check = eval.exposes_immediate_check || opponent_move.gives_check;
+        GameState after_reply = after_move;
+        if (!after_reply.make_search_move(opponent_move)) {
+            continue;
+        }
+        const int forcing_score = opponent_move.gives_check
+            ? overdue_check_reply_fallback_score(
+                  after_reply, ctx.root_color, ctx.evaluator, ctx.evaluator_mutex)
+            : forcing_reply_fallback_score(
+                  after_reply, ctx.root_color, ctx.evaluator, ctx.evaluator_mutex,
+                  opponent_move.captured_piece);
+        eval.score = std::min(eval.score, forcing_score);
+    }
+}
+
+void rank_fallback_candidate(
+    const FallbackScanContext& ctx, const MoveMetadata& metadata,
+    const GameState& after_move, const bool after_move_in_check,
+    const bool perform_deep_fallback, FallbackCandidateEvaluation& eval,
+    FallbackSelectionState& state) {
+    // Keep the emergency fallback conservative on SEE-losing captures unless
+    // they deliver check.
+    if (metadata.is_capture() && metadata.see_computed &&
+        metadata.see_score < 0 && !metadata.gives_check) {
+        return;
+    }
+
+    const bool unsafe_pawn_capture = metadata.is_capture() &&
+        metadata.captured_piece == PieceType::pawn &&
+        (eval.forcing_reply_count > 1 || eval.exposes_immediate_check) &&
+        !metadata.gives_check;
+    if (unsafe_pawn_capture) {
+        if (metadata.see_computed && metadata.see_score >= 0 &&
+            eval.score > state.best_safe_pawn_capture_score) {
+            state.best_safe_pawn_capture = metadata.move;
+            state.best_safe_pawn_capture_score = eval.score;
+        }
+        return;
+    }
+
+    const std::size_t check_evasion_count =
+        after_move_in_check ? after_move.legal_moves_into({}) : std::size_t{0};
+    const std::optional<int> king_escape_risk =
+        emergency_king_escape_risk(ctx.root_in_check, ctx.root_color, metadata, after_move);
+
+    const bool safe_capture = metadata.is_capture() && metadata.see_computed &&
+        metadata.see_score >= 0;
+    const bool safe_material_capture = safe_capture &&
+        (metadata.captured_piece != PieceType::pawn || eval.forcing_reply_count <= 1);
+    const bool safe_forcing_capture = safe_capture && after_move_in_check;
+    const bool forcing_check = after_move_in_check &&
+        check_evasion_count <= kMaximumEmergencyForcingCheckEvasions;
+    const bool broad_quiet_check =
+        after_move_in_check && !forcing_check && !metadata.is_capture();
+    const bool safe_equal_non_pawn_exchange = is_safe_equal_non_pawn_exchange(metadata);
+    const bool safe_non_pawn_capture = safe_capture &&
+        (metadata.captured_piece == PieceType::queen ||
+         (metadata.moving_piece == PieceType::pawn &&
+          (metadata.captured_piece == PieceType::bishop ||
+           metadata.captured_piece == PieceType::knight)));
+
+    // Compute tie-break predicates before any quiet-forcing consequence update
+    // so relative margins stay anchored to the candidate's base fallback score.
+    const bool preserve_king_evasion_tie = ctx.root_in_check &&
+        state.best_is_king_evasion && !king_escape_risk.has_value() &&
+        eval.score <= state.best_score + kEmergencyKingEscapeSafetyMargin;
+    const bool prefer_quiet_king_evasion = ctx.root_in_check &&
+        state.best_is_king_evasion && state.best_king_evasion_is_capture &&
+        king_escape_risk.has_value() && !metadata.is_capture() &&
+        eval.score >= state.best_score - kEmergencyQuietForcingMargin;
+    const bool preserve_quiet_king_evasion = ctx.root_in_check &&
+        state.best_is_king_evasion && !state.best_king_evasion_is_capture &&
+        !state.best_is_safe_capture && metadata.is_capture() &&
+        eval.score <= state.best_score + kEmergencyQuietForcingMargin;
+    const bool safer_king_evasion = king_escape_risk.has_value() &&
+        state.best_is_king_evasion &&
+        eval.score >= state.best_score - kEmergencyKingEscapeSafetyMargin &&
+        *king_escape_risk < state.best_king_escape_risk;
+    const int quiet_safety_tie_margin = state.best_is_safe_capture
+        ? kEmergencySafeExchangeTieMargin : kEmergencySafeCaptureTieMargin;
+    const bool quiet_move_tie = !metadata.is_capture() && !safe_capture &&
+        state.best_is_safe_capture &&
+        eval.score <= state.best_score + quiet_safety_tie_margin;
+    const bool quiet_forcing_check_tie = !metadata.is_capture() &&
+        !forcing_check && state.best_is_forcing_check &&
+        eval.score <= state.best_score + kEmergencyQuietForcingMargin;
+    const bool safe_capture_tie = safe_forcing_capture &&
+        !state.best_is_safe_capture &&
+        eval.score >= state.best_score - kEmergencySafeCaptureTieMargin;
+    const bool safe_capture_safety_tie = safe_capture && safe_material_capture &&
+        !safe_forcing_capture && !state.best_is_safe_capture &&
+        eval.score >= state.best_score - kEmergencySafeExchangeTieMargin;
+    const bool forcing_check_tie = forcing_check && !state.best_is_forcing_check &&
+        eval.score >= state.best_score - kEmergencyQuietForcingMargin;
+    const bool preserve_safe_forcing_capture = state.best_is_safe_forcing_capture &&
+        !metadata.is_capture() && metadata.gives_check &&
+        eval.score <= state.best_score + kEmergencyQuietForcingMargin;
+    const bool safe_equal_exchange_tie = safe_equal_non_pawn_exchange &&
+        !state.best_is_safe_capture && !state.best_is_safe_forcing_capture &&
+        !state.best_is_safe_equal_non_pawn_exchange &&
+        eval.score >= state.best_score - kEmergencySafeExchangeTieMargin;
+
+    if (broad_quiet_check) {
+        // Defer non-hanging major-piece checks with broad evasion sets; ignore
+        // broad minor-piece and pawn checks at this shallow horizon.
+        const bool major_check = metadata.moving_piece == PieceType::queen ||
+            metadata.moving_piece == PieceType::rook;
+        if (major_check && !eval.hanging_major_check &&
+            (!state.broad_check_fallback_move.has_value() ||
+             eval.score > state.broad_check_fallback_score)) {
+            state.broad_check_fallback_move = metadata.move;
+            state.broad_check_fallback_score = eval.score;
+            state.broad_check_fallback_is_major = true;
+        }
+        return;
+    }
+
+    if (eval.exposes_immediate_check && !ctx.root_in_check &&
+        !safe_equal_non_pawn_exchange && !safe_non_pawn_capture) {
+        const int unsafe_score = eval.score -
+            (metadata.moving_piece == PieceType::pawn && !metadata.is_capture()
+                 ? kEmergencyUnsafePawnQuietPenalty : 0);
+        const bool is_quiet_non_promo =
+            !metadata.is_capture() && metadata.move.promotion() == Promotion::none;
+        if (!state.first_unsafe_quiet_move.has_value() && is_quiet_non_promo) {
+            state.first_unsafe_quiet_move = metadata.move;
+            state.first_unsafe_quiet_score = unsafe_score;
+        }
+        if (!state.unsafe_best_move.has_value() || unsafe_score > state.unsafe_best_score) {
+            state.unsafe_best_score = unsafe_score;
+            state.unsafe_best_move = metadata.move;
+            state.unsafe_best_is_quiet = is_quiet_non_promo;
+        }
+        return;
+    }
+
+    bool quiet_forcing = false;
+    if (perform_deep_fallback && !ctx.root_in_check && is_quiet_non_checking_move(metadata)) {
+        QuietForcingAfterView after_view;
+        build_quiet_forcing_after_view(after_move, ctx.root_color, after_view);
+        quiet_forcing = quiet_move_is_forcing(
+            ctx.root_features, after_move, after_view, metadata);
+    }
+    if (quiet_forcing &&
+        state.quiet_forcing_researches < kMaximumEmergencyQuietForcingResearches) {
+        ++state.quiet_forcing_researches;
+        if (ctx.stats != nullptr) {
+            ++ctx.stats->quiet_forcing_extensions;
+        }
+        const int consequence_score = quiet_forcing_fallback_score(
+            after_move, ctx.root_color, ctx.evaluator, ctx.evaluator_mutex, ctx.control);
+        if (consequence_score > -kInfinity) {
+            eval.score = consequence_score;
+        }
+    }
+    if (quiet_forcing &&
+        (!state.best_quiet_forcing_move.has_value() ||
+         eval.score > state.best_quiet_forcing_score)) {
+        state.best_quiet_forcing_score = eval.score;
+        state.best_quiet_forcing_move = metadata.move;
+    }
+
+    const bool promotes_candidate = !state.best_move.has_value() ||
+        eval.score > state.best_score || safer_king_evasion || safe_capture_tie ||
+        safe_capture_safety_tie || safe_equal_exchange_tie || forcing_check_tie ||
+        prefer_quiet_king_evasion;
+    const bool blocked_by_incumbent = (quiet_move_tie && !prefer_quiet_king_evasion) ||
+        quiet_forcing_check_tie || preserve_safe_forcing_capture ||
+        preserve_king_evasion_tie || preserve_quiet_king_evasion;
+    if (promotes_candidate && !blocked_by_incumbent) {
+        state.best_score = eval.score;
+        state.best_move = metadata.move;
+        state.best_is_king_evasion = king_escape_risk.has_value();
+        state.best_king_evasion_is_capture = state.best_is_king_evasion && metadata.is_capture();
+        state.best_king_escape_risk = king_escape_risk.value_or(kInfinity);
+        state.best_is_safe_capture = safe_material_capture;
+        state.best_is_safe_forcing_capture = safe_forcing_capture;
+        state.best_is_safe_equal_non_pawn_exchange = safe_equal_non_pawn_exchange;
+        state.best_is_forcing_check = forcing_check;
+        state.best_is_hanging_major_check = eval.hanging_major_check;
+    }
+}
+
+} // namespace
+
 std::optional<ShortFallbackChoice> short_search_fallback_move(
     const GameState& root, const MoveMetadataList& legal_moves,
     const Evaluator& evaluator, std::mutex* evaluator_mutex,
@@ -950,42 +1439,30 @@ std::optional<ShortFallbackChoice> short_search_fallback_move(
         if (stats != nullptr) {
             ++stats->short_fallback_invocations;
         }
-        const Color root_color = root.side_to_move();
-        const bool root_in_check = root.in_check();
-        const PositionFeatures root_features = root.position_features();
-    MoveMetadataList fallback_moves = legal_moves;
-    if (root_in_check) {
-        // Checked roots must compare all king evasions before spending the
-        // bounded fallback budget on unrelated interpositions. Otherwise a
-        // slow first candidate can leave a later, safer king escape unseen.
-        std::stable_partition(
-            fallback_moves.begin(), fallback_moves.end(),
-            [](const MoveMetadata& metadata) { return metadata.moving_piece == PieceType::king; });
-    }
-    std::optional<Move> best_move;
-    int best_score = -kInfinity;
-    int best_king_escape_risk = kInfinity;
-    bool best_is_king_evasion = false;
-    bool best_king_evasion_is_capture = false;
-    bool best_is_safe_capture = false;
-    bool best_is_safe_forcing_capture = false;
-    bool best_is_safe_equal_non_pawn_exchange = false;
-    bool best_is_forcing_check = false;
-    bool best_is_hanging_major_check = false;
-    std::optional<Move> best_quiet_forcing_move;
-    int best_quiet_forcing_score = -kInfinity;
-    std::optional<Move> broad_check_fallback_move;
-    int broad_check_fallback_score = -kInfinity;
-    bool broad_check_fallback_is_major = false;
-    std::size_t quiet_forcing_researches = 0;
-    std::optional<Move> unsafe_best_move;
-    int unsafe_best_score = -kInfinity;
-    bool unsafe_best_is_quiet = false;
-    std::optional<Move> first_unsafe_quiet_move;
-    int first_unsafe_quiet_score = -kInfinity;
-    std::optional<Move> best_safe_pawn_capture;
-    int best_safe_pawn_capture_score = -kInfinity;
-    try {
+        const FallbackScanContext ctx{
+            root,
+            root.side_to_move(),
+            root.in_check(),
+            root.position_features(),
+            evaluator,
+            evaluator_mutex,
+            stats,
+            allow_deep_checked_fallback,
+            control,
+            permit_overdue_shallow,
+            reject_hanging_major_checks};
+        MoveMetadataList fallback_moves = legal_moves;
+        if (ctx.root_in_check) {
+            // Checked roots must compare all king evasions before spending the
+            // bounded fallback budget on unrelated interpositions.
+            std::stable_partition(
+                fallback_moves.begin(), fallback_moves.end(),
+                [](const MoveMetadata& metadata) {
+                    return metadata.moving_piece == PieceType::king;
+                });
+        }
+
+        FallbackSelectionState state;
         for (const MoveMetadata& metadata : fallback_moves) {
             const bool deadline_seen = control != nullptr && control->interrupted();
             if (deadline_seen && !permit_overdue_shallow) {
@@ -997,515 +1474,44 @@ std::optional<ShortFallbackChoice> short_search_fallback_move(
                     ++stats->short_fallback_overdue_candidates;
                 }
             }
-            const bool perform_deep_fallback = allow_deep_checked_fallback && !deadline_seen;
-            const bool bounded_shallow_fallback = permit_overdue_shallow &&
-                !allow_deep_checked_fallback;
+
             GameState after_move = root;
             if (!after_move.make_search_move(metadata)) {
                 continue;
             }
-
+            const bool perform_deep_fallback = allow_deep_checked_fallback && !deadline_seen;
+            const bool bounded_shallow_fallback =
+                permit_overdue_shallow && !allow_deep_checked_fallback;
             const bool after_move_in_check = after_move.in_check();
-            int score = 0;
-            const auto move_terminal = fallback_terminal_or_draw_score(
-                after_move, root_color, 1);
-            const bool move_is_terminal = move_terminal.has_value();
-            bool hanging_major_check = false;
-            if (move_is_terminal) {
-                // A fallback move that reaches a terminal position or a
-                // forced rule draw must not be replaced by a static
-                // evaluation. Claimable draws remain live and are handled as
-                // an optional zero score by the continuation helpers. The
-                // helper checks mate before draw so an immediate checkmate
-                // remains decisive.
-                score = *move_terminal;
-            } else if (after_move_in_check) {
-                if (!after_move.has_legal_move()) {
-                    score = kMateScore - 1;
-                } else if (perform_deep_fallback) {
-                    score = checked_root_fallback_score(
-                        after_move, root_color, evaluator, evaluator_mutex, control);
-                } else {
-                    // A post-deadline shallow pass is intentionally bounded to
-                    // the legal evasions of this checking move.  It is still
-                // needed to distinguish a useful checking candidate from
-                // a hanging checker, so do not make the already-approved
-                // overdue shallow pass return -infinity immediately.
-                    const FallbackControl* shallow_control =
-                        permit_overdue_shallow &&
-                            (deadline_seen || bounded_shallow_fallback) ? nullptr : control;
-                    score = shallow_checked_root_fallback_score(
-                        after_move, metadata, root_color, evaluator, evaluator_mutex,
-                        shallow_control);
-                }
-                hanging_major_check = hanging_major_piece_check(after_move, metadata);
-                if (reject_hanging_major_checks && hanging_major_check && !metadata.is_capture()) {
-                    // The emergency fallback must not rank a capturable
-                    // queen/rook check above a quiet move.  The completion
-                    // boundary rejects this candidate later, which would
-                    // otherwise leave the original shallow move in place.
-                    continue;
-                }
-            } else if (root_in_check) {
-                // A non-checking evasion must be judged against the opponent's
-                // immediate forcing replies. Static material alone can prefer
-                // a legal-looking king/rook move that leaves a decisive check.
-                if (permit_overdue_shallow &&
-                    (deadline_seen || bounded_shallow_fallback)) {
-                    // Even in the ultra-short checked-root path, use the
-                    // bounded reply scanners. Static evaluation alone can
-                    // rank a king move into a checking net above the safe
-                    // escape; these helpers inspect only forcing replies and
-                    // remain independent of the expired time token.
-                    score = metadata.moving_piece == PieceType::king ?
-                        king_evasion_fallback_score(
-                            after_move, root_color, evaluator, evaluator_mutex,
-                            metadata.is_capture(), nullptr) :
-                        root_evasion_fallback_score(
-                            after_move, root_color, evaluator, evaluator_mutex, nullptr);
-                } else if (metadata.moving_piece == PieceType::king) {
-                    score = king_evasion_fallback_score(
-                        after_move, root_color, evaluator, evaluator_mutex,
-                        metadata.is_capture(), control);
-                } else {
-                    score = root_evasion_fallback_score(
-                        after_move, root_color, evaluator, evaluator_mutex, control);
-                }
-            } else {
-                score = short_fallback_evaluate(
-                    evaluator, after_move, root_color, evaluator_mutex);
-            }
 
-            // A bounded reply scanner can observe the deadline after this
-            // root candidate has already been made. Its -kInfinity result is
-            // an interruption sentinel, not a real evaluation; never let it
-            // become the authoritative score or feed the fallback tie-breaks.
-            if (score <= -kInfinity) {
-                if (control != nullptr && control->interrupted()) {
+            FallbackCandidateEvaluation eval = score_initial_fallback_candidate(
+                ctx, metadata, after_move, after_move_in_check, deadline_seen,
+                perform_deep_fallback, bounded_shallow_fallback);
+            if (eval.rejected) {
+                if (eval.interrupted_deadline) {
                     break;
                 }
                 continue;
             }
 
-            // A static root score can overvalue a material-winning move that
-            // opens an immediate checking reply.  This matters only when the
-            // first search iteration is interrupted and this emergency
-            // fallback is authoritative, so spend the bounded extra work on
-            // checking replies rather than allowing a one-ply horizon trap.
-            bool exposes_immediate_check = false;
-            std::size_t forcing_reply_count = 0;
-            std::size_t check_evasion_count = 0;
-            bool consequence_scan_incomplete = false;
-            if (!move_is_terminal && !after_move_in_check && perform_deep_fallback &&
-                !(root_in_check && metadata.moving_piece == PieceType::king)) {
-                MoveMetadataList opponent_moves;
-                after_move.legal_moves_with_metadata(
-                    opponent_moves, true, true, CheckFlagMode::all_moves);
-                if (quiet_move_leaves_safe_capture(metadata, opponent_moves)) {
-                    // Do not let the one-ply score of a quiet move with a
-                    // safe forcing capture survive the emergency scan.
+            if (!eval.is_terminal && !after_move_in_check) {
+                if (perform_deep_fallback &&
+                    !(ctx.root_in_check && metadata.moving_piece == PieceType::king)) {
+                    scan_deep_fallback_consequences(ctx, metadata, after_move, eval);
+                } else if (permit_overdue_shallow &&
+                           (deadline_seen || !allow_deep_checked_fallback)) {
+                    scan_overdue_fallback_consequences(ctx, metadata, after_move, eval);
+                }
+                if (eval.rejected) {
                     continue;
                 }
-                for (const MoveMetadata& opponent_move : opponent_moves) {
-                    if (control != nullptr && control->interrupted()) {
-                        consequence_scan_incomplete = true;
-                        break;
-                    }
-                    if (!is_forcing_move(opponent_move)) {
-                        continue;
-                    }
-                    ++forcing_reply_count;
-                    if (opponent_move.gives_check) {
-                        exposes_immediate_check = true;
-                    }
-                    GameState after_reply = after_move;
-                    if (!after_reply.make_search_move(opponent_move)) {
-                        continue;
-                    }
-                    const int forcing_score = opponent_move.gives_check ?
-                        checked_reply_fallback_score(
-                            after_reply, root_color, evaluator, evaluator_mutex, control) :
-                        forcing_reply_fallback_score(
-                            after_reply, root_color, evaluator, evaluator_mutex,
-                            opponent_move.captured_piece, control);
-                    if (forcing_score <= -kInfinity) {
-                        consequence_scan_incomplete = true;
-                        break;
-                    }
-                    score = std::min(score, forcing_score);
-                }
-                if (consequence_scan_incomplete) {
-                    // A deadline can fire after one or more opponent replies
-                    // have been scored. Those partial minima are not a
-                    // reliable comparison between root moves; keep only the
-                    // static score when the consequence scan did not finish.
-                    score = short_fallback_evaluate(
-                        evaluator, after_move, root_color, evaluator_mutex);
-                }
-            } else if (!move_is_terminal && !after_move_in_check && permit_overdue_shallow &&
-                       (deadline_seen || !allow_deep_checked_fallback)) {
-                // Once the deadline has fired, inspect one opponent forcing
-                // reply and only our forcing continuations. This catches a
-                // poisoned capture or immediate check without starting the
-                // recursive reply tree used by the normal emergency scan. A
-                // caller that explicitly disables deep fallback uses the same
-                // bounded scan even if the deadline has not flipped yet, so
-                // timing between the root iteration and correction cannot
-                // change the tactical safety decision.
-                MoveMetadataList opponent_moves;
-                after_move.legal_moves_with_metadata(
-                    opponent_moves, true, true, CheckFlagMode::all_moves);
-                if (!(root_in_check && metadata.moving_piece == PieceType::king) &&
-                    quiet_move_leaves_safe_capture(metadata, opponent_moves)) {
-                    // The overdue path is allowed to be conservative: a
-                    // quiet move that immediately leaves a safe forcing
-                    // capture cannot be its authoritative choice.
-                    continue;
-                }
-                // Keep the overdue probe bounded, but do not let an early
-                // material capture consume the only non-check slot.  A
-                // poisoned move can leave both a valuable recapture and a
-                // less relevant major capture in the reply list; inspect two
-                // valuable captures/promotions so the emergency comparison
-                // can see both tactical consequences.
-                std::array<const MoveMetadata*, 6> selected_replies{
-                    nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
-                std::size_t selected_reply_count = 0;
-                const auto append_reply = [&](const auto& predicate,
-                                              const bool prefer_distinct_source = false) {
-                    if (selected_reply_count >= selected_replies.size()) {
-                        return;
-                    }
-                    auto selected = std::find_if(
-                        opponent_moves.begin(), opponent_moves.end(),
-                        [&](const MoveMetadata& move) {
-                            if (std::find(selected_replies.begin(),
-                                          selected_replies.begin() + selected_reply_count,
-                                          &move) != selected_replies.begin() + selected_reply_count) {
-                                return false;
-                            }
-                            if (prefer_distinct_source && std::any_of(
-                                    selected_replies.begin(),
-                                    selected_replies.begin() + selected_reply_count,
-                                    [&](const MoveMetadata* prior) {
-                                        return prior != nullptr &&
-                                            prior->gives_check &&
-                                            prior->move.from() == move.move.from();
-                                    })) {
-                                return false;
-                            }
-                            return predicate(move);
-                        });
-                    if (selected == opponent_moves.end() && prefer_distinct_source) {
-                        // If all checks come from one source, retain the
-                        // bounded second probe rather than dropping it.
-                        selected = std::find_if(
-                            opponent_moves.begin(), opponent_moves.end(),
-                            [&](const MoveMetadata& move) {
-                                if (std::find(
-                                        selected_replies.begin(),
-                                        selected_replies.begin() + selected_reply_count,
-                                        &move) != selected_replies.begin() + selected_reply_count) {
-                                    return false;
-                                }
-                                return predicate(move);
-                            });
-                    }
-                    if (selected != opponent_moves.end()) {
-                        selected_replies[selected_reply_count++] = &*selected;
-                    }
-                };
-                // A material capture can be poisoned by an immediate
-                // recapture on the destination square. Probe that concrete
-                // consequence before the broader checking/capture probes;
-                // otherwise the bounded overdue scan can spend its entire
-                // budget on unrelated forcing moves and accept a horizon
-                // capture that the opponent simply takes back.
-                append_reply([&metadata](const MoveMetadata& move) {
-                    return move.is_capture() && move.move.to() == metadata.move.to();
-                });
-                append_reply([](const MoveMetadata& move) { return move.gives_check; });
-                append_reply([](const MoveMetadata& move) { return move.gives_check; }, true);
-                append_reply([](const MoveMetadata& move) { return move.gives_check; }, true);
-                append_reply([](const MoveMetadata& move) {
-                    return (move.is_capture() && move.captured_piece != PieceType::pawn) ||
-                        move.move.promotion() != Promotion::none;
-                });
-                append_reply([](const MoveMetadata& move) {
-                    return (move.is_capture() && move.captured_piece != PieceType::pawn) ||
-                        move.move.promotion() != Promotion::none;
-                });
-                if (selected_reply_count == 0) {
-                    append_reply(is_forcing_move);
-                }
-                for (std::size_t reply_index = 0;
-                     reply_index < selected_reply_count; ++reply_index) {
-                    const MoveMetadata& opponent_move = *selected_replies[reply_index];
-                    ++forcing_reply_count;
-                    exposes_immediate_check = exposes_immediate_check ||
-                        opponent_move.gives_check;
-                    GameState after_reply = after_move;
-                    if (!after_reply.make_search_move(opponent_move)) {
-                        continue;
-                    }
-                    const int forcing_score = opponent_move.gives_check ?
-                        overdue_check_reply_fallback_score(
-                            after_reply, root_color, evaluator, evaluator_mutex) :
-                        forcing_reply_fallback_score(
-                            after_reply, root_color, evaluator, evaluator_mutex,
-                            opponent_move.captured_piece);
-                    score = std::min(score, forcing_score);
-                }
             }
 
-            // When no root iteration completes, a raw static score can make a
-            // losing capture look attractive because it collects material
-            // before the recapture is seen.  Keep the emergency fallback
-            // conservative: only an immediate checking capture may override
-            // SEE's losing-capture warning at this boundary.  Normal completed
-            // search iterations still evaluate these moves through qsearch.
-            if (metadata.is_capture() && metadata.see_computed &&
-                metadata.see_score < 0 && !metadata.gives_check) {
-                continue;
-            }
-
-            const bool unsafe_pawn_capture = metadata.is_capture() &&
-                metadata.captured_piece == PieceType::pawn &&
-                (forcing_reply_count > 1 || exposes_immediate_check) &&
-                !metadata.gives_check;
-            if (unsafe_pawn_capture) {
-                if (metadata.see_computed && metadata.see_score >= 0 &&
-                    score > best_safe_pawn_capture_score) {
-                    // Keep a positive-SEE pawn capture available as a last
-                    // resort. It remains excluded from ordinary emergency
-                    // ranking, but if every quiet alternative exposes a
-                    // forcing reply, choosing the strongest non-losing
-                    // capture is safer than returning the least-bad unsafe
-                    // quiet move.
-                    best_safe_pawn_capture = metadata.move;
-                    best_safe_pawn_capture_score = score;
-                }
-                // A positive one-ply SEE is not enough to make a pawn grab
-                // authoritative in an interrupted root.  If the capture
-                // leaves multiple forcing replies, or an immediate check that
-                // was discovered after the deadline, let a quieter candidate
-                // survive the emergency comparison. Narrow pawn captures
-                // with no checking consequence remain eligible.
-                continue;
-            }
-
-            if (after_move_in_check) {
-                check_evasion_count = after_move.legal_moves_into({});
-            }
-            const std::optional<int> king_escape_risk =
-                emergency_king_escape_risk(root_in_check, root_color, metadata, after_move);
-            const bool preserve_king_evasion_tie = root_in_check &&
-                best_is_king_evasion && !king_escape_risk.has_value() &&
-                score <= best_score + kEmergencyKingEscapeSafetyMargin;
-            const bool prefer_quiet_king_evasion = root_in_check &&
-                best_is_king_evasion && best_king_evasion_is_capture &&
-                king_escape_risk.has_value() && !metadata.is_capture() &&
-                score >= best_score - kEmergencyQuietForcingMargin;
-            const bool preserve_quiet_king_evasion = root_in_check &&
-                best_is_king_evasion && !best_king_evasion_is_capture &&
-                !best_is_safe_capture && metadata.is_capture() &&
-                score <= best_score + kEmergencyQuietForcingMargin;
-            const bool safe_capture = metadata.is_capture() && metadata.see_computed &&
-                metadata.see_score >= 0;
-            // A non-negative SEE on a pawn capture is not enough evidence to
-            // protect it from a quiet alternative in the interrupted-root
-            // fallback.  Poisoned pawn captures can still expose a forcing
-            // recapture or a tactical counterattack that the shallow SEE
-            // exchange does not model.  Reserve the safety tie-break for
-            // captures of a non-pawn piece, or pawn captures with a narrow
-            // forcing-reply set; the normal search and qsearch continue to
-            // evaluate every capture normally.
-            const bool safe_material_capture = safe_capture &&
-                (metadata.captured_piece != PieceType::pawn || forcing_reply_count <= 1);
-            const bool safe_forcing_capture = safe_capture && after_move_in_check;
-            // A broad check can still be a horizon trap when the checked side
-            // has several useful evasions.  Only narrow checks retain the
-            // emergency near-tie priority; ordinary search ordering remains
-            // unchanged.
-            const bool forcing_check = after_move_in_check &&
-                check_evasion_count <= kMaximumEmergencyForcingCheckEvasions;
-            const bool broad_quiet_check = after_move_in_check &&
-                !forcing_check && !metadata.is_capture();
-            const bool safer_king_evasion = king_escape_risk.has_value() &&
-                best_is_king_evasion && score >= best_score - kEmergencyKingEscapeSafetyMargin &&
-                *king_escape_risk < best_king_escape_risk;
-            const int quiet_safety_tie_margin = best_is_safe_capture ?
-                kEmergencySafeExchangeTieMargin : kEmergencySafeCaptureTieMargin;
-            const bool quiet_move_tie = !metadata.is_capture() && !safe_capture &&
-                best_is_safe_capture &&
-                score <= best_score + quiet_safety_tie_margin;
-            const bool quiet_forcing_check_tie = !metadata.is_capture() &&
-                !forcing_check && best_is_forcing_check &&
-                score <= best_score + kEmergencyQuietForcingMargin;
-            const bool safe_capture_tie = safe_forcing_capture &&
-                !best_is_safe_capture &&
-                score >= best_score - kEmergencySafeCaptureTieMargin;
-            const bool safe_capture_safety_tie = safe_capture &&
-                safe_material_capture && !safe_forcing_capture && !best_is_safe_capture &&
-                score >= best_score - kEmergencySafeExchangeTieMargin;
-            const bool forcing_check_tie = forcing_check && !best_is_forcing_check &&
-                score >= best_score - kEmergencyQuietForcingMargin;
-            const bool preserve_safe_forcing_capture = best_is_safe_forcing_capture &&
-                !metadata.is_capture() && metadata.gives_check &&
-                score <= best_score + kEmergencyQuietForcingMargin;
-
-            // An equal-value, non-pawn exchange with non-negative SEE has
-            // already passed a material safety check and its forcing replies
-            // were included above. Do not discard that tactical exchange only
-            // because the opponent also has a checking reply; keep the broad
-            // immediate-check guard for quiet moves and pawn captures.
-            const bool safe_equal_non_pawn_exchange =
-                is_safe_equal_non_pawn_exchange(metadata);
-            const bool safe_non_pawn_capture = safe_capture &&
-                (metadata.captured_piece == PieceType::queen ||
-                 (metadata.moving_piece == PieceType::pawn &&
-                  (metadata.captured_piece == PieceType::bishop ||
-                   metadata.captured_piece == PieceType::knight)));
-            const bool safe_equal_exchange_tie = safe_equal_non_pawn_exchange &&
-                !best_is_safe_capture && !best_is_safe_forcing_capture &&
-                !best_is_safe_equal_non_pawn_exchange &&
-                score >= best_score - kEmergencySafeExchangeTieMargin;
-
-            if (broad_quiet_check) {
-                // Keep a broad, non-hanging major-piece check as a deferred
-                // forcing candidate.  Minor-piece and pawn checks with a
-                // broad evasion set are too easy to overvalue at this shallow
-                // horizon, while a queen/rook check can still be the critical
-                // forcing resource an interrupted root needs.
-                const bool major_check = metadata.moving_piece == PieceType::queen ||
-                    metadata.moving_piece == PieceType::rook;
-                if (major_check && !hanging_major_check &&
-                    (!broad_check_fallback_move.has_value() ||
-                    score > broad_check_fallback_score)) {
-                    broad_check_fallback_move = metadata.move;
-                    broad_check_fallback_score = score;
-                    broad_check_fallback_is_major = true;
-                }
-                continue;
-            }
-            if (exposes_immediate_check && !root_in_check &&
-                !safe_equal_non_pawn_exchange && !safe_non_pawn_capture) {
-                const int unsafe_score = score -
-                    (metadata.moving_piece == PieceType::pawn && !metadata.is_capture() ?
-                         kEmergencyUnsafePawnQuietPenalty : 0);
-                if (!first_unsafe_quiet_move.has_value() && !metadata.is_capture() &&
-                    metadata.move.promotion() == Promotion::none) {
-                    first_unsafe_quiet_move = metadata.move;
-                    first_unsafe_quiet_score = unsafe_score;
-                }
-                if (!unsafe_best_move.has_value() || unsafe_score > unsafe_best_score) {
-                    unsafe_best_score = unsafe_score;
-                    unsafe_best_move = metadata.move;
-                    unsafe_best_is_quiet = !metadata.is_capture() &&
-                        metadata.move.promotion() == Promotion::none;
-                }
-                continue;
-            }
-
-            bool quiet_forcing = false;
-            if (perform_deep_fallback && !root_in_check &&
-                is_quiet_non_checking_move(metadata)) {
-                QuietForcingAfterView after_view;
-                build_quiet_forcing_after_view(after_move, root_color, after_view);
-                quiet_forcing = quiet_move_is_forcing(
-                    root_features, after_move, after_view, metadata);
-            }
-            if (quiet_forcing &&
-                quiet_forcing_researches < kMaximumEmergencyQuietForcingResearches) {
-                ++quiet_forcing_researches;
-                if (stats != nullptr) {
-                    // The emergency path performs the same bounded quiet-forcing
-                    // consequence extension as the normal root search, but may
-                    // run before a complete negamax iteration fits in the clock.
-                    ++stats->quiet_forcing_extensions;
-                }
-                const int consequence_score = quiet_forcing_fallback_score(
-                    after_move, root_color, evaluator, evaluator_mutex, control);
-                if (consequence_score > -kInfinity) {
-                    score = consequence_score;
-                }
-            }
-            if (quiet_forcing &&
-                (!best_quiet_forcing_move.has_value() || score > best_quiet_forcing_score)) {
-                best_quiet_forcing_score = score;
-                best_quiet_forcing_move = metadata.move;
-            }
-            if ((!best_move.has_value() || score > best_score || safer_king_evasion ||
-                 safe_capture_tie || safe_capture_safety_tie || safe_equal_exchange_tie ||
-                 forcing_check_tie || prefer_quiet_king_evasion) &&
-                (!quiet_move_tie || prefer_quiet_king_evasion) &&
-                !quiet_forcing_check_tie &&
-                !preserve_safe_forcing_capture &&
-                !preserve_king_evasion_tie &&
-                !preserve_quiet_king_evasion) {
-                best_score = score;
-                best_move = metadata.move;
-                best_is_king_evasion = king_escape_risk.has_value();
-                best_king_evasion_is_capture = best_is_king_evasion && metadata.is_capture();
-                best_king_escape_risk = king_escape_risk.value_or(kInfinity);
-                best_is_safe_capture = safe_material_capture;
-                best_is_safe_forcing_capture = safe_forcing_capture;
-                best_is_safe_equal_non_pawn_exchange = safe_equal_non_pawn_exchange;
-                best_is_forcing_check = forcing_check;
-                best_is_hanging_major_check = hanging_major_check;
-            }
+            rank_fallback_candidate(
+                ctx, metadata, after_move, after_move_in_check, perform_deep_fallback,
+                eval, state);
         }
-    } catch (...) {
-        return std::nullopt;
-    }
-    if (best_quiet_forcing_move.has_value() &&
-        !best_is_safe_capture &&
-        (!best_is_safe_equal_non_pawn_exchange ||
-         best_quiet_forcing_score > best_score + kEmergencySafeExchangeTieMargin) &&
-        (!best_is_forcing_check ||
-         best_quiet_forcing_score > best_score + kEmergencyQuietForcingMargin) &&
-         (!best_move.has_value() ||
-          best_quiet_forcing_score >= best_score - kEmergencyQuietForcingMargin)) {
-        return ShortFallbackChoice{*best_quiet_forcing_move, best_quiet_forcing_score};
-    }
-    const bool broad_check_can_replace_competitive_move =
-        broad_check_fallback_move.has_value() && broad_check_fallback_is_major &&
-        best_move.has_value() &&
-        !best_is_safe_capture && !best_is_safe_forcing_capture &&
-        !best_is_safe_equal_non_pawn_exchange &&
-        broad_check_fallback_score >= best_score - kEmergencyBroadCheckReplacementMargin;
-    if (broad_check_can_replace_competitive_move ||
-        (broad_check_fallback_move.has_value() && broad_check_fallback_is_major &&
-         !best_move.has_value() &&
-         (!unsafe_best_move.has_value() ||
-         broad_check_fallback_score >= unsafe_best_score -
-              kEmergencyBroadCheckReplacementMargin))) {
-        return ShortFallbackChoice{*broad_check_fallback_move, broad_check_fallback_score};
-    }
-    if (!best_move.has_value() && best_safe_pawn_capture.has_value() &&
-        first_unsafe_quiet_move.has_value()) {
-        // If every positive-SEE pawn capture was quarantined and all useful
-        // quiet alternatives expose immediate checks, retain stable move
-        // ordering instead of promoting the least-bad unsafe quiet score.
-        return ShortFallbackChoice{*first_unsafe_quiet_move, first_unsafe_quiet_score};
-    }
-    if (unsafe_best_move.has_value() &&
-        (unsafe_best_is_quiet || best_is_hanging_major_check) &&
-        (!best_move.has_value() ||
-         unsafe_best_score >= best_score + kEmergencyQuietForcingMargin)) {
-        return ShortFallbackChoice{*unsafe_best_move, unsafe_best_score};
-    }
-    if (broad_check_fallback_move.has_value() && broad_check_fallback_is_major &&
-        !best_move.has_value()) {
-        return ShortFallbackChoice{*broad_check_fallback_move, broad_check_fallback_score};
-    }
-    if (best_move.has_value()) {
-        return ShortFallbackChoice{*best_move, best_score};
-    }
-    if (unsafe_best_move.has_value()) {
-        return ShortFallbackChoice{*unsafe_best_move, unsafe_best_score};
-    }
-        return std::nullopt;
+        return state.finalize_choice();
     } catch (...) {
         return std::nullopt;
     }

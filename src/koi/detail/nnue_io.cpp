@@ -741,7 +741,163 @@ std::expected<std::vector<std::uint8_t>, NnueError> NnueLoader::serialize(
     return container;
 }
 
-std::expected<NnueNetwork, NnueError> NnueLoader::load(
+namespace {
+
+struct NnueScaleMetadata {
+    std::uint8_t hidden_shift = 0;
+    std::uint8_t bottleneck_shift = 0;
+    std::uint8_t output_shift = 0;
+    std::uint8_t l1_shift = 0;
+    std::uint8_t l1_diff_shift = 0;
+    std::uint8_t qa = 0;
+    std::uint8_t qb = 0;
+    std::uint16_t eval_scale = 0;
+};
+
+[[nodiscard]] bool is_supported_container_version(const std::uint32_t version) noexcept {
+    switch (version) {
+        case kKoiNnueFormatVersion:
+        case kKoiNnuePerspectiveV3FormatVersion:
+        case kKoiNnueHalfkaKingBucketV1FormatVersion:
+        case kKoiNnueHalfkaThreatV5FormatVersion:
+        case kKoiNnueHalfkaThreatV6FormatVersion:
+        case kKoiNnueHalfkaThreatV8FormatVersion:
+        case kKoiNnueHalfkaHmV9FormatVersion:
+        case kKoiNnueHalfkaHmV10FormatVersion:
+        case kKoiNnueHalfkaHmV11FormatVersion:
+        case kKoiNnueHalfkaHmV12FormatVersion:
+            return true;
+        default:
+            return false;
+    }
+}
+
+[[nodiscard]] std::expected<NnueScaleMetadata, NnueError> parse_scale_metadata(
+    const std::span<const std::uint8_t> container, std::size_t& offset,
+    const NnueManifest& manifest) {
+    NnueScaleMetadata meta;
+    if (detail::uses_halfka_hm_v2(manifest)) {
+        if (container.size() - offset < 4) {
+            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
+                                              "NNUE v9/v10/v11/v12 scale metadata is truncated"));
+        }
+        meta.qa = container[offset++];
+        meta.qb = container[offset++];
+        if (!read_little_endian(container, offset, meta.eval_scale) ||
+            meta.qa == 0 || meta.qb == 0 || meta.eval_scale == 0 ||
+            meta.eval_scale > kKoiNnueMaximumEvalScale) {
+            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
+                                              "NNUE v9/v10/v11/v12 qa/qb/eval_scale is invalid"));
+        }
+        return meta;
+    }
+    if (detail::uses_halfka_threat_features(manifest)) {
+        if (container.size() - offset < 4) {
+            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
+                                              "NNUE v5/v6 scale metadata is truncated"));
+        }
+        meta.hidden_shift = container[offset++];
+        meta.output_shift = container[offset++];
+        meta.l1_shift = container[offset++];
+        const std::uint8_t diff_or_reserved = container[offset++];
+        if (detail::is_halfka_threat_v6(manifest) || detail::is_halfka_threat_v8(manifest)) {
+            // v6/v8 pack the split pair/diff shift into the byte v5 reserved;
+            // zero keeps the legacy combined interpretation.
+            meta.l1_diff_shift = diff_or_reserved;
+        } else if (diff_or_reserved != 0) {
+            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
+                                              "NNUE v5 reserved header byte must be zero"));
+        }
+        if (meta.hidden_shift > kKoiNnueMaximumShift ||
+            meta.output_shift > kKoiNnueMaximumShift ||
+            meta.l1_shift > kKoiNnueMaximumShift ||
+            meta.l1_diff_shift > kKoiNnueMaximumShift) {
+            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
+                                              "NNUE v5/v6 shift is out of range"));
+        }
+        return meta;
+    }
+    if (detail::is_halfka_king_bucket_v1(manifest)) {
+        if (container.size() - offset < 4) {
+            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
+                                              "NNUE v4 scale metadata is truncated"));
+        }
+        meta.hidden_shift = container[offset++];
+        meta.output_shift = container[offset++];
+        const std::uint8_t reserved_low = container[offset++];
+        const std::uint8_t reserved_high = container[offset++];
+        if (reserved_low != 0 || reserved_high != 0) {
+            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
+                                              "NNUE v4 reserved header bytes must be zero"));
+        }
+        if (meta.hidden_shift > kKoiNnueMaximumShift ||
+            meta.output_shift > kKoiNnueMaximumShift) {
+            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
+                                              "NNUE v4 shift is out of range"));
+        }
+        return meta;
+    }
+    if (manifest.version == kKoiNnuePerspectiveV3FormatVersion) {
+        if (container.size() - offset < 4) {
+            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
+                                              "NNUE v3 scale metadata is truncated"));
+        }
+        meta.hidden_shift = container[offset++];
+        meta.bottleneck_shift = container[offset++];
+        meta.output_shift = container[offset++];
+        ++offset;
+        if (meta.hidden_shift > kKoiNnueMaximumShift ||
+            meta.bottleneck_shift > kKoiNnueMaximumShift ||
+            meta.output_shift > kKoiNnueMaximumShift) {
+            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
+                                              "NNUE v3 shift is out of range"));
+        }
+    }
+    return meta;
+}
+
+template <typename T>
+[[nodiscard]] bool read_payload_vector(
+    const std::span<const std::uint8_t> payload, std::size_t& payload_offset,
+    std::vector<T>& destination, const std::size_t count) {
+    destination.resize(count);
+    return read_little_endian_span<T>(payload, payload_offset, destination);
+}
+
+// Reorders row-major int8 weights [buckets][rows][cols] into 4-byte column
+// chunks [buckets][cols/4][rows][4] for ARM64 SDOT / SIMD dot-product kernels.
+void transpose_sdot_4byte_chunks(
+    const std::vector<std::int8_t>& source, const std::size_t buckets,
+    const std::size_t rows, const std::size_t cols,
+    std::vector<std::int8_t>& transposed) {
+    if ((cols & 3U) != 0U || rows == 0U) {
+        return;
+    }
+    const std::size_t chunks = cols / 4U;
+    transposed.resize(buckets * chunks * rows * 4U);
+    for (std::size_t b = 0; b < buckets; ++b) {
+        const std::int8_t* const src_b = source.data() + b * rows * cols;
+        std::int8_t* const dst_b = transposed.data() + b * chunks * rows * 4U;
+        for (std::size_t c = 0; c < chunks; ++c) {
+            std::int8_t* const dst_c = dst_b + c * rows * 4U;
+            for (std::size_t u = 0; u < rows; ++u) {
+                const std::int8_t* const src_u = src_b + u * cols + c * 4U;
+                dst_c[u * 4U + 0U] = src_u[0U];
+                dst_c[u * 4U + 1U] = src_u[1U];
+                dst_c[u * 4U + 2U] = src_u[2U];
+                dst_c[u * 4U + 3U] = src_u[3U];
+            }
+        }
+    }
+}
+
+struct ParsedContainerHeader {
+    NnueManifest manifest;
+    NnueScaleMetadata scale;
+    std::span<const std::uint8_t> payload;
+};
+
+[[nodiscard]] std::expected<ParsedContainerHeader, NnueError> parse_and_verify_container_header(
     const std::span<const std::uint8_t> container) {
     if (container.empty()) {
         return std::unexpected(make_error(NnueErrorCode::empty_container, "NNUE container is empty"));
@@ -760,110 +916,33 @@ std::expected<NnueNetwork, NnueError> NnueLoader::load(
     if (!read_little_endian(container, offset, manifest.version)) {
         return std::unexpected(make_error(NnueErrorCode::malformed_manifest, "NNUE manifest is truncated"));
     }
-    if (manifest.version != kKoiNnueFormatVersion &&
-        manifest.version != kKoiNnuePerspectiveV3FormatVersion &&
-        manifest.version != kKoiNnueHalfkaKingBucketV1FormatVersion &&
-        manifest.version != kKoiNnueHalfkaThreatV5FormatVersion &&
-        manifest.version != kKoiNnueHalfkaThreatV6FormatVersion &&
-        manifest.version != kKoiNnueHalfkaThreatV8FormatVersion &&
-        manifest.version != kKoiNnueHalfkaHmV9FormatVersion &&
-        manifest.version != kKoiNnueHalfkaHmV10FormatVersion &&
-        manifest.version != kKoiNnueHalfkaHmV11FormatVersion &&
-        manifest.version != kKoiNnueHalfkaHmV12FormatVersion) {
+    if (!is_supported_container_version(manifest.version)) {
         return std::unexpected(
             make_error(NnueErrorCode::unsupported_version, "unsupported Koi NNUE container version"));
     }
     for (std::uint32_t& layer_size : manifest.layer_sizes) {
         if (!read_little_endian(container, offset, layer_size)) {
             return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
-                                               "NNUE layer manifest is truncated"));
+                                              "NNUE layer manifest is truncated"));
         }
     }
-    std::uint8_t hidden_shift = 0;
-    std::uint8_t bottleneck_shift = 0;
-    std::uint8_t output_shift = 0;
-    std::uint8_t l1_shift = 0;
-    std::uint8_t l1_diff_shift = 0;
-    std::uint8_t v9_qa = 0;
-    std::uint8_t v9_qb = 0;
-    std::uint16_t v9_eval_scale = 0;
-    if (detail::uses_halfka_hm_v2(manifest)) {
-        if (container.size() - offset < 4) {
-            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
-                                               "NNUE v9/v10/v11/v12 scale metadata is truncated"));
-        }
-        v9_qa = container[offset++];
-        v9_qb = container[offset++];
-        if (!read_little_endian(container, offset, v9_eval_scale) ||
-            v9_qa == 0 || v9_qb == 0 || v9_eval_scale == 0 ||
-            v9_eval_scale > kKoiNnueMaximumEvalScale) {
-            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
-                                               "NNUE v9/v10/v11/v12 qa/qb/eval_scale is invalid"));
-        }
-    } else if (detail::uses_halfka_threat_features(manifest)) {
-        if (container.size() - offset < 4) {
-            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
-                                               "NNUE v5/v6 scale metadata is truncated"));
-        }
-        hidden_shift = container[offset++];
-        output_shift = container[offset++];
-        l1_shift = container[offset++];
-        const std::uint8_t diff_or_reserved = container[offset++];
-        if (detail::is_halfka_threat_v6(manifest) || detail::is_halfka_threat_v8(manifest)) {
-            // v6 packs the split pair/diff shift into the byte v5 reserved;
-            // zero keeps the legacy combined interpretation.
-            l1_diff_shift = diff_or_reserved;
-        } else if (diff_or_reserved != 0) {
-            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
-                                               "NNUE v5 reserved header byte must be zero"));
-        }
-        if (hidden_shift > kKoiNnueMaximumShift || output_shift > kKoiNnueMaximumShift ||
-            l1_shift > kKoiNnueMaximumShift || l1_diff_shift > kKoiNnueMaximumShift) {
-            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
-                                               "NNUE v5/v6 shift is out of range"));
-        }
-    } else if (detail::is_halfka_king_bucket_v1(manifest)) {
-        if (container.size() - offset < 4) {
-            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
-                                               "NNUE v4 scale metadata is truncated"));
-        }
-        hidden_shift = container[offset++];
-        output_shift = container[offset++];
-        const std::uint8_t reserved_low = container[offset++];
-        const std::uint8_t reserved_high = container[offset++];
-        if (reserved_low != 0 || reserved_high != 0) {
-            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
-                                               "NNUE v4 reserved header bytes must be zero"));
-        }
-        if (hidden_shift > kKoiNnueMaximumShift || output_shift > kKoiNnueMaximumShift) {
-            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
-                                               "NNUE v4 shift is out of range"));
-        }
-    } else if (manifest.version == kKoiNnuePerspectiveV3FormatVersion) {
-        if (container.size() - offset < 4) {
-            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
-                                               "NNUE v3 scale metadata is truncated"));
-        }
-        hidden_shift = container[offset++];
-        bottleneck_shift = container[offset++];
-        output_shift = container[offset++];
-        ++offset;
-        if (hidden_shift > kKoiNnueMaximumShift ||
-            bottleneck_shift > kKoiNnueMaximumShift ||
-            output_shift > kKoiNnueMaximumShift) {
-            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
-                                               "NNUE v3 shift is out of range"));
-        }
+
+    auto scale = parse_scale_metadata(container, offset, manifest);
+    if (!scale.has_value()) {
+        return std::unexpected(scale.error());
     }
+
     std::uint16_t quantization_size = 0;
     std::uint16_t feature_set_size = 0;
     if (!read_little_endian(container, offset, quantization_size) ||
         !read_little_endian(container, offset, feature_set_size)) {
-        return std::unexpected(make_error(NnueErrorCode::malformed_manifest, "NNUE feature-set length is truncated"));
+        return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
+                                          "NNUE feature-set length is truncated"));
     }
     if (!read_little_endian(container, offset, manifest.payload_size) ||
         container.size() - offset < manifest.network_sha256.size()) {
-        return std::unexpected(make_error(NnueErrorCode::malformed_manifest, "NNUE checksum metadata is truncated"));
+        return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
+                                          "NNUE checksum metadata is truncated"));
     }
     std::copy_n(container.begin() + static_cast<std::ptrdiff_t>(offset),
                 manifest.network_sha256.size(), manifest.network_sha256.begin());
@@ -888,19 +967,68 @@ std::expected<NnueNetwork, NnueError> NnueLoader::load(
     }
     const auto payload = container.subspan(offset, static_cast<std::size_t>(manifest.payload_size));
     if (sha256(payload) != manifest.network_sha256) {
-        return std::unexpected(make_error(NnueErrorCode::checksum_mismatch, "NNUE payload checksum mismatch"));
+        return std::unexpected(make_error(NnueErrorCode::checksum_mismatch,
+                                          "NNUE payload checksum mismatch"));
+    }
+    return ParsedContainerHeader{std::move(manifest), *scale, payload};
+}
+
+[[nodiscard]] bool decode_residual_head_payload(
+    const std::span<const std::uint8_t> payload, std::size_t& payload_offset,
+    const std::size_t output_units, const std::size_t hm_head_inputs,
+    const std::size_t l1_units, const std::size_t l2_units,
+    const bool has_v11_l2, NnueNetwork& network) {
+    if (!read_payload_vector<std::int8_t>(
+            payload, payload_offset, network.l1_weights, output_units * l1_units * hm_head_inputs) ||
+        !read_payload_vector<std::int32_t>(
+            payload, payload_offset, network.l1_bias, output_units * l1_units) ||
+        !read_payload_vector<std::int16_t>(
+            payload, payload_offset, network.res_out_weights, output_units * l1_units)) {
+        return false;
+    }
+    if (has_v11_l2) {
+        if (!read_payload_vector<std::int8_t>(
+                payload, payload_offset, network.l2_weights,
+                output_units * l2_units * (2U * l1_units)) ||
+            !read_payload_vector<std::int32_t>(
+                payload, payload_offset, network.l2_bias, output_units * l2_units) ||
+            !read_payload_vector<std::int16_t>(
+                payload, payload_offset, network.res2_out_weights, output_units * l2_units)) {
+            return false;
+        }
+    }
+    transpose_sdot_4byte_chunks(
+        network.l1_weights, output_units, l1_units, hm_head_inputs,
+        network.l1_weights_transposed);
+    if (has_v11_l2) {
+        transpose_sdot_4byte_chunks(
+            network.l2_weights, output_units, l2_units, 2U * l1_units,
+            network.l2_weights_transposed);
+    }
+    return true;
+}
+
+} // namespace
+
+std::expected<NnueNetwork, NnueError> NnueLoader::load(
+    const std::span<const std::uint8_t> container) {
+    auto header = parse_and_verify_container_header(container);
+    if (!header.has_value()) {
+        return std::unexpected(header.error());
     }
 
     NnueNetwork network;
-    network.manifest = std::move(manifest);
-    network.hidden_shift = hidden_shift;
-    network.bottleneck_shift = bottleneck_shift;
-    network.output_shift = output_shift;
-    network.l1_shift = l1_shift;
-    network.l1_diff_shift = l1_diff_shift;
-    network.qa = v9_qa;
-    network.qb = v9_qb;
-    network.eval_scale = v9_eval_scale;
+    network.manifest = std::move(header->manifest);
+    network.hidden_shift = header->scale.hidden_shift;
+    network.bottleneck_shift = header->scale.bottleneck_shift;
+    network.output_shift = header->scale.output_shift;
+    network.l1_shift = header->scale.l1_shift;
+    network.l1_diff_shift = header->scale.l1_diff_shift;
+    network.qa = header->scale.qa;
+    network.qb = header->scale.qb;
+    network.eval_scale = header->scale.eval_scale;
+
+    const std::span<const std::uint8_t> payload = header->payload;
     const std::size_t input_units = network.manifest.layer_sizes[0];
     const std::size_t hidden_units = network.manifest.layer_sizes[1];
     const std::size_t output_units = network.manifest.layer_sizes[2];
@@ -915,127 +1043,55 @@ std::expected<NnueNetwork, NnueError> NnueLoader::load(
         detail::halfka_v11_l1_units(network.manifest) : network.manifest.layer_sizes[3];
     const std::size_t l2_units = halfka_v11_l2 ?
         detail::halfka_v11_l2_units(network.manifest) : 0U;
-    const std::size_t feature_weight_count = input_units * hidden_units;
+
     std::size_t payload_offset = 0;
-    network.feature_weights.resize(feature_weight_count);
-    if (!read_little_endian_span<std::int16_t>(payload, payload_offset, network.feature_weights)) {
-        return std::unexpected(invalid_file_size_error());
-    }
-    network.hidden_bias.resize(hidden_units);
-    if (!read_little_endian_span<std::int32_t>(payload, payload_offset, network.hidden_bias)) {
+    if (!read_payload_vector<std::int16_t>(
+            payload, payload_offset, network.feature_weights, input_units * hidden_units) ||
+        !read_payload_vector<std::int32_t>(
+            payload, payload_offset, network.hidden_bias, hidden_units)) {
         return std::unexpected(invalid_file_size_error());
     }
     if (threat) {
-        network.l1_weights.resize(l1_units * hidden_units);
-        if (!read_little_endian_span<std::int8_t>(payload, payload_offset, network.l1_weights)) {
-            return std::unexpected(invalid_file_size_error());
-        }
-        if (detail::is_halfka_threat_v6(network.manifest) ||
-            detail::is_halfka_threat_v8(network.manifest)) {
-            network.l1_diff_weights.resize(l1_units * hidden_units);
-            if (!read_little_endian_span<std::int8_t>(
-                    payload, payload_offset, network.l1_diff_weights)) {
-                return std::unexpected(invalid_file_size_error());
-            }
-        }
-        network.l1_bias.resize(l1_units);
-        if (!read_little_endian_span<std::int32_t>(payload, payload_offset, network.l1_bias)) {
+        const bool has_split_diff = detail::is_halfka_threat_v6(network.manifest) ||
+            detail::is_halfka_threat_v8(network.manifest);
+        if (!read_payload_vector<std::int8_t>(
+                payload, payload_offset, network.l1_weights, l1_units * hidden_units) ||
+            (has_split_diff && !read_payload_vector<std::int8_t>(
+                payload, payload_offset, network.l1_diff_weights, l1_units * hidden_units)) ||
+            !read_payload_vector<std::int32_t>(
+                payload, payload_offset, network.l1_bias, l1_units)) {
             return std::unexpected(invalid_file_size_error());
         }
     }
+
     const std::size_t v4_head_inputs = detail::halfka_v4_head_inputs(network.manifest);
-    network.bottleneck_weights.resize(
+    const std::size_t bottleneck_count =
         threat ? output_units * l1_units :
         (halfka_hm ? output_units * hm_head_inputs :
-        (halfka_v4 ? output_units * v4_head_inputs : hidden_units * output_units)));
-    if (!read_little_endian_span<std::int8_t>(payload, payload_offset, network.bottleneck_weights)) {
+        (halfka_v4 ? output_units * v4_head_inputs : hidden_units * output_units));
+    if (!read_payload_vector<std::int8_t>(
+            payload, payload_offset, network.bottleneck_weights, bottleneck_count) ||
+        !read_payload_vector<std::int32_t>(
+            payload, payload_offset, network.bottleneck_bias, output_units)) {
         return std::unexpected(invalid_file_size_error());
     }
-    network.bottleneck_bias.resize(output_units);
-    if (!read_little_endian_span<std::int32_t>(payload, payload_offset, network.bottleneck_bias)) {
-        return std::unexpected(invalid_file_size_error());
-    }
+
     if (halfka_res) {
-        network.l1_weights.resize(output_units * l1_units * hm_head_inputs);
-        if (!read_little_endian_span<std::int8_t>(payload, payload_offset, network.l1_weights)) {
+        if (!decode_residual_head_payload(
+                payload, payload_offset, output_units, hm_head_inputs,
+                l1_units, l2_units, halfka_v11_l2, network)) {
             return std::unexpected(invalid_file_size_error());
-        }
-        network.l1_bias.resize(output_units * l1_units);
-        if (!read_little_endian_span<std::int32_t>(payload, payload_offset, network.l1_bias)) {
-            return std::unexpected(invalid_file_size_error());
-        }
-        network.res_out_weights.resize(output_units * l1_units);
-        if (!read_little_endian_span<std::int16_t>(payload, payload_offset, network.res_out_weights)) {
-            return std::unexpected(invalid_file_size_error());
-        }
-        if (halfka_v11_l2) {
-            network.l2_weights.resize(output_units * l2_units * (2U * l1_units));
-            if (!read_little_endian_span<std::int8_t>(payload, payload_offset, network.l2_weights)) {
-                return std::unexpected(invalid_file_size_error());
-            }
-            network.l2_bias.resize(output_units * l2_units);
-            if (!read_little_endian_span<std::int32_t>(payload, payload_offset, network.l2_bias)) {
-                return std::unexpected(invalid_file_size_error());
-            }
-            network.res2_out_weights.resize(output_units * l2_units);
-            if (!read_little_endian_span<std::int16_t>(payload, payload_offset, network.res2_out_weights)) {
-                return std::unexpected(invalid_file_size_error());
-            }
-        }
-        if ((hm_head_inputs & 3U) == 0U && l1_units > 0U) {
-            const std::size_t chunks = hm_head_inputs / 4U;
-            network.l1_weights_transposed.resize(output_units * chunks * l1_units * 4U);
-            for (std::size_t b = 0; b < output_units; ++b) {
-                const std::int8_t* const src_b =
-                    network.l1_weights.data() + b * l1_units * hm_head_inputs;
-                std::int8_t* const dst_b =
-                    network.l1_weights_transposed.data() + b * chunks * l1_units * 4U;
-                for (std::size_t c = 0; c < chunks; ++c) {
-                    std::int8_t* const dst_c = dst_b + c * l1_units * 4U;
-                    for (std::size_t u = 0; u < l1_units; ++u) {
-                        const std::int8_t* const src_u = src_b + u * hm_head_inputs + c * 4U;
-                        dst_c[u * 4U + 0U] = src_u[0U];
-                        dst_c[u * 4U + 1U] = src_u[1U];
-                        dst_c[u * 4U + 2U] = src_u[2U];
-                        dst_c[u * 4U + 3U] = src_u[3U];
-                    }
-                }
-            }
-        }
-        if (halfka_v11_l2) {
-            const std::size_t two_l1 = 2U * l1_units;
-            if ((two_l1 & 3U) == 0U && l2_units > 0U) {
-                const std::size_t l2_chunks = two_l1 / 4U;
-                network.l2_weights_transposed.resize(output_units * l2_chunks * l2_units * 4U);
-                for (std::size_t b = 0; b < output_units; ++b) {
-                    const std::int8_t* const src_b =
-                        network.l2_weights.data() + b * l2_units * two_l1;
-                    std::int8_t* const dst_b =
-                        network.l2_weights_transposed.data() + b * l2_chunks * l2_units * 4U;
-                    for (std::size_t c = 0; c < l2_chunks; ++c) {
-                        std::int8_t* const dst_c = dst_b + c * l2_units * 4U;
-                        for (std::size_t u = 0; u < l2_units; ++u) {
-                            const std::int8_t* const src_u = src_b + u * two_l1 + c * 4U;
-                            dst_c[u * 4U + 0U] = src_u[0U];
-                            dst_c[u * 4U + 1U] = src_u[1U];
-                            dst_c[u * 4U + 2U] = src_u[2U];
-                            dst_c[u * 4U + 3U] = src_u[3U];
-                        }
-                    }
-                }
-            }
         }
     } else if (!halfka_v4 && !halfka_hm && !threat) {
-        network.output_weights.resize(output_units);
-        if (!read_little_endian_span<std::int8_t>(payload, payload_offset, network.output_weights)) {
-            return std::unexpected(invalid_file_size_error());
-        }
         std::uint32_t output_bias = 0;
-        if (!read_little_endian(payload, payload_offset, output_bias)) {
+        if (!read_payload_vector<std::int8_t>(
+                payload, payload_offset, network.output_weights, output_units) ||
+            !read_little_endian(payload, payload_offset, output_bias)) {
             return std::unexpected(invalid_file_size_error());
         }
         network.output_bias = static_cast<std::int32_t>(output_bias);
     }
+
     if (payload_offset != payload.size()) {
         return std::unexpected(invalid_file_size_error());
     }
