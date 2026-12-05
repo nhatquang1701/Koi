@@ -638,9 +638,8 @@ bool TimeManager::should_stop(std::uint64_t nodes) const noexcept {
     return false;
 }
 
-void TimeManager::observe_iteration(const SearchIterationObservation& observation) noexcept {
-    last_observed_depth_ = std::max(last_observed_depth_, observation.depth);
-    last_aspiration_researched_ = observation.aspiration_researched;
+void TimeManager::observe_iteration_timing(
+    const SearchIterationObservation& observation) noexcept {
     const PacingRegime regime = classify_regime(emergency_pacing_, is_sudden_death_scramble());
 
     if (observation.iteration_elapsed > std::chrono::milliseconds::zero()) {
@@ -681,9 +680,12 @@ void TimeManager::observe_iteration(const SearchIterationObservation& observatio
         last_mate_sign_ = 0;
         mate_stable_observations_ = 0U;
     }
+}
 
+bool TimeManager::observe_score_trend(
+    const SearchIterationObservation& observation, long long& delta) noexcept {
     bool score_swing = false;
-    long long delta = 0;
+    delta = 0;
     if (previous_score_.has_value()) {
         delta = static_cast<long long>(observation.score_cp) -
             static_cast<long long>(*previous_score_);
@@ -720,7 +722,12 @@ void TimeManager::observe_iteration(const SearchIterationObservation& observatio
             (static_cast<long long>(*average_score_) * 2 +
              static_cast<long long>(observation.score_cp)) / 3);
     }
+    return score_swing;
+}
 
+void TimeManager::observe_best_move_effort(
+    const SearchIterationObservation& observation) noexcept {
+    const PacingRegime regime = classify_regime(emergency_pacing_, is_sudden_death_scramble());
     const int min_effort_depth = pick_by_regime(regime, 4, 4, 5);
     if (observation.depth >= min_effort_depth && observation.nodes > 0 &&
         observation.best_move_nodes > 0 &&
@@ -733,7 +740,11 @@ void TimeManager::observe_iteration(const SearchIterationObservation& observatio
             : permille;
         has_effort_sample_ = true;
     }
+}
 
+void TimeManager::observe_position_hardness(
+    const SearchIterationObservation& observation, const bool score_swing,
+    const long long delta) noexcept {
     // PV growth is expected on every deeper iteration; treating the full-vector
     // inequality as instability made `stable_observations_` unable to reach 2.
     const bool hard_evidence = observation.best_move_changed || score_swing ||
@@ -769,38 +780,25 @@ void TimeManager::observe_iteration(const SearchIterationObservation& observatio
     } else {
         stable_observations_ = 1;
     }
+}
+
+void TimeManager::observe_iteration(const SearchIterationObservation& observation) noexcept {
+    last_observed_depth_ = std::max(last_observed_depth_, observation.depth);
+    last_aspiration_researched_ = observation.aspiration_researched;
+
+    observe_iteration_timing(observation);
+    long long delta = 0;
+    const bool score_swing = observe_score_trend(observation, delta);
+    observe_best_move_effort(observation);
+    observe_position_hardness(observation, score_swing, delta);
+
     previous_score_ = observation.score_cp;
     update_optimum_budget();
 }
 
-void TimeManager::update_optimum_budget() noexcept {
-    if (!clock_mode_) {
-        timing_.optimum_budget = timing_.soft_budget;
-        return;
-    }
-    if (root_context_.legal_move_count == 1) {
-        timing_.optimum_budget = single_move_optimum_budget(timing_.soft_budget);
-        return;
-    }
-    const bool sudden_death_scramble = is_sudden_death_scramble();
-    const PacingRegime regime = classify_regime(emergency_pacing_, sudden_death_scramble);
-    if (last_mate_sign_ > 0 && mate_stable_observations_ >= 2 && last_observed_depth_ >= 4) {
-        const auto min_mate_budget = pick_by_regime(
-            regime, std::chrono::milliseconds{5}, std::chrono::milliseconds{10},
-            std::chrono::milliseconds{20});
-        timing_.optimum_budget = std::min(
-            timing_.soft_budget,
-            std::min(kConfirmedMateOptimumCap,
-                     std::max(min_mate_budget, timing_.soft_budget / 6)));
-        return;
-    }
-
-    // Dynamic soft-budget scaling (in permille, 1000 = 1.00x soft_budget).
-    // Scales continuously by best-move stability, decayed cumulative
-    // instability, node-effort concentration, eval drop/gain asymmetry,
-    // winning/hopeless conversion speedup, dead-drawn endgame savings, and
-    // ponderhit time-saved discounts.
-    std::uint64_t scale_permille = 1000;
+void TimeManager::apply_stability_and_effort_scaling(
+    std::uint64_t& scale_permille) const noexcept {
+    const PacingRegime regime = classify_regime(emergency_pacing_, is_sudden_death_scramble());
     if (last_observed_depth_ >= 4) {
         static constexpr std::uint32_t kStabilityPermille[6] = {
             1200, 1040, 960, 880, 800, 720
@@ -829,7 +827,10 @@ void TimeManager::update_optimum_budget() noexcept {
         // soft_budget so synthetic unit tests stop cleanly at soft_budget.
         scale_permille = std::min<std::uint64_t>(scale_permille, 1000);
     }
+}
 
+void TimeManager::apply_score_and_aspiration_scaling(
+    std::uint64_t& scale_permille) const noexcept {
     const bool stable_decided_eval =
         previous_score_.has_value() &&
         (*previous_score_ >= 600 || *previous_score_ <= -900) &&
@@ -847,6 +848,11 @@ void TimeManager::update_optimum_budget() noexcept {
     if (last_aspiration_researched_) {
         scale_permille_by(scale_permille, 1120);
     }
+}
+
+void TimeManager::apply_conversion_and_savings_scaling(
+    std::uint64_t& scale_permille) const noexcept {
+    const PacingRegime regime = classify_regime(emergency_pacing_, is_sudden_death_scramble());
 
     // Asymmetric conversion speedup: clearly winning (>= +500 cp) and hopeless
     // (<= -700 cp) positions with a stable deep best move move faster so won
@@ -887,6 +893,35 @@ void TimeManager::update_optimum_budget() noexcept {
         score_drop_cp_ <= 15 && !last_aspiration_researched_) {
         scale_permille_by(scale_permille, 800ULL);
     }
+}
+
+void TimeManager::update_optimum_budget() noexcept {
+    if (!clock_mode_) {
+        timing_.optimum_budget = timing_.soft_budget;
+        return;
+    }
+    if (root_context_.legal_move_count == 1) {
+        timing_.optimum_budget = single_move_optimum_budget(timing_.soft_budget);
+        return;
+    }
+    const bool sudden_death_scramble = is_sudden_death_scramble();
+    const PacingRegime regime = classify_regime(emergency_pacing_, sudden_death_scramble);
+    if (last_mate_sign_ > 0 && mate_stable_observations_ >= 2 && last_observed_depth_ >= 4) {
+        const auto min_mate_budget = pick_by_regime(
+            regime, std::chrono::milliseconds{5}, std::chrono::milliseconds{10},
+            std::chrono::milliseconds{20});
+        timing_.optimum_budget = std::min(
+            timing_.soft_budget,
+            std::min(kConfirmedMateOptimumCap,
+                     std::max(min_mate_budget, timing_.soft_budget / 6)));
+        return;
+    }
+
+    // Dynamic soft-budget scaling (in permille, 1000 = 1.00x soft_budget).
+    std::uint64_t scale_permille = 1000;
+    apply_stability_and_effort_scaling(scale_permille);
+    apply_score_and_aspiration_scaling(scale_permille);
+    apply_conversion_and_savings_scaling(scale_permille);
 
     const std::uint64_t max_scale_permille =
         is_subsecond_sudden_death() ? 1000ULL : (sudden_death_scramble ? 1350ULL : 1850ULL);

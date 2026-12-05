@@ -60,6 +60,16 @@ private:
         std::chrono::milliseconds elapsed,
         std::chrono::milliseconds budget,
         std::chrono::milliseconds soft_target) const noexcept;
+    void observe_iteration_timing(const SearchIterationObservation& observation) noexcept;
+    [[nodiscard]] bool observe_score_trend(
+        const SearchIterationObservation& observation, long long& delta) noexcept;
+    void observe_best_move_effort(const SearchIterationObservation& observation) noexcept;
+    void observe_position_hardness(
+        const SearchIterationObservation& observation, bool score_swing,
+        long long delta) noexcept;
+    void apply_stability_and_effort_scaling(std::uint64_t& scale_permille) const noexcept;
+    void apply_score_and_aspiration_scaling(std::uint64_t& scale_permille) const noexcept;
+    void apply_conversion_and_savings_scaling(std::uint64_t& scale_permille) const noexcept;
     void update_optimum_budget() noexcept;
     void initialize(Color side_to_move, std::uint8_t speed_percent, std::uint32_t move_overhead_ms,
                     std::uint32_t slow_mover_percent, bool dynamic_move_overhead,

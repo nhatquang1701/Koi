@@ -161,6 +161,147 @@ bool match_value_flag(const std::string_view argument, const std::string_view fl
     return false;
 }
 
+enum class FlagParseStatus {
+    unmatched,
+    applied,
+    invalid,
+};
+
+bool parse_bounded_uint64(const std::string_view text, const bool bad_flag_value,
+                          const std::uint64_t min_value, const std::uint64_t max_value,
+                          std::uint64_t& parsed) {
+    return !bad_flag_value && koi::detail::parse_uint64(text, parsed) &&
+        parsed >= min_value && parsed <= max_value;
+}
+
+FlagParseStatus apply_path_flag(const std::string_view argument, int& index,
+                                const int argc, char** argv, BenchmarkConfig& config) {
+    struct PathFlagSpec {
+        std::string_view flag;
+        std::optional<std::string> BenchmarkConfig::* target;
+    };
+    static constexpr std::array<PathFlagSpec, 6> kPathFlags{{
+        {"--profile-json", &BenchmarkConfig::profile_json_path},
+        {"--iteration-profile-json", &BenchmarkConfig::iteration_profile_json_path},
+        // Speed artifact for tools/build/speed_gate.ps1 (schema: koi-bench-speed-v1).
+        {"--report", &BenchmarkConfig::report_json_path},
+        // External position list (FEN, EPD with bm/id, or move list).
+        {"--fen-file", &BenchmarkConfig::fen_file_path},
+        {"--epd", &BenchmarkConfig::fen_file_path},
+        // Default production mode requires `--nnue <path>` (or `--hce`).
+        {"--nnue", &BenchmarkConfig::nnue_path},
+    }};
+    std::string_view flag_value;
+    bool bad_flag_value = false;
+    for (const PathFlagSpec& spec : kPathFlags) {
+        if (match_value_flag(argument, spec.flag, index, argc, argv, flag_value, bad_flag_value)) {
+            if (bad_flag_value) {
+                return FlagParseStatus::invalid;
+            }
+            config.*(spec.target) = std::string(flag_value);
+            return FlagParseStatus::applied;
+        }
+    }
+    return FlagParseStatus::unmatched;
+}
+
+FlagParseStatus apply_numeric_flag(const std::string_view argument, int& index,
+                                   const int argc, char** argv, BenchmarkConfig& config) {
+    std::string_view flag_value;
+    bool bad_flag_value = false;
+    std::uint64_t value = 0;
+
+    if (match_value_flag(argument, "--depth", index, argc, argv, flag_value, bad_flag_value)) {
+        if (!parse_bounded_uint64(flag_value, bad_flag_value, 1, 255, value)) {
+            return FlagParseStatus::invalid;
+        }
+        config.fixed_depth = static_cast<std::uint8_t>(value);
+        return FlagParseStatus::applied;
+    }
+    if (match_value_flag(argument, "--depth-sweep", index, argc, argv, flag_value, bad_flag_value)) {
+        std::uint8_t from = 0;
+        std::uint8_t to = 0;
+        if (bad_flag_value || !parse_depth_sweep(flag_value, from, to)) {
+            return FlagParseStatus::invalid;
+        }
+        config.depth_sweep = std::pair<std::uint8_t, std::uint8_t>{from, to};
+        return FlagParseStatus::applied;
+    }
+    if (match_value_flag(argument, "--nodes", index, argc, argv, flag_value, bad_flag_value)) {
+        if (!parse_bounded_uint64(flag_value, bad_flag_value, 1,
+                                  std::numeric_limits<std::uint64_t>::max(), value)) {
+            return FlagParseStatus::invalid;
+        }
+        config.node_limit = value;
+        return FlagParseStatus::applied;
+    }
+    if (match_value_flag(argument, "--warmup", index, argc, argv, flag_value, bad_flag_value)) {
+        if (!parse_bounded_uint64(flag_value, bad_flag_value, 0,
+                                  std::numeric_limits<std::uint64_t>::max(), value)) {
+            return FlagParseStatus::invalid;
+        }
+        config.warmup = static_cast<std::size_t>(value);
+        return FlagParseStatus::applied;
+    }
+    if (match_value_flag(argument, "--repeat", index, argc, argv, flag_value, bad_flag_value)) {
+        if (!parse_bounded_uint64(flag_value, bad_flag_value, 1,
+                                  std::numeric_limits<std::uint64_t>::max(), value)) {
+            return FlagParseStatus::invalid;
+        }
+        config.repeat = static_cast<std::size_t>(value);
+        return FlagParseStatus::applied;
+    }
+    if (match_value_flag(argument, "--limit", index, argc, argv, flag_value, bad_flag_value)) {
+        if (!parse_bounded_uint64(flag_value, bad_flag_value, 1,
+                                  std::numeric_limits<std::size_t>::max(), value)) {
+            return FlagParseStatus::invalid;
+        }
+        config.position_limit = static_cast<std::size_t>(value);
+        return FlagParseStatus::applied;
+    }
+    if (match_value_flag(argument, "--hash", index, argc, argv, flag_value, bad_flag_value)) {
+        if (!parse_bounded_uint64(flag_value, bad_flag_value, 1, 4'096, value)) {
+            return FlagParseStatus::invalid;
+        }
+        config.hash_mb = static_cast<std::size_t>(value);
+        return FlagParseStatus::applied;
+    }
+    if (match_value_flag(argument, "--threads", index, argc, argv, flag_value, bad_flag_value)) {
+        if (!parse_bounded_uint64(flag_value, bad_flag_value, 1,
+                                  std::numeric_limits<std::uint64_t>::max(), value)) {
+            return FlagParseStatus::invalid;
+        }
+        config.threads = std::min<std::size_t>(static_cast<std::size_t>(value),
+                                               koi::maximum_search_threads());
+        return FlagParseStatus::applied;
+    }
+    if (match_value_flag(argument, "--speed", index, argc, argv, flag_value, bad_flag_value)) {
+        if (!parse_bounded_uint64(flag_value, bad_flag_value, 1, 100, value)) {
+            return FlagParseStatus::invalid;
+        }
+        config.speed_percent = static_cast<std::uint8_t>(value);
+        return FlagParseStatus::applied;
+    }
+    return FlagParseStatus::unmatched;
+}
+
+bool validate_config_combinations(const BenchmarkConfig& config) {
+    if (config.fixed_depth.has_value() && config.depth_sweep.has_value()) {
+        return false;
+    }
+    if (config.depth_sweep.has_value() && config.node_limit != 0) {
+        return false;
+    }
+    if (config.iteration_profile_json_path.has_value() &&
+        (!config.fen_file_path.has_value() || config.node_limit == 0 ||
+         config.fixed_depth.has_value() || config.depth_sweep.has_value() ||
+         config.profile_json_path.has_value() || config.report_json_path.has_value() ||
+         config.warmup != 0 || config.repeat != 1)) {
+        return false;
+    }
+    return true;
+}
+
 std::optional<BenchmarkConfig> parse_arguments(int argc, char** argv) {
     BenchmarkConfig config;
     for (int index = 1; index < argc; ++index) {
@@ -181,135 +322,21 @@ std::optional<BenchmarkConfig> parse_arguments(int argc, char** argv) {
             config.hce = true;
             continue;
         }
-        std::string_view flag_value;
-        bool bad_flag_value = false;
-        if (match_value_flag(argument, "--profile-json", index, argc, argv, flag_value, bad_flag_value)) {
-            if (bad_flag_value) return std::nullopt;
-            config.profile_json_path = std::string(flag_value);
+        const FlagParseStatus path_status = apply_path_flag(argument, index, argc, argv, config);
+        if (path_status == FlagParseStatus::applied) {
             continue;
         }
-        if (match_value_flag(argument, "--iteration-profile-json", index, argc, argv, flag_value, bad_flag_value)) {
-            if (bad_flag_value) return std::nullopt;
-            config.iteration_profile_json_path = std::string(flag_value);
-            continue;
+        if (path_status == FlagParseStatus::invalid) {
+            return std::nullopt;
         }
-        if (match_value_flag(argument, "--report", index, argc, argv, flag_value, bad_flag_value)) {
-            // Speed artifact for tools/build/speed_gate.ps1. The schema is
-            // koi-bench-speed-v1 and is independent of the text report.
-            if (bad_flag_value) return std::nullopt;
-            config.report_json_path = std::string(flag_value);
-            continue;
-        }
-        if (match_value_flag(argument, "--fen-file", index, argc, argv, flag_value, bad_flag_value) ||
-            match_value_flag(argument, "--epd", index, argc, argv, flag_value, bad_flag_value)) {
-            // External position list (FEN, EPD with bm/id, or move list); blank
-            // lines and #-prefixed comments are ignored.
-            if (bad_flag_value) return std::nullopt;
-            config.fen_file_path = std::string(flag_value);
-            continue;
-        }
-        if (match_value_flag(argument, "--depth", index, argc, argv, flag_value, bad_flag_value)) {
-            std::uint64_t value = 0;
-            if (bad_flag_value || !koi::detail::parse_uint64(flag_value, value) ||
-                value < 1 || value > 255) {
-                return std::nullopt;
-            }
-            config.fixed_depth = static_cast<std::uint8_t>(value);
-            continue;
-        }
-        if (match_value_flag(argument, "--depth-sweep", index, argc, argv, flag_value, bad_flag_value)) {
-            std::uint8_t from = 0;
-            std::uint8_t to = 0;
-            if (bad_flag_value || !parse_depth_sweep(flag_value, from, to)) {
-                return std::nullopt;
-            }
-            config.depth_sweep = std::pair<std::uint8_t, std::uint8_t>{from, to};
-            continue;
-        }
-        if (match_value_flag(argument, "--nnue", index, argc, argv, flag_value, bad_flag_value)) {
-            // Default production mode requires an explicit `--nnue <path>` (use `--hce` for ClassicalEvaluator).
-            if (bad_flag_value) return std::nullopt;
-            config.nnue_path = std::string(flag_value);
-            continue;
-        }
-        if (match_value_flag(argument, "--nodes", index, argc, argv, flag_value, bad_flag_value)) {
-            // Node-limited mode: measures the steady-state search instead of a
-            // fixed shallow depth, matching the SPRT/node-limited match regime.
-            std::uint64_t value = 0;
-            if (bad_flag_value || !koi::detail::parse_uint64(flag_value, value) || value == 0) {
-                return std::nullopt;
-            }
-            config.node_limit = value;
-            continue;
-        }
-        if (match_value_flag(argument, "--warmup", index, argc, argv, flag_value, bad_flag_value)) {
-            std::uint64_t value = 0;
-            if (bad_flag_value || !koi::detail::parse_uint64(flag_value, value)) {
-                return std::nullopt;
-            }
-            config.warmup = static_cast<std::size_t>(value);
-            continue;
-        }
-        if (match_value_flag(argument, "--repeat", index, argc, argv, flag_value, bad_flag_value)) {
-            std::uint64_t value = 0;
-            if (bad_flag_value || !koi::detail::parse_uint64(flag_value, value) || value == 0) {
-                return std::nullopt;
-            }
-            config.repeat = static_cast<std::size_t>(value);
-            continue;
-        }
-        if (match_value_flag(argument, "--limit", index, argc, argv, flag_value, bad_flag_value)) {
-            std::uint64_t value = 0;
-            if (bad_flag_value || !koi::detail::parse_uint64(flag_value, value) ||
-                value == 0 || value > std::numeric_limits<std::size_t>::max()) {
-                return std::nullopt;
-            }
-            config.position_limit = static_cast<std::size_t>(value);
-            continue;
-        }
-        if (match_value_flag(argument, "--hash", index, argc, argv, flag_value, bad_flag_value)) {
-            std::uint64_t value = 0;
-            if (bad_flag_value || !koi::detail::parse_uint64(flag_value, value) ||
-                value < 1 || value > 4'096) {
-                return std::nullopt;
-            }
-            config.hash_mb = static_cast<std::size_t>(value);
-            continue;
-        }
-        if (match_value_flag(argument, "--threads", index, argc, argv, flag_value, bad_flag_value)) {
-            std::uint64_t value = 0;
-            if (bad_flag_value || !koi::detail::parse_uint64(flag_value, value) || value == 0) {
-                return std::nullopt;
-            }
-            config.threads = std::min<std::size_t>(static_cast<std::size_t>(value),
-                                                   koi::maximum_search_threads());
-            continue;
-        }
-        if (match_value_flag(argument, "--speed", index, argc, argv, flag_value, bad_flag_value)) {
-            std::uint64_t value = 0;
-            if (bad_flag_value || !koi::detail::parse_uint64(flag_value, value) ||
-                value < 1 || value > 100) {
-                return std::nullopt;
-            }
-            config.speed_percent = static_cast<std::uint8_t>(value);
+        const FlagParseStatus num_status = apply_numeric_flag(argument, index, argc, argv, config);
+        if (num_status == FlagParseStatus::applied) {
             continue;
         }
         return std::nullopt;
     }
-    if (config.fixed_depth.has_value() && config.depth_sweep.has_value()) {
-        return std::nullopt;
-    }
-    if (config.depth_sweep.has_value() && config.node_limit != 0) {
-        return std::nullopt;
-    }
-    if (config.iteration_profile_json_path.has_value() &&
-        (!config.fen_file_path.has_value() || config.node_limit == 0 ||
-         config.fixed_depth.has_value() || config.depth_sweep.has_value() ||
-         config.profile_json_path.has_value() || config.report_json_path.has_value() ||
-         config.warmup != 0 || config.repeat != 1)) {
-        return std::nullopt;
-    }
-    return config;
+    return validate_config_combinations(config) ? std::optional<BenchmarkConfig>(config)
+                                                : std::nullopt;
 }
 
 std::vector<BenchPosition> load_suite_positions(const bool optional) {
@@ -1273,6 +1300,53 @@ void print_repeat_median_summary(const std::vector<PositionProfile>& profile_run
     }
 }
 
+std::vector<BenchPosition> prepare_bench_positions(const BenchmarkConfig& config) {
+    std::vector<BenchPosition> positions = config.fen_file_path.has_value()
+        ? load_fen_positions(*config.fen_file_path)
+        : load_suite_positions(config.optional);
+    if (config.position_limit.has_value() && positions.size() > *config.position_limit) {
+        positions.resize(*config.position_limit);
+    }
+    for (BenchPosition& position : positions) {
+        if (config.depth_sweep.has_value()) {
+            position.depth = config.depth_sweep->second;
+        } else if (config.fixed_depth.has_value()) {
+            position.depth = *config.fixed_depth;
+        }
+    }
+    return positions;
+}
+
+koi::EvaluatorSelection create_bench_evaluator(BenchmarkConfig& config) {
+    koi::EvaluatorSelection selection;
+    if (config.hce) {
+        selection.evaluator = std::make_shared<koi::ClassicalEvaluator>();
+        config.nnue_active = false;
+    } else {
+        selection = koi::make_evaluator(std::filesystem::path{*config.nnue_path});
+        config.nnue_active = selection.nnue_enabled;
+    }
+    if (!selection.evaluator && selection.nnue_error.has_value()) {
+        config.nnue_error_message = selection.nnue_error->message;
+        std::cerr << "koi-bench: NNUE network rejected ("
+                  << selection.nnue_error->message << ")\n";
+    }
+    return selection;
+}
+
+void write_requested_reports(const BenchmarkConfig& config,
+                             const std::vector<PositionProfile>& profile_runs) {
+    if (config.profile_json_path.has_value()) {
+        write_profile_json(*config.profile_json_path, config, profile_runs);
+    }
+    if (config.iteration_profile_json_path.has_value()) {
+        write_iteration_profile_json(*config.iteration_profile_json_path, config, profile_runs);
+    }
+    if (config.report_json_path.has_value()) {
+        write_speed_json(*config.report_json_path, config, profile_runs);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1314,34 +1388,9 @@ int main(int argc, char** argv) {
 
     try {
         print_config_header(*config);
-        std::vector<BenchPosition> positions = config->fen_file_path.has_value()
-            ? load_fen_positions(*config->fen_file_path)
-            : load_suite_positions(config->optional);
-        if (config->position_limit.has_value() && positions.size() > *config->position_limit) {
-            positions.resize(*config->position_limit);
-        }
-        for (BenchPosition& position : positions) {
-            if (config->depth_sweep.has_value()) {
-                position.depth = config->depth_sweep->second;
-            } else if (config->fixed_depth.has_value()) {
-                position.depth = *config->fixed_depth;
-            }
-        }
-
-        koi::EvaluatorSelection selection;
-        if (config->hce) {
-            selection.evaluator = std::make_shared<koi::ClassicalEvaluator>();
-            config->nnue_active = false;
-        } else {
-            selection = koi::make_evaluator(std::filesystem::path{*config->nnue_path});
-            config->nnue_active = selection.nnue_enabled;
-        }
+        const std::vector<BenchPosition> positions = prepare_bench_positions(*config);
+        koi::EvaluatorSelection selection = create_bench_evaluator(*config);
         if (!selection.evaluator) {
-            if (selection.nnue_error.has_value()) {
-                config->nnue_error_message = selection.nnue_error->message;
-                std::cerr << "koi-bench: NNUE network rejected ("
-                          << selection.nnue_error->message << ")\n";
-            }
             return 2;
         }
 
@@ -1364,16 +1413,7 @@ int main(int argc, char** argv) {
         if (config->repeat > 1) {
             print_repeat_median_summary(profile_runs, *config);
         }
-        if (config->profile_json_path.has_value()) {
-            write_profile_json(*config->profile_json_path, *config, profile_runs);
-        }
-        if (config->iteration_profile_json_path.has_value()) {
-            write_iteration_profile_json(*config->iteration_profile_json_path,
-                                         *config, profile_runs);
-        }
-        if (config->report_json_path.has_value()) {
-            write_speed_json(*config->report_json_path, *config, profile_runs);
-        }
+        write_requested_reports(*config, profile_runs);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
