@@ -368,6 +368,86 @@ def compact_candidate_dag(
     return result
 
 
+def _scan_pgn_file_into_dag(
+    dag: CandidateDAG,
+    file_path: pathlib.Path,
+    min_elo: float,
+    min_opponent: int,
+    min_base_seconds: int,
+    max_ply: int,
+    max_games: int,
+    games_seen: int,
+    qualified: int,
+) -> tuple[int, int]:
+    headers: dict[str, str] = {}
+    movetext: list[str] = []
+    state = "headers"
+    pending_result: int | None = None
+    skip_saw_body = False
+
+    def _begin_game_body(initial_line: str | None) -> None:
+        nonlocal games_seen, qualified, pending_result, state, movetext, skip_saw_body
+        games_seen += 1
+        pending_result = qualify_headers(headers, min_elo, min_opponent, min_base_seconds)
+        if pending_result is not None:
+            state = "body"
+            movetext = [initial_line] if initial_line is not None else []
+            qualified += 1
+        else:
+            state = "skip"
+            skip_saw_body = initial_line is not None
+
+    for raw in _open_pgn_lines(file_path):
+        line = raw.rstrip("\r\n")
+        stripped = line.strip()
+        if state == "body":
+            is_header = stripped.startswith("[") and HEADER_RE.match(stripped) is not None
+            if (not stripped and movetext) or is_header:
+                assert pending_result is not None
+                tokens = _strip_movetext(movetext)
+                _record_line(dag, _iter_san_moves(tokens, max_ply), pending_result, False)
+                headers, movetext, state, pending_result = {}, [], "headers", None
+                if max_games and qualified >= max_games:
+                    break
+                if not stripped:
+                    continue
+            elif not stripped:
+                continue
+            else:
+                movetext.append(line)
+                continue
+        elif state == "skip":
+            is_header = stripped.startswith("[") and HEADER_RE.match(stripped) is not None
+            if is_header:
+                headers, state, skip_saw_body = {}, "headers", False
+            elif not stripped:
+                if skip_saw_body:
+                    headers, state, skip_saw_body = {}, "headers", False
+                continue
+            else:
+                skip_saw_body = True
+                continue
+
+        if stripped.startswith("%"):
+            continue
+        if not stripped:
+            if headers:
+                _begin_game_body(None)
+            continue
+        if stripped.startswith("["):
+            match = HEADER_RE.match(stripped)
+            if match:
+                headers[match.group(1)] = match.group(2)
+            continue
+        if headers:
+            _begin_game_body(line)
+
+    if state == "body" and pending_result is not None:
+        tokens = _strip_movetext(movetext)
+        _record_line(dag, _iter_san_moves(tokens, max_ply), pending_result, False)
+    return games_seen, qualified
+
+
 def extract_candidate_tree(
     sources: list[str],
     seed_openings: list[str],
@@ -395,80 +475,17 @@ def extract_candidate_tree(
     games_seen = qualified = 0
     for pattern in sources:
         for file_str in sorted(glob.glob(str(pathlib.Path(pattern).expanduser()))):
-            headers: dict[str, str] = {}
-            movetext: list[str] = []
-            state = "headers"
-            pending_result: int | None = None
-            skip_saw_body = False
-            for raw in _open_pgn_lines(pathlib.Path(file_str)):
-                line = raw.rstrip("\r\n")
-                stripped = line.strip()
-                if state == "body":
-                    is_header = stripped.startswith("[") and HEADER_RE.match(stripped) is not None
-                    if (not stripped and movetext) or is_header:
-                        assert pending_result is not None
-                        tokens = _strip_movetext(movetext)
-                        _record_line(dag, _iter_san_moves(tokens, max_ply), pending_result, False)
-                        headers, movetext, state, pending_result = {}, [], "headers", None
-                        if max_games and qualified >= max_games:
-                            break
-                        if not stripped:
-                            continue
-                    elif not stripped:
-                        continue
-                    else:
-                        movetext.append(line)
-                        continue
-                elif state == "skip":
-                    is_header = stripped.startswith("[") and HEADER_RE.match(stripped) is not None
-                    if is_header:
-                        headers, state, skip_saw_body = {}, "headers", False
-                    elif not stripped:
-                        if skip_saw_body:
-                            headers, state, skip_saw_body = {}, "headers", False
-                        continue
-                    else:
-                        skip_saw_body = True
-                        continue
-
-                # state == "headers"
-                if stripped.startswith("%"):
-                    continue
-                if not stripped:
-                    if not headers:
-                        continue
-                    games_seen += 1
-                    pending_result = qualify_headers(
-                        headers, min_elo, min_opponent, min_base_seconds
-                    )
-                    if pending_result is not None:
-                        state = "body"
-                        movetext = []
-                        qualified += 1
-                    else:
-                        state = "skip"
-                        skip_saw_body = False
-                    continue
-                if stripped.startswith("["):
-                    match = HEADER_RE.match(stripped)
-                    if match:
-                        headers[match.group(1)] = match.group(2)
-                    continue
-                if headers:
-                    games_seen += 1
-                    pending_result = qualify_headers(
-                        headers, min_elo, min_opponent, min_base_seconds
-                    )
-                    if pending_result is not None:
-                        state = "body"
-                        movetext = [line]
-                        qualified += 1
-                    else:
-                        state = "skip"
-                        skip_saw_body = True
-            if state == "body" and pending_result is not None:
-                tokens = _strip_movetext(movetext)
-                _record_line(dag, _iter_san_moves(tokens, max_ply), pending_result, False)
+            games_seen, qualified = _scan_pgn_file_into_dag(
+                dag,
+                pathlib.Path(file_str),
+                min_elo,
+                min_opponent,
+                min_base_seconds,
+                max_ply,
+                max_games,
+                games_seen,
+                qualified,
+            )
             print(
                 f"scanned {file_str}: games={games_seen} qualified={qualified} "
                 f"raw_nodes={len(dag.fens)}",
@@ -751,15 +768,9 @@ def _max_kept_moves_for_ply(ply: int) -> int:
     return 2
 
 
-def minimax_and_prune(
-    dag: CandidateDAG,
-    evals: dict[int, EngineEval],
-    tolerance_cp: int = 25,
-    min_abs_cp: int = -65,
-    max_size_bytes: int = 2_000_000,
-) -> list[tuple[int, int, int, int]]:
-    """Backpropagate minimax scores over forward DAG edges and pack Polyglot records."""
-    recompute_dag_plies(dag)
+def _backpropagate_dag_scores(
+    dag: CandidateDAG, evals: dict[int, EngineEval]
+) -> dict[int, list[tuple[EdgeStats, int]]]:
     v_node: dict[int, int] = {k: evals[k].eval_cp for k in dag.fens if k in evals}
     max_d = max((dag.min_ply.get(k, 0) for k in dag.fens), default=0)
 
@@ -789,91 +800,122 @@ def minimax_and_prune(
                 continue
             v_node[u] = min(static_u, best_child_val)
             kept_edge_scores[u] = scored
+    return kept_edge_scores
 
-    # Select sound moves and compute deterministic + weighted-random weights per node.
+
+def _select_weighted_node_moves(
+    u_ply: int,
+    scored: list[tuple[EdgeStats, int]],
+    tolerance_cp: int,
+    min_abs_cp: int,
+) -> list[tuple[EdgeStats, int, int]]:
+    best_eval = max(sc for _, sc in scored)
+    floor = max(min_abs_cp, best_eval - tolerance_cp)
+    passing = [(edge, sc) for edge, sc in scored if sc >= floor]
+    if not passing and best_eval >= min_abs_cp - 20:
+        passing = [max(scored, key=lambda pair: (pair[1], pair[0].count))]
+    if not passing:
+        return []
+
+    passing.sort(key=lambda pair: (-pair[1], -pair[0].count, pair[0].uci))
+    passing = passing[: _max_kept_moves_for_ply(u_ply)]
+
+    best_uci = passing[0][0].uci
+    raw_weights: list[tuple[int, float]] = []
+    for idx, (edge, sc) in enumerate(passing):
+        diff = max(0, best_eval - sc)
+        eval_factor = math.exp(-diff / 12.0)
+        perf = (edge.stm_points_x2 + 12.0) / (2.0 * edge.count + 24.0) if edge.count > 0 else 0.55
+        pop = math.log1p(edge.count) / math.log1p(500.0) if edge.count > 0 else 0.45
+        score_w = 10000.0 * eval_factor * (0.70 + 0.30 * perf) * (0.75 + 0.25 * min(1.0, pop))
+        if edge.uci == best_uci:
+            score_w *= 1.15
+        raw_weights.append((idx, max(1.0, min(float(MAX_WEIGHT), score_w))))
+
+    # Guarantee the SF-top move wins strict BookRandom=false weight comparison.
+    top_other = max((w for _, w in raw_weights[1:]), default=0.0)
+    weighted: list[tuple[EdgeStats, int, int]] = []
+    for idx, w in raw_weights:
+        edge, sc = passing[idx]
+        int_w = int(round(w))
+        if idx == 0 and top_other > 0:
+            int_w = max(int_w, min(MAX_WEIGHT, int(round(top_other)) + 1))
+        int_w = max(1, min(MAX_WEIGHT, int_w))
+        weighted.append((edge, int_w, sc))
+    return weighted
+
+
+def _collect_reachable_entries(
+    root_key: int,
+    selected: dict[int, list[tuple[EdgeStats, int, int]]],
+) -> list[tuple[int, int, int, int, int, int]]:
+    reach: set[int] = {root_key}
+    q: deque[int] = deque([root_key])
+    node_depth: dict[int, int] = {root_key: 0}
+    while q:
+        u = q.popleft()
+        d = node_depth[u]
+        for edge, _, _ in selected.get(u, []):
+            v = edge.child_key
+            if v not in reach:
+                reach.add(v)
+                node_depth[v] = d + 1
+                q.append(v)
+    return [
+        (u, edge.encoded_move, w, sc, node_depth[u], edge.count)
+        for u in reach
+        for edge, w, sc in selected.get(u, [])
+    ]
+
+
+def _trim_selected_to_budget(
+    dag: CandidateDAG,
+    selected: dict[int, list[tuple[EdgeStats, int, int]]],
+    max_records: int,
+) -> list[tuple[int, int, int, int, int, int]]:
+    recs = _collect_reachable_entries(dag.root_key, selected)
+    # Iteratively prune lowest-priority deepest leaves first until within byte budget.
+    while len(recs) > max_records:
+        leaf_candidates = sorted(
+            ((u, edge_w[1], edge_w[0].count, edge_w[0].uci)
+             for u, elist in selected.items()
+             for edge_w in elist
+             if edge_w[0].child_key not in selected),
+            key=lambda item: (-dag.min_ply.get(item[0], 0), item[1], item[2], item[3]),
+        )
+        if not leaf_candidates:
+            break
+        drop_target = max(1, min(len(leaf_candidates), len(recs) - max_records))
+        drops_by_node: dict[int, set[str]] = {}
+        for u, _, _, uci in leaf_candidates[:drop_target]:
+            drops_by_node.setdefault(u, set()).add(uci)
+        for u, drop_ucis in drops_by_node.items():
+            remaining = [item for item in selected[u] if item[0].uci not in drop_ucis]
+            if remaining:
+                selected[u] = remaining
+            else:
+                del selected[u]
+        recs = _collect_reachable_entries(dag.root_key, selected)
+    return recs
+
+
+def minimax_and_prune(
+    dag: CandidateDAG,
+    evals: dict[int, EngineEval],
+    tolerance_cp: int = 25,
+    min_abs_cp: int = -65,
+    max_size_bytes: int = 2_000_000,
+) -> list[tuple[int, int, int, int]]:
+    """Backpropagate minimax scores over forward DAG edges and pack Polyglot records."""
+    recompute_dag_plies(dag)
+    kept_edge_scores = _backpropagate_dag_scores(dag, evals)
     selected: dict[int, list[tuple[EdgeStats, int, int]]] = {}
     for u, scored in kept_edge_scores.items():
-        u_ply = dag.min_ply[u]
-        best_eval = max(sc for _, sc in scored)
-        floor = max(min_abs_cp, best_eval - tolerance_cp)
-        passing = [(edge, sc) for edge, sc in scored if sc >= floor]
-        if not passing and best_eval >= min_abs_cp - 20:
-            passing = [max(scored, key=lambda pair: (pair[1], pair[0].count))]
-        if not passing:
-            continue
-
-        passing.sort(key=lambda pair: (-pair[1], -pair[0].count, pair[0].uci))
-        passing = passing[: _max_kept_moves_for_ply(u_ply)]
-
-        best_uci = passing[0][0].uci
-        weighted: list[tuple[EdgeStats, int, int]] = []
-        raw_weights: list[tuple[int, float]] = []
-        for idx, (edge, sc) in enumerate(passing):
-            diff = max(0, best_eval - sc)
-            eval_factor = math.exp(-diff / 12.0)
-            perf = (edge.stm_points_x2 + 12.0) / (2.0 * edge.count + 24.0) if edge.count > 0 else 0.55
-            pop = math.log1p(edge.count) / math.log1p(500.0) if edge.count > 0 else 0.45
-            score_w = 10000.0 * eval_factor * (0.70 + 0.30 * perf) * (0.75 + 0.25 * min(1.0, pop))
-            if edge.uci == best_uci:
-                score_w *= 1.15
-            raw_weights.append((idx, max(1.0, min(float(MAX_WEIGHT), score_w))))
-
-        # Guarantee the SF-top move wins strict BookRandom=false weight comparison.
-        top_other = max((w for idx, w in raw_weights[1:]), default=0.0)
-        for idx, w in raw_weights:
-            edge, sc = passing[idx]
-            int_w = int(round(w))
-            if idx == 0 and top_other > 0:
-                int_w = max(int_w, min(MAX_WEIGHT, int(round(top_other)) + 1))
-            int_w = max(1, min(MAX_WEIGHT, int_w))
-            weighted.append((edge, int_w, sc))
-        selected[u] = weighted
-
-    def _reachable_entries(cur_selected: dict[int, list[tuple[EdgeStats, int, int]]]):
-        reach: set[int] = {dag.root_key}
-        q: deque[int] = deque([dag.root_key])
-        node_depth: dict[int, int] = {dag.root_key: 0}
-        while q:
-            u = q.popleft()
-            d = node_depth[u]
-            for edge, _, _ in cur_selected.get(u, []):
-                v = edge.child_key
-                if v not in reach:
-                    reach.add(v)
-                    node_depth[v] = d + 1
-                    q.append(v)
-        recs: list[tuple[int, int, int, int, int, int]] = []
-        for u in reach:
-            for edge, w, sc in cur_selected.get(u, []):
-                recs.append((u, edge.encoded_move, w, sc, node_depth[u], edge.count))
-        return recs
-
-    recs = _reachable_entries(selected)
+        weighted = _select_weighted_node_moves(dag.min_ply[u], scored, tolerance_cp, min_abs_cp)
+        if weighted:
+            selected[u] = weighted
     max_records = max_size_bytes // polyglot.RECORD_STRUCT.size
-    if len(recs) > max_records:
-        # Iteratively prune lowest-priority deepest leaves first until within byte budget.
-        while len(recs) > max_records:
-            leaf_candidates = sorted(
-                ((u, edge_w[1], edge_w[0].count, edge_w[0].uci)
-                 for u, elist in selected.items()
-                 for edge_w in elist
-                 if edge_w[0].child_key not in selected),
-                key=lambda item: (-dag.min_ply.get(item[0], 0), item[1], item[2], item[3]),
-            )
-            if not leaf_candidates:
-                break
-            drop_target = max(1, min(len(leaf_candidates), len(recs) - max_records))
-            drops_by_node: dict[int, set[str]] = {}
-            for u, _, _, uci in leaf_candidates[:drop_target]:
-                drops_by_node.setdefault(u, set()).add(uci)
-            for u, drop_ucis in drops_by_node.items():
-                remaining = [item for item in selected[u] if item[0].uci not in drop_ucis]
-                if remaining:
-                    selected[u] = remaining
-                else:
-                    del selected[u]
-            recs = _reachable_entries(selected)
-
+    recs = _trim_selected_to_budget(dag, selected, max_records)
     return [(u, enc_mv, w, 0) for u, enc_mv, w, _, _, _ in recs]
 
 
