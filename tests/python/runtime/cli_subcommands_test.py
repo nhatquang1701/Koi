@@ -741,6 +741,7 @@ class CliSubcommandsTest(unittest.TestCase):
         self.assertEqual(hce_nnue.stderr, "")
         self.assertIn("NNUE : inactive (EvalMode=hce)", hce_nnue.stdout)
 
+    def test_inline_cmd_session_and_options_batch(self) -> None:
         makemove_undo = self._run(
             [
                 "--hce",
@@ -1056,6 +1057,39 @@ class CliSubcommandsTest(unittest.TestCase):
             self.assertEqual(profile_eq["hash_mb"], 24)
             self.assertEqual(profile_eq["positions"][0]["hash_mb"], 24)
 
+        for bad_limit_args in (
+            ["--hce", "--limit", "0"],
+            ["--hce", "--limit=abc"],
+            ["--hce", "--limit="],
+        ):
+            bad_limit = subprocess.run(
+                [str(bench_exe), *bad_limit_args],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(bad_limit.returncode, 2, bad_limit.stdout)
+
+        bad_bench_hash = subprocess.run(
+            [str(bench_exe), "--hce", "--hash", "0"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(bad_bench_hash.returncode, 2, bad_bench_hash.stdout)
+
+        empty_bench_hash = subprocess.run(
+            [str(bench_exe), "--hce", "--hash="],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(empty_bench_hash.returncode, 2, empty_bench_hash.stdout)
+
+    def test_koi_bench_epd_and_limit_cli(self) -> None:
+        bench_exe = _resolve_tool("KOI_BENCH_EXE", "koi-bench", self.engine)
+        with tempfile.TemporaryDirectory() as bench_tmp:
+            bench_dir = pathlib.Path(bench_tmp)
             epd_file = bench_dir / "suite.epd"
             epd_file.write_text(
                 '6k1/5ppp/8/8/8/8/8/3R2K1 w - - bm Rd8#; id "BackRankMate";\n'
@@ -1202,35 +1236,6 @@ class CliSubcommandsTest(unittest.TestCase):
             self.assertIn(" limit 2", bench_limit2.stdout)
             limit2_rows = [line for line in bench_limit2.stdout.splitlines() if line.startswith("position ")]
             self.assertEqual(len(limit2_rows), 2, bench_limit2.stdout)
-
-        for bad_limit_args in (
-            ["--hce", "--limit", "0"],
-            ["--hce", "--limit=abc"],
-            ["--hce", "--limit="],
-        ):
-            bad_limit = subprocess.run(
-                [str(bench_exe), *bad_limit_args],
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            self.assertEqual(bad_limit.returncode, 2, bad_limit.stdout)
-
-        bad_bench_hash = subprocess.run(
-            [str(bench_exe), "--hce", "--hash", "0"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        self.assertEqual(bad_bench_hash.returncode, 2, bad_bench_hash.stdout)
-
-        empty_bench_hash = subprocess.run(
-            [str(bench_exe), "--hce", "--hash="],
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        self.assertEqual(empty_bench_hash.returncode, 2, empty_bench_hash.stdout)
 
     def test_developer_tool_help_and_version_flags(self) -> None:
         perft_exe = _resolve_tool("KOI_PERFT_EXE", "koi-perft", self.engine)
