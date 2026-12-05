@@ -863,10 +863,8 @@ class CliSubcommandsTest(unittest.TestCase):
             self.assertEqual(bad.returncode, 2, bad.stdout)
             self.assertIn(expected_err, bad.stderr)
 
-    def test_developer_tool_cli_subcommands(self) -> None:
+    def test_koi_perft_cli_subcommands(self) -> None:
         perft_exe = _resolve_tool("KOI_PERFT_EXE", "koi-perft", self.engine)
-        replay_exe = _resolve_tool("KOI_REPLAY_EXE", "koi-replay", self.engine)
-        bench_exe = _resolve_tool("KOI_BENCH_EXE", "koi-bench", self.engine)
 
         help_perft = subprocess.run([str(perft_exe), "--help"], capture_output=True, text=True, timeout=15)
         self.assertEqual(help_perft.returncode, 0, help_perft.stderr)
@@ -960,6 +958,9 @@ class CliSubcommandsTest(unittest.TestCase):
         self.assertEqual(neg_perft.returncode, 1, neg_perft.stdout)
         self.assertIn("non-negative integer", neg_perft.stderr)
 
+    def test_koi_replay_cli_subcommands(self) -> None:
+        replay_exe = _resolve_tool("KOI_REPLAY_EXE", "koi-replay", self.engine)
+
         help_replay = subprocess.run([str(replay_exe), "--help"], capture_output=True, text=True, timeout=15)
         self.assertEqual(help_replay.returncode, 0, help_replay.stderr)
         self.assertIn("usage: koi-replay", help_replay.stdout)
@@ -993,6 +994,9 @@ class CliSubcommandsTest(unittest.TestCase):
         )
         self.assertEqual(replay_bad_pgn.returncode, 2, replay_bad_pgn.stdout)
         self.assertIn("illegal move:", replay_bad_pgn.stderr)
+
+    def test_koi_bench_cli_subcommands(self) -> None:
+        bench_exe = _resolve_tool("KOI_BENCH_EXE", "koi-bench", self.engine)
 
         help_bench = subprocess.run([str(bench_exe), "--help"], capture_output=True, text=True, timeout=15)
         self.assertEqual(help_bench.returncode, 0, help_bench.stderr)
@@ -1225,6 +1229,10 @@ class CliSubcommandsTest(unittest.TestCase):
         )
         self.assertEqual(empty_bench_hash.returncode, 2, empty_bench_hash.stdout)
 
+    def test_developer_tool_help_and_version_flags(self) -> None:
+        perft_exe = _resolve_tool("KOI_PERFT_EXE", "koi-perft", self.engine)
+        replay_exe = _resolve_tool("KOI_REPLAY_EXE", "koi-replay", self.engine)
+        bench_exe = _resolve_tool("KOI_BENCH_EXE", "koi-bench", self.engine)
         eval_features_exe = _resolve_tool("KOI_EVAL_FEATURES_EXE", "koi-eval-features", self.engine)
         nnue_fixture_exe = _resolve_tool("KOI_NNUE_FIXTURE_EXE", "koi-nnue-fixture", self.engine)
         for tool_exe, expected_prefix in (
@@ -1251,6 +1259,11 @@ class CliSubcommandsTest(unittest.TestCase):
                 self.assertTrue(line.startswith(f"{stem} "), f"{stem} {flag}: {line!r}")
                 self.assertIn("(", line)
                 self.assertIn(")", line)
+
+    def test_nnue_fixture_and_eval_features_cli_subcommands(self) -> None:
+        bench_exe = _resolve_tool("KOI_BENCH_EXE", "koi-bench", self.engine)
+        eval_features_exe = _resolve_tool("KOI_EVAL_FEATURES_EXE", "koi-eval-features", self.engine)
+        nnue_fixture_exe = _resolve_tool("KOI_NNUE_FIXTURE_EXE", "koi-nnue-fixture", self.engine)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             v9_path = pathlib.Path(tmpdir) / "fixture-v9.nnue"
