@@ -839,9 +839,8 @@ class MoveAnnotationTests(unittest.TestCase):
                 engine_options={},
             )
 
-    def test_annotate_pgn_evaluator_env_flags(self):
-        import tools.measurement.annotate_pgn as annotate_pgn
-
+    @staticmethod
+    def _write_fake_koi_env_engine(tmp: Path) -> Path:
         fake_koi = """
 import json
 import os
@@ -876,21 +875,23 @@ for raw in sys.stdin:
     elif line == "quit":
         break
 """.lstrip()
+        script = tmp / "fake_koi_env.py"
+        script.write_text(fake_koi, encoding="utf-8")
+        if sys.platform == "win32":
+            engine_cmd = tmp / "fake_koi_env.cmd"
+            engine_cmd.write_text(f'@"{sys.executable}" "{script}"\n', encoding="utf-8")
+            return engine_cmd
+        engine_cmd = tmp / "fake_koi_env.sh"
+        engine_cmd.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}"\n', encoding="utf-8")
+        engine_cmd.chmod(0o755)
+        return engine_cmd
+
+    def test_annotate_pgn_evaluator_env_flags(self):
+        import tools.measurement.annotate_pgn as annotate_pgn
 
         with tempfile.TemporaryDirectory(prefix="koi annotate env ") as temporary_directory:
             tmp = Path(temporary_directory)
-            script = tmp / "fake_koi_env.py"
-            script.write_text(fake_koi, encoding="utf-8")
-            if sys.platform == "win32":
-                engine_cmd = tmp / "fake_koi_env.cmd"
-                engine_cmd.write_text(f'@"{sys.executable}" "{script}"\n', encoding="utf-8")
-            else:
-                engine_cmd = tmp / "fake_koi_env.sh"
-                engine_cmd.write_text(
-                    f'#!/bin/sh\nexec "{sys.executable}" "{script}"\n',
-                    encoding="utf-8",
-                )
-                engine_cmd.chmod(0o755)
+            engine_cmd = self._write_fake_koi_env_engine(tmp)
             pgn_path = tmp / "game.pgn"
             pgn_path.write_text('[Result "*"]\n\n1. e4 *\n', encoding="utf-8")
             eval_file = tmp / "sample.nnue"
@@ -902,19 +903,10 @@ for raw in sys.stdin:
                 os.environ.pop("KOI_EVALUATOR", None)
                 os.environ.pop("KOI_NNUE_PATH", None)
                 self.assertEqual(
-                    annotate_pgn.main(
-                        [
-                            "--pgn",
-                            str(pgn_path),
-                            "--koi",
-                            str(engine_cmd),
-                            "--hce",
-                            "--depth",
-                            "2",
-                            "--output-json",
-                            str(out_hce),
-                        ]
-                    ),
+                    annotate_pgn.main([
+                        "--pgn", str(pgn_path), "--koi", str(engine_cmd),
+                        "--hce", "--depth", "2", "--output-json", str(out_hce),
+                    ]),
                     0,
                 )
             hce_payload = json.loads(out_hce.read_text(encoding="utf-8"))
@@ -927,20 +919,11 @@ for raw in sys.stdin:
             out_nnue = tmp / "nnue.json"
             with mock.patch.dict(os.environ, {"KOI_TEST_ENV_LOG": str(env_log)}, clear=False):
                 self.assertEqual(
-                    annotate_pgn.main(
-                        [
-                            "--pgn",
-                            str(pgn_path),
-                            "--koi",
-                            str(engine_cmd),
-                            "--eval-file",
-                            str(eval_file),
-                            "--depth",
-                            "2",
-                            "--output-json",
-                            str(out_nnue),
-                        ]
-                    ),
+                    annotate_pgn.main([
+                        "--pgn", str(pgn_path), "--koi", str(engine_cmd),
+                        "--eval-file", str(eval_file), "--depth", "2",
+                        "--output-json", str(out_nnue),
+                    ]),
                     0,
                 )
             nnue_payload = json.loads(out_nnue.read_text(encoding="utf-8"))
@@ -953,33 +936,14 @@ for raw in sys.stdin:
                 {"KOI_EVALUATOR": "nnue", "KOI_NNUE_PATH": str(eval_file.resolve())},
             )
 
-            self.assertEqual(
-                annotate_pgn.main(
-                    [
-                        "--pgn",
-                        str(pgn_path),
-                        "--koi",
-                        str(engine_cmd),
-                        "--hce",
-                        "--eval-file",
-                        str(eval_file),
-                    ]
-                ),
-                2,
-            )
-            self.assertEqual(
-                annotate_pgn.main(
-                    [
-                        "--pgn",
-                        str(pgn_path),
-                        "--koi",
-                        str(engine_cmd),
-                        "--eval-file",
-                        str(tmp / "missing.nnue"),
-                    ]
-                ),
-                2,
-            )
+            for bad_flags in (
+                ["--hce", "--eval-file", str(eval_file)],
+                ["--eval-file", str(tmp / "missing.nnue")],
+            ):
+                self.assertEqual(
+                    annotate_pgn.main(["--pgn", str(pgn_path), "--koi", str(engine_cmd), *bad_flags]),
+                    2,
+                )
 
     def test_resolve_koi_env_and_oracle_book_audit_cli_flags(self):
         import tools.measurement.book_audit as book_audit

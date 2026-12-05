@@ -402,7 +402,8 @@ class UciBenchmarkReportTest(unittest.TestCase):
         self.assertIsNone(rss._handle)
         self.assertEqual(summary["bytes"], 1024)
 
-    def test_evaluator_flags_forward_env_only_to_koi_and_reject_invalid_inputs(self):
+    @staticmethod
+    def _write_fake_bench_wrappers(temp: Path) -> dict[str, Path]:
         fake_engine = """
 import json
 import os
@@ -434,40 +435,41 @@ for raw in sys.stdin:
     elif line == "quit":
         break
 """.lstrip()
+        script = temp / "fake_bench.py"
+        script.write_text(fake_engine, encoding="utf-8")
+        wrappers: dict[str, Path] = {}
+        for role in ("koi", "stockfish"):
+            if sys.platform == "win32":
+                cmd = temp / f"{role}.cmd"
+                cmd.write_text(f'@"{sys.executable}" "{script}" {role}\n', encoding="utf-8")
+            else:
+                cmd = temp / f"{role}.sh"
+                cmd.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" {role}\n', encoding="utf-8")
+                cmd.chmod(0o755)
+            wrappers[role] = cmd
+        return wrappers
 
+    def test_evaluator_flags_forward_env_only_to_koi_and_reject_invalid_inputs(self):
         with tempfile.TemporaryDirectory(prefix="koi bench env ") as temp_dir:
             temp = Path(temp_dir)
-            script = temp / "fake_bench.py"
-            script.write_text(fake_engine, encoding="utf-8")
-            wrappers: dict[str, Path] = {}
-            for role in ("koi", "stockfish"):
-                if sys.platform == "win32":
-                    cmd = temp / f"{role}.cmd"
-                    cmd.write_text(f'@"{sys.executable}" "{script}" {role}\n', encoding="utf-8")
-                else:
-                    cmd = temp / f"{role}.sh"
-                    cmd.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" {role}\n', encoding="utf-8")
-                    cmd.chmod(0o755)
-                wrappers[role] = cmd
-
+            wrappers = self._write_fake_bench_wrappers(temp)
             corpus_path = temp / "one.fen"
             corpus_path.write_text("8/8/8/8/8/8/8/K6k w - - 0 1\n", encoding="utf-8")
             eval_file = temp / "net.nnue"
             eval_file.write_bytes(b"KOI-NNUE")
             env_log = temp / "env.jsonl"
+            base_args = [
+                "--koi", str(wrappers["koi"]),
+                "--stockfish", str(wrappers["stockfish"]),
+                "--fen-corpus", str(corpus_path),
+                "--source-revision", "abc1234",
+            ]
 
             with mock.patch.dict(os.environ, {"BENCH_ENV_LOG": str(env_log)}, clear=False):
                 os.environ.pop("KOI_EVALUATOR", None)
                 os.environ.pop("KOI_NNUE_PATH", None)
                 self.assertEqual(
-                    uci_benchmark.main([
-                        "--koi", str(wrappers["koi"]),
-                        "--stockfish", str(wrappers["stockfish"]),
-                        "--fen-corpus", str(corpus_path),
-                        "--source-revision", "abc1234",
-                        "--output", str(temp / "hce.json"),
-                        "--hce",
-                    ]),
+                    uci_benchmark.main([*base_args, "--output", str(temp / "hce.json"), "--hce"]),
                     0,
                 )
             entries = [json.loads(line) for line in env_log.read_text(encoding="utf-8").splitlines()]
@@ -480,11 +482,7 @@ for raw in sys.stdin:
             with mock.patch.dict(os.environ, {"BENCH_ENV_LOG": str(env_log)}, clear=False):
                 self.assertEqual(
                     uci_benchmark.main([
-                        "--koi", str(wrappers["koi"]),
-                        "--stockfish", str(wrappers["stockfish"]),
-                        "--fen-corpus", str(corpus_path),
-                        "--source-revision", "abc1234",
-                        "--output", str(temp / "nnue.json"),
+                        *base_args, "--output", str(temp / "nnue.json"),
                         "--koi-eval-file", str(eval_file),
                     ]),
                     0,
@@ -499,26 +497,13 @@ for raw in sys.stdin:
                 )
             )
 
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as missing:
-                uci_benchmark.main([
-                    "--koi", str(wrappers["koi"]),
-                    "--stockfish", str(wrappers["stockfish"]),
-                    "--fen-corpus", str(corpus_path),
-                    "--source-revision", "abc1234",
-                    "--output", str(temp / "missing.json"),
-                    "--koi-eval-file", str(temp / "missing.nnue"),
-                ])
-            self.assertEqual(missing.exception.code, 2)
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as conflict:
-                uci_benchmark.main([
-                    "--koi", str(wrappers["koi"]),
-                    "--stockfish", str(wrappers["stockfish"]),
-                    "--fen-corpus", str(corpus_path),
-                    "--source-revision", "abc1234",
-                    "--output", str(temp / "conflict.json"),
-                    "--hce", "--koi-eval-file", str(eval_file),
-                ])
-            self.assertEqual(conflict.exception.code, 2)
+            for out_name, bad_flags in (
+                ("missing.json", ["--koi-eval-file", str(temp / "missing.nnue")]),
+                ("conflict.json", ["--hce", "--koi-eval-file", str(eval_file)]),
+            ):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+                    uci_benchmark.main([*base_args, "--output", str(temp / out_name), *bad_flags])
+                self.assertEqual(raised.exception.code, 2)
 
     def test_ram_bytes_uses_sysctl_on_darwin(self):
         with mock.patch.object(uci_benchmark.sys, "platform", "darwin"), \
