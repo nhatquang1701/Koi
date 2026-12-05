@@ -2075,6 +2075,114 @@ def main_v4_dual(args, rng) -> int:
     return 0
 
 
+def _train_v4_model(
+    model,
+    indices,
+    offsets,
+    buckets,
+    scores,
+    targets,
+    train_order,
+    val_order,
+    pad_length: int,
+    prepacked,
+    args,
+    device,
+    rng,
+) -> int:
+    if args.float_in is not None:
+        model.load_state_dict(torch.load(args.float_in, map_location="cpu"))
+        log(f"loaded float checkpoint {args.float_in}; skipping training")
+    model.to(device)
+
+    v4_param_groups = build_feature_head_param_groups(
+        model, args.learning_rate, args.feature_lr_scale
+    )
+    optimizer = torch.optim.AdamW(
+        v4_param_groups, lr=args.learning_rate, weight_decay=args.weight_decay
+    )
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer, T_max=max(1, args.epochs)
+    )
+    loss_fn = nn.SmoothL1Loss()
+    epochs = args.epochs if args.float_in is None else 0
+    tracker = BestCheckpointTracker()
+    for epoch in range(epochs):
+        model.train()
+        epoch_started = time.time()
+        total = 0.0
+        seen = 0
+        permutation = rng.permutation(train_order)
+        for flat, weights, batch_buckets, batch_targets in batches(
+            indices, offsets, buckets, targets, permutation, args.batch_size, pad_length,
+            prepacked=prepacked
+        ):
+            flat = flat.to(device)
+            weights = weights.to(device)
+            batch_buckets = batch_buckets.to(device)
+            batch_targets = batch_targets.to(device)
+            optimizer.zero_grad(set_to_none=True)
+            prediction = model(flat, weights, batch_buckets)
+            loss = compute_training_loss(
+                prediction, batch_targets, args.loss, args.wdl_scale,
+                args.wdl_power, loss_fn
+            )
+            loss.backward()
+            optimizer.step()
+            with torch.no_grad():
+                model.feature.weight.clamp_(-255.0, 255.0)
+            total += float(loss.detach()) * flat.shape[0]
+            seen += flat.shape[0]
+        prediction = validate(model, indices, offsets, buckets, scores, val_order,
+                              args.batch_size, pad_length, device=device, prepacked=prepacked)
+        val_mae = float(np.mean(np.abs(prediction - scores[val_order])))
+        val_loss = float(np.mean(np.abs(prediction / TARGET_SCALE -
+                                        scores[val_order] / TARGET_SCALE)))
+        log(
+            f"epoch {epoch + 1}/{epochs} train_loss {total / max(seen, 1):.5f} "
+            f"val_loss {val_loss:.5f} val_mae_cp {val_mae:.1f} "
+            f"time {time.time() - epoch_started:.1f}s"
+        )
+        scheduler.step()
+        if tracker.observe(epoch + 1, val_mae, model, args.early_stop_patience):
+            break
+
+    tracker.finalize(model, device, args.float_out,
+                     saved_prefix="wrote float checkpoint")
+    return epochs
+
+
+def _select_v4_quantization(model, indices, offsets, buckets, scores, tune_order, args):
+    best = None
+    output_weight = model.output_weight.detach().numpy().astype(np.float64)
+    output_bias = model.output_bias.detach().numpy().astype(np.float64)
+    for hidden_shift in args.hidden_shifts:
+        params = quantize_v4(model, hidden_shift, 0)
+        hidden = hidden_activations(params, indices, offsets, tune_order, args.hidden_units)
+        for output_shift in args.output_shifts:
+            for out_scale in args.output_scales:
+                eff_scale = TARGET_SCALE * float(out_scale)
+                params["output_weights"] = np.clip(
+                    np.rint(output_weight
+                            * eff_scale * (2.0**output_shift) / (2.0 ** (2 * hidden_shift))),
+                    -W2_LIMIT, W2_LIMIT,
+                ).astype(np.int64)
+                params["output_bias"] = np.rint(
+                    output_bias * eff_scale * (2.0**output_shift)
+                ).astype(np.int64)
+                params["output_shift"] = output_shift
+                candidate = integer_scores(params, hidden, buckets[tune_order], args.hidden_units)
+                mae = float(np.mean(np.abs(candidate - scores[tune_order])))
+                log(f"quantization v4 s1={hidden_shift} k3={output_shift} scale={out_scale:.2f} val_mae_cp {mae:.1f}")
+                if best is None or mae < best[0]:
+                    best = (mae, hidden_shift, output_shift, {
+                        key: (value.copy() if isinstance(value, np.ndarray) else value)
+                        for key, value in params.items()
+                    })
+    assert best is not None
+    return best
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if torch is None:
@@ -2137,95 +2245,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"train_nnue_koi.py: {error}", file=sys.stderr)
             return 2
         log(f"warm-started v4 from {[str(p) for p in args.init_nnue]}")
-    if args.float_in is not None:
-        model.load_state_dict(torch.load(args.float_in, map_location="cpu"))
-        log(f"loaded float checkpoint {args.float_in}; skipping training")
-    model.to(device)
-
-    v4_param_groups = build_feature_head_param_groups(
-        model, args.learning_rate, args.feature_lr_scale
+    epochs = _train_v4_model(
+        model, indices, offsets, buckets, scores, targets, train_order, val_order,
+        pad_length, prepacked, args, device, rng,
     )
-    optimizer = torch.optim.AdamW(
-        v4_param_groups, lr=args.learning_rate, weight_decay=args.weight_decay
-    )
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-        optimizer, T_max=max(1, args.epochs)
-    )
-    loss_fn = nn.SmoothL1Loss()
-    epochs = args.epochs if args.float_in is None else 0
-    tracker = BestCheckpointTracker()
-    for epoch in range(epochs):
-        model.train()
-        epoch_started = time.time()
-        total = 0.0
-        seen = 0
-        permutation = rng.permutation(train_order)
-        for flat, weights, batch_buckets, batch_targets in batches(
-            indices, offsets, buckets, targets, permutation, args.batch_size, pad_length,
-            prepacked=prepacked
-        ):
-            flat = flat.to(device)
-            weights = weights.to(device)
-            batch_buckets = batch_buckets.to(device)
-            batch_targets = batch_targets.to(device)
-            optimizer.zero_grad(set_to_none=True)
-            prediction = model(flat, weights, batch_buckets)
-            loss = compute_training_loss(
-                prediction, batch_targets, args.loss, args.wdl_scale,
-                args.wdl_power, loss_fn
-            )
-            loss.backward()
-            optimizer.step()
-            with torch.no_grad():
-                model.feature.weight.clamp_(-255.0, 255.0)
-            total += float(loss.detach()) * flat.shape[0]
-            seen += flat.shape[0]
-        prediction = validate(model, indices, offsets, buckets, scores, val_order,
-                              args.batch_size, pad_length, device=device, prepacked=prepacked)
-        val_mae = float(np.mean(np.abs(prediction - scores[val_order])))
-        val_loss = float(np.mean(np.abs(prediction / TARGET_SCALE -
-                                        scores[val_order] / TARGET_SCALE)))
-        log(
-            f"epoch {epoch + 1}/{epochs} train_loss {total / max(seen, 1):.5f} "
-            f"val_loss {val_loss:.5f} val_mae_cp {val_mae:.1f} "
-            f"time {time.time() - epoch_started:.1f}s"
-        )
-        scheduler.step()
-        if tracker.observe(epoch + 1, val_mae, model, args.early_stop_patience):
-            break
-
-    tracker.finalize(model, device, args.float_out,
-                     saved_prefix="wrote float checkpoint")
 
     tune_order = val_order if val_order.size <= args.tune_samples else \
         rng.choice(val_order, size=args.tune_samples, replace=False)
-    best = None
-    for hidden_shift in args.hidden_shifts:
-        params = quantize_v4(model, hidden_shift, 0)
-        hidden = hidden_activations(params, indices, offsets, tune_order, args.hidden_units)
-        for output_shift in args.output_shifts:
-            for out_scale in args.output_scales:
-                eff_scale = TARGET_SCALE * float(out_scale)
-                params["output_weights"] = np.clip(
-                    np.rint(model.output_weight.detach().numpy().astype(np.float64)
-                            * eff_scale * (2.0**output_shift) / (2.0 ** (2 * hidden_shift))),
-                    -W2_LIMIT, W2_LIMIT,
-                ).astype(np.int64)
-                params["output_bias"] = np.rint(
-                    model.output_bias.detach().numpy().astype(np.float64)
-                    * eff_scale * (2.0**output_shift)
-                ).astype(np.int64)
-                params["output_shift"] = output_shift
-                candidate = integer_scores(params, hidden, buckets[tune_order], args.hidden_units)
-                mae = float(np.mean(np.abs(candidate - scores[tune_order])))
-                log(f"quantization v4 s1={hidden_shift} k3={output_shift} scale={out_scale:.2f} val_mae_cp {mae:.1f}")
-                if best is None or mae < best[0]:
-                    best = (mae, hidden_shift, output_shift, {
-                        key: (value.copy() if isinstance(value, np.ndarray) else value)
-                        for key, value in params.items()
-                    })
-    assert best is not None
-    mae, hidden_shift, output_shift, params = best
+    mae, hidden_shift, output_shift, params = _select_v4_quantization(
+        model, indices, offsets, buckets, scores, tune_order, args
+    )
     log(f"selected v4 s1={hidden_shift} k3={output_shift} val_mae_cp {mae:.1f}")
 
     float_mae = float(np.mean(np.abs(
