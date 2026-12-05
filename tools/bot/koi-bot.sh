@@ -290,7 +290,8 @@ install_engine() {
         return 1
     fi
 
-    tmp="$(mktemp -d)"
+    ensure_dirs
+    tmp="$(mktemp -d "$ENGINE_DIR/.install.XXXXXX")"
     WORK_TMP="$tmp"
     curl -fsSL -o "$tmp/package.tar.gz" "$url"
     if [ -n "$sidecar" ]; then
@@ -302,15 +303,17 @@ install_engine() {
         verify_sha256 "$tmp/package.tar.gz" "$digest" "$tag"
     fi
 
-    local tar_entries
+    local tar_entries stage_dir="$tmp/stage"
+    mkdir -p "$stage_dir"
     tar_entries="$(tar -tzf "$tmp/package.tar.gz")"
-    tar -xzf "$tmp/package.tar.gz" -C "$ENGINE_DIR"
-    if [ ! -f "$ENGINE_DIR/koi" ] && [ -f "$ENGINE_DIR/koi-engine" ]; then
-        mv "$ENGINE_DIR/koi-engine" "$ENGINE_DIR/koi"
+    tar -xzf "$tmp/package.tar.gz" -C "$stage_dir"
+    if [ ! -f "$stage_dir/koi" ] && [ -f "$stage_dir/koi-engine" ]; then
+        mv "$stage_dir/koi-engine" "$stage_dir/koi"
     fi
-    chmod +x "$ENGINE_DIR"/koi 2>/dev/null || true
+    [ -f "$stage_dir/koi" ] || die "release $tag archive did not contain a koi executable"
+    chmod +x "$stage_dir/koi"
 
-    local net_url net_digest installed_net=""
+    local net_url net_digest staged_net="" installed_net=""
     net_url="$(asset_url ".nnue" "$json")"
     net_digest="$(asset_digest ".nnue" "$json")"
     if [ -n "$net_url" ]; then
@@ -318,22 +321,46 @@ install_engine() {
         if [ -n "$net_digest" ]; then
             verify_sha256 "$tmp/net.nnue" "$net_digest" "$tag (.nnue)"
         fi
-        mv -f "$tmp/net.nnue" "$NET"
-        installed_net="$NET"
-    elif printf '%s\n' "$tar_entries" | grep -Eq '^(\./)?koi\.nnue$'; then
-        installed_net="$NET"
-    elif printf '%s\n' "$tar_entries" | grep -Eq '^(\./)?nnue/koi\.nnue$' && [ -f "$ENGINE_DIR/nnue/koi.nnue" ]; then
-        cp "$ENGINE_DIR/nnue/koi.nnue" "$tmp/net.nnue"
-        mv -f "$tmp/net.nnue" "$NET"
-        installed_net="$NET"
+        staged_net="$tmp/net.nnue"
+    elif printf '%s\n' "$tar_entries" | grep -Eq '^(\./)?koi\.nnue$' && [ -f "$stage_dir/koi.nnue" ]; then
+        staged_net="$stage_dir/koi.nnue"
+    elif printf '%s\n' "$tar_entries" | grep -Eq '^(\./)?nnue/koi\.nnue$' && [ -f "$stage_dir/nnue/koi.nnue" ]; then
+        staged_net="$stage_dir/nnue/koi.nnue"
     fi
 
-    if [ -x "$ENGINE" ] && [ -f "$NET" ] && "$ENGINE" --help 2>/dev/null | grep -q 'nnue \[path\]'; then
-        "$ENGINE" nnue "$NET" >/dev/null ||
-            die "NNUE payload checksum verification failed for $NET"
+    # Verify the staged payload before touching the live engine directory.
+    if [ -n "$staged_net" ] && [ -x "$stage_dir/koi" ] && "$stage_dir/koi" --help 2>/dev/null | grep -q 'nnue \[path\]'; then
+        "$stage_dir/koi" nnue "$staged_net" >/dev/null ||
+            die "NNUE payload checksum verification failed for $staged_net"
     fi
 
-    printf '%s' "$tag" > "$VERSION_FILE"
+    if [ "${FORCE:-0}" != "1" ] && bot_is_playing; then
+        log "update: a game started during download; deferring installation of $tag"
+        return 1
+    fi
+
+    # Atomic rename on the same filesystem keeps any running engine process on
+    # its original inode instead of overwriting it in place.
+    mv -f "$stage_dir/koi" "$ENGINE"
+    if [ -n "$staged_net" ]; then
+        mv -f "$staged_net" "$NET"
+        installed_net="$NET"
+    fi
+    local item base
+    for item in "$stage_dir"/*; do
+        [ -e "$item" ] || continue
+        base="$(basename "$item")"
+        case "$base" in
+            koi|koi.nnue|nnue) continue ;;
+        esac
+        if [ -d "$item" ]; then
+            rm -rf "$ENGINE_DIR/$base"
+        fi
+        mv -f "$item" "$ENGINE_DIR/$base"
+    done
+
+    printf '%s' "$tag" > "$tmp/VERSION"
+    mv -f "$tmp/VERSION" "$VERSION_FILE"
     log "installed engine $tag${installed_net:+ with $(basename "$NET")}"
     return 0
 }
@@ -391,6 +418,16 @@ cmd_update() {
         shift
     done
     ensure_dirs
+    if [ "$FORCE" != "1" ]; then
+        if [ -f "$SPRT_HOLD_FILE" ]; then
+            log "update: SPRT mode is ON ($(cat "$SPRT_HOLD_FILE" 2>/dev/null || echo active)); deferring update"
+            return 0
+        fi
+        if bot_is_playing; then
+            log "update: a game is in progress; deferring update until the next check"
+            return 0
+        fi
+    fi
     local tag before changed=1
     before="$(installed_version)"
     tag="$(latest_tag)"
@@ -401,9 +438,13 @@ cmd_update() {
     install_engine && changed=0
     if [ "$changed" = "0" ]; then
         write_config
-        if bot_loaded || [ -n "$(bot_pid)" ]; then
-            log "restarting the bot on $tag"
-            cmd_restart
+        if bot_loaded || [ -n "$(bot_processes)" ]; then
+            if [ "$FORCE" != "1" ] && bot_is_playing; then
+                log "update: a game started before restart; deferring bot restart until the next check"
+            else
+                log "restarting the bot on $tag"
+                cmd_restart
+            fi
         fi
     fi
     log "engine $(installed_version) (was $before)" >> "$UPDATE_LOG"

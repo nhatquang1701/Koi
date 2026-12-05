@@ -57,22 +57,25 @@ bot-vs-bot matchmaking enabled (`KOI_BOT_MATCHMAKING=true` by default,
 | `koi-bot.sh stop` | stop the bot and its engine processes |
 | `koi-bot.sh restart` | stop, then start |
 | `koi-bot.sh autostart` | start when idle/lightly loaded; pause under heavy work once any active game finishes |
-| `koi-bot.sh sprt-mode [on\|off\|status]` | toggle SPRT match lock (disables autostart and stops the bot after any active game) |
+| `koi-bot.sh sprt-mode [on\|off\|status]` | toggle SPRT match lock (disables autostart, defers non-forced updates, and stops the bot after any active game) |
 | `koi-bot.sh status` | engine version, net, service state, last log lines |
 | `koi-bot.sh reconfigure` | rewrite `config.yml` from current environment settings |
 | `koi-bot.sh logs [N]` | tail the bot log |
-| `koi-bot.sh update [--force]` | install the newest release and restart only when the tag changed |
+| `koi-bot.sh update [--force]` | stage/verify the newest release and restart only when the tag changed (defers during SPRT mode or live games unless `--force`) |
 | `koi-bot.sh install-launchd` | start at login, restart on crash, check for a new release hourly, and enable idle-aware autostart |
 | `koi-bot.sh uninstall-launchd` | remove those agents |
 
 ## Staying on the newest release
 
 `update` asks GitHub for `releases/latest`, compares the tag with the installed
-`~/koi-bot/engines/VERSION`, and does nothing when they match. When a newer
-release exists it downloads the macOS arm64 package, verifies its SHA-256 hash
-(using the `.sha256` sidecar on legacy releases or GitHub's asset `digest` field
-on v1.2.0+), extracts the engine, verifies the bundled network with
-`koi nnue`, rewrites the config, and restarts the bot.
+`~/koi-bot/engines/VERSION`, and does nothing when they match. Without `--force`,
+it defers whenever SPRT mode is active (`~/koi-bot/sprt-hold`) or a game is in
+progress so hourly updates never disrupt a match or live Lichess game. When a
+newer release exists it downloads the macOS arm64 package, verifies its SHA-256
+hash (using the `.sha256` sidecar on legacy releases or GitHub's asset `digest`
+field on v1.2.0+), extracts and verifies the bundled network with `koi nnue` in
+a same-filesystem staging directory, atomically swaps the files into
+`~/koi-bot/engines`, rewrites the config, and restarts the bot.
 
 `install-launchd` registers three agents:
 

@@ -347,6 +347,9 @@ $koiBotContent = Get-Content -LiteralPath $koiBotScript -Raw
 if ($koiBotContent -notmatch 'koi\\\.nnue\$' -or $koiBotContent -notmatch 'nnue/koi\\\.nnue\$') {
     throw 'tools/bot/koi-bot.sh must handle both flat koi.nnue and legacy nnue/koi.nnue tarball entries without overwriting newer flat networks.'
 }
+if ($koiBotContent -notmatch '(?s)cmd_update\(\).*?SPRT_HOLD_FILE.*?bot_is_playing') {
+    throw 'tools/bot/koi-bot.sh cmd_update must defer during SPRT mode and active games unless --force is given.'
+}
 $makefilePath = Join-Path $repositoryRoot 'Makefile'
 if (-not (Test-Path -LiteralPath $makefilePath -PathType Leaf)) {
     throw "Makefile is missing: $makefilePath"
