@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "koi/detail/root_coordinator.hpp"
 #include "koi/detail/search_constants.hpp"
 #include "koi/detail/search_context.hpp"
 #include "koi/detail/search_stats_support.hpp"
@@ -477,14 +478,16 @@ public:
         window_failed_high = job->window_failed_high.load(std::memory_order_relaxed);
         window_failed_low = false;
         if (!aborted && !window_failed_high && window_alpha > -kInfinity) {
-            const bool has_exact_score_above_alpha = std::any_of(
+            const bool has_completed_score_above_alpha = std::any_of(
                 lines.begin(), lines.end(), [window_alpha](const RootLine& line) {
-                    return line.completed && line.exact && line.score > window_alpha;
+                    return line.completed && line.score > window_alpha;
                 });
-            // A selective full-window line may still be useful for ranking,
-            // but it cannot certify that the aspiration floor was cleared.
-            // Only an exact root line may prevent a fail-low retry.
-            window_failed_low = !has_exact_score_above_alpha;
+            // Match the serial and Lazy SMP drivers: any completed in-window
+            // root line satisfies the aspiration floor even when selective
+            // pruning ran inside the subtree. Requiring `!child_selective_bound`
+            // forced six spurious fail-low retries on every depth >= 4
+            // single-PV RootWorkerPool search.
+            window_failed_low = !has_completed_score_above_alpha;
         }
     }
 
@@ -709,7 +712,7 @@ private:
                                                      &child_lower_bound);
                             child_selective_bound = research_selective_bound;
                             completed_score = !context.aborted &&
-                                score > move_alpha && score < move_beta;
+                                score > research_alpha && score < move_beta;
                             exact_score = score > research_alpha &&
                                 score < move_beta && !child_selective_bound;
                         }
@@ -751,13 +754,13 @@ private:
                         exact_score = score > move_alpha &&
                             score < move_beta && !child_selective_bound;
                     }
-                    // A selective child can return a useful score at the
-                    // aspiration ceiling without proving that the root move
-                    // truly failed high.  Only an authoritative child may
-                    // widen the aspiration window; otherwise a selective
-                    // estimate can repeatedly drive the root away from the
-                    // previous completed score.
-                    if (score >= job->window_beta && !child_selective_bound) {
+                    // Match the serial and Lazy SMP drivers: any root move
+                    // reaching the single-PV aspiration ceiling fails high and
+                    // widens beta instead of leaving window_failed_high unset
+                    // (which otherwise caused run() to misclassify a selective
+                    // fail-high as a fail-low and halve beta in the wrong
+                    // direction).
+                    if (job->window_beta < kInfinity && score >= job->window_beta) {
                         job->window_failed_high.store(true, std::memory_order_relaxed);
                     }
                     if (context.aborted) {
@@ -771,7 +774,7 @@ private:
                     }
 
                     int observed_alpha = job->root_alpha.load(std::memory_order_relaxed);
-                    while (exact_score && score > observed_alpha &&
+                    while (completed_score && score > observed_alpha &&
                            !job->root_alpha.compare_exchange_weak(
                                observed_alpha, score, std::memory_order_relaxed,
                                std::memory_order_relaxed)) {

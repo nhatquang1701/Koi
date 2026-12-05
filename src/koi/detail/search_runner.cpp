@@ -2012,9 +2012,21 @@ void SearchRunner::run_impl() {
                         aborted = true;
                         break;
                     }
+                    int aspiration_anchor = 0;
+                    bool has_aspiration_anchor = false;
+                    if (window_failed_low || window_failed_high) {
+                        for (const RootLine& line : lines) {
+                            if (line.searched &&
+                                (!has_aspiration_anchor || line.score > aspiration_anchor)) {
+                                aspiration_anchor = line.score;
+                                has_aspiration_anchor = true;
+                            }
+                        }
+                    }
                     if (!use_aspiration ||
                         !SearchPolicy::step_aspiration(
-                            aspiration, window_failed_low, window_failed_high, 0, false)) {
+                            aspiration, window_failed_low, window_failed_high,
+                            aspiration_anchor, has_aspiration_anchor)) {
                         break;
                     }
                     aspiration_researched = true;
@@ -2386,24 +2398,16 @@ void SearchRunner::run_impl() {
                     lines[ranked_indices.front()].completed &&
                     lines[ranked_indices.front()].pv.length > 0;
 
-                // Remember completed lines for the next root schedule.
-                // Selective estimates are useful ordering hints when the
-                // iteration also contains an authoritative line.  If an
-                // entire attempted single-PV iteration is selective, do not
-                // replace the previous iteration's queue evidence unless there
-                // is no completed iteration yet and the estimate is serving as
-                // the initial fallback.  MultiPV always updates its per-move
-                // score baseline on publishable iterations so deeper per-move
-                // aspiration windows center on depth d-1 instead of staying
-                // frozen at depth 1.
+                // Remember completed lines for the next root schedule on every
+                // publishable iteration (both single-PV and MultiPV) so deeper
+                // root ordering and per-move aspiration windows track depth
+                // d-1 instead of staying frozen at depth 1 once selective
+                // pruning activates.
                 for (std::size_t index = 0; index < lines.size(); ++index) {
                     if (!lines[index].completed) {
                         continue;
                     }
-                    if (!multi_pv && !authoritative_root_iteration && had_completed_iteration) {
-                        continue;
-                    }
-                    if (multi_pv && !publishable_root_iteration) {
+                    if (!publishable_root_iteration && (multi_pv || had_completed_iteration)) {
                         continue;
                     }
                     if (RootScheduleRecord* record =

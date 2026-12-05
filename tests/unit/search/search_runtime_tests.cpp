@@ -1,15 +1,20 @@
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "koi/detail/search_budget.hpp"
 #include "koi/detail/search_table_access.hpp"
+#include "koi/detail/search_worker_pools.hpp"
+#include "koi/game_state.hpp"
 #include "koi/time_manager.hpp"
 #include "koi/transposition_table.hpp"
 
 #include "koi_test_support.hpp"
+#include "material_evaluator.hpp"
 
 namespace {
 
@@ -115,6 +120,77 @@ void test_table_access_owns_the_generation_advance() {
             "a disabled view must not advance the shared generation");
 }
 
+void test_root_worker_pool_single_pv_aspiration_handles_selective_bounds() {
+    koi::GameState root = koi::GameState::startpos();
+    root.detach_mirror();
+    koi::MoveMetadataList root_moves;
+    root.legal_search_moves_with_metadata(root_moves);
+    require(root_moves.size() >= 2U, "startpos must provide multiple legal root moves");
+
+    std::vector<std::size_t> stable_indices(root_moves.size());
+    for (std::size_t index = 0; index < root_moves.size(); ++index) {
+        stable_indices[index] = index;
+    }
+    const std::vector<int> move_previous_scores(root_moves.size(), 0);
+    const std::vector<bool> move_has_previous(root_moves.size(), false);
+
+    koi::test::MaterialEvaluator evaluator;
+    koi::TranspositionTable table(8);
+    koi::SearchLimits limits;
+    limits.depth = 5;
+    koi::TimeManager time_manager(limits, koi::Color::white);
+    std::atomic_bool stop_requested = false;
+    koi::detail::RootWorkerPool pool(
+        2, evaluator, table, time_manager, stop_requested, nullptr, nullptr, true);
+
+    const auto run_window = [&](const int alpha, const int beta) {
+        std::vector<koi::detail::RootLine> lines(root_moves.size());
+        koi::SearchStats stats{};
+        bool aborted = false;
+        bool failed_low = false;
+        bool failed_high = false;
+        pool.run(root, root_moves, 5, false, stable_indices, lines, true, 0, alpha, beta,
+                 stats, aborted, failed_low, failed_high, move_previous_scores,
+                 move_has_previous, false);
+        require(!aborted, "fixed-depth RootWorkerPool aspiration test must complete");
+        return std::tuple{std::move(lines), stats, failed_low, failed_high};
+    };
+
+    // Case 1: In-window selective search (depth 5 startpos material eval ~ 0).
+    // Must neither fail low nor fail high, and must raise root_alpha for PVS.
+    {
+        const auto [lines, stats, failed_low, failed_high] = run_window(-50, 50);
+        require(!failed_low && !failed_high,
+                "selective in-window RootWorkerPool iteration must not trigger spurious aspiration retries");
+        const bool has_completed = std::any_of(
+            lines.begin(), lines.end(), [](const koi::detail::RootLine& line) {
+                return line.completed && line.score > -50 && line.score < 50;
+            });
+        require(has_completed, "in-window RootWorkerPool run must retain a completed root line");
+        require(stats.root_pvs_searches > 0,
+                "completed selective root line must advance root_alpha so sibling moves use root PVS");
+    }
+
+    // Case 2: Selective fail-high (window well below true ~0 score).
+    // Must report window_failed_high without misclassifying as window_failed_low.
+    {
+        const auto [lines, stats, failed_low, failed_high] = run_window(-200, -100);
+        (void)lines;
+        (void)stats;
+        require(failed_high && !failed_low,
+                "selective score >= window_beta must report fail-high rather than fail-low");
+    }
+
+    // Case 3: Selective fail-low (window well above true ~0 score).
+    {
+        const auto [lines, stats, failed_low, failed_high] = run_window(100, 200);
+        (void)lines;
+        (void)stats;
+        require(failed_low && !failed_high,
+                "selective scores <= window_alpha must report fail-low");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -124,6 +200,8 @@ int main(int argc, char** argv) {
         {"table access generation", test_table_access_owns_the_generation_advance},
         {"local node budget", test_local_budget_rejects_the_first_node_at_the_limit},
         {"shared node budget", test_shared_budget_reservation_is_capped_by_the_global_limit},
+        {"RootWorkerPool selective single-PV aspiration",
+         test_root_worker_pool_single_pv_aspiration_handles_selective_bounds},
     };
     return koi::test::run_tests(tests, argc, argv);
 }
