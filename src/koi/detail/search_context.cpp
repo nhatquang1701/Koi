@@ -1961,6 +1961,8 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
         const int full_child_depth = depth - 1;
         const bool shallow_checked_root = ply == 1 && depth <= 3 &&
             stack.frame(0).in_check;
+        NoInitArray<SearchOrderingTables::QuietHistoryBatch, 1> lmr_history_batch;
+        bool lmr_history_batch_ready = false;
         while (const MoveMetadata* candidate = next_candidate()) {
             const MoveMetadata& metadata = *candidate;
             // The stop flags are already sampled once per node entry
@@ -2011,9 +2013,14 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             int history_score = 0;
             int continuation_score = 0;
             if (need_lmr_history) {
-                const auto history_scores =
-                    ordering.quiet_and_continuation_scores(moving_side, metadata, ensure_history());
-                history_score = metadata.is_capture() ? 0 : history_scores.quiet;
+                if (!lmr_history_batch_ready) [[unlikely]] {
+                    lmr_history_batch_ready = true;
+                    lmr_history_batch[0] =
+                        ordering.prepare_quiet_history_batch(moving_side, ensure_history());
+                }
+                const QuietAndContinuationScores history_scores =
+                    lmr_history_batch[0].quiet_and_continuation_legal(metadata);
+                history_score = history_scores.quiet;
                 continuation_score = history_scores.continuation;
             }
             // The proven-counter-move probe has a single consumer,

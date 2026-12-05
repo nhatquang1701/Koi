@@ -204,6 +204,72 @@ public:
         }
 
         template <bool AllCont, bool SkipLowPly>
+        [[nodiscard]] KOI_TABLES_ALWAYS_INLINE QuietAndContinuationScores
+        quiet_and_continuation_legal_impl(const MoveMetadata& metadata) const noexcept {
+            const std::uint32_t raw = metadata.move.raw();
+            const std::size_t from_sq = static_cast<std::size_t>(raw & 0x3FU);
+            const std::size_t to_sq = static_cast<std::size_t>((raw >> 6U) & 0x3FU);
+            const std::size_t move_idx = from_sq * 64U + to_sq;
+            const std::size_t scaled_move = move_idx * 17U;
+            std::int32_t cont = 0;
+            if (AllCont || cont_prev[0] != kInvalidOffset) {
+                cont += cont0[(static_cast<std::size_t>(cont_prev[0]) + scaled_move) & kContMask];
+            }
+            if (AllCont || cont_prev[1] != kInvalidOffset) {
+                cont += static_cast<std::int32_t>(
+                    multi_cont[(static_cast<std::size_t>(cont_prev[1]) + scaled_move) & kContMask]) / 2;
+            }
+            if (AllCont || cont_prev[2] != kInvalidOffset) {
+                cont += static_cast<std::int32_t>(
+                    multi_cont[kContSize + ((static_cast<std::size_t>(cont_prev[2]) + scaled_move) & kContMask)]) / 3;
+            }
+            if (AllCont || cont_prev[3] != kInvalidOffset) {
+                cont += static_cast<std::int32_t>(
+                    multi_cont[2U * kContSize + ((static_cast<std::size_t>(cont_prev[3]) + scaled_move) & kContMask)]) / 4;
+            }
+            if (AllCont || cont_prev[4] != kInvalidOffset) {
+                cont += static_cast<std::int32_t>(
+                    multi_cont[3U * kContSize + ((static_cast<std::size_t>(cont_prev[4]) + scaled_move) & kContMask)]) / 5;
+            }
+            if (AllCont || cont_prev[5] != kInvalidOffset) {
+                cont += static_cast<std::int32_t>(
+                    multi_cont[4U * kContSize + ((static_cast<std::size_t>(cont_prev[5]) + scaled_move) & kContMask)]) / 6;
+            }
+            const int clamped_cont = static_cast<int>(
+                std::clamp<std::int32_t>(cont, -static_cast<std::int32_t>(kHistoryMax),
+                                         static_cast<std::int32_t>(kHistoryMax)));
+            if (metadata.is_capture()) {
+                return QuietAndContinuationScores{0, clamped_cont};
+            }
+            const std::size_t piece_idx = static_cast<std::size_t>(metadata.moving_piece);
+            std::int32_t total =
+                history_row[move_idx] + piece_to_row[piece_idx * 64U + to_sq] + cont;
+            if constexpr (!SkipLowPly) {
+                if (low_ply_row != nullptr) {
+                    total += low_ply_row[move_idx];
+                }
+            }
+            const std::uint64_t dims =
+                (static_cast<std::uint64_t>(piece_idx) << 8U) | to_sq;
+            const std::size_t pawn_slot =
+                static_cast<std::size_t>(ordering_mix64(pawn_key ^ dims) & kPawnMask);
+            total += static_cast<std::int32_t>(pawn_row[pawn_slot]) / 2;
+            return QuietAndContinuationScores{
+                static_cast<int>(std::clamp<std::int32_t>(
+                    total, -static_cast<std::int32_t>(kHistoryMax),
+                    static_cast<std::int32_t>(kHistoryMax))),
+                clamped_cont};
+        }
+
+        [[nodiscard]] KOI_TABLES_ALWAYS_INLINE QuietAndContinuationScores
+        quiet_and_continuation_legal(const MoveMetadata& metadata) const noexcept {
+            if (all_cont && low_ply_row == nullptr) {
+                return quiet_and_continuation_legal_impl<true, true>(metadata);
+            }
+            return quiet_and_continuation_legal_impl<false, false>(metadata);
+        }
+
+        template <bool AllCont, bool SkipLowPly>
         [[nodiscard]] KOI_TABLES_ALWAYS_INLINE int score_legal(
             const MoveMetadata& metadata) const noexcept {
             return score_impl<AllCont, SkipLowPly, true>(metadata);

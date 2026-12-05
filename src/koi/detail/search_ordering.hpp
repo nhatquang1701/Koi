@@ -71,6 +71,10 @@ public:
     [[nodiscard]] QuietAndContinuationScores quiet_and_continuation_scores(
         Color side, const MoveMetadata& metadata,
         const SearchHistoryContext& history_context) const noexcept;
+    [[nodiscard]] SearchOrderingTables::QuietHistoryBatch prepare_quiet_history_batch(
+        const Color side, const SearchHistoryContext& history_context) const noexcept {
+        return tables_.prepare_quiet_history_batch(side, history_context);
+    }
     [[nodiscard]] int capture_history_score(const MoveMetadata& metadata) const noexcept {
         return tables_.capture_history_score(metadata);
     }
