@@ -345,6 +345,37 @@ template <typename Integer>
         bottleneck_units * sizeof(std::int8_t) + sizeof(std::int32_t);
 }
 
+[[nodiscard]] bool is_supported_container_version(const std::uint32_t version) noexcept {
+    switch (version) {
+        case kKoiNnueFormatVersion:
+        case kKoiNnuePerspectiveV3FormatVersion:
+        case kKoiNnueHalfkaKingBucketV1FormatVersion:
+        case kKoiNnueHalfkaThreatV5FormatVersion:
+        case kKoiNnueHalfkaThreatV6FormatVersion:
+        case kKoiNnueHalfkaThreatV8FormatVersion:
+        case kKoiNnueHalfkaHmV9FormatVersion:
+        case kKoiNnueHalfkaHmV10FormatVersion:
+        case kKoiNnueHalfkaHmV11FormatVersion:
+        case kKoiNnueHalfkaHmV12FormatVersion:
+            return true;
+        default:
+            return false;
+    }
+}
+
+[[nodiscard]] bool is_valid_even_hidden_units(const std::uint32_t hidden_units) noexcept {
+    return hidden_units >= kKoiNnueMinimumHiddenUnits &&
+        hidden_units <= kKoiNnueMaximumHiddenUnits &&
+        hidden_units % 2U == 0U;
+}
+
+[[nodiscard]] bool is_valid_layer_units(const std::uint32_t units,
+                                        const std::uint32_t minimum,
+                                        const std::uint32_t maximum,
+                                        const std::uint32_t alignment) noexcept {
+    return units >= minimum && units <= maximum && units % alignment == 0U;
+}
+
 [[nodiscard]] NnueError invalid_file_size_error() {
     return make_error(NnueErrorCode::invalid_file_size, "NNUE container size does not match its manifest");
 }
@@ -357,154 +388,108 @@ std::optional<NnueError> validate_nnue_manifest(const NnueManifest& manifest) {
     if (manifest.magic != kKoiNnueMagic) {
         return make_error(NnueErrorCode::bad_magic, "NNUE container magic is not KOI-NNUE");
     }
-    if (manifest.version != kKoiNnueFormatVersion &&
-        manifest.version != kKoiNnuePerspectiveV3FormatVersion &&
-        manifest.version != kKoiNnueHalfkaKingBucketV1FormatVersion &&
-        manifest.version != kKoiNnueHalfkaThreatV5FormatVersion &&
-        manifest.version != kKoiNnueHalfkaThreatV6FormatVersion &&
-        manifest.version != kKoiNnueHalfkaThreatV8FormatVersion &&
-        manifest.version != kKoiNnueHalfkaHmV9FormatVersion &&
-        manifest.version != kKoiNnueHalfkaHmV10FormatVersion &&
-        manifest.version != kKoiNnueHalfkaHmV11FormatVersion &&
-        manifest.version != kKoiNnueHalfkaHmV12FormatVersion) {
+    if (!is_supported_container_version(manifest.version)) {
         return make_error(NnueErrorCode::unsupported_version, "unsupported Koi NNUE container version");
     }
+
+    const std::uint32_t hidden_units = manifest.layer_sizes[1];
     if (uses_halfka_hm_v11_l2(manifest)) {
         if (manifest.feature_set != kKoiNnueHalfkaHmV2FeatureSet) {
             return make_error(NnueErrorCode::unsupported_feature_set,
                               "NNUE v11/v12 requires the halfka-hm-v2 feature set");
         }
-        const std::uint32_t hidden_units = manifest.layer_sizes[1];
-        const std::uint32_t l1_units = halfka_v11_l1_units(manifest);
-        const std::uint32_t l2_units = halfka_v11_l2_units(manifest);
         if (manifest.layer_sizes[0] != kKoiNnueHalfkaHmV2FeatureCount ||
             manifest.layer_sizes[2] != kKoiNnueOutputBucketCount ||
-            hidden_units < kKoiNnueMinimumHiddenUnits ||
-            hidden_units > kKoiNnueMaximumHiddenUnits || hidden_units % 2U != 0 ||
-            l1_units < kKoiNnueMinimumL1Units || l1_units > kKoiNnueMaximumL1Units ||
-            l1_units % 4U != 0 ||
-            l2_units < kKoiNnueMinimumL2Units || l2_units > kKoiNnueMaximumL2Units ||
-            l2_units % 4U != 0) {
+            !is_valid_even_hidden_units(hidden_units) ||
+            !is_valid_layer_units(halfka_v11_l1_units(manifest),
+                                  kKoiNnueMinimumL1Units, kKoiNnueMaximumL1Units, 4U) ||
+            !is_valid_layer_units(halfka_v11_l2_units(manifest),
+                                  kKoiNnueMinimumL2Units, kKoiNnueMaximumL2Units, 4U)) {
             return make_error(
                 NnueErrorCode::invalid_dimensions,
                 "NNUE v11/v12 layer manifest must be 7680 inputs, even hidden units in [32, 8192], "
                 "8 output buckets, and packed L1/L2 units in [8, 128] divisible by 4");
         }
-        if (manifest.quantization != kKoiNnueQuantization) {
-            return make_error(NnueErrorCode::unsupported_quantization,
-                              "only int16/int8 Koi NNUE quantization is supported");
-        }
-        return std::nullopt;
-    }
-    if (is_halfka_hm_v10(manifest)) {
+    } else if (is_halfka_hm_v10(manifest)) {
         if (manifest.feature_set != kKoiNnueHalfkaHmV2FeatureSet) {
             return make_error(NnueErrorCode::unsupported_feature_set,
                               "NNUE v10 requires the halfka-hm-v2 feature set");
         }
-        const std::uint32_t hidden_units = manifest.layer_sizes[1];
-        const std::uint32_t l1_units = manifest.layer_sizes[3];
         if (manifest.layer_sizes[0] != kKoiNnueHalfkaHmV2FeatureCount ||
             manifest.layer_sizes[2] != kKoiNnueOutputBucketCount ||
-            hidden_units < kKoiNnueMinimumHiddenUnits ||
-            hidden_units > kKoiNnueMaximumHiddenUnits || hidden_units % 2U != 0 ||
-            l1_units < kKoiNnueMinimumL1Units || l1_units > kKoiNnueMaximumL1Units ||
-            l1_units % 4U != 0) {
+            !is_valid_even_hidden_units(hidden_units) ||
+            !is_valid_layer_units(manifest.layer_sizes[3],
+                                  kKoiNnueMinimumL1Units, kKoiNnueMaximumL1Units, 4U)) {
             return make_error(
                 NnueErrorCode::invalid_dimensions,
                 "NNUE v10 layer manifest must be 7680 inputs, even hidden units in [32, 8192], "
                 "8 output buckets, and L1 units in [8, 128] divisible by 4");
         }
-        if (manifest.quantization != kKoiNnueQuantization) {
-            return make_error(NnueErrorCode::unsupported_quantization,
-                              "only int16/int8 Koi NNUE quantization is supported");
-        }
-        return std::nullopt;
-    }
-    if (is_halfka_hm_v9(manifest)) {
+    } else if (is_halfka_hm_v9(manifest)) {
         if (manifest.feature_set != kKoiNnueHalfkaHmV2FeatureSet) {
             return make_error(NnueErrorCode::unsupported_feature_set,
                               "NNUE v9 requires the halfka-hm-v2 feature set");
         }
-        const std::uint32_t hidden_units = manifest.layer_sizes[1];
         if (manifest.layer_sizes[0] != kKoiNnueHalfkaHmV2FeatureCount ||
             manifest.layer_sizes[2] != kKoiNnueOutputBucketCount ||
             manifest.layer_sizes[3] != 1U ||
-            hidden_units < kKoiNnueMinimumHiddenUnits ||
-            hidden_units > kKoiNnueMaximumHiddenUnits || hidden_units % 2U != 0) {
+            !is_valid_even_hidden_units(hidden_units)) {
             return make_error(
                 NnueErrorCode::invalid_dimensions,
                 "NNUE v9 layer manifest must be 7680 inputs, even hidden units in [32, 8192], "
                 "8 output buckets, and perspective count 1");
         }
-        if (manifest.quantization != kKoiNnueQuantization) {
-            return make_error(NnueErrorCode::unsupported_quantization,
-                              "only int16/int8 Koi NNUE quantization is supported");
-        }
-        return std::nullopt;
-    }
-    if (uses_halfka_threat_features(manifest)) {
+    } else if (uses_halfka_threat_features(manifest)) {
         if (manifest.feature_set != kKoiNnueHalfkaThreatV5FeatureSet) {
             return make_error(NnueErrorCode::unsupported_feature_set,
                               "NNUE v5/v6 requires the halfka-king-bucket-v1+threat-pairs-v1 feature set");
         }
-        const std::uint32_t hidden_units = manifest.layer_sizes[1];
-        const std::uint32_t l1_units = manifest.layer_sizes[3];
         if (manifest.layer_sizes[0] != kKoiNnueHalfkaThreatV5FeatureCount ||
             manifest.layer_sizes[2] != kKoiNnueOutputBucketCount ||
-            hidden_units < kKoiNnueMinimumHiddenUnits ||
-            hidden_units > kKoiNnueMaximumHiddenUnits || hidden_units % 2U != 0 ||
-            l1_units < kKoiNnueMinimumL1Units || l1_units > kKoiNnueMaximumL1Units) {
+            !is_valid_even_hidden_units(hidden_units) ||
+            !is_valid_layer_units(manifest.layer_sizes[3],
+                                  kKoiNnueMinimumL1Units, kKoiNnueMaximumL1Units, 1U)) {
             return make_error(
                 NnueErrorCode::invalid_dimensions,
                 "NNUE v5/v6 layer manifest must be 36864 inputs, even hidden units in [32, 8192], "
                 "8 output buckets, and 8..128 L1 units");
         }
-        if (manifest.quantization != kKoiNnueQuantization) {
-            return make_error(NnueErrorCode::unsupported_quantization,
-                              "only int16/int8 Koi NNUE quantization is supported");
-        }
-        return std::nullopt;
-    }
-    if (is_halfka_king_bucket_v1(manifest)) {
+    } else if (is_halfka_king_bucket_v1(manifest)) {
         if (manifest.feature_set != kKoiNnueHalfkaKingBucketV1FeatureSet) {
             return make_error(NnueErrorCode::unsupported_feature_set,
                               "NNUE v4 requires the halfka-king-bucket-v1 feature set");
         }
-        const std::uint32_t hidden_units = manifest.layer_sizes[1];
         if (manifest.layer_sizes[0] != kKoiNnueHalfkaKingBucketV1FeatureCount ||
             manifest.layer_sizes[2] != kKoiNnueOutputBucketCount ||
             (manifest.layer_sizes[3] != 0 && manifest.layer_sizes[3] != 2U) ||
-            hidden_units < kKoiNnueMinimumHiddenUnits ||
-            hidden_units > kKoiNnueMaximumHiddenUnits || hidden_units % 2U != 0) {
+            !is_valid_even_hidden_units(hidden_units)) {
             return make_error(
                 NnueErrorCode::invalid_dimensions,
                 "NNUE v4 layer manifest must be 9216 inputs, even hidden units in [32, 8192], "
                 "8 output buckets, and a 0 (single) or 2 (dual-perspective) head word");
         }
-        if (manifest.quantization != kKoiNnueQuantization) {
-            return make_error(NnueErrorCode::unsupported_quantization,
-                              "only int16/int8 Koi NNUE quantization is supported");
+    } else {
+        if (manifest.version == kKoiNnuePerspectiveV3FormatVersion &&
+            manifest.feature_set != kKoiNnuePieceSquareKingPawnV2FeatureSet) {
+            return make_error(NnueErrorCode::unsupported_feature_set,
+                              "NNUE v3 requires the piece-square-king-pawn-v2 feature set");
         }
-        return std::nullopt;
+        if (manifest.feature_set != kKoiNnueFeatureSet &&
+            manifest.feature_set != kKoiNnuePieceSquareKingPawnV2FeatureSet) {
+            return make_error(NnueErrorCode::unsupported_feature_set,
+                              "unsupported Koi NNUE feature set");
+        }
+        const NnueLayerSizes expected = manifest.feature_set == kKoiNnueFeatureSet ?
+            kKoiNnueLayerSizes : kKoiNnuePieceSquareKingPawnV2LayerSizes;
+        if (manifest.layer_sizes != expected) {
+            return make_error(
+                NnueErrorCode::invalid_dimensions,
+                manifest.feature_set == kKoiNnueFeatureSet ?
+                    "NNUE v1 layer dimensions must be 768, 128, 32, 1" :
+                    "NNUE v2 layer dimensions must be 960, 256, 32, 1");
+        }
     }
-    if (manifest.version == kKoiNnuePerspectiveV3FormatVersion &&
-        manifest.feature_set != kKoiNnuePieceSquareKingPawnV2FeatureSet) {
-        return make_error(NnueErrorCode::unsupported_feature_set,
-                          "NNUE v3 requires the piece-square-king-pawn-v2 feature set");
-    }
-    if (manifest.feature_set != kKoiNnueFeatureSet &&
-        manifest.feature_set != kKoiNnuePieceSquareKingPawnV2FeatureSet) {
-        return make_error(NnueErrorCode::unsupported_feature_set, "unsupported Koi NNUE feature set");
-    }
-    const NnueLayerSizes expected = manifest.feature_set == kKoiNnueFeatureSet ?
-        kKoiNnueLayerSizes : kKoiNnuePieceSquareKingPawnV2LayerSizes;
-    if (manifest.layer_sizes != expected) {
-        return make_error(
-            NnueErrorCode::invalid_dimensions,
-            manifest.feature_set == kKoiNnueFeatureSet ?
-                "NNUE v1 layer dimensions must be 768, 128, 32, 1" :
-                "NNUE v2 layer dimensions must be 960, 256, 32, 1");
-    }
+
     if (manifest.quantization != kKoiNnueQuantization) {
         return make_error(NnueErrorCode::unsupported_quantization,
                           "only int16/int8 Koi NNUE quantization is supported");
@@ -753,24 +738,6 @@ struct NnueScaleMetadata {
     std::uint8_t qb = 0;
     std::uint16_t eval_scale = 0;
 };
-
-[[nodiscard]] bool is_supported_container_version(const std::uint32_t version) noexcept {
-    switch (version) {
-        case kKoiNnueFormatVersion:
-        case kKoiNnuePerspectiveV3FormatVersion:
-        case kKoiNnueHalfkaKingBucketV1FormatVersion:
-        case kKoiNnueHalfkaThreatV5FormatVersion:
-        case kKoiNnueHalfkaThreatV6FormatVersion:
-        case kKoiNnueHalfkaThreatV8FormatVersion:
-        case kKoiNnueHalfkaHmV9FormatVersion:
-        case kKoiNnueHalfkaHmV10FormatVersion:
-        case kKoiNnueHalfkaHmV11FormatVersion:
-        case kKoiNnueHalfkaHmV12FormatVersion:
-            return true;
-        default:
-            return false;
-    }
-}
 
 [[nodiscard]] std::expected<NnueScaleMetadata, NnueError> parse_scale_metadata(
     const std::span<const std::uint8_t> container, std::size_t& offset,

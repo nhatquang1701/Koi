@@ -2076,57 +2076,65 @@ std::optional<std::string> move_to_san(const GameState& state, const Move move) 
     return san;
 }
 
-std::optional<Move> parse_san_move(const GameState& state, std::string_view token) {
-    while (!token.empty() && (token.back() == '+' || token.back() == '#' ||
-                              token.back() == '!' || token.back() == '?')) {
-        token.remove_suffix(1);
-    }
-    if (token.empty()) {
-        return std::nullopt;
-    }
+namespace {
 
-    std::array<Move, kMaximumLegalMoves> legal{};
-    const std::size_t legal_count =
-        std::min(state.legal_moves_into(legal), legal.size());
+struct ParsedSanMove {
+    PieceType piece_type = PieceType::pawn;
+    Square dest{};
+    Promotion promotion = Promotion::none;
+    char from_file = '\0';
+    char from_rank = '\0';
+    bool is_capture = false;
+};
 
-    const bool kingside_castle = token == "0-0" || equals_ignore_case(token, "o-o");
-    const bool queenside_castle = token == "0-0-0" || equals_ignore_case(token, "o-o-o");
-    if (kingside_castle || queenside_castle) {
-        const int expected_file_delta = kingside_castle ? 2 : -2;
-        for (std::size_t index = 0; index < legal_count; ++index) {
-            const Move move = legal[index];
-            if (state.piece_at(move.from()).type == PieceType::king &&
-                static_cast<int>(move.to().file()) - static_cast<int>(move.from().file()) ==
-                    expected_file_delta) {
-                return move;
-            }
+[[nodiscard]] Promotion parse_san_promotion_char(const char raw) noexcept {
+    const char upper = (raw >= 'a' && raw <= 'z')
+        ? static_cast<char>(raw - 'a' + 'A')
+        : raw;
+    switch (upper) {
+    case 'Q': return Promotion::queen;
+    case 'R': return Promotion::rook;
+    case 'B': return Promotion::bishop;
+    case 'N': return Promotion::knight;
+    default: return Promotion::none;
+    }
+}
+
+[[nodiscard]] std::optional<PieceType> parse_san_piece_letter(const char letter) noexcept {
+    switch (letter) {
+    case 'K': return PieceType::king;
+    case 'Q': return PieceType::queen;
+    case 'R': return PieceType::rook;
+    case 'B': return PieceType::bishop;
+    case 'N': return PieceType::knight;
+    default: return std::nullopt;
+    }
+}
+
+[[nodiscard]] std::optional<Move> find_legal_castling_move(
+    const GameState& state, std::span<const Move> legal, const bool kingside) noexcept {
+    const int expected_file_delta = kingside ? 2 : -2;
+    for (const Move move : legal) {
+        if (state.piece_at(move.from()).type == PieceType::king &&
+            static_cast<int>(move.to().file()) - static_cast<int>(move.from().file()) ==
+                expected_file_delta) {
+            return move;
         }
-        return std::nullopt;
     }
+    return std::nullopt;
+}
 
-    Promotion promo = Promotion::none;
+[[nodiscard]] std::optional<ParsedSanMove> parse_san_move_fields(std::string_view token) noexcept {
+    ParsedSanMove parsed;
     if (token.size() >= 3) {
-        const char raw_promo = token.back();
-        const char promo_upper =
-            (raw_promo >= 'a' && raw_promo <= 'z')
-                ? static_cast<char>(raw_promo - 'a' + 'A')
-                : raw_promo;
-        const auto parsed_promo = [promo_upper]() noexcept -> Promotion {
-            switch (promo_upper) {
-            case 'Q': return Promotion::queen;
-            case 'R': return Promotion::rook;
-            case 'B': return Promotion::bishop;
-            case 'N': return Promotion::knight;
-            default: return Promotion::none;
-            }
-        }();
+        const Promotion candidate_promo = parse_san_promotion_char(token.back());
         const char prev = token[token.size() - 2];
-        if (parsed_promo != Promotion::none && prev == '=' && token.size() >= 4 &&
+        if (candidate_promo != Promotion::none && prev == '=' && token.size() >= 4 &&
             (token[token.size() - 3] == '1' || token[token.size() - 3] == '8')) {
-            promo = parsed_promo;
+            parsed.promotion = candidate_promo;
             token.remove_suffix(2);
-        } else if (parsed_promo != Promotion::none && (prev == '1' || prev == '8')) {
-            promo = parsed_promo;
+        } else if (candidate_promo != Promotion::none && (prev == '1' || prev == '8')) {
+            parsed.promotion = candidate_promo;
             token.remove_suffix(1);
         }
     }
@@ -2139,87 +2147,107 @@ std::optional<Move> parse_san_move(const GameState& state, std::string_view toke
     if (dest_file < 'a' || dest_file > 'h' || dest_rank < '1' || dest_rank > '8') {
         return std::nullopt;
     }
-    const Square dest = Square::from_index(
+    parsed.dest = Square::from_index(
         static_cast<std::uint8_t>((dest_rank - '1') * 8 + (dest_file - 'a')));
     token.remove_suffix(2);
 
-    bool has_capture_mark = false;
     if (!token.empty() && token.back() == 'x') {
-        has_capture_mark = true;
+        parsed.is_capture = true;
         token.remove_suffix(1);
     }
 
-    PieceType piece_type = PieceType::pawn;
-    char from_file = '\0';
-    char from_rank = '\0';
-    if (!token.empty() &&
-        (token.front() == 'K' || token.front() == 'Q' || token.front() == 'R' ||
-         token.front() == 'B' || token.front() == 'N')) {
-        if (promo != Promotion::none) {
-            return std::nullopt;
-        }
-        switch (token.front()) {
-        case 'K': piece_type = PieceType::king; break;
-        case 'Q': piece_type = PieceType::queen; break;
-        case 'R': piece_type = PieceType::rook; break;
-        case 'B': piece_type = PieceType::bishop; break;
-        case 'N': piece_type = PieceType::knight; break;
-        default: return std::nullopt;
-        }
-        token.remove_prefix(1);
-        if (token.size() == 1) {
-            if (token[0] >= 'a' && token[0] <= 'h') {
-                from_file = token[0];
-            } else if (token[0] >= '1' && token[0] <= '8') {
-                from_rank = token[0];
-            } else {
+    if (!token.empty()) {
+        if (const std::optional<PieceType> piece = parse_san_piece_letter(token.front());
+            piece.has_value()) {
+            if (parsed.promotion != Promotion::none) {
                 return std::nullopt;
             }
-        } else if (token.size() == 2) {
-            if (token[0] >= 'a' && token[0] <= 'h' && token[1] >= '1' && token[1] <= '8') {
-                from_file = token[0];
-                from_rank = token[1];
-            } else {
+            parsed.piece_type = *piece;
+            token.remove_prefix(1);
+            if (token.size() == 1) {
+                if (token[0] >= 'a' && token[0] <= 'h') {
+                    parsed.from_file = token[0];
+                } else if (token[0] >= '1' && token[0] <= '8') {
+                    parsed.from_rank = token[0];
+                } else {
+                    return std::nullopt;
+                }
+            } else if (token.size() == 2) {
+                if (token[0] >= 'a' && token[0] <= 'h' &&
+                    token[1] >= '1' && token[1] <= '8') {
+                    parsed.from_file = token[0];
+                    parsed.from_rank = token[1];
+                } else {
+                    return std::nullopt;
+                }
+            } else if (!token.empty()) {
                 return std::nullopt;
             }
-        } else if (!token.empty()) {
-            return std::nullopt;
-        }
-    } else {
-        if (has_capture_mark) {
-            if (token.size() != 1 || token[0] < 'a' || token[0] > 'h') {
-                return std::nullopt;
-            }
-            from_file = token[0];
-        } else if (!token.empty()) {
-            return std::nullopt;
+            return parsed;
         }
     }
 
+    if (parsed.is_capture) {
+        if (token.size() != 1 || token[0] < 'a' || token[0] > 'h') {
+            return std::nullopt;
+        }
+        parsed.from_file = token[0];
+    } else if (!token.empty()) {
+        return std::nullopt;
+    }
+    return parsed;
+}
+
+} // namespace
+
+std::optional<Move> parse_san_move(const GameState& state, std::string_view token) {
+    while (!token.empty() && (token.back() == '+' || token.back() == '#' ||
+                              token.back() == '!' || token.back() == '?')) {
+        token.remove_suffix(1);
+    }
+    if (token.empty()) {
+        return std::nullopt;
+    }
+
+    std::array<Move, kMaximumLegalMoves> legal{};
+    const std::size_t legal_count =
+        std::min(state.legal_moves_into(legal), legal.size());
+    const std::span<const Move> legal_moves(legal.data(), legal_count);
+
+    const bool kingside_castle = token == "0-0" || equals_ignore_case(token, "o-o");
+    const bool queenside_castle = token == "0-0-0" || equals_ignore_case(token, "o-o-o");
+    if (kingside_castle || queenside_castle) {
+        return find_legal_castling_move(state, legal_moves, kingside_castle);
+    }
+
+    const std::optional<ParsedSanMove> parsed = parse_san_move_fields(token);
+    if (!parsed.has_value()) {
+        return std::nullopt;
+    }
+
     std::optional<Move> matched;
-    for (std::size_t index = 0; index < legal_count; ++index) {
-        const Move move = legal[index];
-        if (move.to() != dest || move.promotion() != promo) {
+    for (const Move move : legal_moves) {
+        if (move.to() != parsed->dest || move.promotion() != parsed->promotion) {
             continue;
         }
-        if (state.piece_at(move.from()).type != piece_type) {
+        if (state.piece_at(move.from()).type != parsed->piece_type) {
             continue;
         }
-        if (piece_type == PieceType::king &&
+        if (parsed->piece_type == PieceType::king &&
             std::abs(static_cast<int>(move.to().file()) - static_cast<int>(move.from().file())) >
                 1) {
             continue;
         }
-        if (from_file != '\0' && move.from().file() != from_file) {
+        if (parsed->from_file != '\0' && move.from().file() != parsed->from_file) {
             continue;
         }
-        if (from_rank != '\0' && move.from().rank() != from_rank) {
+        if (parsed->from_rank != '\0' && move.from().rank() != parsed->from_rank) {
             continue;
         }
         const bool is_capture =
             state.piece_at(move.to()).type != PieceType::none ||
-            (piece_type == PieceType::pawn && move.from().file() != move.to().file());
-        if (is_capture != has_capture_mark) {
+            (parsed->piece_type == PieceType::pawn && move.from().file() != move.to().file());
+        if (is_capture != parsed->is_capture) {
             continue;
         }
         if (matched.has_value()) {
