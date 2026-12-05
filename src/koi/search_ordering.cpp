@@ -322,6 +322,64 @@ void SearchMoveOrdering::order(const GameState& state, MoveMetadataList& moves,
     });
 }
 
+void SearchMoveOrdering::order_tactical(
+    const GameState& state, MoveMetadataList& moves,
+    const std::optional<Move> tt_move,
+    std::optional<ExchangeContext>& exchange_context) const {
+    if (moves.empty()) {
+        return;
+    }
+    const auto compute_see = [&](MoveMetadata& metadata) noexcept {
+        if (!metadata.see_computed && metadata.is_capture()) {
+            if (!exchange_context.has_value()) {
+                exchange_context = exchange_context_from(state);
+            }
+            metadata.see_score = static_cast<std::int16_t>(std::clamp(
+                static_exchange_gain(*exchange_context, metadata),
+                static_cast<int>(std::numeric_limits<std::int16_t>::min()),
+                static_cast<int>(std::numeric_limits<std::int16_t>::max())));
+            metadata.see_computed = true;
+        }
+    };
+    const auto tactical_priority = [&](const MoveMetadata& metadata) noexcept -> int {
+        const Move move = metadata.move;
+        if (tt_move.has_value() && move == *tt_move) {
+            return kTtMovePriority;
+        }
+        if (metadata.is_capture()) {
+            return capture_priority_no_tt(tables_, metadata);
+        }
+        if (move.promotion() != Promotion::none) {
+            return kPromotionPriority + promotion_value(move.promotion());
+        }
+        return 0;
+    };
+    if (moves.size() == 1U) {
+        MoveMetadata& metadata = moves[0];
+        compute_see(metadata);
+        metadata.ordering_score = tactical_priority(metadata);
+        return;
+    }
+    NoInitArray<ScoredMove, kMaximumLegalMoves> scored_moves;
+    for (std::size_t index = 0; index < moves.size(); ++index) {
+        MoveMetadata& metadata = moves[index];
+        compute_see(metadata);
+        const int score = tactical_priority(metadata);
+        MoveMetadata scored_metadata = metadata;
+        scored_metadata.ordering_score = score;
+        scored_moves[index] = ScoredMove{
+            scored_metadata, score, move_tie_break_key(metadata.move)};
+    }
+    std::sort(scored_moves.data(), scored_moves.data() + moves.size(),
+              [](const ScoredMove& lhs, const ScoredMove& rhs) {
+                  return lhs.priority != rhs.priority ? lhs.priority > rhs.priority :
+                      lhs.tie_break < rhs.tie_break;
+              });
+    for (std::size_t index = 0; index < moves.size(); ++index) {
+        moves[index] = scored_moves[index].metadata;
+    }
+}
+
 int SearchMoveOrdering::priority(const GameState& state, const MoveMetadata& metadata,
                                  const std::optional<Move> tt_move, const int ply,
                                  const std::optional<Move> previous_move) const {

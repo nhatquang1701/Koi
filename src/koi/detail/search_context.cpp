@@ -319,7 +319,7 @@ KOI_CTX_NOINLINE bool SearchContext::run_probcut(
     const std::uint64_t position_key, const std::uint64_t transposition_key,
     const MoveMetadataList* existing_moves,
     const Move excluded_move, const std::optional<Move> tt_move,
-    const SearchHistoryContext& history, PrincipalVariation& probcut_pv,
+    PrincipalVariation& probcut_pv,
     MoveMetadataList& probcut_moves, const int child_check_extensions_remaining,
     bool& path_repetition_sensitive, bool& path_selective_bound,
     bool& path_lower_bound, int& cutoff_score, const bool child_expected_cut) {
@@ -349,7 +349,11 @@ KOI_CTX_NOINLINE bool SearchContext::run_probcut(
             probcut_moves.resize(write_index);
         }
     }
-    ordering.order(state, probcut_moves, tt_move, history);
+    if (probcut_moves.empty()) {
+        return false;
+    }
+    std::optional<ExchangeContext> exchange_context;
+    ordering.order_tactical(state, probcut_moves, tt_move, exchange_context);
     for (const MoveMetadata& candidate : probcut_moves) {
         if (interrupted()) {
             cutoff_score = 0;
@@ -358,9 +362,17 @@ KOI_CTX_NOINLINE bool SearchContext::run_probcut(
         ++stats.probcut_searches;
         if (candidate.is_capture() &&
             candidate.see_score < probcut_beta - static_eval &&
-            !candidate.gives_check &&
-            !state.move_gives_check(candidate.move)) {
-            continue;
+            !candidate.gives_check) {
+            if (!exchange_context.has_value()) {
+                exchange_context = exchange_context_from(state);
+            }
+            bool gives_check = false;
+            if (!try_exchange_move_gives_check(*exchange_context, candidate, gives_check)) {
+                gives_check = state.move_gives_check(candidate.move);
+            }
+            if (!gives_check) {
+                continue;
+            }
         }
         if (!make_observed(state, candidate, ply, position_key)) {
             continue;
@@ -1767,7 +1779,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             if (run_probcut(state, ply, beta, probcut.beta, probcut.depth, static_eval,
                             raw_static_eval, position_key, transposition_key,
                             moves_generated ? &moves : nullptr,
-                            excluded_move, tt_move, ensure_history(), lease.slot().child_pv,
+                            excluded_move, tt_move, lease.slot().child_pv,
                             *lease.slot().aux_moves, child_check_extensions_remaining,
                             path_repetition_sensitive, path_selective_bound,
                             path_lower_bound, cutoff_score, !cut_node)) {

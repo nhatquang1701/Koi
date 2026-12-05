@@ -901,7 +901,7 @@ struct SearchContext {
         int static_eval, int raw_static_eval, std::uint64_t position_key,
         std::uint64_t transposition_key,
         const MoveMetadataList* existing_moves, Move excluded_move,
-        std::optional<Move> tt_move, const SearchHistoryContext& history,
+        std::optional<Move> tt_move,
         PrincipalVariation& probcut_pv, MoveMetadataList& probcut_moves,
         int child_check_extensions_remaining, bool& path_repetition_sensitive,
         bool& path_selective_bound, bool& path_lower_bound, int& cutoff_score,

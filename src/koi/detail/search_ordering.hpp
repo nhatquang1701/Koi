@@ -33,6 +33,9 @@ public:
     void order(const GameState& state, MoveMetadataList& moves,
                std::optional<Move> tt_move,
                const SearchHistoryContext& history_context) const;
+    void order_tactical(const GameState& state, MoveMetadataList& moves,
+                        std::optional<Move> tt_move,
+                        std::optional<ExchangeContext>& exchange_context) const;
     void order(const GameState& state, std::vector<MoveMetadata>& moves,
                std::optional<Move> tt_move, int ply,
                std::optional<Move> previous_move = std::nullopt) const;

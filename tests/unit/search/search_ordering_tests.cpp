@@ -1229,6 +1229,69 @@ void test_static_exchange_matches_reference_oracle_across_pins_and_batteries() {
     }
 }
 
+void test_order_tactical_matches_general_ordering_and_reuses_exchange_context() {
+    koi::detail::SearchMoveOrdering ordering;
+    koi::GameState state = require_state(
+        "r1b1k2r/1P1pqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/P1PBBPPP/R3K2R w KQkq - 0 1");
+    state.detach_mirror();
+
+    koi::MoveMetadataList tactical_ref;
+    require(state.legal_tactical_only_search_moves_with_metadata(tactical_ref),
+            "detached state must generate tactical-only search moves");
+    require(tactical_ref.size() >= 4U,
+            "tactical parity fixture must have multiple captures and promotions");
+
+    koi::detail::SearchHistoryContext history{};
+    history.count = 0;
+    history.ply = 3;
+    history.pawn_key = state.pawn_key();
+    for (const std::optional<koi::Move> tt_move :
+         {std::optional<koi::Move>{std::nullopt},
+          std::optional<koi::Move>{tactical_ref.back().move}}) {
+        koi::MoveMetadataList expected = tactical_ref;
+        koi::MoveMetadataList actual = tactical_ref;
+        ordering.order(state, expected, tt_move, history);
+        std::optional<koi::detail::ExchangeContext> ctx;
+        ordering.order_tactical(state, actual, tt_move, ctx);
+        require(ctx.has_value(),
+                "order_tactical must populate the reusable ExchangeContext when captures need SEE");
+        require(actual.size() == expected.size(),
+                "order_tactical must preserve tactical move count");
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            require(actual[i].move == expected[i].move &&
+                        actual[i].ordering_score == expected[i].ordering_score &&
+                        actual[i].see_computed == expected[i].see_computed &&
+                        actual[i].see_score == expected[i].see_score,
+                    "order_tactical must match order() bit-for-bit on tactical lists");
+            bool fast_check = false;
+            require(koi::detail::try_exchange_move_gives_check(*ctx, actual[i], fast_check) &&
+                        fast_check == state.move_gives_check(actual[i].move),
+                    "reused ExchangeContext check probe must match GameState::move_gives_check");
+        }
+    }
+
+    // Empty and single-move lists must also match order() cleanly.
+    {
+        koi::MoveMetadataList empty_list;
+        std::optional<koi::detail::ExchangeContext> empty_ctx;
+        ordering.order_tactical(state, empty_list, std::nullopt, empty_ctx);
+        require(empty_list.empty() && !empty_ctx.has_value(),
+                "order_tactical on an empty list must be a no-op");
+
+        koi::MoveMetadataList single_expected;
+        (void)single_expected.push_back(tactical_ref[0]);
+        koi::MoveMetadataList single_actual = single_expected;
+        ordering.order(state, single_expected, std::nullopt, history);
+        std::optional<koi::detail::ExchangeContext> single_ctx;
+        ordering.order_tactical(state, single_actual, std::nullopt, single_ctx);
+        require(single_actual[0].move == single_expected[0].move &&
+                    single_actual[0].ordering_score == single_expected[0].ordering_score &&
+                    single_actual[0].see_computed == single_expected[0].see_computed &&
+                    single_actual[0].see_score == single_expected[0].see_score,
+                "single-move order_tactical must match order() exactly");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1264,6 +1327,8 @@ int main(int argc, char** argv) {
          test_negative_ply_history_context_skips_low_ply_table_safely},
         {"vector ordering bounds and illegal filtering",
          test_vector_ordering_drops_illegal_moves_and_handles_oversized_inputs},
+        {"tactical ordering parity and ExchangeContext reuse",
+         test_order_tactical_matches_general_ordering_and_reuses_exchange_context},
     };
 
     return koi::test::run_tests(tests, argc, argv);
