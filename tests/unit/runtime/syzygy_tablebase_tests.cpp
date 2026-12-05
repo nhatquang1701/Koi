@@ -306,8 +306,10 @@ void test_tablebase_instances_share_fathom_lifetime_in_both_clear_orders() {
     }
 
     {
-        auto first = std::make_unique<koi::SyzygyTablebase>(root.path(), 5, 1, true);
-        auto second = std::make_unique<koi::SyzygyTablebase>(root.path(), 5, 1, true);
+        auto first = std::make_unique<koi::SyzygyTablebase>(
+            root.path(), std::uint8_t{5}, std::uint8_t{1}, true);
+        auto second = std::make_unique<koi::SyzygyTablebase>(
+            root.path(), std::uint8_t{5}, std::uint8_t{1}, true);
         require(first->enabled() && second->enabled(),
                 "two users of one valid tablebase path must both be enabled");
         second.reset();
@@ -318,8 +320,10 @@ void test_tablebase_instances_share_fathom_lifetime_in_both_clear_orders() {
     }
 
     {
-        auto first = std::make_unique<koi::SyzygyTablebase>(root.path(), 5, 1, true);
-        auto second = std::make_unique<koi::SyzygyTablebase>(root.path(), 5, 1, true);
+        auto first = std::make_unique<koi::SyzygyTablebase>(
+            root.path(), std::uint8_t{5}, std::uint8_t{1}, true);
+        auto second = std::make_unique<koi::SyzygyTablebase>(
+            root.path(), std::uint8_t{5}, std::uint8_t{1}, true);
         require(first->enabled() && second->enabled(),
                 "Fathom must be reacquirable after the final user is cleared");
         first.reset();

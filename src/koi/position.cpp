@@ -966,22 +966,23 @@ private:
                 return false;
             }
             return true;
+        } else {
+            if (count_ >= kMaximumLegalMoves) [[unlikely]] {
+                return false;
+            }
+            MoveMetadata& slot = storage_[count_++];
+            slot.move = move;
+            slot.moving_piece = moving;
+            slot.captured_piece = captured;
+            slot.kind = kind;
+            slot.gives_check = gives_check;
+            slot.see_computed = false;
+            slot.see_score = 0;
+            slot.ordering_score = 0;
+            slot.position_key = position_key_;
+            slot.validation_token = 0;
+            return true;
         }
-        if (count_ >= kMaximumLegalMoves) [[unlikely]] {
-            return false;
-        }
-        MoveMetadata& slot = storage_[count_++];
-        slot.move = move;
-        slot.moving_piece = moving;
-        slot.captured_piece = captured;
-        slot.kind = kind;
-        slot.gives_check = gives_check;
-        slot.see_computed = false;
-        slot.see_score = 0;
-        slot.ordering_score = 0;
-        slot.position_key = position_key_;
-        slot.validation_token = 0;
-        return true;
     }
 
     [[nodiscard]]

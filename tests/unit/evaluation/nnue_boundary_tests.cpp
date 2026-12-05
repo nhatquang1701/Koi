@@ -311,11 +311,11 @@ void test_v2_manifest_validation_rejects_mismatches() {
 
 void test_v2_golden_vector_and_inference_paths() {
     koi::NnueNetwork network = koi::test::synthetic_network_v2();
-    std::fill(network.feature_weights.begin(), network.feature_weights.end(), 0);
-    std::fill(network.hidden_bias.begin(), network.hidden_bias.end(), 0);
-    std::fill(network.bottleneck_weights.begin(), network.bottleneck_weights.end(), 0);
-    std::fill(network.bottleneck_bias.begin(), network.bottleneck_bias.end(), 0);
-    std::fill(network.output_weights.begin(), network.output_weights.end(), 0);
+    std::fill(network.feature_weights.begin(), network.feature_weights.end(), std::int16_t{0});
+    std::fill(network.hidden_bias.begin(), network.hidden_bias.end(), std::int32_t{0});
+    std::fill(network.bottleneck_weights.begin(), network.bottleneck_weights.end(), std::int8_t{0});
+    std::fill(network.bottleneck_bias.begin(), network.bottleneck_bias.end(), std::int32_t{0});
+    std::fill(network.output_weights.begin(), network.output_weights.end(), std::int32_t{0});
     network.output_bias = 5;
 
     constexpr std::size_t hidden = 256;
@@ -353,11 +353,11 @@ void test_v2_golden_vector_and_inference_paths() {
 
 void test_avx2_compatible_path_preserves_wide_accumulation() {
     koi::NnueNetwork network = koi::test::synthetic_network_v2();
-    std::fill(network.feature_weights.begin(), network.feature_weights.end(), 0);
-    std::fill(network.hidden_bias.begin(), network.hidden_bias.end(), 0);
-    std::fill(network.bottleneck_weights.begin(), network.bottleneck_weights.end(), 0);
-    std::fill(network.bottleneck_bias.begin(), network.bottleneck_bias.end(), 0);
-    std::fill(network.output_weights.begin(), network.output_weights.end(), 0);
+    std::fill(network.feature_weights.begin(), network.feature_weights.end(), std::int16_t{0});
+    std::fill(network.hidden_bias.begin(), network.hidden_bias.end(), std::int32_t{0});
+    std::fill(network.bottleneck_weights.begin(), network.bottleneck_weights.end(), std::int8_t{0});
+    std::fill(network.bottleneck_bias.begin(), network.bottleneck_bias.end(), std::int32_t{0});
+    std::fill(network.output_weights.begin(), network.output_weights.end(), std::int32_t{0});
     network.hidden_bias[0] = std::numeric_limits<std::int32_t>::max();
     network.feature_weights[8U * 256U] = 1;
     network.bottleneck_weights[0] = 1;
@@ -388,11 +388,11 @@ void test_invalid_network_does_not_allocate_worker_accumulators() {
 
 void test_v3_shift_explicit_inference_and_container() {
     koi::NnueNetwork network = koi::test::synthetic_network_v2();
-    std::fill(network.feature_weights.begin(), network.feature_weights.end(), 0);
-    std::fill(network.hidden_bias.begin(), network.hidden_bias.end(), 0);
-    std::fill(network.bottleneck_weights.begin(), network.bottleneck_weights.end(), 0);
-    std::fill(network.bottleneck_bias.begin(), network.bottleneck_bias.end(), 0);
-    std::fill(network.output_weights.begin(), network.output_weights.end(), 0);
+    std::fill(network.feature_weights.begin(), network.feature_weights.end(), std::int16_t{0});
+    std::fill(network.hidden_bias.begin(), network.hidden_bias.end(), std::int32_t{0});
+    std::fill(network.bottleneck_weights.begin(), network.bottleneck_weights.end(), std::int8_t{0});
+    std::fill(network.bottleneck_bias.begin(), network.bottleneck_bias.end(), std::int32_t{0});
+    std::fill(network.output_weights.begin(), network.output_weights.end(), std::int32_t{0});
     network.output_bias = 0;
     network.manifest.version = koi::kKoiNnuePerspectiveV3FormatVersion;
     network.hidden_shift = 7;
@@ -3289,7 +3289,7 @@ void test_v11_incremental_and_hm_finny_parity() {
 void test_v11_wide_hidden_finny_and_fused_delta_tile_parity() {
     // Exercise 128-wide Finny/sparse-accum tiles, 32/16/8-wide and scalar
     // tails (H=178 = 128+32+16+2), and the specialized H=256 fused-delta path.
-    for (const std::size_t hidden_units : {std::size_t{178U}, std::size_t{256U}}) {
+    for (const std::uint32_t hidden_units : {178U, 256U}) {
         for (const std::int32_t bias_offset : {0, 45'000}) {
             koi::NnueNetwork net = koi::test::synthetic_network_v11(hidden_units, 16U, 16U);
             for (std::int32_t& b : net.hidden_bias) {

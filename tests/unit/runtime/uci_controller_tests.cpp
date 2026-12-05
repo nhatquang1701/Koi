@@ -1836,7 +1836,7 @@ void test_go_limit_parser_maps_each_supported_limit_exactly() {
     require(limits.black_clock.has_value() && limits.black_clock->remaining == 123456ms &&
                 limits.black_clock->increment == 17ms,
             "btime and binc must map to the black clock exactly");
-    require(limits.moves_to_go == 40, "movestogo must map to SearchLimits::moves_to_go");
+    require(limits.moves_to_go == 40U, "movestogo must map to SearchLimits::moves_to_go");
     require(!limits.infinite, "ordinary limits must not enable infinite search");
 }
 
