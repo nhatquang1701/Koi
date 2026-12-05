@@ -36,6 +36,10 @@ int clamp_history(const std::int64_t value, const int maximum) noexcept {
     return static_cast<int>(std::clamp<std::int64_t>(value, -maximum, maximum));
 }
 
+int clamp_history_i32(const std::int32_t value, const int maximum) noexcept {
+    return static_cast<int>(std::clamp<std::int32_t>(value, -maximum, maximum));
+}
+
 
 std::uint64_t mix64(const std::uint64_t value) noexcept {
     return ordering_mix64(value);
@@ -169,23 +173,50 @@ int SearchOrderingTables::quiet_history_score(
     return std::clamp(score, -kMaximumHistoryScore, kMaximumHistoryScore);
 }
 
-std::int64_t SearchOrderingTables::continuation_history_raw(
+std::int32_t SearchOrderingTables::continuation_history_raw(
     const std::size_t move_idx, const SearchHistoryContext& context) const noexcept {
+    const std::size_t scaled_move = move_idx * 17U;
+    constexpr std::size_t kSize = kContinuationHistorySize;
+    constexpr std::size_t kMask = kSize - 1U;
+    if (context.count >= kSearchContinuationPlies) {
+        const std::uint32_t p0 = context.continuation_previous_scaled[0];
+        const std::uint32_t p1 = context.continuation_previous_scaled[1];
+        const std::uint32_t p2 = context.continuation_previous_scaled[2];
+        const std::uint32_t p3 = context.continuation_previous_scaled[3];
+        const std::uint32_t p4 = context.continuation_previous_scaled[4];
+        const std::uint32_t p5 = context.continuation_previous_scaled[5];
+        if (p0 != 0U && p1 != 0U && p2 != 0U && p3 != 0U && p4 != 0U && p5 != 0U) [[likely]] {
+            const std::int16_t* const multi = large_->multi_ply_continuation_history.data();
+            std::int32_t cont_score =
+                continuation_history_[(static_cast<std::size_t>(p0) + scaled_move) & kMask];
+            cont_score += static_cast<std::int32_t>(
+                multi[(static_cast<std::size_t>(p1) + scaled_move) & kMask]) / 2;
+            cont_score += static_cast<std::int32_t>(
+                multi[kSize + ((static_cast<std::size_t>(p2) + scaled_move) & kMask)]) / 3;
+            cont_score += static_cast<std::int32_t>(
+                multi[2U * kSize + ((static_cast<std::size_t>(p3) + scaled_move) & kMask)]) / 4;
+            cont_score += static_cast<std::int32_t>(
+                multi[3U * kSize + ((static_cast<std::size_t>(p4) + scaled_move) & kMask)]) / 5;
+            cont_score += static_cast<std::int32_t>(
+                multi[4U * kSize + ((static_cast<std::size_t>(p5) + scaled_move) & kMask)]) / 6;
+            return cont_score;
+        }
+    }
     const std::size_t move_count = std::min(context.count, kSearchContinuationPlies);
     if (move_count == 0) {
         return 0;
     }
-    const std::size_t scaled_move = move_idx * 17U;
-    std::int64_t cont_score = 0;
+    std::int32_t cont_score = 0;
     if (const std::size_t pair0 = continuation_slot(context, 0U, scaled_move);
         pair0 < kContinuationHistorySize) {
         cont_score += continuation_history_[pair0];
     }
+    const std::int16_t* const multi = large_->multi_ply_continuation_history.data();
     auto add_ply = [&]<std::size_t Distance, int Divisor>() noexcept {
         if (const std::size_t pair = continuation_slot(context, Distance, scaled_move);
             pair < kContinuationHistorySize) {
-            cont_score += large_->multi_ply_continuation_history[
-                (Distance - 1U) * kContinuationHistorySize + pair] / Divisor;
+            cont_score += static_cast<std::int32_t>(
+                multi[(Distance - 1U) * kContinuationHistorySize + pair]) / Divisor;
         }
     };
     if (move_count <= 1) {
@@ -211,15 +242,15 @@ std::int64_t SearchOrderingTables::continuation_history_raw(
     return cont_score;
 }
 
-std::int64_t SearchOrderingTables::quiet_history_raw(
+std::int32_t SearchOrderingTables::quiet_history_raw(
     const Color side, const MoveMetadata& metadata,
     const SearchHistoryContext& context, const std::size_t move_idx,
-    const std::int64_t cont_score) const noexcept {
+    const std::int32_t cont_score) const noexcept {
     const std::size_t side_index = static_cast<std::size_t>(color_index(side));
     const std::size_t piece_idx = static_cast<std::size_t>(piece_index(metadata.moving_piece));
     const std::size_t to_sq = metadata.move.to().index() < Square::kInvalid ?
         static_cast<std::size_t>(metadata.move.to().index()) : 0U;
-    std::int64_t score = history_[side_index][move_idx];
+    std::int32_t score = history_[side_index][move_idx];
     score += piece_to_history_[piece_idx * 64U + to_sq];
     if (context.ply >= 0 && context.ply < static_cast<int>(kLowPlyHistoryPlies)) {
         score += low_ply_history_[static_cast<std::size_t>(context.ply) * kMoveTableSize +
@@ -227,8 +258,9 @@ std::int64_t SearchOrderingTables::quiet_history_raw(
     }
     score += cont_score;
     const std::uint64_t dims = (static_cast<std::uint64_t>(piece_idx) << 8U) | to_sq;
-    score += large_->pawn_history[static_cast<std::size_t>(
-        mix64(context.pawn_key ^ dims) & (kPawnHistorySize - 1))] / 2;
+    score += static_cast<std::int32_t>(
+        large_->pawn_history[static_cast<std::size_t>(
+            mix64(context.pawn_key ^ dims) & (kPawnHistorySize - 1))]) / 2;
     return score;
 }
 
@@ -240,16 +272,16 @@ QuietAndContinuationScores SearchOrderingTables::quiet_and_continuation_scores(
     }
 
     const std::size_t move_idx = move_index(metadata.move);
-    const std::int64_t cont_score = continuation_history_raw(move_idx, context);
+    const std::int32_t cont_score = continuation_history_raw(move_idx, context);
 
-    const int continuation = clamp_history(cont_score, kMaximumHistoryScore);
+    const int continuation = clamp_history_i32(cont_score, kMaximumHistoryScore);
     if (metadata.is_capture()) {
         return QuietAndContinuationScores{0, continuation};
     }
 
     return QuietAndContinuationScores{
-        clamp_history(quiet_history_raw(side, metadata, context, move_idx, cont_score),
-                      kMaximumHistoryScore),
+        clamp_history_i32(quiet_history_raw(side, metadata, context, move_idx, cont_score),
+                          kMaximumHistoryScore),
         continuation};
 }
 
@@ -260,9 +292,9 @@ int SearchOrderingTables::quiet_history_score(
         return 0;
     }
     const std::size_t move_idx = move_index(metadata.move);
-    const std::int64_t cont_score = continuation_history_raw(move_idx, context);
-    return clamp_history(quiet_history_raw(side, metadata, context, move_idx, cont_score),
-                         kMaximumHistoryScore);
+    const std::int32_t cont_score = continuation_history_raw(move_idx, context);
+    return clamp_history_i32(quiet_history_raw(side, metadata, context, move_idx, cont_score),
+                             kMaximumHistoryScore);
 }
 
 int SearchOrderingTables::continuation_history_score(
@@ -270,8 +302,8 @@ int SearchOrderingTables::continuation_history_score(
     if (metadata.move.is_no_move()) {
         return 0;
     }
-    return clamp_history(continuation_history_raw(move_index(metadata.move), context),
-                         kMaximumHistoryScore);
+    return clamp_history_i32(continuation_history_raw(move_index(metadata.move), context),
+                             kMaximumHistoryScore);
 }
 
 SearchOrderingTables::QuietHistoryBatch SearchOrderingTables::prepare_quiet_history_batch(

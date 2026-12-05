@@ -62,18 +62,25 @@ public:
     [[nodiscard]] bool is_killer(const Move move, const int ply) const noexcept {
         return tables_.is_killer(move, ply);
     }
-    [[nodiscard]] int quiet_history_score(Color side, Move move,
-                                          std::optional<Move> previous_move = std::nullopt) const noexcept;
-    [[nodiscard]] int quiet_history_score(Color side, const MoveMetadata& metadata,
-                                           const SearchHistoryContext& history_context) const noexcept;
+    [[nodiscard]] int quiet_history_score(
+        const Color side, const Move move,
+        const std::optional<Move> previous_move = std::nullopt) const noexcept {
+        return tables_.quiet_history_score(side, move, previous_move);
+    }
+    [[nodiscard]] int quiet_history_score(
+        const Color side, const MoveMetadata& metadata,
+        const SearchHistoryContext& history_context) const noexcept {
+        return tables_.quiet_history_score(side, metadata, history_context);
+    }
     [[nodiscard]] int continuation_history_score(
-        const MoveMetadata& metadata, const SearchHistoryContext& history_context) const noexcept;
+        const MoveMetadata& metadata,
+        const SearchHistoryContext& history_context) const noexcept {
+        return tables_.continuation_history_score(metadata, history_context);
+    }
     [[nodiscard]] QuietAndContinuationScores quiet_and_continuation_scores(
-        Color side, const MoveMetadata& metadata,
-        const SearchHistoryContext& history_context) const noexcept;
-    [[nodiscard]] SearchOrderingTables::QuietHistoryBatch prepare_quiet_history_batch(
-        const Color side, const SearchHistoryContext& history_context) const noexcept {
-        return tables_.prepare_quiet_history_batch(side, history_context);
+        const Color side, const MoveMetadata& metadata,
+        const SearchHistoryContext& history_context) const noexcept {
+        return tables_.quiet_and_continuation_scores(side, metadata, history_context);
     }
     [[nodiscard]] int capture_history_score(const MoveMetadata& metadata) const noexcept {
         return tables_.capture_history_score(metadata);

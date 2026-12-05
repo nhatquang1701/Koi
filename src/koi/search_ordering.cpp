@@ -430,28 +430,6 @@ void SearchMoveOrdering::order(const GameState& state, std::vector<MoveMetadata>
     });
 }
 
-int SearchMoveOrdering::quiet_history_score(
-    const Color side, const Move move, const std::optional<Move> previous_move) const noexcept {
-    return tables_.quiet_history_score(side, move, previous_move);
-}
-
-int SearchMoveOrdering::quiet_history_score(
-    const Color side, const MoveMetadata& metadata,
-    const SearchHistoryContext& history_context) const noexcept {
-    return tables_.quiet_history_score(side, metadata, history_context);
-}
-
-int SearchMoveOrdering::continuation_history_score(
-    const MoveMetadata& metadata, const SearchHistoryContext& history_context) const noexcept {
-    return tables_.continuation_history_score(metadata, history_context);
-}
-
-QuietAndContinuationScores SearchMoveOrdering::quiet_and_continuation_scores(
-    const Color side, const MoveMetadata& metadata,
-    const SearchHistoryContext& history_context) const noexcept {
-    return tables_.quiet_and_continuation_scores(side, metadata, history_context);
-}
-
 void SearchMoveOrdering::record_quiet_cutoff(
     const Color side, const Move move, const int ply, const int depth,
     const std::optional<Move> previous_move) noexcept {

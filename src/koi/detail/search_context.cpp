@@ -1883,6 +1883,11 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                 checked ? SearchMovePicker::Mode::evasion : SearchMovePicker::Mode::main,
                 picker_excluded, nullptr, side_to_move);
         };
+        // Every path past the pre-loop cutoffs enters the move loop and needs
+        // this node's scratch slot (at minimum for `child_pv` on move 0).
+        // Acquiring it once here preserves lazy skipping on all early exits
+        // while removing repeated `slot_ == nullptr` checks inside the loop.
+        SearchContext::FrameScratch::Slot& move_loop_slot = lease.slot();
         if (!pre_tt_pending) {
             emplace_picker(tt_move, excluded_move);
         }
@@ -1961,8 +1966,6 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
         const int full_child_depth = depth - 1;
         const bool shallow_checked_root = ply == 1 && depth <= 3 &&
             stack.frame(0).in_check;
-        NoInitArray<SearchOrderingTables::QuietHistoryBatch, 1> lmr_history_batch;
-        bool lmr_history_batch_ready = false;
         while (const MoveMetadata* candidate = next_candidate()) {
             const MoveMetadata& metadata = *candidate;
             // The stop flags are already sampled once per node entry
@@ -2013,13 +2016,8 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             int history_score = 0;
             int continuation_score = 0;
             if (need_lmr_history) {
-                if (!lmr_history_batch_ready) [[unlikely]] {
-                    lmr_history_batch_ready = true;
-                    lmr_history_batch[0] =
-                        ordering.prepare_quiet_history_batch(moving_side, ensure_history());
-                }
                 const QuietAndContinuationScores history_scores =
-                    lmr_history_batch[0].quiet_and_continuation_legal(metadata);
+                    ordering.quiet_and_continuation_scores(moving_side, metadata, ensure_history());
                 history_score = history_scores.quiet;
                 continuation_score = history_scores.continuation;
             }
@@ -2080,7 +2078,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                 bool excluded_selective_bound = false;
                 const int excluded_score = run_singular_search(
                     state, singular_depth, singular_beta, ply, frame,
-                    lease.slot().child_pv, previous_move,
+                    move_loop_slot.child_pv, previous_move,
                     child_check_extensions_remaining, move,
                     excluded_repetition_sensitive, excluded_selective_bound, cut_node);
                 if (aborted) {
@@ -2252,7 +2250,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                     reducible_quiet = !child_in_check;
                 } else if (lmr_parent_features_ready) {
                     const PositionFeatures& lmr_parent_features =
-                        lease.slot().features_pool[0];
+                        move_loop_slot.features_pool[0];
                     // The diagnostic count is charged exactly as the
                     // full-snapshot path charged it, keeping the
                     // position_feature_extractions < nodes contract and the
@@ -2389,7 +2387,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                 // searched authoritatively.
                 inexact_child_search = true;
             }
-            PrincipalVariation& child_pv = lease.slot().child_pv;
+            PrincipalVariation& child_pv = move_loop_slot.child_pv;
             child_pv.clear();
             int score = 0;
             bool reduced_child_verified = !reduced;
@@ -2532,7 +2530,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
 
             if (score > best_score) {
                 if (best_metadata_valid && failed_move_count < kMaximumLegalMoves) {
-                    lease.slot().failed_moves[failed_move_count++] =
+                    move_loop_slot.failed_moves[failed_move_count++] =
                         DeferredHistoryMove::from(
                             best_metadata, best_history_side, best_score_authoritative);
                 }
@@ -2556,7 +2554,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                     // unproven PV/TT move.
                     if (!best_score_authoritative && best_metadata_valid) {
                         if (failed_move_count < kMaximumLegalMoves) {
-                            lease.slot().failed_moves[failed_move_count++] =
+                            move_loop_slot.failed_moves[failed_move_count++] =
                                 DeferredHistoryMove::from(
                                     best_metadata, best_history_side,
                                     best_score_authoritative);
@@ -2576,7 +2574,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                         child_score_safe_lower_bound;
                 }
                 if (!promoted_equal_authoritative && failed_move_count < kMaximumLegalMoves) {
-                    lease.slot().failed_moves[failed_move_count++] =
+                    move_loop_slot.failed_moves[failed_move_count++] =
                         DeferredHistoryMove::from(
                             metadata, history_side_after_unmake,
                             child_score_nominally_authoritative);
@@ -2677,7 +2675,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
         // earlier searched moves that failed to beat alpha are penalized even
         // when later siblings were reduced or pruned.
         if (ply > 0 && best_history_feedback && failed_move_count > 0) {
-            const auto& failed_moves = lease.slot().failed_moves;
+            const auto& failed_moves = move_loop_slot.failed_moves;
             for (std::size_t index = 0; index < failed_move_count; ++index) {
                 const DeferredHistoryMove& failed = failed_moves[index];
                 const MoveMetadata failed_metadata = failed.metadata();

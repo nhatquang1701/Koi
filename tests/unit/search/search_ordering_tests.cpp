@@ -1292,7 +1292,7 @@ void test_order_tactical_matches_general_ordering_and_reuses_exchange_context() 
     }
 }
 
-void test_quiet_history_batch_matches_quiet_and_continuation_scores() {
+void test_quiet_and_continuation_scores_fast_path_matches_unsealed_reference() {
     koi::GameState state = koi::test::require_value(
         koi::GameState::from_fen(
             "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/P1PBBPPP/R3K2R w KQkq - 0 1"),
@@ -1303,7 +1303,7 @@ void test_quiet_history_batch_matches_quiet_and_continuation_scores() {
     state.legal_search_moves_with_metadata(moves, true);
     require(!moves.empty(), "test position must have legal moves");
 
-    koi::detail::SearchMoveOrdering ordering;
+    koi::detail::SearchOrderingTables tables;
     const std::array<koi::Move, 6> seq{
         require_move("e2e4"), require_move("e7e5"), require_move("g1f3"),
         require_move("b8c6"), require_move("f1c4"), require_move("g8f6"),
@@ -1311,44 +1311,64 @@ void test_quiet_history_batch_matches_quiet_and_continuation_scores() {
 
     for (const int ply : {0, 2, 4, 6, 12}) {
         for (const std::size_t count : {std::size_t{0}, std::size_t{2}, std::size_t{6}}) {
-            koi::detail::SearchHistoryContext ctx{};
-            ctx.ply = ply;
-            ctx.pawn_key = state.pawn_key();
-            ctx.count = count;
-            for (std::size_t d = 0; d < count; ++d) {
-                ctx.continuation_moves[d] = seq[d];
-                ctx.continuation_previous_scaled[d] = static_cast<std::uint32_t>(
-                    koi::detail::table_move_index(seq[d]) * 131U);
-            }
-            const auto batch =
-                ordering.prepare_quiet_history_batch(koi::Color::white, ctx);
-            for (const koi::MoveMetadata& m : moves) {
-                const auto expected =
-                    ordering.quiet_and_continuation_scores(koi::Color::white, m, ctx);
-                const auto actual = batch.quiet_and_continuation_legal(m);
-                require(actual.quiet == expected.quiet &&
-                            actual.continuation == expected.continuation,
-                        "QuietHistoryBatch::quiet_and_continuation_legal must match quiet_and_continuation_scores");
-            }
-            // Verify live table mutations made by child searches are observed
-            // through the hoisted batch pointers without re-preparing.
-            for (std::size_t i = 0; i < moves.size(); ++i) {
-                if (!moves[i].is_capture() && moves[i].move.promotion() == koi::Promotion::none) {
-                    ordering.record_quiet_cutoff(koi::Color::white, moves[i], 6, ctx);
-                } else if (moves[i].is_capture()) {
-                    ordering.record_capture_cutoff(moves[i], 6, ctx);
+            for (const bool with_null_gap : {false, true}) {
+                if (with_null_gap && count < 6U) {
+                    continue;
                 }
-                if (i >= 4U) {
-                    break;
+                koi::detail::SearchHistoryContext sealed{};
+                sealed.ply = ply;
+                sealed.pawn_key = state.pawn_key();
+                sealed.count = count;
+                koi::detail::SearchHistoryContext unsealed = sealed;
+                for (std::size_t d = 0; d < count; ++d) {
+                    if (with_null_gap && d == 2U) {
+                        sealed.continuation_moves[d] = koi::Move::no_move();
+                        sealed.continuation_previous_scaled[d] = 0U;
+                        unsealed.continuation_moves[d] = koi::Move::no_move();
+                        continue;
+                    }
+                    sealed.continuation_moves[d] = seq[d];
+                    sealed.continuation_previous_scaled[d] = static_cast<std::uint32_t>(
+                        koi::detail::table_move_index(seq[d]) * 131U);
+                    unsealed.continuation_moves[d] = seq[d];
                 }
-            }
-            for (const koi::MoveMetadata& m : moves) {
-                const auto expected =
-                    ordering.quiet_and_continuation_scores(koi::Color::white, m, ctx);
-                const auto actual = batch.quiet_and_continuation_legal(m);
-                require(actual.quiet == expected.quiet &&
-                            actual.continuation == expected.continuation,
-                        "hoisted QuietHistoryBatch must reflect subsequent live history mutations");
+                const auto verify = [&]() {
+                    const auto batch =
+                        tables.prepare_quiet_history_batch(koi::Color::white, sealed);
+                    for (const koi::MoveMetadata& m : moves) {
+                        const auto actual =
+                            tables.quiet_and_continuation_scores(koi::Color::white, m, sealed);
+                        const auto expected =
+                            tables.quiet_and_continuation_scores(koi::Color::white, m, unsealed);
+                        const int expected_cont =
+                            tables.continuation_history_score(m, unsealed);
+                        const int expected_quiet = m.is_capture()
+                            ? 0
+                            : tables.quiet_history_score(koi::Color::white, m, unsealed);
+                        require(actual.quiet == expected.quiet &&
+                                    actual.continuation == expected.continuation &&
+                                    actual.quiet == expected_quiet &&
+                                    actual.continuation == expected_cont,
+                                "sealed 6-ply continuation fast path must match unsealed reference");
+                        if (!m.is_capture()) {
+                            require(batch.score(m) == actual.quiet,
+                                    "QuietHistoryBatch::score must match quiet_and_continuation_scores");
+                        }
+                    }
+                };
+                verify();
+                for (std::size_t i = 0; i < moves.size(); ++i) {
+                    if (!moves[i].is_capture() &&
+                        moves[i].move.promotion() == koi::Promotion::none) {
+                        tables.record_quiet_cutoff(koi::Color::white, moves[i], 6, sealed);
+                    } else if (moves[i].is_capture()) {
+                        tables.record_capture_cutoff(moves[i], 6, sealed);
+                    }
+                    if (i >= 4U) {
+                        break;
+                    }
+                }
+                verify();
             }
         }
     }
@@ -1391,8 +1411,8 @@ int main(int argc, char** argv) {
          test_vector_ordering_drops_illegal_moves_and_handles_oversized_inputs},
         {"tactical ordering parity and ExchangeContext reuse",
          test_order_tactical_matches_general_ordering_and_reuses_exchange_context},
-        {"quiet history batch LMR parity and live mutation visibility",
-         test_quiet_history_batch_matches_quiet_and_continuation_scores},
+        {"quiet and continuation history fast path parity",
+         test_quiet_and_continuation_scores_fast_path_matches_unsealed_reference},
     };
 
     return koi::test::run_tests(tests, argc, argv);
