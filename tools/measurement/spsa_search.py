@@ -283,6 +283,87 @@ def spsa_step(
     return updated
 
 
+def _validate_run_options(
+    iterations: int, games: int, a0: float, alpha: float, a_bar: float,
+) -> None:
+    if iterations < 1:
+        raise TuningError("iterations must be positive")
+    if games < 1:
+        raise TuningError("games must be positive")
+    if not math.isfinite(a0) or a0 <= 0.0:
+        raise TuningError("a0 must be finite and positive")
+    if not math.isfinite(a_bar) or a_bar <= 0.0:
+        raise TuningError("a_bar must be finite and positive")
+    if not math.isfinite(alpha) or alpha < 0.0:
+        raise TuningError("alpha must be finite and non-negative")
+
+
+def _perturbed_variants(
+    parameters: list[Parameter],
+    values: dict[str, int],
+    delta: dict[str, int],
+) -> tuple[dict[str, int], dict[str, int]]:
+    plus: dict[str, int] = {}
+    minus: dict[str, int] = {}
+    for parameter in parameters:
+        step = parameter.step * delta[parameter.name]
+        plus[parameter.name] = max(
+            parameter.minimum, min(parameter.maximum, values[parameter.name] + step)
+        )
+        minus[parameter.name] = max(
+            parameter.minimum, min(parameter.maximum, values[parameter.name] - step)
+        )
+    return plus, minus
+
+
+def _evaluate_variant(
+    runner: str,
+    tag: str,
+    iteration: int,
+    games: int,
+    variant: dict[str, int],
+    output: pathlib.Path,
+) -> float:
+    params_json = output / "parameters.json"
+    params_json.write_text(json.dumps(variant, indent=2), encoding="utf-8")
+    command = (
+        runner.replace("{dir}", str(output))
+        .replace("{tag}", tag)
+        .replace("{params}", str(params_json))
+        .replace("{games}", str(games))
+    )
+    completed = subprocess.run(command, shell=True)
+    if completed.returncode != 0:
+        raise TuningError(f"runner failed for {tag} at iteration {iteration}")
+    score_file = output / "score.json"
+    try:
+        score = float(json.loads(score_file.read_text(encoding="utf-8"))["score"])
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+        raise TuningError(
+            f"runner did not leave a usable score.json in {output}: {error}"
+        ) from error
+    if not math.isfinite(score):
+        raise TuningError(f"runner left a non-finite score in {output}: {score}")
+    return score
+
+
+def _write_report(
+    report_path: pathlib.Path,
+    parameters: list[Parameter],
+    history: list[dict[str, object]],
+    values: dict[str, int],
+) -> dict[str, object]:
+    report: dict[str, object] = {
+        "schema": REPORT_SCHEMA,
+        "parameters": [asdict(parameter) for parameter in parameters],
+        "iterations": history,
+        "final": dict(values),
+    }
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return report
+
+
 def run(
     root: pathlib.Path,
     parameters: list[Parameter],
@@ -297,16 +378,7 @@ def run(
     report_path: pathlib.Path,
     dry_run: bool,
 ) -> dict[str, object]:
-    if iterations < 1:
-        raise TuningError("iterations must be positive")
-    if games < 1:
-        raise TuningError("games must be positive")
-    if not math.isfinite(a0) or a0 <= 0.0:
-        raise TuningError("a0 must be finite and positive")
-    if not math.isfinite(a_bar) or a_bar <= 0.0:
-        raise TuningError("a_bar must be finite and positive")
-    if not math.isfinite(alpha) or alpha < 0.0:
-        raise TuningError("alpha must be finite and non-negative")
+    _validate_run_options(iterations, games, a0, alpha, a_bar)
     rng = random.Random(seed)
     values = {parameter.name: parameter.value for parameter in parameters}
     history: list[dict[str, object]] = []
@@ -314,24 +386,14 @@ def run(
 
     for iteration in range(iterations):
         delta = {parameter.name: rng.choice((-1, 1)) for parameter in parameters}
-        plus: dict[str, int] = {}
-        minus: dict[str, int] = {}
-        for parameter in parameters:
-            sign = delta[parameter.name]
-            plus[parameter.name] = max(
-                parameter.minimum,
-                min(parameter.maximum, values[parameter.name] + parameter.step * sign))
-            minus[parameter.name] = max(
-                parameter.minimum,
-                min(parameter.maximum, values[parameter.name] - parameter.step * sign))
+        plus, minus = _perturbed_variants(parameters, values, delta)
         coefficient = a0 / ((iteration + a_bar) ** alpha)
 
-        staged: dict[str, dict[str, int]] = {}
+        staged = {"plus": plus, "minus": minus}
         staged_dirs: dict[str, pathlib.Path] = {}
-        for tag, variant in (("plus", plus), ("minus", minus)):
+        for tag, variant in staged.items():
             output = staging_root / f"iter{iteration:03d}-{tag}"
             stage_variant(root, parameters, variant, output)
-            staged[tag] = variant
             staged_dirs[tag] = output
 
         if dry_run:
@@ -339,34 +401,13 @@ def run(
                             "plus": plus, "minus": minus, "dry_run": True})
             continue
 
-        scores: dict[str, float] = {}
-        for tag in ("plus", "minus"):
-            output = staged_dirs[tag]
-            params_json = output / "parameters.json"
-            params_json.write_text(json.dumps(staged[tag], indent=2), encoding="utf-8")
-            command = (runner
-                       .replace("{dir}", str(output))
-                       .replace("{tag}", tag)
-                       .replace("{params}", str(params_json))
-                       .replace("{games}", str(games)))
-            completed = subprocess.run(command, shell=True)
-            if completed.returncode != 0:
-                raise TuningError(f"runner failed for {tag} at iteration {iteration}")
-            score_file = output / "score.json"
-            try:
-                score = float(json.loads(score_file.read_text(encoding="utf-8"))["score"])
-            except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
-                raise TuningError(
-                    f"runner did not leave a usable score.json in {output}: {error}"
-                ) from error
-            if not math.isfinite(score):
-                raise TuningError(
-                    f"runner left a non-finite score in {output}: {score}"
-                )
-            scores[tag] = score
-
-        values = spsa_step(values, parameters, delta, scores["plus"], scores["minus"],
-                           coefficient, rng)
+        scores = {
+            tag: _evaluate_variant(runner, tag, iteration, games, staged[tag], staged_dirs[tag])
+            for tag in ("plus", "minus")
+        }
+        values = spsa_step(
+            values, parameters, delta, scores["plus"], scores["minus"], coefficient, rng
+        )
         history.append({
             "iteration": iteration,
             "delta": delta,
@@ -377,14 +418,7 @@ def run(
             "coefficient": coefficient,
             "values": dict(values),
         })
-        report = {
-            "schema": REPORT_SCHEMA,
-            "parameters": [asdict(parameter) for parameter in parameters],
-            "iterations": history,
-            "final": dict(values),
-        }
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        _write_report(report_path, parameters, history, values)
         print(
             f"[SPSA] iter {iteration + 1}/{iterations} "
             f"plus={scores['plus']:.3f} minus={scores['minus']:.3f} | "
@@ -392,15 +426,7 @@ def run(
             flush=True,
         )
 
-    final = {
-        "schema": REPORT_SCHEMA,
-        "parameters": [asdict(parameter) for parameter in parameters],
-        "iterations": history,
-        "final": values,
-    }
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    report_path.write_text(json.dumps(final, indent=2), encoding="utf-8")
-    return final
+    return _write_report(report_path, parameters, history, values)
 
 
 def stage_final(root: pathlib.Path, parameters: list[Parameter],

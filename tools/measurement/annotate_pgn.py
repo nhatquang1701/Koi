@@ -371,6 +371,41 @@ def _format_annotated_pgn(
     return pgn_text, json_moves
 
 
+def _resolve_annotation_evaluator_env(
+    eval_file: Path | None, hce: bool
+) -> tuple[Path | None, dict[str, str] | None]:
+    if eval_file is not None and hce:
+        raise elo_oracle.OracleError("--eval-file and --hce cannot be combined.")
+    if eval_file is not None:
+        resolved = elo_oracle._resolve_file(
+            eval_file, "NNUE file", "--eval-file <path.nnue>"
+        )
+        return resolved, {
+            "KOI_NNUE_PATH": str(resolved),
+            "KOI_EVALUATOR": "nnue",
+        }
+    if hce:
+        return None, {"KOI_EVALUATOR": "hce"}
+    return None, None
+
+
+def _load_pgn_games(
+    pgn_module: Any, pgn_path: Path, raw_pgn: str, max_games: int | None
+) -> list[Any]:
+    stream = io.StringIO(raw_pgn)
+    games: list[Any] = []
+    while max_games is None or len(games) < max_games:
+        game = pgn_module.read_game(stream)
+        if game is None:
+            break
+        if game.errors:
+            raise elo_oracle.OracleError(f"Invalid PGN in '{pgn_path}': {game.errors[0]}")
+        games.append(game)
+    if not games:
+        raise elo_oracle.OracleError(f"No PGN games found in '{pgn_path}'.")
+    return games
+
+
 def annotate_pgn_file(
     pgn_path: Path,
     koi_path: Path,
@@ -389,38 +424,11 @@ def annotate_pgn_file(
     """Read `pgn_path`, annotate every game with Koi, and return PGN text + structured JSON."""
 
     _validate_annotation_options(depth, movetime_ms, nodes, threads, hash_mb, max_games)
-    if eval_file is not None and hce:
-        raise elo_oracle.OracleError("--eval-file and --hce cannot be combined.")
-    resolved_eval_file: Path | None = None
-    engine_env: dict[str, str] | None = None
-    if eval_file is not None:
-        resolved_eval_file = elo_oracle._resolve_file(
-            eval_file, "NNUE file", "--eval-file <path.nnue>"
-        )
-        engine_env = {
-            "KOI_NNUE_PATH": str(resolved_eval_file),
-            "KOI_EVALUATOR": "nnue",
-        }
-    elif hce:
-        engine_env = {"KOI_EVALUATOR": "hce"}
+    resolved_eval_file, engine_env = _resolve_annotation_evaluator_env(eval_file, hce)
 
     chess, pgn = elo_oracle._load_chess_modules()
     raw_pgn, pgn_bytes = elo_oracle._read_pgn(pgn_path)
-    stream = io.StringIO(raw_pgn)
-
-    games: list[Any] = []
-    while True:
-        if max_games is not None and len(games) >= max_games:
-            break
-        game = pgn.read_game(stream)
-        if game is None:
-            break
-        if game.errors:
-            raise elo_oracle.OracleError(f"Invalid PGN in '{pgn_path}': {game.errors[0]}")
-        games.append(game)
-
-    if not games:
-        raise elo_oracle.OracleError(f"No PGN games found in '{pgn_path}'.")
+    games = _load_pgn_games(pgn, pgn_path, raw_pgn, max_games)
 
     engine_options: dict[str, Any] = {
         "OwnBook": bool(own_book),
