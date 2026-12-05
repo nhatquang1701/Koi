@@ -358,17 +358,11 @@ def run_games_stage(args: argparse.Namespace) -> int:
     return 0
 
 
-def run_label_stage(args: argparse.Namespace) -> int:
-    positions_path = Path(args.positions)
-    if not positions_path.is_file():
-        print(f"Positions file not found: {positions_path}", file=sys.stderr)
-        return 2
-    output_path = Path(args.output)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+def _load_positions_file(positions_path: Path) -> list[tuple[str, str | None]]:
     rows: list[tuple[str, str | None]] = []
     with positions_path.open(encoding="utf-8") as handle:
-        for line in handle:
-            line = line.strip()
+        for raw_line in handle:
+            line = raw_line.strip()
             if not line:
                 continue
             parts = line.split(";", 1)
@@ -376,6 +370,45 @@ def run_label_stage(args: argparse.Namespace) -> int:
                 continue
             outcome = parts[1].strip() if len(parts) > 1 else ""
             rows.append((parts[0], outcome or None))
+    return rows
+
+
+def _label_fen_with_restart(
+    fen: str,
+    labeler: Labeler,
+    consecutive_crashes: int,
+    args: argparse.Namespace,
+) -> tuple[tuple[int, str] | None, Labeler, int]:
+    try:
+        board = chess.Board(fen)
+    except ValueError:
+        return None, labeler, consecutive_crashes
+    try:
+        return labeler.label(board), labeler, 0
+    except chess.engine.EngineTerminatedError as exc:
+        consecutive_crashes += 1
+        labeler.close()
+        if consecutive_crashes >= 3:
+            raise chess.engine.EngineTerminatedError(
+                f"labeler engine terminated repeatedly: {exc}"
+            ) from exc
+        restarted = Labeler(
+            args.stockfish,
+            depth=args.label_depth,
+            hash_mb=args.label_hash,
+            threads=1,
+        )
+        return None, restarted, consecutive_crashes
+
+
+def run_label_stage(args: argparse.Namespace) -> int:
+    positions_path = Path(args.positions)
+    if not positions_path.is_file():
+        print(f"Positions file not found: {positions_path}", file=sys.stderr)
+        return 2
+    output_path = Path(args.output)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    rows = _load_positions_file(positions_path)
     log(f"loaded {len(rows)} positions")
 
     done: set[str] = set()
@@ -418,29 +451,9 @@ def run_label_stage(args: argparse.Namespace) -> int:
                         if counters["labeled"] >= target:
                             work.task_done()
                             break
-                    try:
-                        board = chess.Board(fen)
-                    except ValueError:
-                        result = None
-                    else:
-                        try:
-                            result = labeler.label(board)
-                            consecutive_crashes = 0
-                        except chess.engine.EngineTerminatedError as exc:
-                            consecutive_crashes += 1
-                            labeler.close()
-                            labeler = None
-                            if consecutive_crashes >= 3:
-                                raise chess.engine.EngineTerminatedError(
-                                    f"labeler engine terminated repeatedly: {exc}"
-                                ) from exc
-                            labeler = Labeler(
-                                args.stockfish,
-                                depth=args.label_depth,
-                                hash_mb=args.label_hash,
-                                threads=1,
-                            )
-                            result = None
+                    result, labeler, consecutive_crashes = _label_fen_with_restart(
+                        fen, labeler, consecutive_crashes, args
+                    )
                     if result is None:
                         with counters["lock"]:
                             counters["skipped"] += 1

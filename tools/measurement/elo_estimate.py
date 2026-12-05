@@ -1139,11 +1139,43 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _validate_arguments(args: argparse.Namespace) -> tuple[
-    Path, Path, Path, Path, tuple[Opening, ...], AnchorManifest, str | None,
-    int | None, dict[str, Any], Path, dict[str, Any],
-    KoiEvaluator | None, KoiOptionsJson | None,
-]:
+@dataclass(frozen=True)
+class ValidatedRunConfig:
+    koi: Path
+    replay: Path
+    stockfish: Path
+    openings_path: Path
+    openings: tuple[Opening, ...]
+    manifest: AnchorManifest
+    time_control: str | None
+    movetime_ms: int | None
+    options: dict[str, Any]
+    output: Path
+    hashes: dict[str, Any]
+    evaluator: KoiEvaluator | None
+    options_json: KoiOptionsJson | None
+
+
+@dataclass(frozen=True)
+class ResolvedSchedule:
+    planned: tuple[BatchPlan, ...]
+    manifest: dict[str, Any]
+    imported: bool
+    all_anchors: bool
+    exported_path: Path | None
+
+
+@dataclass(frozen=True)
+class ExecutionOutcome:
+    games: list[MatchGame]
+    pairs: dict[int, list[tuple[float, float]]]
+    artifacts: list[dict[str, str]]
+    reports: list[dict[str, Any]]
+    executed: list[BatchPlan]
+    evaluator_attestation: Mapping[str, Any] | None
+
+
+def _validate_arguments(args: argparse.Namespace) -> ValidatedRunConfig:
     if args.threads != 4 or args.hash_mb != 512 or args.speed != 100:
         raise EloEstimateError("this estimator requires --threads 4 --hash 512 --speed 100")
     if args.min_games not in {128, 192, 256, 320} or args.max_games not in {128, 192, 256, 320} or args.min_games > args.max_games:
@@ -1163,156 +1195,262 @@ def _validate_arguments(args: argparse.Namespace) -> tuple[
     if evaluator is not None:
         options["EvalFile"] = str(evaluator.path)
     output = _output_is_external(args.output)
-    return koi, replay, stockfish, openings_path, openings, manifest, time_control, args.movetime_ms, options, output, _hashes(manifest, koi, replay, stockfish, openings_path, book), evaluator, options_json
+    return ValidatedRunConfig(
+        koi=koi,
+        replay=replay,
+        stockfish=stockfish,
+        openings_path=openings_path,
+        openings=openings,
+        manifest=manifest,
+        time_control=time_control,
+        movetime_ms=args.movetime_ms,
+        options=options,
+        output=output,
+        hashes=_hashes(manifest, koi, replay, stockfish, openings_path, book),
+        evaluator=evaluator,
+        options_json=options_json,
+    )
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    args = _build_parser().parse_args(argv)
-    try:
-        koi, replay, stockfish, openings_path, openings, manifest, time_control, movetime_ms, options, output, hashes, evaluator, options_json = _validate_arguments(args)
-        opening_names = tuple(opening.name for opening in openings)
-        all_anchor_schedule = args.all_anchors
-        if args.schedule_import is not None:
-            _output_is_external(args.schedule_import)
-            planned_schedule = import_schedule(
-                args.schedule_import,
-                manifest.anchors,
-                expected_openings=opening_names,
-                prior_elo=args.prior_elo,
-                require_all_anchors=args.all_anchors,
-            )
-            imported_schedule = True
-            all_anchor_schedule = all_anchor_schedule or sum(
-                batch.phase == "initial" for batch in planned_schedule
-            ) > 2
-            if sum(batch.games for batch in planned_schedule) > args.max_games:
-                raise EloEstimateError("imported schedule exceeds --max-games")
-            if sum(batch.games for batch in planned_schedule) < args.min_games:
-                raise EloEstimateError("imported schedule does not reach --min-games")
-        else:
-            planned_schedule = plan_schedule(
-                manifest.anchors,
-                args.prior_elo,
-                args.max_games,
-                opening_names=opening_names,
-                include_all_anchors=args.all_anchors,
-            )
-            imported_schedule = False
-        schedule_manifest = build_schedule_manifest(
+def _resolve_schedule(args: argparse.Namespace, config: ValidatedRunConfig) -> ResolvedSchedule:
+    opening_names = tuple(opening.name for opening in config.openings)
+    all_anchor_schedule = args.all_anchors
+    if args.schedule_import is not None:
+        _output_is_external(args.schedule_import)
+        planned_schedule = tuple(import_schedule(
+            args.schedule_import,
+            config.manifest.anchors,
+            expected_openings=opening_names,
+            prior_elo=args.prior_elo,
+            require_all_anchors=args.all_anchors,
+        ))
+        imported_schedule = True
+        all_anchor_schedule = all_anchor_schedule or sum(
+            batch.phase == "initial" for batch in planned_schedule
+        ) > 2
+        if sum(batch.games for batch in planned_schedule) > args.max_games:
+            raise EloEstimateError("imported schedule exceeds --max-games")
+        if sum(batch.games for batch in planned_schedule) < args.min_games:
+            raise EloEstimateError("imported schedule does not reach --min-games")
+    else:
+        planned_schedule = tuple(plan_schedule(
+            config.manifest.anchors,
+            args.prior_elo,
+            args.max_games,
+            opening_names=opening_names,
+            include_all_anchors=args.all_anchors,
+        ))
+        imported_schedule = False
+
+    schedule_manifest = build_schedule_manifest(
+        planned_schedule,
+        prior_elo=args.prior_elo,
+        opening_names=opening_names,
+        include_all_anchors=all_anchor_schedule,
+    )
+    exported_schedule_path: Path | None = None
+    if args.schedule_export is not None:
+        exported_schedule_path = _output_is_external(args.schedule_export)
+        export_schedule(
+            exported_schedule_path,
             planned_schedule,
             prior_elo=args.prior_elo,
             opening_names=opening_names,
             include_all_anchors=all_anchor_schedule,
         )
-        exported_schedule_path: Path | None = None
-        if args.schedule_export is not None:
-            exported_schedule_path = _output_is_external(args.schedule_export)
-            export_schedule(
-                exported_schedule_path,
-                planned_schedule,
-                prior_elo=args.prior_elo,
-                opening_names=opening_names,
-                include_all_anchors=all_anchor_schedule,
+    return ResolvedSchedule(
+        planned=planned_schedule,
+        manifest=schedule_manifest,
+        imported=imported_schedule,
+        all_anchors=all_anchor_schedule,
+        exported_path=exported_schedule_path,
+    )
+
+
+def _execute_schedule(
+    args: argparse.Namespace,
+    config: ValidatedRunConfig,
+    resolved: ResolvedSchedule,
+) -> ExecutionOutcome:
+    artifacts: list[dict[str, str]] = []
+    all_games: list[MatchGame] = []
+    pairs: dict[int, list[tuple[float, float]]] = {}
+    reports: list[dict[str, Any]] = []
+    executed: list[BatchPlan] = []
+    evaluator_attestation: Mapping[str, Any] | None = None
+    if args.dry_run:
+        return ExecutionOutcome(all_games, pairs, artifacts, reports, executed, evaluator_attestation)
+
+    opening_names = [opening.name for opening in config.openings]
+    opening_sequences = {opening.name: opening.moves for opening in config.openings}
+    powershell = _powershell_executable()
+    artifact_root = config.output.parent / f"{config.output.stem}-artifacts"
+    schedule = list(resolved.planned)
+    while schedule:
+        batch = schedule.pop(0)
+        batch_directory = artifact_root / f"batch-{batch.ordinal:02d}-{batch.anchor.id}"
+        white, white_artifacts, white_report = _run_color_batch(
+            powershell, config.koi, config.replay, batch.anchor, config.openings_path,
+            opening_sequences, batch_directory / "white", "white", config.time_control,
+            config.movetime_ms, config.options, batch, args.run_label,
+            config.evaluator, config.options_json,
+        )
+        black, black_artifacts, black_report = _run_color_batch(
+            powershell, config.koi, config.replay, batch.anchor, config.openings_path,
+            opening_sequences, batch_directory / "black", "black", config.time_control,
+            config.movetime_ms, config.options, batch, args.run_label,
+            config.evaluator, config.options_json,
+        )
+        if config.evaluator is not None and evaluator_attestation is None:
+            evaluator_attestation = white_report["configuration"]["koi_evaluator_attestation"]
+        pairs.setdefault(batch.anchor.rating, []).extend(_pairs_for_batch(white, black, opening_names))
+        all_games.extend(white)
+        all_games.extend(black)
+        artifacts.extend(white_artifacts + black_artifacts)
+        reports.extend([
+            {"anchor_id": batch.anchor.id, "color": "white", "engine_ids": white_report["engines"]},
+            {"anchor_id": batch.anchor.id, "color": "black", "engine_ids": black_report["engines"]},
+        ])
+        executed.append(batch)
+        if len(all_games) < args.min_games or len(all_games) >= args.max_games or resolved.imported:
+            continue
+        interim = _estimate_summary(
+            all_games, pairs, config.manifest.anchors[0].rating, config.manifest.anchors[-1].rating
+        )
+        stockfish_floor = min(
+            anchor.rating for anchor in config.manifest.anchors if anchor.stockfish_elo is not None
+        )
+        if (
+            interim["estimate"]["raw_logistic_elo"] < stockfish_floor
+            and not any(anchor.stockfish_elo is None for anchor in config.manifest.anchors)
+        ):
+            raise EloEstimateError(
+                "an external lower anchor is required because the fitted estimate is below the Stockfish floor"
             )
-        opening_sequences = {opening.name: opening.moves for opening in openings}
-        artifacts: list[dict[str, str]] = []
-        all_games: list[MatchGame] = []
-        pairs: dict[int, list[tuple[float, float]]] = {}
-        reports: list[dict[str, Any]] = []
-        executed: list[BatchPlan] = []
-        evaluator_attestation: Mapping[str, Any] | None = None
-        if not args.dry_run:
-            powershell = _powershell_executable()
-            artifact_root = output.parent / f"{output.stem}-artifacts"
-            schedule = list(planned_schedule)
-            while schedule:
-                batch = schedule.pop(0)
-                batch_directory = artifact_root / f"batch-{batch.ordinal:02d}-{batch.anchor.id}"
-                white, white_artifacts, white_report = _run_color_batch(powershell, koi, replay, batch.anchor, openings_path, opening_sequences, batch_directory / "white", "white", time_control, movetime_ms, options, batch, args.run_label, evaluator, options_json)
-                black, black_artifacts, black_report = _run_color_batch(powershell, koi, replay, batch.anchor, openings_path, opening_sequences, batch_directory / "black", "black", time_control, movetime_ms, options, batch, args.run_label, evaluator, options_json)
-                if evaluator is not None and evaluator_attestation is None:
-                    evaluator_attestation = white_report["configuration"]["koi_evaluator_attestation"]
-                pairs.setdefault(batch.anchor.rating, []).extend(_pairs_for_batch(white, black, list(opening_names)))
-                all_games.extend(white)
-                all_games.extend(black)
-                artifacts.extend(white_artifacts + black_artifacts)
-                reports.extend([{"anchor_id": batch.anchor.id, "color": "white", "engine_ids": white_report["engines"]}, {"anchor_id": batch.anchor.id, "color": "black", "engine_ids": black_report["engines"]}])
-                executed.append(batch)
-                if len(all_games) < args.min_games:
-                    continue
-                if len(all_games) >= args.max_games or imported_schedule:
-                    continue
-                interim = _estimate_summary(all_games, pairs, manifest.anchors[0].rating, manifest.anchors[-1].rating)
-                stockfish_floor = min(anchor.rating for anchor in manifest.anchors if anchor.stockfish_elo is not None)
-                if interim["estimate"]["raw_logistic_elo"] < stockfish_floor and not any(anchor.stockfish_elo is None for anchor in manifest.anchors):
-                    raise EloEstimateError("an external lower anchor is required because the fitted estimate is below the Stockfish floor")
-                if not interim["estimate"]["low_confidence"]:
-                    schedule.clear()
-            if exported_schedule_path is not None:
-                artifacts.append({"kind": "schedule", "path": str(exported_schedule_path), "sha256": sha256_file(exported_schedule_path, "schedule artifact")})
-        summary = _estimate_summary(all_games, pairs, manifest.anchors[0].rating, manifest.anchors[-1].rating)
-        configuration: dict[str, Any] = {
-            "measurement": {
-                "label": LOCAL_ELO_MEASUREMENT_LABEL,
-                "perspective": "Koi",
-                "prior_elo": args.prior_elo,
-                "min_games": args.min_games,
-                "max_games": args.max_games,
-                "all_anchors": all_anchor_schedule,
+        if not interim["estimate"]["low_confidence"]:
+            schedule.clear()
+    if resolved.exported_path is not None:
+        artifacts.append({
+            "kind": "schedule",
+            "path": str(resolved.exported_path),
+            "sha256": sha256_file(resolved.exported_path, "schedule artifact"),
+        })
+    return ExecutionOutcome(all_games, pairs, artifacts, reports, executed, evaluator_attestation)
+
+
+def _build_report_payload(
+    args: argparse.Namespace,
+    config: ValidatedRunConfig,
+    resolved: ResolvedSchedule,
+    outcome: ExecutionOutcome,
+) -> dict[str, Any]:
+    summary = _estimate_summary(
+        outcome.games, outcome.pairs,
+        config.manifest.anchors[0].rating, config.manifest.anchors[-1].rating,
+    )
+    configuration: dict[str, Any] = {
+        "measurement": {
+            "label": LOCAL_ELO_MEASUREMENT_LABEL,
+            "perspective": "Koi",
+            "prior_elo": args.prior_elo,
+            "min_games": args.min_games,
+            "max_games": args.max_games,
+            "all_anchors": resolved.all_anchors,
+        },
+        "mode": args.mode,
+        "time_control": config.time_control,
+        "movetime_ms": config.movetime_ms,
+        "no_book_options": koi_option_set("no-book", None),
+        "book_options": koi_option_set("book", args.book) if args.book is not None else None,
+        "active_koi_options": config.options,
+        "engine_requirements": {
+            "koi": {"path": str(config.koi), "options": config.options},
+            "stockfish": {"path": str(config.stockfish), "options": {"UCI_LimitStrength": True}},
+        },
+        "hashes": config.hashes,
+        "bootstrap": {
+            "samples": BOOTSTRAP_SAMPLES,
+            "seed": BOOTSTRAP_SEED,
+            "unit": "paired opening (Koi White plus Koi Black)",
+        },
+        "run_label": args.run_label,
+    }
+    if config.evaluator is not None:
+        configuration["koi_evaluator"] = {
+            "eval_file": {
+                "path": str(config.evaluator.path),
+                "sha256": config.evaluator.sha256,
+                "size_bytes": config.evaluator.size_bytes,
+                "container_version": config.evaluator.container_version,
+                "evaluator_mode": config.evaluator.mode,
             },
-            "mode": args.mode,
-            "time_control": time_control,
-            "movetime_ms": movetime_ms,
-            "no_book_options": koi_option_set("no-book", None),
-            "book_options": koi_option_set("book", args.book) if args.book is not None else None,
-            "active_koi_options": options,
-            "engine_requirements": {
-                "koi": {"path": str(koi), "options": options},
-                "stockfish": {"path": str(stockfish), "options": {"UCI_LimitStrength": True}},
-            },
-            "hashes": hashes,
-            "bootstrap": {
-                "samples": BOOTSTRAP_SAMPLES,
-                "seed": BOOTSTRAP_SEED,
-                "unit": "paired opening (Koi White plus Koi Black)",
-            },
-            "run_label": args.run_label,
+            "attestation": (
+                dict(outcome.evaluator_attestation)
+                if outcome.evaluator_attestation is not None else None
+            ),
         }
-        if evaluator is not None:
-            configuration["koi_evaluator"] = {
-                "eval_file": {
-                    "path": str(evaluator.path),
-                    "sha256": evaluator.sha256,
-                    "size_bytes": evaluator.size_bytes,
-                    "container_version": evaluator.container_version,
-                    "evaluator_mode": evaluator.mode,
-                },
-                "attestation": dict(evaluator_attestation) if evaluator_attestation is not None else None,
+    if config.options_json is not None:
+        configuration["koi_options_json"] = {
+            "path": str(config.options_json.path),
+            "sha256": config.options_json.sha256,
+        }
+    reported_batches = resolved.planned if args.dry_run else outcome.executed
+    schedule_path = (
+        str(args.schedule_import) if args.schedule_import is not None
+        else (str(resolved.exported_path) if resolved.exported_path is not None else None)
+    )
+    report: dict[str, Any] = {
+        "schema": SCHEMA,
+        "schema_version": 1,
+        "timestamp": _utc_timestamp(),
+        "estimate": summary["estimate"],
+        "results": summary["results"],
+        "anchors": [
+            {
+                "id": anchor.id,
+                "path": str(anchor.path),
+                "rating": anchor.rating,
+                "rating_source": anchor.rating_source,
+                "stockfish_uci_elo": anchor.stockfish_elo,
             }
-        if options_json is not None:
-            configuration["koi_options_json"] = {"path": str(options_json.path), "sha256": options_json.sha256}
-        report: dict[str, Any] = {
-            "schema": SCHEMA,
-            "schema_version": 1,
-            "timestamp": _utc_timestamp(),
-            "estimate": summary["estimate"],
-            "results": summary["results"],
-            "anchors": [{"id": anchor.id, "path": str(anchor.path), "rating": anchor.rating, "rating_source": anchor.rating_source, "stockfish_uci_elo": anchor.stockfish_elo} for anchor in manifest.anchors],
-            "batches": [{"ordinal": batch.ordinal, "pair_id": batch.pair_id, "phase": batch.phase, "anchor_id": batch.anchor.id, "anchor_rating": batch.anchor.rating, "games": batch.games, "opening_names": list(batch.opening_names)} for batch in (planned_schedule if args.dry_run else executed)],
-            "schedule": {
-                "schema": schedule_manifest["schema"],
-                "schedule_sha256": schedule_manifest["schedule_sha256"],
-                "source": "imported" if imported_schedule else "planned",
-                "path": str(args.schedule_import) if args.schedule_import is not None else (str(exported_schedule_path) if exported_schedule_path is not None else None),
-            },
-            "configuration": configuration,
-            "artifacts": artifacts,
-            "engine_provenance": reports,
-        }
-        report["reproducibility_hash"] = reproducibility_hash(report)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print(f"report {output}")
+            for anchor in config.manifest.anchors
+        ],
+        "batches": [
+            {
+                "ordinal": batch.ordinal,
+                "pair_id": batch.pair_id,
+                "phase": batch.phase,
+                "anchor_id": batch.anchor.id,
+                "anchor_rating": batch.anchor.rating,
+                "games": batch.games,
+                "opening_names": list(batch.opening_names),
+            }
+            for batch in reported_batches
+        ],
+        "schedule": {
+            "schema": resolved.manifest["schema"],
+            "schedule_sha256": resolved.manifest["schedule_sha256"],
+            "source": "imported" if resolved.imported else "planned",
+            "path": schedule_path,
+        },
+        "configuration": configuration,
+        "artifacts": outcome.artifacts,
+        "engine_provenance": outcome.reports,
+    }
+    report["reproducibility_hash"] = reproducibility_hash(report)
+    return report
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    try:
+        config = _validate_arguments(args)
+        resolved = _resolve_schedule(args, config)
+        outcome = _execute_schedule(args, config, resolved)
+        report = _build_report_payload(args, config, resolved, outcome)
+        config.output.parent.mkdir(parents=True, exist_ok=True)
+        config.output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(f"report {config.output}")
         return 0
     except (EloEstimateError, OSError, json.JSONDecodeError) as error:
         print(f"elo_estimate: error: {error}", file=sys.stderr)
