@@ -156,7 +156,10 @@ Other environment variables relevant to operation:
    searches.
 8. `ponderhit` is consumed at the top of the next iteration; `TimeManager` is
    reconfigured in place and the elapsed clock restarts so the converted budget
-   is fully available. If ponder mode is active but a node-limited ponder
+   is fully available. If pondering has already completed at least the converted
+   search's `depth` cap (when not `infinite`), `request_ponderhit` aborts any
+   surplus deeper ply immediately instead of waiting for that iteration to
+   finish. If ponder mode is active but a node-limited ponder
    search already finished, the controller starts a fresh bounded search so
    the move is still answered; idle `ponderhit` (not pondering) is ignored.
 
@@ -179,8 +182,8 @@ state contains:
 - a 64-bit side-to-move flag, castling rights as a 4-bit mask
   (`K/Q/k/q` = `0x1/0x2/0x4/0x8`), and an en-passant target square
   (`Square::kInvalid` = none);
-- a halfmove clock (native `std::uint16_t`, clamped at 65535) and a fullmove
-  number;
+- a halfmove clock (native `std::uint16_t`, clamped at 255) and a fullmove
+  number (clamped at 32768);
 - a Zobrist key and a reversible history of `UndoRecord` entries carrying the
   prior key, move, captured piece, castling state, en-passant square, clocks, and
   flags.
@@ -286,7 +289,8 @@ mixes a halfmove-clock bucket (`halfmove_clock >= 80 ? halfmove_clock : 0`,
 maximizing transposition reuse far from the 50-move boundary while isolating
 exact near-draw clocks) and a separate salt for `repetition_history_suppressed`.
 `pawn_key()` covers only the two pawn bitboards, and `polyglot_key()` is the
-compatibility-mirror key used by the opening book. `SearchContext::evaluate` keys
+Polyglot book key computed directly from native bitboards, castling rights, and
+legal en-passant state. `SearchContext::evaluate` keys
 its 16K direct-mapped static-evaluation cache by `position_key()` XORed with a
 side-to-move salt (`kSideToMoveCacheSalt`; `fullmove_number` is not mixed).
 
@@ -523,7 +527,7 @@ can challenge alpha.
 | Locks | Lockless XOR-verified 24-byte `AtomicSlot` entries (`key_tag = key ^ word1 ^ word2`); a hazard-pointer lease protects storage across non-blocking `try_set_size_mb` resizes with deferred reclamation; a session-scoped pin skips per-probe leases for the serial driver |
 | Probe | Returns the entry normalized to the current ply for mate scores |
 | Store | Prefers empty slots, then replacement priority based on generation age, depth, bound, and deterministic key tie-break; does not overwrite a deeper entry or an equal-depth exact entry with a non-exact one |
-| Generations | `new_generation()` advances once per search; `generation_age` is also the logical `Clear Hash` epoch, so clearing invalidates entries without sweeping memory |
+| Generations | `new_generation()` advances the 8-bit generation once per search (`1..255`); both `Clear Hash` and generation wraparound bump an 8-bit logical `clear_epoch` in O(1) without sweeping memory (sweeping slots only when `clear_epoch` wraps around from 255 to 0) |
 | Mate normalization | Scores within `kMateThreshold = 99'000` of ±`kMateScore = 100'000` are adjusted by ply on store/probe |
 | Hash size | 1..4096 MB, default 512; physical/commit memory caps can reduce the request and emit a diagnostic; the UCI engine starts with a 1 MB bootstrap table and materializes the configured size at `isready` |
 | Hashfull | Approximate occupancy in permill (0..1000), sampled over a bounded slot set |
@@ -536,7 +540,7 @@ unless another file is named.
 
 | Method | Behaviour and parameters |
 | --- | --- |
-| Iterative deepening | Depth 1..64; aspiration as above; serial/LazySMP passes `milliseconds{1}` fit check, MultiPV `RootWorkerPool` passes `previous_iteration_elapsed * 2` |
+| Iterative deepening | Depth 1..64; aspiration as above; serial/LazySMP and MultiPV `RootWorkerPool` both pass `milliseconds{1}` to the adaptive branching-factor fit check |
 | PVS | Full-window first move, null-window scouts for the rest, full re-search on fail-high |
 | Null-move pruning | Eligible at non-PV cut nodes (ply > 0, `ply >= null_verification_min_ply`) when depth ≥ 4, not checked, `beta` finite, `beta - alpha <= 1`, not repetition-sensitive, both sides have non-pawn material, `halfmove_clock < 90` (`kNullMoveRuleSafetyHalfmoves`), and static eval ≥ `beta` (active across all phases including low-phase `phase < 8` and sparse ≤ 8-piece endgames); `R = min(depth - 1, 3 + depth/3 + min((eval - beta)/200, 3))` (retaining ≥ 1 regular reply ply) |
 | Null-move verification | When `depth >= 16` (and `R >= 3`) OR in low-phase (`phase < 8`) / sparse (`piece_count <= 8`) endgames (provided `null_verification_min_ply == 0`), a no-null confirmation search (TT enabled, blocking nested null moves until `ply + 3*null_depth/4`) must reproduce the fail-high; otherwise the reduced null probe's cutoff applies directly (`SearchPolicy::dynamic_null_move`, `SearchContext::negamax`) |
@@ -961,7 +965,9 @@ Behaviour details:
 - **`go infinite`**: no deadline; only `stop`/`quit`/EOF ends it.
 - **Ponder**: `go ponder` never publishes `bestmove` on its own. A depth limit
   during pondering is treated as a target, not a cap. After `ponderhit` the
-  search keeps its accumulated TT work.
+  search keeps its accumulated TT work, and immediately aborts any surplus
+  deeper ply if pondering has already completed at least the converted depth
+  cap.
 - **WDL**: with `UCI_ShowWDL=true`, scored lines append a deterministic triplet.
   `mate` scores map to 1000/0/0 or 0/0/1000; ordinary scores use the heuristic
   `draw = max(0, 300 - |cp|/4)`, with the remaining mass split by score direction.
