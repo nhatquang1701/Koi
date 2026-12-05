@@ -448,15 +448,10 @@ class Board:
 
     # -- move generation ---------------------------------------------------
 
-    def generate_pseudo_legal_moves(self):
-        turn = self.turn
-        own = self.occupied_co[turn]
-        enemy = self.occupied_co[not turn]
-        occupied = self.occupied
+    def _generate_pawn_moves(self, turn, enemy, occupied):
         promotion_rank = BB_RANK_8 if turn == WHITE else BB_RANK_1
         start_rank = BB_RANK_2 if turn == WHITE else BB_RANK_7
         forward = 8 if turn == WHITE else -8
-
         pawns = self.pawns[turn]
         while pawns:
             from_square = bit_scan(pawns)
@@ -464,10 +459,8 @@ class Board:
             to_square = from_square + forward
             if 0 <= to_square < 64 and not occupied & BB_SQUARES[to_square]:
                 if BB_SQUARES[to_square] & promotion_rank:
-                    yield Move(from_square, to_square, QUEEN)
-                    yield Move(from_square, to_square, ROOK)
-                    yield Move(from_square, to_square, BISHOP)
-                    yield Move(from_square, to_square, KNIGHT)
+                    for promo in (QUEEN, ROOK, BISHOP, KNIGHT):
+                        yield Move(from_square, to_square, promo)
                 else:
                     yield Move(from_square, to_square)
                     if BB_SQUARES[from_square] & start_rank:
@@ -476,10 +469,8 @@ class Board:
                             yield Move(from_square, double_square)
             for target in iter_bits(PAWN_ATTACKS[turn][from_square] & enemy):
                 if BB_SQUARES[target] & promotion_rank:
-                    yield Move(from_square, target, QUEEN)
-                    yield Move(from_square, target, ROOK)
-                    yield Move(from_square, target, BISHOP)
-                    yield Move(from_square, target, KNIGHT)
+                    for promo in (QUEEN, ROOK, BISHOP, KNIGHT):
+                        yield Move(from_square, target, promo)
                 else:
                     yield Move(from_square, target)
             if (
@@ -488,88 +479,73 @@ class Board:
             ):
                 yield Move(from_square, self.ep_square)
 
-        if turn == WHITE:
+    def _generate_castling_moves(self, turn, occupied):
+        opponent = not turn
+        specs = (
+            (
+                (WHITE_OO, _E1, _H1, _G1, BB_SQUARES[_F1] | BB_SQUARES[_G1], (_E1, _F1, _G1)),
+                (
+                    WHITE_OOO,
+                    _E1,
+                    _A1,
+                    _C1,
+                    BB_SQUARES[_D1] | BB_SQUARES[_C1] | BB_SQUARES[_B1],
+                    (_E1, _D1, _C1),
+                ),
+            )
+            if turn == WHITE
+            else (
+                (BLACK_OO, _E8, _H8, _G8, BB_SQUARES[_F8] | BB_SQUARES[_G8], (_E8, _F8, _G8)),
+                (
+                    BLACK_OOO,
+                    _E8,
+                    _A8,
+                    _C8,
+                    BB_SQUARES[_D8] | BB_SQUARES[_C8] | BB_SQUARES[_B8],
+                    (_E8, _D8, _C8),
+                ),
+            )
+        )
+        for right, king_sq, rook_sq, dest_sq, empty_mask, safe_squares in specs:
             if (
-                self.castling_rights & WHITE_OO
-                and self.kings[WHITE] & BB_SQUARES[_E1]
-                and self.rooks[WHITE] & BB_SQUARES[_H1]
+                self.castling_rights & right
+                and self.kings[turn] & BB_SQUARES[king_sq]
+                and self.rooks[turn] & BB_SQUARES[rook_sq]
+                and not (occupied & empty_mask)
+                and not any(self.is_attacked_by(opponent, sq) for sq in safe_squares)
             ):
-                if not occupied & (BB_SQUARES[_F1] | BB_SQUARES[_G1]) and not (
-                    self.is_attacked_by(BLACK, _E1)
-                    or self.is_attacked_by(BLACK, _F1)
-                    or self.is_attacked_by(BLACK, _G1)
-                ):
-                    yield Move(_E1, _G1)
-            if (
-                self.castling_rights & WHITE_OOO
-                and self.kings[WHITE] & BB_SQUARES[_E1]
-                and self.rooks[WHITE] & BB_SQUARES[_A1]
-            ):
-                if not occupied & (
-                    BB_SQUARES[_D1] | BB_SQUARES[_C1] | BB_SQUARES[_B1]
-                ) and not (
-                    self.is_attacked_by(BLACK, _E1)
-                    or self.is_attacked_by(BLACK, _D1)
-                    or self.is_attacked_by(BLACK, _C1)
-                ):
-                    yield Move(_E1, _C1)
-        else:
-            if (
-                self.castling_rights & BLACK_OO
-                and self.kings[BLACK] & BB_SQUARES[_E8]
-                and self.rooks[BLACK] & BB_SQUARES[_H8]
-            ):
-                if not occupied & (BB_SQUARES[_F8] | BB_SQUARES[_G8]) and not (
-                    self.is_attacked_by(WHITE, _E8)
-                    or self.is_attacked_by(WHITE, _F8)
-                    or self.is_attacked_by(WHITE, _G8)
-                ):
-                    yield Move(_E8, _G8)
-            if (
-                self.castling_rights & BLACK_OOO
-                and self.kings[BLACK] & BB_SQUARES[_E8]
-                and self.rooks[BLACK] & BB_SQUARES[_A8]
-            ):
-                if not occupied & (
-                    BB_SQUARES[_D8] | BB_SQUARES[_C8] | BB_SQUARES[_B8]
-                ) and not (
-                    self.is_attacked_by(WHITE, _E8)
-                    or self.is_attacked_by(WHITE, _D8)
-                    or self.is_attacked_by(WHITE, _C8)
-                ):
-                    yield Move(_E8, _C8)
+                yield Move(king_sq, dest_sq)
 
-        pieces = self.knights[turn]
-        while pieces:
-            from_square = bit_scan(pieces)
-            pieces &= pieces - 1
-            for to_square in iter_bits(KNIGHT_ATTACKS[from_square] & ~own):
-                yield Move(from_square, to_square)
+    def generate_pseudo_legal_moves(self):
+        turn = self.turn
+        own = self.occupied_co[turn]
+        enemy = self.occupied_co[not turn]
+        occupied = self.occupied
 
-        pieces = self.kings[turn]
-        while pieces:
-            from_square = bit_scan(pieces)
-            pieces &= pieces - 1
-            for to_square in iter_bits(KING_ATTACKS[from_square] & ~own):
-                yield Move(from_square, to_square)
+        yield from self._generate_pawn_moves(turn, enemy, occupied)
+        yield from self._generate_castling_moves(turn, occupied)
 
-        pieces = self.bishops[turn] | self.queens[turn]
-        while pieces:
-            from_square = bit_scan(pieces)
-            pieces &= pieces - 1
-            for to_square in iter_bits(
-                sliding_attacks(from_square, occupied, BISHOP_RAYS) & ~own
-            ):
-                yield Move(from_square, to_square)
+        for pieces, table in (
+            (self.knights[turn], KNIGHT_ATTACKS),
+            (self.kings[turn], KING_ATTACKS),
+        ):
+            while pieces:
+                from_square = bit_scan(pieces)
+                pieces &= pieces - 1
+                for to_square in iter_bits(table[from_square] & ~own):
+                    yield Move(from_square, to_square)
 
-        pieces = self.rooks[turn] | self.queens[turn]
-        while pieces:
-            from_square = bit_scan(pieces)
-            pieces &= pieces - 1
-            for to_square in iter_bits(
-                sliding_attacks(from_square, occupied, ROOK_RAYS) & ~own
-            ):
-                yield Move(from_square, to_square)
+        for pieces, rays in (
+            (self.bishops[turn] | self.queens[turn], BISHOP_RAYS),
+            (self.rooks[turn] | self.queens[turn], ROOK_RAYS),
+        ):
+            while pieces:
+                from_square = bit_scan(pieces)
+                pieces &= pieces - 1
+                for to_square in iter_bits(
+                    sliding_attacks(from_square, occupied, rays) & ~own
+                ):
+                    yield Move(from_square, to_square)
 
     def generate_legal_moves(self):
         us = self.turn

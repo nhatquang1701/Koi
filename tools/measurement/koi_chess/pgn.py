@@ -242,20 +242,7 @@ def _reader_for(stream):
     return reader
 
 
-def read_game(stream):
-    """Read the next game from a text stream, or return ``None`` at EOF."""
-    reader = _reader_for(stream)
-    line = reader.readline()
-    while line:
-        stripped = _strip_eol(line)
-        if not stripped.strip() or stripped.lstrip().startswith("%"):
-            line = reader.readline()
-            continue
-        break
-    if not line:
-        return None
-
-    game = Game()
+def _read_pgn_headers(reader, line, game):
     explicit_headers = set()
     if _strip_eol(line).lstrip().startswith("["):
         while line:
@@ -277,7 +264,10 @@ def read_game(stream):
             # The next game's header block begins immediately: leave it alone.
             reader.unread(line)
             line = ""
+    return line, explicit_headers
 
+
+def _read_pgn_movetext(reader, line):
     movetext_parts = []
     brace_depth = 0
     while line:
@@ -297,29 +287,47 @@ def read_game(stream):
         movetext_parts.append(content)
         brace_depth = _brace_depth_change(content, brace_depth)
         line = reader.readline()
+    return "\n".join(movetext_parts)
 
-    movetext_text = "\n".join(movetext_parts)
-    tokens = _tokenize_movetext(movetext_text)
-    result_token = None
-    result_index = None
+
+def _trim_tokens_at_result(movetext_text, tokens, game, explicit_headers):
     for index, token in enumerate(tokens):
-        if "result" in token:
-            result_token = token
-            result_index = index
-            break
-    if result_token is not None:
+        if "result" not in token:
+            continue
         if "Result" not in explicit_headers:
-            game.headers["Result"] = result_token["result"]
+            game.headers["Result"] = token["result"]
         # python-chess keeps parsing tokens that follow the result on the same
         # line but discards the remaining lines up to the blank separator.
-        offset = result_token.get("offset")
+        offset = token.get("offset")
         tail = ""
         if offset is not None:
             line_end = movetext_text.find("\n", offset)
-            tail_start = offset + len(result_token["result"])
+            tail_start = offset + len(token["result"])
             tail = movetext_text[tail_start : line_end if line_end >= 0 else len(movetext_text)]
-        tail_tokens = [token for token in _tokenize_movetext(tail) if "san" in token]
-        tokens = tokens[:result_index] + tail_tokens
+        tail_tokens = [tok for tok in _tokenize_movetext(tail) if "san" in tok]
+        return tokens[:index] + tail_tokens
+    return tokens
+
+
+def read_game(stream):
+    """Read the next game from a text stream, or return ``None`` at EOF."""
+    reader = _reader_for(stream)
+    line = reader.readline()
+    while line:
+        stripped = _strip_eol(line)
+        if not stripped.strip() or stripped.lstrip().startswith("%"):
+            line = reader.readline()
+            continue
+        break
+    if not line:
+        return None
+
+    game = Game()
+    line, explicit_headers = _read_pgn_headers(reader, line, game)
+    movetext_text = _read_pgn_movetext(reader, line)
+    tokens = _trim_tokens_at_result(
+        movetext_text, _tokenize_movetext(movetext_text), game, explicit_headers
+    )
 
     fen = game.headers.get("FEN")
     if fen is not None:
