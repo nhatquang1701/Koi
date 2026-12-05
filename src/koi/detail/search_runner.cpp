@@ -2395,15 +2395,21 @@ void SearchRunner::run_impl() {
                 // Remember completed lines for the next root schedule.
                 // Selective estimates are useful ordering hints when the
                 // iteration also contains an authoritative line.  If an
-                // entire attempted iteration is selective, do not replace
-                // the previous iteration's queue evidence unless there is
-                // no completed iteration yet and the estimate is serving
-                // as the initial fallback.
+                // entire attempted single-PV iteration is selective, do not
+                // replace the previous iteration's queue evidence unless there
+                // is no completed iteration yet and the estimate is serving as
+                // the initial fallback.  MultiPV always updates its per-move
+                // score baseline on publishable iterations so deeper per-move
+                // aspiration windows center on depth d-1 instead of staying
+                // frozen at depth 1.
                 for (std::size_t index = 0; index < lines.size(); ++index) {
                     if (!lines[index].completed) {
                         continue;
                     }
-                    if (!authoritative_root_iteration && had_completed_iteration) {
+                    if (!multi_pv && !authoritative_root_iteration && had_completed_iteration) {
+                        continue;
+                    }
+                    if (multi_pv && !publishable_root_iteration) {
                         continue;
                     }
                     if (RootScheduleRecord* record =

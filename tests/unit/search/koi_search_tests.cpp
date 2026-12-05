@@ -583,6 +583,86 @@ void test_deterministic_multipv_reports_sorted_distinct_legal_lines() {
     }
 }
 
+void test_multipv_widens_selective_per_move_aspiration_bounds() {
+    // At depth >= 4, selective pruning/qsearch sets child_selective_bound on
+    // nearly every root move. A failing per-move MultiPV aspiration window
+    // must still widen to the full window instead of leaving the move
+    // uncompleted and silently dropping lines from ranking.
+    struct JitterMaterialEvaluator final : koi::Evaluator {
+        koi::test::MaterialEvaluator material;
+        [[nodiscard]] int evaluate(const koi::GameState& state,
+                                   const koi::Color perspective) const override {
+            const int raw_jitter = static_cast<int>(state.position_key() % 501ULL) - 250;
+            const int signed_jitter = perspective == koi::Color::white ? raw_jitter : -raw_jitter;
+            return material.evaluate(state, perspective) + signed_jitter;
+        }
+    };
+
+    // Position with <= 16 legal moves so MultiPV = legal_moves.size() requires
+    // every single legal move to remain ranked at every depth (zero drops).
+    const koi::GameState root = require_state(
+        "6k1/p4pp1/1p2b2p/8/8/4r2P/5PP1/4R1K1 w - - 0 1");
+    const std::size_t legal_count = root.legal_moves().size();
+    constexpr int kDepth = 6;
+    const std::size_t multi_pv = std::min<std::size_t>(legal_count, 16U);
+    require(legal_count >= 8U && legal_count <= 16U,
+            "MultiPV widening fixture must have 8..16 legal moves");
+
+    for (const std::size_t threads : {std::size_t{1}, std::size_t{2}}) {
+        std::array<std::vector<std::optional<koi::SearchInfo>>, kDepth> by_depth{};
+        for (auto& row : by_depth) {
+            row.resize(multi_pv);
+        }
+        std::optional<koi::SearchResult> result;
+        koi::SearchLimits limits;
+        limits.depth = kDepth;
+        koi::SearchOptions options;
+        options.threads = threads;
+        options.multi_pv = multi_pv;
+        options.hash_mb = 16;
+
+        koi::SearchService service(std::make_shared<JitterMaterialEvaluator>(), {}, 16);
+        koi::SearchHandle handle = service.start(
+            root, limits,
+            {.on_info = [&by_depth, multi_pv](const koi::SearchInfo& info) {
+                 if (info.depth >= 1 && info.depth <= kDepth &&
+                     info.multipv >= 1 && info.multipv <= static_cast<int>(multi_pv)) {
+                     by_depth[static_cast<std::size_t>(info.depth - 1)]
+                             [static_cast<std::size_t>(info.multipv - 1)] = info;
+                 }
+             },
+             .on_complete = [&result](const koi::SearchResult& completed) { result = completed; }},
+            options);
+        handle.wait();
+
+        require(result.has_value() && result->completed_depth == kDepth,
+                "MultiPV search must reach the requested depth without dropping all lines");
+        for (int depth = 1; depth <= kDepth; ++depth) {
+            std::vector<koi::Move> seen_moves;
+            seen_moves.reserve(multi_pv);
+            int previous_score = std::numeric_limits<int>::max();
+            for (std::size_t rank = 0; rank < multi_pv; ++rank) {
+                const auto& entry = by_depth[static_cast<std::size_t>(depth - 1)][rank];
+                require(entry.has_value(),
+                        "every depth must publish all requested MultiPV lines without dropping failing bounds");
+                require(!entry->pv.empty() && root.is_legal(entry->pv.front()),
+                        "every published MultiPV line must start with a legal root move");
+                require(std::find(seen_moves.begin(), seen_moves.end(), entry->pv.front()) ==
+                            seen_moves.end(),
+                        "published MultiPV root moves must remain distinct");
+                require(entry->score_cp <= previous_score,
+                        "published MultiPV lines must remain sorted by descending score");
+                previous_score = entry->score_cp;
+                seen_moves.push_back(entry->pv.front());
+            }
+        }
+        const auto& best_final = by_depth[kDepth - 1][0];
+        require(best_final.has_value() && result->best_move == best_final->pv.front() &&
+                    result->score_cp == best_final->score_cp,
+                "MultiPV completion must match the final-depth rank-one line");
+    }
+}
+
 void test_threaded_search_uses_multiple_root_workers_and_keeps_up_with_the_reference() {
     // Threads greater than one is intentionally nondeterministic: helpers share
     // the transposition table and the pool may split the root differently on
@@ -5599,6 +5679,8 @@ int main(int argc, char** argv) {
         {"transposition table mixed maintenance", test_transposition_table_survives_mixed_concurrent_maintenance},
         {"move annotation metrics", test_move_annotation_classifications_and_metrics},
         {"move annotation search and game", test_analyze_and_annotate_move_and_game_with_search_service},
+        {"MultiPV widens selective per-move aspiration bounds",
+         test_multipv_widens_selective_per_move_aspiration_bounds},
     };
 
     // Every prior known failure now runs as an ordinary fatal behavior test.

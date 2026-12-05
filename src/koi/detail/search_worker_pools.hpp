@@ -718,9 +718,11 @@ private:
                                                  &child_lower_bound);
                         // A narrowed per-move window that fails must widen in
                         // the worker: the runner's aspiration retry does not
-                        // rerun MultiPV iterations, so a bound-limited score
-                        // would otherwise never become authoritative.
-                        if (!context.aborted && !child_selective_bound &&
+                        // rerun MultiPV iterations, so leaving a bound-clamped
+                        // score unwidened (even when selective pruning ran in
+                        // the subtree) marks the line incomplete and silently
+                        // drops the move from MultiPV ranking.
+                        if (!context.aborted &&
                             (move_alpha > job->window_alpha || move_beta < job->window_beta) &&
                             (score <= move_alpha || score >= move_beta)) {
                             ++context.stats.root_pvs_researches;
@@ -751,11 +753,6 @@ private:
                     // estimate can repeatedly drive the root away from the
                     // previous completed score.
                     if (score >= job->window_beta && !child_selective_bound) {
-                        job->window_failed_high.store(true, std::memory_order_relaxed);
-                    } else if (move_beta < job->window_beta && !child_selective_bound &&
-                               score >= move_beta) {
-                        // A per-move aspiration fail-high must widen too: the
-                        // runner's window retry re-searches the whole root.
                         job->window_failed_high.store(true, std::memory_order_relaxed);
                     }
                     if (context.aborted) {
