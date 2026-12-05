@@ -3985,6 +3985,20 @@ void test_uci_support_helpers_direct() {
     check_parse_san("7k/5Q2/6K1/8/8/8/8/8 w - - 0 1", "Qg7#", "f7g7");
     check_parse_san("7k/5Q2/6K1/8/8/8/8/8 w - - 0 1", "Qg7!", "f7g7");
     check_parse_san("7k/5Q2/6K1/8/8/8/8/8 w - - 0 1", "Qg7#!!", "f7g7");
+    // Valid over-disambiguated SAN (common in external EPD/PGN collections)
+    // and strict capture/castling/promotion rejection.
+    check_parse_san("", "Ngf3", "g1f3");
+    check_parse_san("", "N1f3", "g1f3");
+    check_parse_san("", "Ng1f3", "g1f3");
+    check_parse_san("", "Nxf3", std::nullopt);
+    check_parse_san("", "Nxg1f3", std::nullopt);
+    check_parse_san("4k3/4r3/8/8/8/8/4N3/1N2K3 w - - 0 1", "Nbc3", "b1c3");
+    check_parse_san("4k3/4r3/8/8/8/8/4N3/1N2K3 w - - 0 1", "Nb1c3", "b1c3");
+    check_parse_san("4k3/4r3/8/8/8/8/4N3/1N2K3 w - - 0 1", "Nc3", "b1c3");
+    check_parse_san("4k3/8/8/8/8/5p2/8/4K1N1 w - - 0 1", "Ng1xf3", "g1f3");
+    check_parse_san("4k3/8/8/8/8/5p2/8/4K1N1 w - - 0 1", "Nf3", std::nullopt);
+    check_parse_san("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "Kg1", std::nullopt);
+    check_parse_san("4k3/8/8/8/8/8/1B6/4K3 w - - 0 1", "Ba1=Q", std::nullopt);
 
     const auto hybrid_uci = parse_move_uci_or_san(startpos, "e2e4");
     const auto hybrid_san = parse_move_uci_or_san(startpos, "e4");
