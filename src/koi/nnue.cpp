@@ -1220,6 +1220,43 @@ KOI_DELTA_ALWAYS_INLINE void apply_fused_s16_sub2_add1(
     }
 #elif KOI_NNUE_COMPILED_AVX2
     if (avx2_available()) {
+        if (count == 256U) {
+            for (std::size_t h = 0; h < 256U; h += 64U) {
+                __m256i t0 = _mm256_sub_epi16(
+                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(parent_values + h)),
+                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w_sub0 + h)));
+                __m256i t1 = _mm256_sub_epi16(
+                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(parent_values + h + 16U)),
+                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w_sub0 + h + 16U)));
+                __m256i t2 = _mm256_sub_epi16(
+                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(parent_values + h + 32U)),
+                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w_sub0 + h + 32U)));
+                __m256i t3 = _mm256_sub_epi16(
+                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(parent_values + h + 48U)),
+                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w_sub0 + h + 48U)));
+                t0 = _mm256_sub_epi16(
+                    t0, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w_sub1 + h)));
+                t1 = _mm256_sub_epi16(
+                    t1, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w_sub1 + h + 16U)));
+                t2 = _mm256_sub_epi16(
+                    t2, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w_sub1 + h + 32U)));
+                t3 = _mm256_sub_epi16(
+                    t3, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w_sub1 + h + 48U)));
+                t0 = _mm256_add_epi16(
+                    t0, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w_add0 + h)));
+                t1 = _mm256_add_epi16(
+                    t1, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w_add0 + h + 16U)));
+                t2 = _mm256_add_epi16(
+                    t2, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w_add0 + h + 32U)));
+                t3 = _mm256_add_epi16(
+                    t3, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w_add0 + h + 48U)));
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(target_values + h), t0);
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(target_values + h + 16U), t1);
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(target_values + h + 32U), t2);
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(target_values + h + 48U), t3);
+            }
+            return;
+        }
         for (; hidden + 32U <= count; hidden += 32U) {
             const __m256i p0 = _mm256_loadu_si256(
                 reinterpret_cast<const __m256i*>(parent_values + hidden));

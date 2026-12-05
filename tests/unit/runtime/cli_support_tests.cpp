@@ -712,6 +712,68 @@ void test_boot_nnue_path_resolution() {
                        "discoverable koi.nnue must resolve with autodiscovered=true");
 }
 
+void test_long_and_short_cli_flag_aliases() {
+    ScopedCliEnvGuard env;
+
+    for (const std::string_view flag : {"-v", "--version"}) {
+        env.clear_all();
+        ScopedStreamCapture out(std::cout);
+        koi::cli::CliOptions opts;
+        const auto exit_code = invoke_parse({std::string(flag)}, opts);
+        koi::test::require(exit_code == std::optional<int>(0) &&
+                               out.str().find("Koi 1.2.0") != std::string::npos,
+                           "-v/--version must exit 0 with version banner");
+    }
+
+    for (const std::string_view flag : {"-h", "--help"}) {
+        env.clear_all();
+        ScopedStreamCapture out(std::cout);
+        koi::cli::CliOptions opts;
+        const auto exit_code = invoke_parse({std::string(flag)}, opts);
+        koi::test::require(exit_code == std::optional<int>(0) &&
+                               out.str().find("Usage: koi") != std::string::npos,
+                           "-h/--help must exit 0 with usage help");
+    }
+
+    {
+        env.clear_all();
+        koi::cli::CliOptions opts;
+        const auto exit_code = invoke_parse({"--bench", "8", "32", "2"}, opts);
+        koi::test::require(!exit_code.has_value() &&
+                               opts.bench_depth == std::optional<int>(8) &&
+                               opts.bench_hash_mb == 32 &&
+                               opts.bench_threads == 2,
+                           "--bench alias must parse depth, hash, and threads");
+    }
+
+    {
+        env.clear_all();
+        koi::cli::CliOptions opts;
+        const auto exit_code = invoke_parse({"--speedtest", "2", "64", "4"}, opts);
+        koi::test::require(!exit_code.has_value() && opts.speedtest &&
+                               opts.speedtest_threads == 2 && opts.speedtest_hash_mb == 64 &&
+                               opts.speedtest_seconds == 4,
+                           "--speedtest alias must parse threads, hash, and seconds");
+    }
+
+    {
+        env.clear_all();
+        koi::cli::CliOptions opts;
+        const auto exit_code = invoke_parse({"--compiler"}, opts);
+        koi::test::require(!exit_code.has_value() && opts.compiler,
+                           "--compiler alias must enable compiler info mode");
+    }
+
+    {
+        env.clear_all();
+        koi::cli::CliOptions opts;
+        const auto exit_code = invoke_parse({"--eval", "startpos"}, opts);
+        koi::test::require(!exit_code.has_value() && opts.eval &&
+                               opts.eval_fen == std::optional<std::string>{"startpos"},
+                           "--eval alias must capture optional position argument");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -722,6 +784,7 @@ int main(int argc, char** argv) {
         {"Unquoted FEN and inspection subcommands", test_unquoted_fen_and_inspection_subcommands},
         {"Bench and protocol bounds", test_bench_and_protocol_bounds},
         {"Boot NNUE path resolution", test_boot_nnue_path_resolution},
+        {"Long and short CLI flag aliases", test_long_and_short_cli_flag_aliases},
     };
     return koi::test::run_tests(tests, argc, argv);
 }
