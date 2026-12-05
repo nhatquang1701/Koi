@@ -1531,6 +1531,108 @@ void publish_serial_iteration_info(
     publish_iteration_lines(ctx.sink, ctx.interim_state, std::vector<SearchInfo>{info});
 }
 
+struct DriverIterationTracker {
+    std::optional<int> previous_score;
+    std::int64_t aspiration_mean_squared_score = 0;
+    std::chrono::milliseconds previous_report_elapsed{0};
+    std::uint64_t previous_report_visited = 0;
+
+    void observe_completed_iteration(
+        RunnerContext& ctx,
+        const int depth,
+        const std::chrono::milliseconds elapsed,
+        const std::uint64_t total_visited,
+        const std::uint64_t best_move_iteration_nodes,
+        const int searched_iteration_score,
+        const int current_score,
+        const bool searched_best_move_changed,
+        const bool had_completed_iteration,
+        const std::optional<Move> previous_best_move,
+        const bool bounded_fallback_result,
+        const bool aspiration_researched) noexcept {
+        const int observation_score =
+            bounded_fallback_result ? searched_iteration_score : current_score;
+        const std::uint64_t iteration_visited =
+            total_visited >= previous_report_visited ?
+                total_visited - previous_report_visited : total_visited;
+        previous_report_visited = total_visited;
+        const auto iteration_elapsed = std::max(
+            std::chrono::milliseconds{1}, elapsed - previous_report_elapsed);
+        ctx.time_manager.observe_iteration(SearchIterationObservation{
+            depth,
+            observation_score,
+            bounded_fallback_result ? searched_best_move_changed :
+                (had_completed_iteration && previous_best_move != ctx.result.best_move),
+            false,
+            aspiration_researched,
+            iteration_visited,
+            best_move_iteration_nodes,
+            iteration_elapsed});
+        ctx.result.timing = ctx.time_manager.diagnostics();
+        update_aspiration_history(
+            previous_score, aspiration_mean_squared_score,
+            observation_score, bounded_fallback_result,
+            ctx.root_is_forced_draw);
+        previous_report_elapsed = elapsed;
+    }
+};
+
+struct SerialIterationOutcome {
+    int score = 0;
+    bool root_authoritative = false;
+    bool aspiration_researched = false;
+};
+
+[[nodiscard]] SerialIterationOutcome run_serial_aspiration_loop(
+    RunnerContext& ctx, SearchContext& context, const int depth,
+    const DriverIterationTracker& tracker, PrincipalVariation& pv) {
+    SerialIterationOutcome outcome;
+    AspirationState aspiration = SearchPolicy::begin_aspiration(
+        depth, tracker.previous_score.has_value(),
+        tracker.previous_score.value_or(0), tracker.aspiration_mean_squared_score);
+    const bool adjust_fail_high_depth =
+        !ctx.limits.depth.has_value() && depth >= 8;
+    for (;;) {
+        const int attempt_depth = adjust_fail_high_depth ?
+            std::max(7, depth - std::min(2, aspiration.failed_high_count)) : depth;
+        outcome.score = context.negamax(
+            ctx.root, attempt_depth, aspiration.alpha, aspiration.beta, 0, pv,
+            std::nullopt, true, kMaximumCheckExtensionsPerPath,
+            Move::no_move(), nullptr, nullptr, &outcome.root_authoritative);
+        if (context.aborted) {
+            break;
+        }
+        const bool failed_low = aspiration.active &&
+            outcome.score <= aspiration.alpha && aspiration.alpha > -kInfinity;
+        const bool failed_high = aspiration.active &&
+            outcome.score >= aspiration.beta && aspiration.beta < kInfinity;
+        if (!SearchPolicy::step_aspiration(
+                aspiration, failed_low, failed_high, outcome.score, true)) {
+            break;
+        }
+        outcome.aspiration_researched = true;
+        ++context.stats.aspiration_researches;
+        if (failed_high && pv.length > 0) {
+            context.root_move_hint = pv.moves[0];
+        }
+        pv = {};
+    }
+    return outcome;
+}
+
+[[nodiscard]] std::uint64_t lookup_root_move_visited_nodes(
+    const SearchContext& context, const std::optional<Move> best_move) noexcept {
+    if (!best_move.has_value()) {
+        return 0;
+    }
+    for (std::size_t index = 0; index < context.root_move_score_count; ++index) {
+        if (context.root_move_scores[index].move == *best_move) {
+            return context.root_move_scores[index].visited_nodes;
+        }
+    }
+    return 0;
+}
+
 void run_serial_driver(RunnerContext& ctx) {
     auto context_storage = std::make_unique<SearchContext>(
         *ctx.evaluator, *ctx.table, ctx.time_manager, ctx.session->stop_requested(),
@@ -1588,10 +1690,7 @@ void run_serial_driver(RunnerContext& ctx) {
 
     int maximum_depth = initial_maximum_depth(ctx.limits);
     bool unbounded = ctx.limits.infinite || ctx.limits.ponder;
-    std::optional<int> previous_score;
-    std::int64_t aspiration_mean_squared_score = 0;
-    std::chrono::milliseconds previous_report_elapsed{0};
-    std::uint64_t previous_report_main_visited = 0;
+    DriverIterationTracker tracker;
 
     for (int depth = 1;; depth = depth < maximum_depth ? depth + 1 : maximum_depth) {
         in_flight_depth = depth;
@@ -1625,49 +1724,14 @@ void run_serial_driver(RunnerContext& ctx) {
             context.ordering.order(ctx.root, ctx.legal_moves, ctx.result.best_move, 0);
         }
 
-        bool aspiration_researched = false;
-        AspirationState aspiration = SearchPolicy::begin_aspiration(
-            depth, previous_score.has_value(),
-            previous_score.value_or(0), aspiration_mean_squared_score);
-        const bool adjust_fail_high_depth =
-            !ctx.limits.depth.has_value() && depth >= 8;
-        bool root_authoritative = false;
-        int score = 0;
-        for (;;) {
-            const int attempt_depth = adjust_fail_high_depth ?
-                std::max(7, depth - std::min(2, aspiration.failed_high_count)) : depth;
-            score = context.negamax(
-                ctx.root, attempt_depth, aspiration.alpha, aspiration.beta, 0, pv,
-                std::nullopt, true, kMaximumCheckExtensionsPerPath,
-                Move::no_move(), nullptr, nullptr, &root_authoritative);
-            if (context.aborted) {
-                break;
-            }
-            const bool failed_low = aspiration.active &&
-                score <= aspiration.alpha && aspiration.alpha > -kInfinity;
-            const bool failed_high = aspiration.active &&
-                score >= aspiration.beta && aspiration.beta < kInfinity;
-            if (!SearchPolicy::step_aspiration(
-                    aspiration, failed_low, failed_high, score, true)) {
-                break;
-            }
-            aspiration_researched = true;
-            ++context.stats.aspiration_researches;
-            if (failed_high && pv.length > 0) {
-                context.root_move_hint = pv.moves[0];
-            }
-            pv = {};
-        }
+        SerialIterationOutcome outcome =
+            run_serial_aspiration_loop(ctx, context, depth, tracker, pv);
+        int score = outcome.score;
+        bool root_authoritative = outcome.root_authoritative;
 
         const bool helper_failed = ctx.lazy_pool != nullptr && ctx.lazy_pool->failed();
         if (context.aborted || helper_failed) {
             if (helper_failed) {
-                // A helper could not finish its iteration. Helpers only feed
-                // the shared table, so the main result stays valid; stop
-                // deepening, mark the diagnostic flag, and publish the best
-                // completed iteration through the abort-safe path below instead
-                // of letting the failure kill the process or leave the search
-                // running.
                 ctx.result.failed = true;
                 ctx.result.failure_reason = SearchFailureReason::helper_failed;
             }
@@ -1695,27 +1759,13 @@ void run_serial_driver(RunnerContext& ctx) {
             ctx.result.best_move = pv.moves[0];
             ctx.result.pv = pv.to_vector();
         }
-        // The bounded short-search correction below may improve the move handed
-        // to the caller, but its static score is not an iterative-deepening
-        // proof. Retain the ordinary full-width result for aspiration and
-        // timing observations so a heuristic safety choice cannot make the next
-        // iteration look artificially unstable.
         const int searched_iteration_score = score;
         const bool searched_best_move_changed = had_completed_iteration &&
             previous_best_move != ctx.result.best_move;
         bool bounded_fallback_result =
             apply_serial_post_iteration_fallback(ctx, context, score, pv);
-
-        std::uint64_t best_move_iteration_nodes = 0;
-        if (ctx.result.best_move.has_value()) {
-            for (std::size_t index = 0; index < context.root_move_score_count; ++index) {
-                if (context.root_move_scores[index].move == *ctx.result.best_move) {
-                    best_move_iteration_nodes =
-                        context.root_move_scores[index].visited_nodes;
-                    break;
-                }
-            }
-        }
+        const std::uint64_t best_move_iteration_nodes =
+            lookup_root_move_visited_nodes(context, ctx.result.best_move);
 
         // Selective root checks below may run another negamax call, refreshing
         // the context's root-score scratch buffer. Preserve the completed
@@ -1740,31 +1790,11 @@ void run_serial_driver(RunnerContext& ctx) {
             ctx, context, depth, score, pv, root_authoritative, elapsed);
         profiler.publish(true, true);
 
-        const int iteration_observation_score =
-            bounded_fallback_result ? searched_iteration_score : score;
-        const std::uint64_t main_visited = context.stats.nodes + context.stats.qnodes;
-        const std::uint64_t iteration_main_visited =
-            main_visited >= previous_report_main_visited ?
-                main_visited - previous_report_main_visited : main_visited;
-        previous_report_main_visited = main_visited;
-        const auto iteration_elapsed = std::max(
-            std::chrono::milliseconds{1}, elapsed - previous_report_elapsed);
-        ctx.time_manager.observe_iteration(SearchIterationObservation{
-            depth,
-            iteration_observation_score,
-            bounded_fallback_result ? searched_best_move_changed :
-                (had_completed_iteration && previous_best_move != ctx.result.best_move),
-            false,
-            aspiration_researched,
-            iteration_main_visited,
-            best_move_iteration_nodes,
-            iteration_elapsed});
-        ctx.result.timing = ctx.time_manager.diagnostics();
-        update_aspiration_history(
-            previous_score, aspiration_mean_squared_score,
-            iteration_observation_score, bounded_fallback_result,
-            ctx.root_is_forced_draw);
-        previous_report_elapsed = elapsed;
+        tracker.observe_completed_iteration(
+            ctx, depth, elapsed, context.stats.nodes + context.stats.qnodes,
+            best_move_iteration_nodes, searched_iteration_score, score,
+            searched_best_move_changed, had_completed_iteration, previous_best_move,
+            bounded_fallback_result, outcome.aspiration_researched);
 
         if (depth >= maximum_depth || ctx.time_manager.should_stop_after_iteration()) {
             break;
@@ -2311,6 +2341,127 @@ void run_parallel_selective_confirmations(
     return visited;
 }
 
+struct ParallelAspirationOutcome {
+    bool aborted = false;
+    bool aspiration_researched = false;
+};
+
+[[nodiscard]] ParallelAspirationOutcome run_parallel_aspiration_loop(
+    RunnerContext& ctx,
+    RootWorkerPool& pool,
+    const MoveMetadataList& parallel_moves,
+    const int depth,
+    const bool root_check_extension,
+    const std::size_t worker_count,
+    const bool multi_pv,
+    const DriverIterationTracker& tracker,
+    const std::vector<std::size_t>& stable_root_indices,
+    const std::vector<int>& move_previous_scores,
+    const std::vector<bool>& move_has_previous,
+    std::vector<RootLine>& lines,
+    SearchStats& iteration_stats) {
+    ParallelAspirationOutcome outcome;
+    AspirationState aspiration = !multi_pv ?
+        SearchPolicy::begin_aspiration(
+            depth, tracker.previous_score.has_value(),
+            tracker.previous_score.value_or(0), tracker.aspiration_mean_squared_score) :
+        AspirationState{};
+    const bool use_aspiration = aspiration.active;
+    // Keep shared root PVS on non-checked roots for timed searches and small
+    // fixed-depth worker counts. Checked roots have a small evasion set where
+    // full windows prevent concurrent equal evasions from leaving the
+    // stable-order line as an incomplete scout.
+    const bool use_root_pvs = !multi_pv && !ctx.root.in_check() &&
+        (!ctx.limits.depth.has_value() || worker_count < 4);
+    for (;;) {
+        SearchStats attempt_stats;
+        bool attempt_aborted = false;
+        bool window_failed_low = false;
+        bool window_failed_high = false;
+        std::fill(lines.begin(), lines.end(), RootLine{});
+        pool.run(ctx.root, parallel_moves, depth, root_check_extension,
+                 stable_root_indices, lines, use_root_pvs, ctx.root_static_eval,
+                 aspiration.alpha, aspiration.beta, attempt_stats, attempt_aborted,
+                 window_failed_low, window_failed_high,
+                 move_previous_scores, move_has_previous, multi_pv);
+        accumulate_stats(iteration_stats, attempt_stats);
+        if (attempt_aborted) {
+            outcome.aborted = true;
+            break;
+        }
+        int aspiration_anchor = 0;
+        bool has_aspiration_anchor = false;
+        if (window_failed_low || window_failed_high) {
+            for (const RootLine& line : lines) {
+                if (line.searched &&
+                    (!has_aspiration_anchor || line.score > aspiration_anchor)) {
+                    aspiration_anchor = line.score;
+                    has_aspiration_anchor = true;
+                }
+            }
+        }
+        if (!use_aspiration ||
+            !SearchPolicy::step_aspiration(
+                aspiration, window_failed_low, window_failed_high,
+                aspiration_anchor, has_aspiration_anchor)) {
+            break;
+        }
+        outcome.aspiration_researched = true;
+        ++iteration_stats.aspiration_researches;
+    }
+    return outcome;
+}
+
+void update_parallel_schedule_and_result(
+    RunnerContext& ctx,
+    const int depth,
+    const bool multi_pv,
+    const bool had_completed_iteration,
+    const ParallelRootProvenance provenance,
+    const MoveMetadataList& parallel_moves,
+    const std::vector<RootLine>& lines,
+    const std::vector<std::size_t>& ranked_indices,
+    std::vector<RootScheduleRecord>& root_schedule) {
+    // Remember completed lines for the next root schedule on every publishable
+    // iteration so deeper root ordering and per-move windows track depth d-1.
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (!lines[index].completed ||
+            (!provenance.publishable && (multi_pv || had_completed_iteration))) {
+            continue;
+        }
+        if (RootScheduleRecord* record =
+                find_schedule_record(root_schedule, parallel_moves[index].move);
+            record != nullptr) {
+            record->previous_score = lines[index].score;
+            record->has_previous_score = true;
+            record->previous_exact = lines[index].exact;
+        }
+    }
+
+    const RootLine& best_line = lines[ranked_indices.front()];
+    if (provenance.publishable) {
+        ctx.result.completed_depth = depth;
+        ctx.result.score_cp = best_line.score;
+        ctx.result.mate = mate_from_score(best_line.score);
+        ctx.result.best_move = best_line.pv.length > 0 ?
+            std::optional<Move>{best_line.pv.moves[0]} : ctx.result.best_move;
+        if (best_line.pv.length > 0) {
+            ctx.result.pv = best_line.pv.to_vector();
+        } else if (ctx.result.best_move.has_value()) {
+            ctx.result.pv = {*ctx.result.best_move};
+        }
+    } else if (!had_completed_iteration && best_line.completed) {
+        // Keep a fully returned selective line as a depth-zero fallback when
+        // no authoritative iteration exists yet.
+        ctx.result.score_cp = best_line.score;
+        ctx.result.mate = mate_from_score(best_line.score);
+        if (best_line.pv.length > 0) {
+            ctx.result.best_move = best_line.pv.moves[0];
+            ctx.result.pv = best_line.pv.to_vector();
+        }
+    }
+}
+
 void run_parallel_driver(RunnerContext& ctx) {
     std::atomic<std::uint64_t> global_nodes = 0;
     std::atomic<std::uint64_t>* global_nodes_ptr =
@@ -2359,10 +2510,7 @@ void run_parallel_driver(RunnerContext& ctx) {
 
     int maximum_depth = initial_maximum_depth(ctx.limits);
     bool unbounded = ctx.limits.infinite || ctx.limits.ponder;
-    std::optional<int> previous_score;
-    std::int64_t aspiration_mean_squared_score = 0;
-    std::chrono::milliseconds previous_report_elapsed{0};
-    std::uint64_t previous_report_visited = 0;
+    DriverIterationTracker tracker;
 
     std::vector<const RootScheduleRecord*> move_records;
     std::vector<std::size_t> schedule_indices;
@@ -2410,60 +2558,12 @@ void run_parallel_driver(RunnerContext& ctx) {
         lines.assign(parallel_moves.size(), RootLine{});
 
         SearchStats iteration_stats;
-        bool aborted = false;
-        bool aspiration_researched = false;
-        AspirationState aspiration = !multi_pv ?
-            SearchPolicy::begin_aspiration(
-                depth, previous_score.has_value(),
-                previous_score.value_or(0), aspiration_mean_squared_score) :
-            AspirationState{};
-        const bool use_aspiration = aspiration.active;
-        // Keep shared root PVS on non-checked roots for timed searches and
-        // small fixed-depth worker counts. Checked roots have a small evasion
-        // set where full windows prevent concurrent equal evasions from
-        // leaving the stable-order line as an incomplete scout.
-        const bool use_root_pvs = !multi_pv && !ctx.root.in_check() &&
-            (!ctx.limits.depth.has_value() || worker_count < 4);
-        for (;;) {
-            SearchStats attempt_stats;
-            bool attempt_aborted = false;
-            bool window_failed_low = false;
-            bool window_failed_high = false;
-            // Every aspiration attempt must rank only lines searched under its
-            // own window so stale bounds never survive an interruption.
-            std::fill(lines.begin(), lines.end(), RootLine{});
-            pool.run(ctx.root, parallel_moves, depth, root_check_extension,
-                     stable_root_indices, lines, use_root_pvs, ctx.root_static_eval,
-                     aspiration.alpha, aspiration.beta, attempt_stats, attempt_aborted,
-                     window_failed_low, window_failed_high,
-                     move_previous_scores, move_has_previous, multi_pv);
-            accumulate_stats(iteration_stats, attempt_stats);
-            if (attempt_aborted) {
-                aborted = true;
-                break;
-            }
-            int aspiration_anchor = 0;
-            bool has_aspiration_anchor = false;
-            if (window_failed_low || window_failed_high) {
-                for (const RootLine& line : lines) {
-                    if (line.searched &&
-                        (!has_aspiration_anchor || line.score > aspiration_anchor)) {
-                        aspiration_anchor = line.score;
-                        has_aspiration_anchor = true;
-                    }
-                }
-            }
-            if (!use_aspiration ||
-                !SearchPolicy::step_aspiration(
-                    aspiration, window_failed_low, window_failed_high,
-                    aspiration_anchor, has_aspiration_anchor)) {
-                break;
-            }
-            aspiration_researched = true;
-            ++iteration_stats.aspiration_researches;
-        }
-
-        if (aborted) {
+        const ParallelAspirationOutcome aspiration_outcome =
+            run_parallel_aspiration_loop(
+                ctx, pool, parallel_moves, depth, root_check_extension,
+                worker_count, multi_pv, tracker, stable_root_indices,
+                move_previous_scores, move_has_previous, lines, iteration_stats);
+        if (aspiration_outcome.aborted) {
             if (pool.failed()) {
                 ctx.result.failed = true;
                 ctx.result.failure_reason = SearchFailureReason::helper_failed;
@@ -2474,8 +2574,6 @@ void run_parallel_driver(RunnerContext& ctx) {
             break;
         }
 
-        // One deterministic ranking path for both single-PV and MultiPV roots
-        // using explicit stable indices when workers finish in varying orders.
         std::vector<std::size_t> ranked_indices = RootCoordinator::rank(lines);
         if (ranked_indices.empty()) {
             if (ctx.result.completed_depth == 0 && !used_short_fallback &&
@@ -2503,46 +2601,9 @@ void run_parallel_driver(RunnerContext& ctx) {
         const bool had_completed_iteration = ctx.result.completed_depth > 0;
         const ParallelRootProvenance provenance =
             evaluate_parallel_root_provenance(lines, ranked_indices);
-
-        // Remember completed lines for the next root schedule on every
-        // publishable iteration so deeper root ordering and per-move windows
-        // track depth d-1 once selective pruning activates.
-        for (std::size_t index = 0; index < lines.size(); ++index) {
-            if (!lines[index].completed ||
-                (!provenance.publishable && (multi_pv || had_completed_iteration))) {
-                continue;
-            }
-            if (RootScheduleRecord* record =
-                    find_schedule_record(root_schedule, parallel_moves[index].move);
-                record != nullptr) {
-                record->previous_score = lines[index].score;
-                record->has_previous_score = true;
-                record->previous_exact = lines[index].exact;
-            }
-        }
-
-        const RootLine& best_line = lines[ranked_indices.front()];
-        if (provenance.publishable) {
-            ctx.result.completed_depth = depth;
-            ctx.result.score_cp = best_line.score;
-            ctx.result.mate = mate_from_score(best_line.score);
-            ctx.result.best_move = best_line.pv.length > 0 ?
-                std::optional<Move>{best_line.pv.moves[0]} : ctx.result.best_move;
-            if (best_line.pv.length > 0) {
-                ctx.result.pv = best_line.pv.to_vector();
-            } else if (ctx.result.best_move.has_value()) {
-                ctx.result.pv = {*ctx.result.best_move};
-            }
-        } else if (!had_completed_iteration && best_line.completed) {
-            // Keep a fully returned selective line as a depth-zero fallback
-            // when no authoritative iteration exists yet.
-            ctx.result.score_cp = best_line.score;
-            ctx.result.mate = mate_from_score(best_line.score);
-            if (best_line.pv.length > 0) {
-                ctx.result.best_move = best_line.pv.moves[0];
-                ctx.result.pv = best_line.pv.to_vector();
-            }
-        }
+        update_parallel_schedule_and_result(
+            ctx, depth, multi_pv, had_completed_iteration, provenance,
+            parallel_moves, lines, ranked_indices, root_schedule);
 
         const int searched_iteration_score = ctx.result.score_cp;
         const bool searched_best_move_changed = had_completed_iteration &&
@@ -2569,29 +2630,11 @@ void run_parallel_driver(RunnerContext& ctx) {
         const std::uint64_t visited = publish_parallel_iteration_lines(
             ctx, depth, multi_pv, provenance.authoritative, total_stats, lines,
             ranked_indices, elapsed);
-        const auto iteration_elapsed = std::max(
-            std::chrono::milliseconds{1}, elapsed - previous_report_elapsed);
-        const std::uint64_t iteration_visited =
-            visited >= previous_report_visited ? visited - previous_report_visited : visited;
-        previous_report_visited = visited;
-        const int iteration_observation_score =
-            bounded_fallback_result ? searched_iteration_score : ctx.result.score_cp;
-        ctx.time_manager.observe_iteration(SearchIterationObservation{
-            depth,
-            iteration_observation_score,
-            bounded_fallback_result ? searched_best_move_changed :
-                (had_completed_iteration && previous_best_move != ctx.result.best_move),
-            false,
-            aspiration_researched,
-            iteration_visited,
-            0,
-            iteration_elapsed});
-        ctx.result.timing = ctx.time_manager.diagnostics();
-        update_aspiration_history(
-            previous_score, aspiration_mean_squared_score,
-            iteration_observation_score, bounded_fallback_result,
-            ctx.root_is_forced_draw);
-        previous_report_elapsed = elapsed;
+        tracker.observe_completed_iteration(
+            ctx, depth, elapsed, visited, 0,
+            searched_iteration_score, ctx.result.score_cp,
+            searched_best_move_changed, had_completed_iteration, previous_best_move,
+            bounded_fallback_result, aspiration_outcome.aspiration_researched);
 
         if (depth >= maximum_depth || ctx.time_manager.should_stop_after_iteration()) {
             break;
