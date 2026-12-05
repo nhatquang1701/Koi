@@ -52,6 +52,19 @@ struct SearchNodeInfo {
     bool opponent_has_non_pawn_material = false;
 };
 
+struct QuiescenceNodeInfo {
+    std::uint64_t position_key = 0;
+    std::uint16_t halfmove_clock = 0;
+    Color side_to_move = Color::white;
+    DrawStatus draw_status = DrawStatus::none;
+    bool in_check = false;
+    bool has_quick_legal_move = false;
+    bool repetition_history_suppressed = false;
+    bool repetition_sensitive = false;
+};
+static_assert(sizeof(QuiescenceNodeInfo) == 16U,
+              "QuiescenceNodeInfo must fit in two 64-bit return registers");
+
 struct PositionKeyAndSide {
     std::uint64_t position_key = 0;
     Color side_to_move = Color::white;
@@ -463,6 +476,7 @@ public:
     // unchanged position.
     [[nodiscard]] DrawStatus draw_status(std::size_t repetitions) const noexcept;
     [[nodiscard]] SearchNodeInfo search_node_info() const noexcept;
+    [[nodiscard]] QuiescenceNodeInfo quiescence_node_info() const noexcept;
     // A claimable draw is an option for the side to move, not an automatic
     // terminal result. Search must still consider legal continuations.
     [[nodiscard]] bool is_claimable_draw() const noexcept;

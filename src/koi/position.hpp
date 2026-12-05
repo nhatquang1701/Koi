@@ -182,7 +182,20 @@ public:
         bool has_non_pawn_material = false;
         bool opponent_has_non_pawn_material = false;
     };
+    struct QuiescenceSnapshot {
+        std::uint64_t position_key = 0;
+        std::uint16_t halfmove_clock = 0;
+        Color side_to_move = Color::white;
+        DrawStatus draw_status{};
+        bool in_check = false;
+        bool has_quick_legal_move = false;
+        bool repetition_history_suppressed = false;
+        bool repetition_sensitive = false;
+    };
+    static_assert(sizeof(QuiescenceSnapshot) == 16U,
+                  "QuiescenceSnapshot must fit in two 64-bit return registers");
     [[nodiscard]] NodeEntrySnapshot node_entry_snapshot() const noexcept;
+    [[nodiscard]] QuiescenceSnapshot quiescence_entry_snapshot() const noexcept;
     // A claimable draw is an option for the side to move, not an automatic
     // terminal result. Search must still consider legal continuations.
     [[nodiscard]] bool is_claimable_draw() const noexcept;

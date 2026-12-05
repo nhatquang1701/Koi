@@ -2206,6 +2206,20 @@ SearchNodeInfo GameState::search_node_info() const noexcept {
     };
 }
 
+QuiescenceNodeInfo GameState::quiescence_node_info() const noexcept {
+    const Position::QuiescenceSnapshot snap = impl_->native_position.quiescence_entry_snapshot();
+    return QuiescenceNodeInfo{
+        snap.position_key,
+        snap.halfmove_clock,
+        snap.side_to_move,
+        snap.draw_status,
+        snap.in_check,
+        snap.has_quick_legal_move,
+        snap.repetition_history_suppressed,
+        snap.repetition_sensitive,
+    };
+}
+
 bool GameState::is_claimable_draw() const noexcept {
     return impl_->native_position.is_claimable_draw();
 }

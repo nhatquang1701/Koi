@@ -2432,6 +2432,22 @@ public:
         return out;
     }
 
+    [[nodiscard]] Position::QuiescenceSnapshot quiescence_entry_snapshot() const noexcept {
+        Position::QuiescenceSnapshot out;
+        out.position_key = state.key;
+        out.halfmove_clock = state.halfmove;
+        out.side_to_move = state.side;
+        const std::size_t side_index = state.side == Color::white ? 0U : 1U;
+        out.in_check = in_check();
+        out.has_quick_legal_move = !out.in_check &&
+            has_quick_unpinned_legal_move_unchecked(state.side, side_index);
+        out.repetition_history_suppressed = state.repetition_history_suppressed;
+        const std::size_t repetitions = repetition_count();
+        out.repetition_sensitive = repetitions >= 2U;
+        out.draw_status = draw_status(repetitions);
+        return out;
+    }
+
     [[nodiscard]] bool is_repetition_sensitive(std::size_t repetitions) const noexcept {
         return repetitions >= 2;
     }
@@ -3709,6 +3725,10 @@ DrawStatus Position::draw_status(std::size_t repetitions) const noexcept {
 
 Position::NodeEntrySnapshot Position::node_entry_snapshot() const noexcept {
     return impl_->position.node_entry_snapshot();
+}
+
+Position::QuiescenceSnapshot Position::quiescence_entry_snapshot() const noexcept {
+    return impl_->position.quiescence_entry_snapshot();
 }
 
 bool Position::is_claimable_draw() const noexcept {

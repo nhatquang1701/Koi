@@ -565,14 +565,13 @@ int SearchContext::quiescence(GameState& state, int alpha, int beta, int ply,
         }
         record_ply(ply);
 
-        const SearchNodeInfo node_info = state.search_node_info();
+        const QuiescenceNodeInfo node_info = state.quiescence_node_info();
         const bool checked = node_info.in_check;
         const Color side_to_move = node_info.side_to_move;
-        const std::size_t repetitions = node_info.repetition_count;
         const int halfmove_clock = node_info.halfmove_clock;
         const std::uint64_t position_key = node_info.position_key;
         const DrawStatus draw_status = node_info.draw_status;
-        const bool repetition_sensitive = repetitions >= 2;
+        const bool repetition_sensitive = node_info.repetition_sensitive;
         bool path_repetition_sensitive = repetition_sensitive;
         bool path_selective_bound = false;
         if (repetition_sensitive_path != nullptr) {
@@ -852,7 +851,7 @@ int SearchContext::quiescence(GameState& state, int alpha, int beta, int ply,
         }
 
         if (checked) {
-            init_history_context(history_storage[0], ply, previous_move, node_info.pawn_key);
+            init_history_context(history_storage[0], ply, previous_move, state.pawn_key());
         }
 #ifndef NDEBUG
         else {
@@ -863,11 +862,11 @@ int SearchContext::quiescence(GameState& state, int alpha, int beta, int ply,
 #endif
         struct LazyQHistoryCtx {
             SearchContext* self;
+            const GameState* state;
             SearchHistoryContext* storage;
             int ply;
             std::optional<Move> previous_move;
-            std::uint64_t pawn_key;
-        } lazy_history_ctx{this, &history_storage[0], ply, previous_move, node_info.pawn_key};
+        } lazy_history_ctx{this, &state, &history_storage[0], ply, previous_move};
         SearchMovePicker& picker = lease.emplace_picker(
             ordering, state, moves, tt_move,
             checked ? &history_storage[0] : nullptr,
@@ -878,7 +877,7 @@ int SearchContext::quiescence(GameState& state, int alpha, int beta, int ply,
                 [](void* raw) noexcept -> const SearchHistoryContext* {
                     auto* ctx = static_cast<LazyQHistoryCtx*>(raw);
                     ctx->self->init_history_context(
-                        *ctx->storage, ctx->ply, ctx->previous_move, ctx->pawn_key);
+                        *ctx->storage, ctx->ply, ctx->previous_move, ctx->state->pawn_key());
                     return ctx->storage;
                 },
                 &lazy_history_ctx);

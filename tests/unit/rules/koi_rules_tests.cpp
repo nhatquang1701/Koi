@@ -1413,6 +1413,49 @@ void test_detached_search_metadata_check_flags_match_move_gives_check() {
             "detached search metadata check-flag differential must cover tactical, quiet, empty, and check cases");
 }
 
+void test_quiescence_node_info_matches_search_node_info() {
+    const auto verify = [](const koi::GameState& state, const char* context) {
+        const koi::SearchNodeInfo full = state.search_node_info();
+        const koi::QuiescenceNodeInfo q = state.quiescence_node_info();
+        require(q.position_key == full.position_key &&
+                    q.halfmove_clock == full.halfmove_clock &&
+                    q.side_to_move == full.side_to_move &&
+                    q.draw_status == full.draw_status &&
+                    q.in_check == full.in_check &&
+                    q.has_quick_legal_move == full.has_quick_legal_move &&
+                    q.repetition_history_suppressed == full.repetition_history_suppressed &&
+                    q.repetition_sensitive == (full.repetition_count >= 2U),
+                std::string("quiescence_node_info must match search_node_info on ") + context);
+    };
+
+    koi::GameState start;
+    verify(start, "startpos");
+
+    for (const char* uci : {"g1f3", "g8f6", "f3g1", "f6g8"}) {
+        require(start.make_move(require_move(uci)), "repetition cycle move must apply");
+    }
+    verify(start, "twofold repetition");
+
+    require(start.make_null_move(), "null move must apply on non-checked position");
+    verify(start, "null-move suppressed repetition history");
+    start.unmake_null_move();
+
+    for (const char* uci : {"g1f3", "g8f6", "f3g1", "f6g8"}) {
+        require(start.make_move(require_move(uci)), "threefold cycle move must apply");
+    }
+    verify(start, "threefold claimable draw");
+
+    verify(koi::test::require_value(GameState::from_fen("4k3/8/8/8/8/8/4R3/4K3 b - - 0 1"),
+                                    "checked fixture FEN must parse"),
+           "checked position");
+    verify(koi::test::require_value(GameState::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 0 1"),
+                                    "dead material fixture FEN must parse"),
+           "dead material draw");
+    verify(koi::test::require_value(GameState::from_fen("4k3/8/8/8/8/8/4P3/4K3 w - - 100 60"),
+                                    "50-move fixture FEN must parse"),
+           "50-move claimable draw");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1445,6 +1488,8 @@ int main(int argc, char** argv) {
          test_quiet_slider_check_evasion_count_matches_make_unmake},
         {"detached search metadata check-flag differential",
          test_detached_search_metadata_check_flags_match_move_gives_check},
+        {"quiescence node info snapshot parity",
+         test_quiescence_node_info_matches_search_node_info},
     };
 
     return koi::test::run_tests(tests, argc, argv);
