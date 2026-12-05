@@ -117,11 +117,15 @@ private:
     void handle_position(std::string_view args, std::string_view command_text);
     void handle_setoption(std::string_view args);
     void apply_setoption(std::string_view name, std::string_view value);
+    void apply_random_seed_option(std::string_view value);
     void apply_hash_option(std::uint64_t min_mb, std::uint64_t max_mb, std::string_view value);
     void apply_threads_option(std::string_view value);
+    void apply_book_file_option(std::string_view value);
+    void apply_syzygy_path_option(std::string_view value);
     void apply_eval_mode_option(std::string_view value);
     void apply_eval_file_option(std::string_view value);
     void apply_protocol_option(std::string_view value);
+    void apply_debug_file_option(std::string_view value);
     void handle_go(std::string_view args);
     void handle_ponderhit();
     void handle_annotate(std::string_view args);

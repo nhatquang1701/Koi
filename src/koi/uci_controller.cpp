@@ -1146,6 +1146,48 @@ void UciController::apply_protocol_option(const std::string_view value) {
     }
 }
 
+void UciController::apply_random_seed_option(const std::string_view value) {
+    std::uint32_t seed = 0;
+    if (parse_random_seed(value, seed) && seed != random_seed_) {
+        stop_and_suppress_active_search();
+        random_seed_ = seed;
+    }
+}
+
+void UciController::apply_book_file_option(const std::string_view value) {
+    if (!value.empty() && value != book_file_) {
+        stop_and_suppress_active_search();
+        book_file_ = value;
+        book_auto_reported_ = false;
+        opening_book_.set_file(path_from_utf8(value));
+    }
+}
+
+void UciController::apply_syzygy_path_option(const std::string_view value) {
+    // Any explicit SyzygyPath (including empty) disables auto-discovery.
+    syzygy_path_explicit_ = true;
+    syzygy_auto_detected_ = false;
+    const std::filesystem::path resolved = resolve_syzygy_option_path(value);
+    if (resolved == syzygy_path_ && syzygy_configured_) {
+        return;
+    }
+    stop_and_suppress_active_search();
+    syzygy_path_ = resolved;
+    rebuild_syzygy();
+}
+
+void UciController::apply_debug_file_option(const std::string_view value) {
+    const std::filesystem::path parsed_path = path_from_utf8(value);
+    if (parsed_path == debug_log_->requested_path()) {
+        return;
+    }
+    stop_and_suppress_active_search();
+    debug_log_->set_requested_path(parsed_path);
+    if (debug_log_->enabled()) {
+        debug_log_->configure();
+    }
+}
+
 void UciController::apply_setoption(const std::string_view name, const std::string_view value) {
     const UciOptionDescriptor* option = find_uci_option(name);
     if (option == nullptr) {
@@ -1200,14 +1242,9 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
     };
 
     switch (option->id) {
-    case UciOptionId::random_seed: {
-        std::uint32_t seed = 0;
-        if (parse_random_seed(value, seed) && seed != random_seed_) {
-            stop_and_suppress_active_search();
-            random_seed_ = seed;
-        }
+    case UciOptionId::random_seed:
+        apply_random_seed_option(value);
         break;
-    }
     case UciOptionId::hash:
         apply_hash_option(option->minimum, option->maximum, value);
         break;
@@ -1251,12 +1288,7 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
         });
         break;
     case UciOptionId::book_file:
-        if (!value.empty() && value != book_file_) {
-            stop_and_suppress_active_search();
-            book_file_ = value;
-            book_auto_reported_ = false;
-            opening_book_.set_file(path_from_utf8(value));
-        }
+        apply_book_file_option(value);
         break;
     case UciOptionId::book_depth:
         apply_unsigned(*option, book_depth_, [this](std::uint64_t v) {
@@ -1291,19 +1323,9 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
     case UciOptionId::strength_mode:
         apply_boolean(strength_mode_, [this](bool v) { strength_mode_ = v; });
         break;
-    case UciOptionId::syzygy_path: {
-        // Any explicit SyzygyPath (including empty) disables auto-discovery.
-        syzygy_path_explicit_ = true;
-        syzygy_auto_detected_ = false;
-        const std::filesystem::path resolved = resolve_syzygy_option_path(value);
-        if (resolved == syzygy_path_ && syzygy_configured_) {
-            break;
-        }
-        stop_and_suppress_active_search();
-        syzygy_path_ = resolved;
-        rebuild_syzygy();
+    case UciOptionId::syzygy_path:
+        apply_syzygy_path_option(value);
         break;
-    }
     case UciOptionId::syzygy_probe_depth:
         apply_unsigned(*option, syzygy_probe_depth_, [this](std::uint64_t depth) {
             syzygy_probe_depth_ = static_cast<std::uint8_t>(depth);
@@ -1351,18 +1373,9 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
             debug_log_->configure();
         });
         break;
-    case UciOptionId::debug_file: {
-        const std::filesystem::path parsed_path = path_from_utf8(value);
-        if (parsed_path == debug_log_->requested_path()) {
-            break;
-        }
-        stop_and_suppress_active_search();
-        debug_log_->set_requested_path(parsed_path);
-        if (debug_log_->enabled()) {
-            debug_log_->configure();
-        }
+    case UciOptionId::debug_file:
+        apply_debug_file_option(value);
         break;
-    }
     }
 }
 
