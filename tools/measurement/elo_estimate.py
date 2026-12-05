@@ -492,21 +492,15 @@ def export_schedule(
     return payload
 
 
-def import_schedule(
-    path: Path,
+def _validate_schedule_header(
+    payload: Any,
+    schedule_path: Path,
     anchors: Sequence[Anchor],
     *,
-    expected_openings: Sequence[str] | None = None,
-    prior_elo: int | None = None,
-    require_all_anchors: bool = False,
-) -> tuple[BatchPlan, ...]:
-    """Load and validate an exported schedule before launching any engines."""
-
-    schedule_path = _require_file(path, "schedule artifact")
-    try:
-        payload = json.loads(schedule_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise EloEstimateError(f"invalid schedule artifact: {schedule_path}") from error
+    expected_openings: Sequence[str] | None,
+    prior_elo: int | None,
+    require_all_anchors: bool,
+) -> tuple[bool, int, list[Any], tuple[str, ...]]:
     if not isinstance(payload, Mapping) or payload.get("schema") not in {
         SCHEDULE_SCHEMA,
         ALL_ANCHOR_SCHEDULE_SCHEMA,
@@ -555,12 +549,22 @@ def import_schedule(
     stored_prior = measurement.get("prior_elo")
     if type(stored_prior) is not int or (prior_elo is not None and stored_prior != prior_elo):
         raise EloEstimateError("schedule prior Elo does not match the requested run")
-    stored_openings = pairing.get("opening_names")
-    normalized_openings = _normalize_opening_names(stored_openings)
+    normalized_openings = _normalize_opening_names(pairing.get("opening_names"))
     if expected_openings is not None and normalized_openings != _normalize_opening_names(expected_openings):
         raise EloEstimateError("schedule opening corpus does not match the requested corpus")
     if pairing.get("run_labels") != ["before", "after"]:
         raise EloEstimateError("schedule must declare before and after run labels")
+    return all_anchor_schedule, initial_batch_count, raw_batches, normalized_openings
+
+
+def _parse_schedule_batches(
+    raw_batches: Sequence[Any],
+    anchors: Sequence[Anchor],
+    *,
+    all_anchor_schedule: bool,
+    initial_batch_count: int,
+    normalized_openings: tuple[str, ...],
+) -> tuple[BatchPlan, ...]:
     anchor_by_id = {anchor.id: anchor for anchor in anchors}
     if all_anchor_schedule:
         initial_ids = [
@@ -607,6 +611,40 @@ def import_schedule(
             )
         )
     return tuple(batches)
+
+
+def import_schedule(
+    path: Path,
+    anchors: Sequence[Anchor],
+    *,
+    expected_openings: Sequence[str] | None = None,
+    prior_elo: int | None = None,
+    require_all_anchors: bool = False,
+) -> tuple[BatchPlan, ...]:
+    """Load and validate an exported schedule before launching any engines."""
+
+    schedule_path = _require_file(path, "schedule artifact")
+    try:
+        payload = json.loads(schedule_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise EloEstimateError(f"invalid schedule artifact: {schedule_path}") from error
+    all_anchor_schedule, initial_batch_count, raw_batches, normalized_openings = (
+        _validate_schedule_header(
+            payload,
+            schedule_path,
+            anchors,
+            expected_openings=expected_openings,
+            prior_elo=prior_elo,
+            require_all_anchors=require_all_anchors,
+        )
+    )
+    return _parse_schedule_batches(
+        raw_batches,
+        anchors,
+        all_anchor_schedule=all_anchor_schedule,
+        initial_batch_count=initial_batch_count,
+        normalized_openings=normalized_openings,
+    )
 
 
 load_schedule = import_schedule
@@ -833,14 +871,12 @@ def _require_evaluator_attestation(configuration: Mapping[str, Any], evaluator: 
     return attestation
 
 
-def validate_match_manifest(report: Mapping[str, Any], expected_openings: Mapping[str, Sequence[str]], koi_color: str, anchor: Anchor, koi_options: Mapping[str, Any], time_control: str | None, movetime_ms: int | None, koi_path: Path, evaluator: KoiEvaluator | None = None) -> tuple[MatchGame, ...]:
-    """Validate a real v2 report before its games affect an Elo estimate."""
-
-    if not isinstance(report, Mapping) or report.get("schema") != MATCH_SCHEMA:
-        raise EloEstimateError("malformed match report schema")
-    expected_sequences = _opening_sequences(expected_openings)
-    expected = set(expected_sequences)
-    configuration = report.get("configuration")
+def _validate_match_configuration(
+    configuration: Any,
+    koi_color: str,
+    time_control: str | None,
+    movetime_ms: int | None,
+) -> Mapping[str, Any]:
     if not isinstance(configuration, Mapping):
         raise EloEstimateError("malformed match configuration")
     if configuration.get("koi_color") != koi_color or configuration.get("games_per_position") != 1:
@@ -852,7 +888,13 @@ def validate_match_manifest(report: Mapping[str, Any], expected_openings: Mappin
             raise EloEstimateError("match configuration does not match requested time control")
     elif configuration.get("movetime_ms") != movetime_ms:
         raise EloEstimateError("match configuration does not match requested movetime")
-    positions = report.get("positions")
+    return configuration
+
+
+def _validate_match_positions(
+    positions: Any,
+    expected_sequences: Mapping[str, tuple[str, ...]],
+) -> None:
     if not isinstance(positions, list) or len(positions) != OPENING_COUNT:
         raise EloEstimateError("malformed positions evidence")
     position_names: list[str] = []
@@ -866,8 +908,18 @@ def validate_match_manifest(report: Mapping[str, Any], expected_openings: Mappin
         if not isinstance(moves, list) or tuple(moves) != expected_sequences[name]:
             raise EloEstimateError(f"opening position evidence does not match {name}")
         position_names.append(name)
-    if len(set(position_names)) != OPENING_COUNT or set(position_names) != expected:
+    if len(set(position_names)) != OPENING_COUNT or set(position_names) != set(expected_sequences):
         raise EloEstimateError("positions evidence must contain each expected opening exactly once")
+
+
+def _validate_match_engine_provenance(
+    report: Mapping[str, Any],
+    configuration: Mapping[str, Any],
+    anchor: Anchor,
+    koi_options: Mapping[str, Any],
+    koi_path: Path,
+    evaluator: KoiEvaluator | None,
+) -> None:
     koi_engine, opponent = _engine_by_label(report, "Koi"), _engine_by_label(report, "Opponent")
     if not _same_path(Path(str(koi_engine.get("path", ""))), koi_path) or not _same_path(Path(str(opponent.get("path", ""))), anchor.path):
         raise EloEstimateError("engine provenance path does not match requested executable")
@@ -894,7 +946,14 @@ def validate_match_manifest(report: Mapping[str, Any], expected_openings: Mappin
         "UCI_LimitStrength": anchor.stockfish_elo is not None,
         "UCI_Elo": anchor.rating if anchor.stockfish_elo is not None else None,
     }, "Opponent")
-    games = report.get("games")
+
+
+def _validate_match_games(
+    games: Any,
+    expected_sequences: Mapping[str, tuple[str, ...]],
+    koi_color: str,
+) -> tuple[MatchGame, ...]:
+    expected = set(expected_sequences)
     if not isinstance(games, list) or len(games) != OPENING_COUNT:
         raise EloEstimateError("paired color report must contain exactly 32 games")
     normalized: list[MatchGame] = []
@@ -933,6 +992,22 @@ def validate_match_manifest(report: Mapping[str, Any], expected_openings: Mappin
     if seen != expected:
         raise EloEstimateError("paired color report is missing an expected opening")
     return tuple(normalized)
+
+
+def validate_match_manifest(report: Mapping[str, Any], expected_openings: Mapping[str, Sequence[str]], koi_color: str, anchor: Anchor, koi_options: Mapping[str, Any], time_control: str | None, movetime_ms: int | None, koi_path: Path, evaluator: KoiEvaluator | None = None) -> tuple[MatchGame, ...]:
+    """Validate a real v2 report before its games affect an Elo estimate."""
+
+    if not isinstance(report, Mapping) or report.get("schema") != MATCH_SCHEMA:
+        raise EloEstimateError("malformed match report schema")
+    expected_sequences = _opening_sequences(expected_openings)
+    configuration = _validate_match_configuration(
+        report.get("configuration"), koi_color, time_control, movetime_ms
+    )
+    _validate_match_positions(report.get("positions"), expected_sequences)
+    _validate_match_engine_provenance(
+        report, configuration, anchor, koi_options, koi_path, evaluator
+    )
+    return _validate_match_games(report.get("games"), expected_sequences, koi_color)
 
 
 def _powershell_executable() -> str:

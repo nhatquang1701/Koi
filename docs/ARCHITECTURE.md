@@ -13,7 +13,7 @@ flowchart TD
     UCI --> SERVICE["search_service.cpp<br/>request snapshot<br/>cancellation · exactly-once"]
     SERVICE --> RUNNER["detail/search_runner.cpp<br/>iterative deepening<br/>aspiration · Lazy SMP root split"]
     RUNNER --> CONTEXT["detail/search_context.*<br/>negamax loop · quiescence"]
-    RUNNER --> POLICY["detail/search_policy.hpp<br/>null move · LMR · futility<br/>probcut · extensions"]
+    RUNNER --> POLICY["detail/search_policy.hpp · detail/search_constants.hpp<br/>centralized margins · null move · LMR<br/>futility · probcut · extensions"]
     CONTEXT --> POSITION["position.cpp<br/>Fancy Magic / PEXT bitboards<br/>O(1) pin-legal movegen"]
     POSITION --> STATE["game_state.cpp<br/>compatibility facade<br/>Polyglot · mirror adapters"]
     CONTEXT --> TT["transposition_table.cpp<br/>24-byte lockless XOR<br/>hazard lease · generations"]
@@ -47,6 +47,7 @@ flowchart TD
 | `completion_gate.cpp` | Legality/PV/searchmoves validation before a bestmove is published. |
 | `detail/search_runner.cpp` | Backend dispatch, iterative deepening, aspiration windows, Lazy SMP and root-parallel scheduling. |
 | `detail/search_context.*` | Search-local recursive state: move loop, quiescence, pruning call sites, fixed-capacity stack. |
+| `detail/search_constants.hpp` | Centralized search horizon, pruning, LMR, SEE, ProbCut, singular, aspiration, and correction-history constants shared by search, policy, and SPSA tooling. |
 | `detail/search_policy.hpp` | Centralized scalar gates: null move, late-move reductions, futility, probcut, check extensions. |
 | `position.cpp` | Production authority for legality, position keys, rule state, and move generation. |
 | `game_state.cpp` | Compatibility facade used by the evaluator, search, and UCI APIs; synchronizes its private mirror when attached (`GameState::detach_mirror()` disables shadow tracking on search copies). |
