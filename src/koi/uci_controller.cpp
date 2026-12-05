@@ -529,8 +529,9 @@ void UciController::handle_xboard_move(const std::string_view move_token) {
     }
 }
 
-bool UciController::handle_xboard_command(const std::string_view name, std::string_view args,
-                                          bool& should_quit) {
+bool UciController::handle_xboard_session_command(const std::string_view name,
+                                                  std::string_view args,
+                                                  bool& should_quit) {
     if (name == "xboard") {
         stop_and_suppress_active_search();
         std::lock_guard lock(output_mutex_);
@@ -549,22 +550,6 @@ bool UciController::handle_xboard_command(const std::string_view name, std::stri
         std::lock_guard lock(output_mutex_);
         xboard_analyze_ = false;
         xboard_pending_move_.reset();
-        return true;
-    }
-    if (name == "accepted" || name == "rejected" || name == "random" ||
-        name == "computer" || name == "name" || name == "rating" ||
-        name == "ics" || name == "hint" || name == "bk" || name == "draw" ||
-        name == "white" || name == "black" || name == "option") {
-        if (name == "option") {
-            const std::vector<std::string_view> tokens = split_ascii_tokens(args);
-            if (!tokens.empty()) {
-                if (const auto parsed_opt =
-                        parse_xboard_option_assignment(join_tokens(tokens, 0, tokens.size()));
-                    parsed_opt.has_value()) {
-                    apply_setoption(parsed_opt->first, detail::trim_ascii(parsed_opt->second));
-                }
-            }
-        }
         return true;
     }
     if (name == "new") {
@@ -641,15 +626,32 @@ bool UciController::handle_xboard_command(const std::string_view name, std::stri
         handle_xboard_ping(args);
         return true;
     }
+    return false;
+}
+
+bool UciController::handle_xboard_time_or_option_command(const std::string_view name,
+                                                         std::string_view args) {
+    if (name == "accepted" || name == "rejected" || name == "random" ||
+        name == "computer" || name == "name" || name == "rating" ||
+        name == "ics" || name == "hint" || name == "bk" || name == "draw" ||
+        name == "white" || name == "black" || name == "option") {
+        if (name == "option") {
+            const std::vector<std::string_view> tokens = split_ascii_tokens(args);
+            if (!tokens.empty()) {
+                if (const auto parsed_opt =
+                        parse_xboard_option_assignment(join_tokens(tokens, 0, tokens.size()));
+                    parsed_opt.has_value()) {
+                    apply_setoption(parsed_opt->first, detail::trim_ascii(parsed_opt->second));
+                }
+            }
+        }
+        return true;
+    }
     if (name == "memory" || name == "cores") {
         if (const std::optional<std::string_view> token = next_ascii_token(args);
             token.has_value()) {
             apply_setoption(name == "memory" ? "Hash" : "Threads", *token);
         }
-        return true;
-    }
-    if (name == "setboard") {
-        handle_xboard_setboard(args);
         return true;
     }
     if (name == "level") {
@@ -690,6 +692,15 @@ bool UciController::handle_xboard_command(const std::string_view name, std::stri
         }
         return true;
     }
+    return false;
+}
+
+bool UciController::handle_xboard_position_command(const std::string_view name,
+                                                   std::string_view args) {
+    if (name == "setboard") {
+        handle_xboard_setboard(args);
+        return true;
+    }
     if (name == "analyze") {
         xboard_analyze_ = true;
         xboard_force_ = false;
@@ -715,7 +726,6 @@ bool UciController::handle_xboard_command(const std::string_view name, std::stri
         }
         return true;
     }
-
     if (name == "usermove") {
         if (const std::optional<std::string_view> parsed_tok = next_ascii_token(args);
             parsed_tok.has_value()) {
@@ -728,6 +738,13 @@ bool UciController::handle_xboard_command(const std::string_view name, std::stri
         return true;
     }
     return false;
+}
+
+bool UciController::handle_xboard_command(const std::string_view name, const std::string_view args,
+                                          bool& should_quit) {
+    return handle_xboard_session_command(name, args, should_quit) ||
+        handle_xboard_time_or_option_command(name, args) ||
+        handle_xboard_position_command(name, args);
 }
 
 void UciController::switch_to_uci_family(const ProtocolMode current_protocol,

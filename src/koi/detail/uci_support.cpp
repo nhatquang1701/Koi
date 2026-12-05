@@ -1238,14 +1238,128 @@ std::string format_compiler_info(const std::string_view version, const std::stri
     return buffer;
 }
 
-SearchLimits parse_go_limits(const std::string_view arguments,
-                             const std::chrono::milliseconds bare_go_fallback) {
-    const std::vector<std::string_view> tokens = split_ascii_tokens(arguments);
-    SearchLimits limits;
+namespace {
+
+struct GoClockTokens {
     std::optional<std::chrono::milliseconds> white_time;
     std::optional<std::chrono::milliseconds> black_time;
     std::optional<std::chrono::milliseconds> white_increment;
     std::optional<std::chrono::milliseconds> black_increment;
+};
+
+void parse_go_searchmoves(const std::vector<std::string_view>& tokens, std::size_t& index,
+                          SearchLimits& limits) {
+    limits.search_moves_specified = true;
+    ++index;
+    while (index < tokens.size()) {
+        const auto move = Move::parse_uci(tokens[index]);
+        if (!move.has_value()) {
+            break;
+        }
+        limits.search_moves.push_back(*move);
+        ++index;
+    }
+    if (index < tokens.size()) {
+        --index;
+    }
+}
+
+bool apply_go_value_token(const std::string_view token, const std::string_view value,
+                          SearchLimits& limits, GoClockTokens& clocks) {
+    const auto parse_bounded_uint = [value](const std::uint64_t minimum,
+                                            const std::uint64_t maximum)
+        -> std::optional<std::uint64_t> {
+        std::uint64_t parsed = 0;
+        if (!parse_uint64(value, parsed) || parsed < minimum || parsed > maximum) {
+            return std::nullopt;
+        }
+        return parsed;
+    };
+    const auto parse_ms = [value]() -> std::optional<std::chrono::milliseconds> {
+        std::chrono::milliseconds parsed{};
+        if (!parse_milliseconds(value, parsed)) {
+            return std::nullopt;
+        }
+        return parsed;
+    };
+
+    if (token == "depth") {
+        if (const auto parsed = parse_bounded_uint(
+                1, static_cast<std::uint64_t>(std::numeric_limits<int>::max()));
+            parsed.has_value()) {
+            limits.depth = static_cast<int>(*parsed);
+        }
+        return true;
+    }
+    if (token == "mate") {
+        if (const auto parsed = parse_bounded_uint(1, 64); parsed.has_value()) {
+            limits.mate = static_cast<int>(*parsed);
+        }
+        return true;
+    }
+    if (token == "perft") {
+        // Perft is a debugging command; the cap keeps a typo from asking for an
+        // astronomically long walk.
+        if (const auto parsed = parse_bounded_uint(1, 10); parsed.has_value()) {
+            limits.perft = static_cast<int>(*parsed);
+        }
+        return true;
+    }
+    if (token == "nodes") {
+        if (const auto parsed = parse_bounded_uint(0, std::numeric_limits<std::uint64_t>::max());
+            parsed.has_value()) {
+            limits.nodes = *parsed;
+        }
+        return true;
+    }
+    if (token == "movestogo") {
+        if (const auto parsed = parse_bounded_uint(
+                1, static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()));
+            parsed.has_value()) {
+            limits.moves_to_go = static_cast<std::uint32_t>(*parsed);
+        }
+        return true;
+    }
+    if (token == "movetime") {
+        if (const auto parsed = parse_ms(); parsed.has_value()) {
+            limits.movetime = *parsed;
+        }
+        return true;
+    }
+    if (token == "wtime") {
+        if (const auto parsed = parse_ms(); parsed.has_value()) {
+            clocks.white_time = *parsed;
+        }
+        return true;
+    }
+    if (token == "btime") {
+        if (const auto parsed = parse_ms(); parsed.has_value()) {
+            clocks.black_time = *parsed;
+        }
+        return true;
+    }
+    if (token == "winc") {
+        if (const auto parsed = parse_ms(); parsed.has_value()) {
+            clocks.white_increment = *parsed;
+        }
+        return true;
+    }
+    if (token == "binc") {
+        if (const auto parsed = parse_ms(); parsed.has_value()) {
+            clocks.black_increment = *parsed;
+        }
+        return true;
+    }
+    return false;
+}
+
+} // namespace
+
+SearchLimits parse_go_limits(const std::string_view arguments,
+                             const std::chrono::milliseconds bare_go_fallback) {
+    const std::vector<std::string_view> tokens = split_ascii_tokens(arguments);
+    SearchLimits limits;
+    GoClockTokens clocks;
 
     for (std::size_t index = 0; index < tokens.size(); ++index) {
         const std::string_view token = tokens[index];
@@ -1258,100 +1372,26 @@ SearchLimits parse_go_limits(const std::string_view arguments,
             continue;
         }
         if (token == "searchmoves") {
-            limits.search_moves_specified = true;
-            ++index;
-            while (index < tokens.size()) {
-                const auto move = Move::parse_uci(tokens[index]);
-                if (!move.has_value()) {
-                    break;
-                }
-                limits.search_moves.push_back(*move);
-                ++index;
-            }
-            if (index < tokens.size()) {
-                --index;
-            }
+            parse_go_searchmoves(tokens, index, limits);
             continue;
         }
         if (index + 1 >= tokens.size()) {
             continue;
         }
-
-        const std::string_view value = tokens[index + 1];
-        if (token == "depth") {
-            std::uint64_t parsed = 0;
-            if (parse_uint64(value, parsed) && parsed > 0 &&
-                parsed <= static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
-                limits.depth = static_cast<int>(parsed);
-            }
-            ++index;
-        } else if (token == "mate") {
-            std::uint64_t parsed = 0;
-            if (parse_uint64(value, parsed) && parsed > 0 && parsed <= 64) {
-                limits.mate = static_cast<int>(parsed);
-            }
-            ++index;
-        } else if (token == "perft") {
-            std::uint64_t parsed = 0;
-            // Perft is a debugging command; the cap keeps a typo from asking
-            // for an astronomically long walk.
-            if (parse_uint64(value, parsed) && parsed > 0 && parsed <= 10) {
-                limits.perft = static_cast<int>(parsed);
-            }
-            ++index;
-        } else if (token == "nodes") {
-            std::uint64_t parsed = 0;
-            if (parse_uint64(value, parsed)) {
-                limits.nodes = parsed;
-            }
-            ++index;
-        } else if (token == "movetime") {
-            std::chrono::milliseconds parsed;
-            if (parse_milliseconds(value, parsed)) {
-                limits.movetime = parsed;
-            }
-            ++index;
-        } else if (token == "wtime") {
-            std::chrono::milliseconds parsed;
-            if (parse_milliseconds(value, parsed)) {
-                white_time = parsed;
-            }
-            ++index;
-        } else if (token == "btime") {
-            std::chrono::milliseconds parsed;
-            if (parse_milliseconds(value, parsed)) {
-                black_time = parsed;
-            }
-            ++index;
-        } else if (token == "winc") {
-            std::chrono::milliseconds parsed;
-            if (parse_milliseconds(value, parsed)) {
-                white_increment = parsed;
-            }
-            ++index;
-        } else if (token == "binc") {
-            std::chrono::milliseconds parsed;
-            if (parse_milliseconds(value, parsed)) {
-                black_increment = parsed;
-            }
-            ++index;
-        } else if (token == "movestogo") {
-            std::uint64_t parsed = 0;
-            if (parse_uint64(value, parsed) && parsed > 0 &&
-                parsed <= static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max())) {
-                limits.moves_to_go = static_cast<std::uint32_t>(parsed);
-            }
+        if (apply_go_value_token(token, tokens[index + 1], limits, clocks)) {
             ++index;
         }
     }
 
-    if (white_time.has_value()) {
-        limits.white_clock = ClockLimit{white_time.value_or(std::chrono::milliseconds::zero()),
-                                        white_increment.value_or(std::chrono::milliseconds::zero())};
+    if (clocks.white_time.has_value()) {
+        limits.white_clock = ClockLimit{
+            *clocks.white_time,
+            clocks.white_increment.value_or(std::chrono::milliseconds::zero())};
     }
-    if (black_time.has_value()) {
-        limits.black_clock = ClockLimit{black_time.value_or(std::chrono::milliseconds::zero()),
-                                        black_increment.value_or(std::chrono::milliseconds::zero())};
+    if (clocks.black_time.has_value()) {
+        limits.black_clock = ClockLimit{
+            *clocks.black_time,
+            clocks.black_increment.value_or(std::chrono::milliseconds::zero())};
     }
 
     if (limits.mate.has_value()) {

@@ -158,6 +158,10 @@ private:
         std::size_t position_count, std::size_t hash_mb, std::size_t threads,
         const SearchLimits& limits);
     bool handle_xboard_command(std::string_view name, std::string_view args, bool& should_quit);
+    bool handle_xboard_session_command(std::string_view name, std::string_view args,
+                                       bool& should_quit);
+    bool handle_xboard_time_or_option_command(std::string_view name, std::string_view args);
+    bool handle_xboard_position_command(std::string_view name, std::string_view args);
     void handle_xboard_ping(std::string_view args);
     void handle_xboard_setboard(std::string_view args);
     void handle_xboard_level(std::string_view args);
