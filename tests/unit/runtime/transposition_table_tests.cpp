@@ -450,12 +450,35 @@ void test_clear_and_generation_wraparound_purge_stale_entries() {
         table.new_generation();
     }
     require(!table.probe(0xCAFEULL).has_value(),
-            "generation wraparound must sweep stale entries before resetting to 1");
+            "generation wraparound must invalidate stale entries before resetting to 1");
+    require(table.hashfull_permill() == 0,
+            "generation wraparound must reset hashfull to zero");
     table.store(0xBEEFULL, 6, 88, TranspositionBound::exact, move);
     const auto fresh = koi::test::require_value(
         table.probe(0xBEEFULL), "post-wraparound store must probe cleanly");
-    require(fresh.score == 88 && fresh.generation_age == 0,
-            "post-wraparound entry must report score and zero generation age");
+    require(fresh.score == 88 && fresh.generation == 1 && fresh.generation_age == 0,
+            "post-wraparound entry must report score, generation 1, and zero age");
+
+    // Verify generation wraparound crossing clear_epoch 255 -> 0 also sweeps
+    // stale epoch-0 entries without resurrecting them.
+    TranspositionTable epoch_wrap_table(1);
+    for (std::uint64_t key = 1; key <= 128; ++key) {
+        epoch_wrap_table.store(key, 4, static_cast<int>(key), TranspositionBound::exact, move);
+    }
+    for (int i = 0; i < 255; ++i) {
+        epoch_wrap_table.clear();
+    }
+    // Now clear_epoch == 255 and generation == 1; 255 new_generation() calls wrap
+    // both generation (255 -> 1) and clear_epoch (255 -> 0).
+    for (int i = 0; i < 255; ++i) {
+        epoch_wrap_table.new_generation();
+    }
+    require(epoch_wrap_table.hashfull_permill() == 0,
+            "generation wraparound crossing clear_epoch 255 -> 0 must leave hashfull at zero");
+    for (std::uint64_t key = 1; key <= 128; ++key) {
+        require(!epoch_wrap_table.probe(key).has_value(),
+                "generation wraparound crossing clear_epoch 255 -> 0 must not resurrect epoch-0 entries");
+    }
 
     // Clear Hash must also reset the generation counter back to 1 so fresh
     // games never inherit a near-wraparound generation from prior games.

@@ -372,6 +372,28 @@ struct TranspositionTable::Storage {
         return &at(cluster * kClusterSize);
     }
 
+    // Logically invalidates every entry in O(1) via `clear_epoch` and resets
+    // `generation` to 1; only the 8-bit `clear_epoch` wraparound sweeps slots.
+    void invalidate_entries_locked() noexcept {
+        const std::uint8_t epoch = clear_epoch.load(std::memory_order_relaxed);
+        if (epoch == std::numeric_limits<std::uint8_t>::max()) {
+            // Sweep all slots before wrapping clear_epoch back to 0 so
+            // untouched entries from 256 epochs ago cannot briefly resurrect
+            // for concurrent probes, and any store racing behind the sweep is
+            // invalidated on flip.
+            for (const auto& segment : segments) {
+                for (std::size_t index = 0; index < segment->entry_count; ++index) {
+                    clear_slot(segment->entries[index]);
+                }
+            }
+            clear_epoch.store(0, std::memory_order_release);
+        } else {
+            clear_epoch.store(static_cast<std::uint8_t>(epoch + 1U),
+                              std::memory_order_release);
+        }
+        generation.store(1, std::memory_order_release);
+    }
+
     std::vector<std::unique_ptr<Segment>> segments;
     std::vector<AtomicSlot*> segment_ptrs;
     const std::size_t entries_per_segment;
@@ -675,24 +697,7 @@ void TranspositionTable::clear() noexcept {
         return;
     }
 
-    const std::uint8_t epoch = storage->clear_epoch.load(std::memory_order_relaxed);
-    if (epoch == std::numeric_limits<std::uint8_t>::max()) {
-        // Sweep all slots before wrapping clear_epoch back to 0 so untouched
-        // entries from 256 clears ago cannot briefly resurrect for concurrent
-        // probes, and any store racing behind the sweep is invalidated on flip.
-        for (const auto& segment : storage->segments) {
-            for (std::size_t index = 0; index < segment->entry_count; ++index) {
-                clear_slot(segment->entries[index]);
-            }
-        }
-        storage->clear_epoch.store(0, std::memory_order_release);
-    } else {
-        storage->clear_epoch.store(static_cast<std::uint8_t>(epoch + 1U),
-                                   std::memory_order_relaxed);
-    }
-    // All pre-clear entries are invalidated by clear_epoch, so reset the
-    // generation counter to 1 to prevent cross-game wraparound sweeps.
-    storage->generation.store(1, std::memory_order_relaxed);
+    storage->invalidate_entries_locked();
 }
 
 void TranspositionTable::new_generation() noexcept {
@@ -708,14 +713,9 @@ void TranspositionTable::new_generation() noexcept {
 
     const std::uint8_t gen = storage->generation.load(std::memory_order_relaxed);
     if (gen == std::numeric_limits<std::uint8_t>::max()) {
-        // Sweep before wrapping generation back to 1 so stale gen-1 entries
-        // cannot momentarily appear current (generation_age == 0).
-        for (const auto& segment : storage->segments) {
-            for (std::size_t index = 0; index < segment->entry_count; ++index) {
-                clear_slot(segment->entries[index]);
-            }
-        }
-        storage->generation.store(1, std::memory_order_release);
+        // Bump clear_epoch in O(1) instead of sweeping every slot on every
+        // 255th search; only the full 256-epoch wraparound requires a sweep.
+        storage->invalidate_entries_locked();
     } else {
         storage->generation.store(static_cast<std::uint8_t>(gen + 1U),
                                   std::memory_order_relaxed);
