@@ -425,6 +425,110 @@ void UciController::start_xboard_search(const bool analyze_mode) {
     start_search(position_, std::move(limits), analyze_mode, analyze_mode, search_started);
 }
 
+void UciController::handle_xboard_ping(std::string_view args) {
+    const std::optional<std::string_view> token = next_ascii_token(args);
+    if (!token.has_value()) {
+        return;
+    }
+    bool can_wait = false;
+    bool can_apply_pending = false;
+    {
+        std::lock_guard lock(output_mutex_);
+        can_apply_pending = !xboard_analyze_ && !active_ponder_ && !active_search_unbounded_;
+        can_wait = active_search_.has_value() && can_apply_pending;
+    }
+    if (can_wait && active_search_.has_value()) {
+        active_search_->wait();
+        active_search_.reset();
+        std::lock_guard lock(output_mutex_);
+        clear_ponder_state_locked();
+        active_search_unbounded_ = false;
+        if (state_ != ControllerState::ShuttingDown) {
+            state_ = ControllerState::Idle;
+        }
+    }
+    if (can_apply_pending) {
+        apply_pending_xboard_move();
+    }
+    ensure_auto_syzygy_loaded();
+    std::lock_guard lock(output_mutex_);
+    output_ << "pong " << *token << '\n' << std::flush;
+}
+
+void UciController::handle_xboard_setboard(const std::string_view args) {
+    stop_and_suppress_active_search();
+    const std::vector<std::string_view> tokens = split_ascii_tokens(args);
+    if (tokens.size() < 4) {
+        std::lock_guard lock(output_mutex_);
+        output_ << "tellusererror Illegal position\n" << std::flush;
+        return;
+    }
+    std::string fen = join_tokens(tokens, 0, tokens.size());
+    if (tokens.size() == 4) {
+        fen += " 0 1";
+    }
+    const auto parsed = GameState::from_fen(fen);
+    if (!parsed) {
+        std::lock_guard lock(output_mutex_);
+        output_ << "tellusererror Illegal position: " << fen << '\n' << std::flush;
+        return;
+    }
+    position_origin_ = *parsed;
+    position_ = *parsed;
+    position_moves_.clear();
+    {
+        std::lock_guard lock(output_mutex_);
+        xboard_pending_move_.reset();
+    }
+    if (xboard_analyze_) {
+        start_xboard_search(true);
+    }
+}
+
+void UciController::handle_xboard_level(std::string_view args) {
+    const std::optional<std::string_view> mps_tok = next_ascii_token(args);
+    const std::optional<std::string_view> base_tok = next_ascii_token(args);
+    const std::optional<std::string_view> inc_tok = next_ascii_token(args);
+    if (!mps_tok.has_value() || !base_tok.has_value() || !inc_tok.has_value()) {
+        return;
+    }
+    std::uint64_t mps = 0;
+    std::chrono::milliseconds base{};
+    std::chrono::milliseconds inc{};
+    if (!parse_uint64(*mps_tok, mps) || !parse_xboard_level_time(*base_tok, base) ||
+        !parse_xboard_seconds(*inc_tok, inc)) {
+        return;
+    }
+    constexpr std::uint64_t kMaxMovesToGo =
+        static_cast<std::uint64_t>(std::numeric_limits<int>::max());
+    xboard_moves_to_go_ = mps > 0
+        ? std::optional<int>(static_cast<int>(std::min(mps, kMaxMovesToGo)))
+        : std::nullopt;
+    xboard_increment_ = inc;
+    xboard_engine_time_ = base;
+    xboard_opponent_time_ = base;
+    xboard_fixed_movetime_.reset();
+    xboard_clock_configured_ = true;
+}
+
+void UciController::handle_xboard_move(const std::string_view move_token) {
+    stop_and_suppress_active_search();
+    apply_pending_xboard_move();
+    const std::optional<Move> parsed_move = detail::parse_move_uci_or_san(position_, move_token);
+    if (!parsed_move.has_value() || !position_.is_legal(*parsed_move) ||
+        !position_.make_move(*parsed_move)) {
+        std::lock_guard lock(output_mutex_);
+        output_ << "Illegal move: " << move_token << '\n' << std::flush;
+        return;
+    }
+    position_moves_.push_back(*parsed_move);
+    if (xboard_analyze_) {
+        start_xboard_search(true);
+    } else if (!xboard_force_) {
+        start_xboard_search(false);
+    }
+}
+
 bool UciController::handle_xboard_command(const std::string_view name, std::string_view args,
                                           bool& should_quit) {
     if (name == "xboard") {
@@ -518,24 +622,14 @@ bool UciController::handle_xboard_command(const std::string_view name, std::stri
         xboard_analyze_ = false;
         return true;
     }
-    if (name == "post") {
+    if (name == "post" || name == "nopost") {
         std::lock_guard lock(output_mutex_);
-        xboard_post_ = true;
+        xboard_post_ = (name == "post");
         return true;
     }
-    if (name == "nopost") {
-        std::lock_guard lock(output_mutex_);
-        xboard_post_ = false;
-        return true;
-    }
-    if (name == "hard") {
+    if (name == "hard" || name == "easy") {
         stop_and_suppress_active_search();
-        ponder_enabled_ = true;
-        return true;
-    }
-    if (name == "easy") {
-        stop_and_suppress_active_search();
-        ponder_enabled_ = false;
+        ponder_enabled_ = (name == "hard");
         return true;
     }
     if (name == "?") {
@@ -544,100 +638,22 @@ bool UciController::handle_xboard_command(const std::string_view name, std::stri
         return true;
     }
     if (name == "ping") {
-        if (const std::optional<std::string_view> token = next_ascii_token(args);
-            token.has_value()) {
-            bool can_wait = false;
-            bool can_apply_pending = false;
-            {
-                std::lock_guard lock(output_mutex_);
-                can_apply_pending = !xboard_analyze_ && !active_ponder_ && !active_search_unbounded_;
-                can_wait = active_search_.has_value() && can_apply_pending;
-            }
-            if (can_wait && active_search_.has_value()) {
-                active_search_->wait();
-                active_search_.reset();
-                std::lock_guard lock(output_mutex_);
-                clear_ponder_state_locked();
-                active_search_unbounded_ = false;
-                if (state_ != ControllerState::ShuttingDown) {
-                    state_ = ControllerState::Idle;
-                }
-            }
-            if (can_apply_pending) {
-                apply_pending_xboard_move();
-            }
-            ensure_auto_syzygy_loaded();
-            std::lock_guard lock(output_mutex_);
-            output_ << "pong " << *token << '\n' << std::flush;
-        }
+        handle_xboard_ping(args);
         return true;
     }
-    if (name == "memory") {
+    if (name == "memory" || name == "cores") {
         if (const std::optional<std::string_view> token = next_ascii_token(args);
             token.has_value()) {
-            apply_setoption("Hash", *token);
-        }
-        return true;
-    }
-    if (name == "cores") {
-        if (const std::optional<std::string_view> token = next_ascii_token(args);
-            token.has_value()) {
-            apply_setoption("Threads", *token);
+            apply_setoption(name == "memory" ? "Hash" : "Threads", *token);
         }
         return true;
     }
     if (name == "setboard") {
-        stop_and_suppress_active_search();
-        const std::vector<std::string_view> tokens = split_ascii_tokens(args);
-        if (tokens.size() < 4) {
-            std::lock_guard lock(output_mutex_);
-            output_ << "tellusererror Illegal position\n" << std::flush;
-            return true;
-        }
-        std::string fen = join_tokens(tokens, 0, tokens.size());
-        if (tokens.size() == 4) {
-            fen += " 0 1";
-        }
-        const auto parsed = GameState::from_fen(fen);
-        if (!parsed) {
-            std::lock_guard lock(output_mutex_);
-            output_ << "tellusererror Illegal position: " << fen << '\n' << std::flush;
-            return true;
-        }
-        position_origin_ = *parsed;
-        position_ = *parsed;
-        position_moves_.clear();
-        {
-            std::lock_guard lock(output_mutex_);
-            xboard_pending_move_.reset();
-        }
-        if (xboard_analyze_) {
-            start_xboard_search(true);
-        }
+        handle_xboard_setboard(args);
         return true;
     }
     if (name == "level") {
-        const std::optional<std::string_view> mps_tok = next_ascii_token(args);
-        const std::optional<std::string_view> base_tok = next_ascii_token(args);
-        const std::optional<std::string_view> inc_tok = next_ascii_token(args);
-        if (mps_tok.has_value() && base_tok.has_value() && inc_tok.has_value()) {
-            std::uint64_t mps = 0;
-            std::chrono::milliseconds base{};
-            std::chrono::milliseconds inc{};
-            if (parse_uint64(*mps_tok, mps) && parse_xboard_level_time(*base_tok, base) &&
-                parse_xboard_seconds(*inc_tok, inc)) {
-                constexpr std::uint64_t kMaxMovesToGo =
-                    static_cast<std::uint64_t>(std::numeric_limits<int>::max());
-                xboard_moves_to_go_ = mps > 0
-                    ? std::optional<int>(static_cast<int>(std::min(mps, kMaxMovesToGo)))
-                    : std::nullopt;
-                xboard_increment_ = inc;
-                xboard_engine_time_ = base;
-                xboard_opponent_time_ = base;
-                xboard_fixed_movetime_.reset();
-                xboard_clock_configured_ = true;
-            }
-        }
+        handle_xboard_level(args);
         return true;
     }
     if (name == "st") {
@@ -700,35 +716,158 @@ bool UciController::handle_xboard_command(const std::string_view name, std::stri
         return true;
     }
 
-    std::string_view move_token;
     if (name == "usermove") {
-        const std::optional<std::string_view> parsed_tok = next_ascii_token(args);
-        if (!parsed_tok.has_value()) {
-            return true;
+        if (const std::optional<std::string_view> parsed_tok = next_ascii_token(args);
+            parsed_tok.has_value()) {
+            handle_xboard_move(*parsed_tok);
         }
-        move_token = *parsed_tok;
-    } else if (is_bare_coordinate_move_token(name)) {
-        move_token = name;
-    } else {
-        return false;
-    }
-
-    stop_and_suppress_active_search();
-    apply_pending_xboard_move();
-    const std::optional<Move> parsed_move = detail::parse_move_uci_or_san(position_, move_token);
-    if (!parsed_move.has_value() || !position_.is_legal(*parsed_move) ||
-        !position_.make_move(*parsed_move)) {
-        std::lock_guard lock(output_mutex_);
-        output_ << "Illegal move: " << move_token << '\n' << std::flush;
         return true;
     }
-    position_moves_.push_back(*parsed_move);
-    if (xboard_analyze_) {
-        start_xboard_search(true);
-    } else if (!xboard_force_) {
-        start_xboard_search(false);
+    if (is_bare_coordinate_move_token(name)) {
+        handle_xboard_move(name);
+        return true;
     }
-    return true;
+    return false;
+}
+
+void UciController::switch_to_uci_family(const ProtocolMode current_protocol,
+                                         const ProtocolMode target,
+                                         const bool preserve_cyclone) {
+    const bool mode_changed = preserve_cyclone
+        ? (current_protocol != ProtocolMode::ucci &&
+           current_protocol != ProtocolMode::ucicyclone)
+        : (current_protocol != target);
+    if (mode_changed) {
+        stop_and_suppress_active_search();
+    }
+    ProtocolMode next_mode = target;
+    {
+        std::lock_guard lock(output_mutex_);
+        if (preserve_cyclone && protocol_mode_ == ProtocolMode::ucicyclone) {
+            next_mode = ProtocolMode::ucicyclone;
+        } else {
+            protocol_mode_ = target;
+        }
+        xboard_force_ = false;
+        xboard_analyze_ = false;
+        xboard_pending_move_.reset();
+    }
+    write_handshake(next_mode);
+}
+
+bool UciController::dispatch_command(const std::string_view name,
+                                     const std::string_view remaining,
+                                     const std::string_view line) {
+    ProtocolMode current_protocol = ProtocolMode::uci;
+    {
+        std::lock_guard lock(output_mutex_);
+        current_protocol = protocol_mode_;
+    }
+
+    if (name == "uci") {
+        switch_to_uci_family(current_protocol, ProtocolMode::uci, false);
+    } else if (name == "usi") {
+        switch_to_uci_family(current_protocol, ProtocolMode::usi, false);
+    } else if (name == "ucci") {
+        switch_to_uci_family(current_protocol, ProtocolMode::ucci, true);
+    } else if (name == "xboard" || current_protocol == ProtocolMode::xboard) {
+        bool should_quit = false;
+        if (handle_xboard_command(name, remaining, should_quit) && should_quit) {
+            return true;
+        }
+    } else if (name == "isready") {
+        write_readyok();
+    } else if (name == "ucinewgame" ||
+               (current_protocol == ProtocolMode::usi && name == "usinewgame") ||
+               ((current_protocol == ProtocolMode::ucci ||
+                 current_protocol == ProtocolMode::ucicyclone) &&
+                name == "uccinewgame")) {
+        reset_new_game();
+    } else if (name == "position") {
+        handle_position(remaining, line);
+    } else if (name == "setoption") {
+        handle_setoption(remaining);
+    } else if (name == "go") {
+        handle_go(remaining);
+    } else if (name == "annotate") {
+        handle_annotate(remaining);
+    } else if (name == "d") {
+        handle_display();
+    } else if (name == "fen") {
+        handle_fen();
+    } else if (name == "epd") {
+        handle_epd();
+    } else if (name == "key") {
+        handle_key();
+    } else if (name == "moves") {
+        handle_moves(remaining);
+    } else if (name == "book") {
+        handle_book();
+    } else if (name == "tb") {
+        handle_tb();
+    } else if (name == "eval") {
+        handle_eval();
+    } else if (name == "nnue") {
+        handle_nnue();
+    } else if (name == "see") {
+        handle_see(remaining);
+    } else if (name == "flip") {
+        handle_flip();
+    } else if (name == "makemove") {
+        handle_makemove(remaining);
+    } else if (name == "undo") {
+        handle_undo(remaining);
+    } else if (name == "history") {
+        handle_history();
+    } else if (name == "pgn") {
+        handle_pgn();
+    } else if (name == "perft") {
+        handle_perft_command(remaining);
+    } else if (name == "compiler") {
+        handle_compiler();
+    } else if (name == "bench") {
+        handle_bench(remaining);
+    } else if (name == "speedtest") {
+        handle_speedtest(remaining);
+    } else if (name == "options") {
+        handle_options();
+    } else if (name == "wait") {
+        handle_wait();
+    } else if (name == "help") {
+        handle_help();
+    } else if (name == "ponderhit") {
+        handle_ponderhit();
+    } else if (name == "debug") {
+        // Standard UCI `debug on|off` command. It aliases the unadvertised
+        // Debug option so both spellings configure the same diagnostics.
+        std::string_view debug_args = remaining;
+        if (const std::optional<std::string_view> debug_value = next_ascii_token(debug_args);
+            debug_value.has_value() &&
+            (equals_ignore_case(*debug_value, "on") ||
+             equals_ignore_case(*debug_value, "off"))) {
+            const bool debug = equals_ignore_case(*debug_value, "on");
+            if (debug_log_->enabled() != debug) {
+                stop_and_suppress_active_search();
+                debug_log_->set_enabled(debug);
+                debug_log_->configure();
+            }
+        }
+    } else if (name == "stop") {
+        stop_active_search();
+    } else if (name == "quit" ||
+               ((current_protocol == ProtocolMode::ucci ||
+                 current_protocol == ProtocolMode::ucicyclone) &&
+                name == "bye")) {
+        {
+            std::lock_guard lock(output_mutex_);
+            state_ = ControllerState::ShuttingDown;
+        }
+        stop_and_suppress_active_search();
+        return true;
+    } else if (current_protocol == ProtocolMode::usi && name == "gameover") {
+        stop_and_suppress_active_search();
+    }
+    return false;
 }
 
 int UciController::run() {
@@ -764,145 +903,15 @@ int UciController::run() {
         if (!name_opt.has_value()) {
             continue;
         }
-        const std::string_view name = *name_opt;
 
         try {
-        ProtocolMode current_protocol = ProtocolMode::uci;
-        {
-            std::lock_guard lock(output_mutex_);
-            current_protocol = protocol_mode_;
-        }
-        const auto switch_to_uci_family = [&](const ProtocolMode target,
-                                              const bool preserve_cyclone) {
-            const bool mode_changed = preserve_cyclone
-                ? (current_protocol != ProtocolMode::ucci &&
-                   current_protocol != ProtocolMode::ucicyclone)
-                : (current_protocol != target);
-            if (mode_changed) {
-                stop_and_suppress_active_search();
+            if (dispatch_command(*name_opt, remaining, line)) {
+                return 0;
             }
-            ProtocolMode next_mode = target;
-            {
-                std::lock_guard lock(output_mutex_);
-                if (preserve_cyclone && protocol_mode_ == ProtocolMode::ucicyclone) {
-                    next_mode = ProtocolMode::ucicyclone;
-                } else {
-                    protocol_mode_ = target;
-                }
-                xboard_force_ = false;
-                xboard_analyze_ = false;
-                xboard_pending_move_.reset();
-            }
-            write_handshake(next_mode);
-        };
-        if (name == "uci") {
-            switch_to_uci_family(ProtocolMode::uci, false);
-        } else if (name == "usi") {
-            switch_to_uci_family(ProtocolMode::usi, false);
-        } else if (name == "ucci") {
-            switch_to_uci_family(ProtocolMode::ucci, true);
-        } else if (name == "xboard" || current_protocol == ProtocolMode::xboard) {
-            bool should_quit = false;
-            if (handle_xboard_command(name, remaining, should_quit)) {
-                if (should_quit) {
-                    return 0;
-                }
-            }
-        } else if (name == "isready") {
-            write_readyok();
-        } else if (name == "ucinewgame" ||
-                   (current_protocol == ProtocolMode::usi && name == "usinewgame") ||
-                   ((current_protocol == ProtocolMode::ucci ||
-                     current_protocol == ProtocolMode::ucicyclone) &&
-                    name == "uccinewgame")) {
-            reset_new_game();
-        } else if (name == "position") {
-            handle_position(remaining, line);
-        } else if (name == "setoption") {
-            handle_setoption(remaining);
-        } else if (name == "go") {
-            handle_go(remaining);
-        } else if (name == "annotate") {
-            handle_annotate(remaining);
-        } else if (name == "d") {
-            handle_display();
-        } else if (name == "fen") {
-            handle_fen();
-        } else if (name == "epd") {
-            handle_epd();
-        } else if (name == "key") {
-            handle_key();
-        } else if (name == "moves") {
-            handle_moves(remaining);
-        } else if (name == "book") {
-            handle_book();
-        } else if (name == "tb") {
-            handle_tb();
-        } else if (name == "eval") {
-            handle_eval();
-        } else if (name == "nnue") {
-            handle_nnue();
-        } else if (name == "see") {
-            handle_see(remaining);
-        } else if (name == "flip") {
-            handle_flip();
-        } else if (name == "makemove") {
-            handle_makemove(remaining);
-        } else if (name == "undo") {
-            handle_undo(remaining);
-        } else if (name == "history") {
-            handle_history();
-        } else if (name == "pgn") {
-            handle_pgn();
-        } else if (name == "perft") {
-            handle_perft_command(remaining);
-        } else if (name == "compiler") {
-            handle_compiler();
-        } else if (name == "bench") {
-            handle_bench(remaining);
-        } else if (name == "speedtest") {
-            handle_speedtest(remaining);
-        } else if (name == "options") {
-            handle_options();
-        } else if (name == "wait") {
-            handle_wait();
-        } else if (name == "help") {
-            handle_help();
-        } else if (name == "ponderhit") {
-            handle_ponderhit();
-        } else if (name == "debug") {
-            // Standard UCI `debug on|off` command. It aliases the unadvertised
-            // Debug option so both spellings configure the same diagnostics.
-            if (const std::optional<std::string_view> debug_value = next_ascii_token(remaining);
-                debug_value.has_value() &&
-                (equals_ignore_case(*debug_value, "on") ||
-                 equals_ignore_case(*debug_value, "off"))) {
-                const bool debug = equals_ignore_case(*debug_value, "on");
-                if (debug_log_->enabled() != debug) {
-                    stop_and_suppress_active_search();
-                    debug_log_->set_enabled(debug);
-                    debug_log_->configure();
-                }
-            }
-        } else if (name == "stop") {
-            stop_active_search();
-        } else if (name == "quit" ||
-                   ((current_protocol == ProtocolMode::ucci ||
-                     current_protocol == ProtocolMode::ucicyclone) &&
-                    name == "bye")) {
-            {
-                std::lock_guard lock(output_mutex_);
-                state_ = ControllerState::ShuttingDown;
-            }
-            stop_and_suppress_active_search();
-            return 0;
-        } else if (current_protocol == ProtocolMode::usi && name == "gameover") {
-            stop_and_suppress_active_search();
-        }
         } catch (const std::exception& error) {
             // A malformed or resource-starved command must not terminate the
             // engine mid-game: report it as a protocol-valid info line and keep
-            // serving.  quit/EOF cancellation semantics are unchanged.
+            // serving. quit/EOF cancellation semantics are unchanged.
             write_uci_info_string(std::string("command failed: ") + error.what());
         } catch (...) {
             write_uci_info_string("command failed");
@@ -1015,6 +1024,128 @@ void UciController::handle_setoption(const std::string_view args) {
     apply_setoption(parsed->name, parsed->value);
 }
 
+void UciController::apply_hash_option(const std::uint64_t min_mb,
+                                      const std::uint64_t max_mb,
+                                      const std::string_view value) {
+    std::uint64_t megabytes = 0;
+    if (!parse_uint64(value, megabytes) || megabytes < min_mb || megabytes > max_mb ||
+        (megabytes == hash_mb_ && search_service_.hash_size_mb() == hash_mb_)) {
+        return;
+    }
+    stop_and_suppress_active_search();
+    try {
+        const HashResizeResult result =
+            search_service_.set_hash_size_mb(static_cast<std::size_t>(megabytes));
+        // Record the *effective* size: a failed or memory-capped resize must
+        // leave the previous value in place so a retry with the same requested
+        // size is not filtered out as a no-op.
+        hash_mb_ = result.effective_mb;
+        debug_json_event("hash_resize", detail::format_hash_resize_debug_json(result));
+        if (result.status == HashResizeStatus::reduced ||
+            result.status == HashResizeStatus::disabled ||
+            result.reason != HashResizeReason::none) {
+            write_uci_info_string("hash requested " + std::to_string(result.requested_mb) +
+                                  " MB effective " + std::to_string(result.effective_mb) +
+                                  " MB status " + std::string(hash_status_name(result.status)) +
+                                  " reason " + std::string(hash_reason_name(result.reason)));
+        }
+    } catch (...) {
+        debug_event("hash resize failed outside the guarded allocation boundary");
+        write_uci_info_string("hash resize failed; previous table preserved");
+    }
+}
+
+void UciController::apply_threads_option(const std::string_view value) {
+    // The handshake advertises a dynamic maximum; a larger request must be
+    // clamped (like Stockfish) instead of silently leaving Threads at 1.
+    std::uint64_t requested = 0;
+    if (!parse_uint64(value, requested)) {
+        return;
+    }
+    const std::uint64_t maximum = static_cast<std::uint64_t>(maximum_search_threads());
+    const std::uint64_t clamped = std::clamp<std::uint64_t>(requested, 1, maximum);
+    if (clamped != threads_) {
+        stop_and_suppress_active_search();
+        threads_ = static_cast<std::size_t>(clamped);
+    }
+    if (clamped != requested) {
+        write_uci_info_string("Threads " + std::to_string(requested) + " clamped to " +
+                              std::to_string(clamped));
+    }
+}
+
+void UciController::apply_eval_mode_option(const std::string_view value) {
+    if (equals_ignore_case(value, "hce")) {
+        if (!hce_active_) {
+            stop_and_suppress_active_search();
+            search_service_.set_evaluator(std::make_shared<ClassicalEvaluator>());
+            hce_active_ = true;
+        }
+        write_uci_info_string("evaluator hce");
+        return;
+    }
+    if (!equals_ignore_case(value, "nnue") || !hce_active_) {
+        return;
+    }
+    stop_and_suppress_active_search();
+    if (!eval_file_.empty()) {
+        if (try_install_nnue_file(eval_file_, "EvalMode nnue")) {
+            write_uci_info_string("evaluator nnue");
+        }
+        return;
+    }
+    if (boot_evaluator_ &&
+        dynamic_cast<const ClassicalEvaluator*>(boot_evaluator_.get()) == nullptr) {
+        search_service_.set_evaluator(boot_evaluator_);
+        hce_active_ = false;
+        write_uci_info_string("evaluator nnue");
+    } else {
+        write_uci_info_string("EvalMode nnue requires an EvalFile; keeping HCE");
+    }
+}
+
+void UciController::apply_eval_file_option(const std::string_view value) {
+    if (value == "<autodiscovery>" || value.empty()) {
+        // Advertised defaults are informational: keep the boot evaluator when
+        // a GUI replays default values.
+        return;
+    }
+    stop_and_suppress_active_search();
+    const std::filesystem::path parsed_path = path_from_utf8(value);
+    std::filesystem::path resolved;
+    if (!try_install_nnue_file(parsed_path, "EvalFile", &resolved)) {
+        return;
+    }
+    eval_file_ = parsed_path;
+    if (debug_logging_enabled()) {
+        debug_json_event("eval_file", "\"path\":" + debug_quoted(path_to_utf8(resolved)) +
+                                           ",\"enabled\":true");
+    }
+    std::lock_guard lock(output_mutex_);
+    write_uci_info_string_locked("evaluator nnue");
+    write_uci_info_string_locked("NNUE enabled from " + path_to_utf8(resolved));
+}
+
+void UciController::apply_protocol_option(const std::string_view value) {
+    const std::optional<ProtocolMode> requested_mode = parse_protocol_mode(value);
+    if (!requested_mode.has_value()) {
+        return;
+    }
+    ProtocolMode current_mode = ProtocolMode::uci;
+    {
+        std::lock_guard lock(output_mutex_);
+        current_mode = protocol_mode_;
+    }
+    if (*requested_mode != current_mode) {
+        stop_and_suppress_active_search();
+        std::lock_guard lock(output_mutex_);
+        protocol_mode_ = *requested_mode;
+        xboard_force_ = false;
+        xboard_analyze_ = false;
+        xboard_pending_move_.reset();
+    }
+}
+
 void UciController::apply_setoption(const std::string_view name, const std::string_view value) {
     const UciOptionDescriptor* option = find_uci_option(name);
     if (option == nullptr) {
@@ -1022,9 +1153,8 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
     }
 
     // Resource options must be true no-ops when re-sent with their current
-    // value: GUIs re-apply settings between games and aborting a live search for
-    // an unchanged value desynchronises them.  Their handlers below assume the
-    // generic helpers' changed-only contract, so filter here before dispatch.
+    // value: GUIs re-apply settings between games and aborting a live search
+    // for an unchanged value desynchronises them.
     const bool unchanged_resource_option =
         (option->id == UciOptionId::hash && value == std::to_string(hash_mb_) &&
          search_service_.hash_size_mb() == hash_mb_) ||
@@ -1036,14 +1166,11 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
          value == path_to_utf8(eval_file_));
     if (unchanged_resource_option) {
         if (option->id == UciOptionId::syzygy_path) {
-            // The GUI re-sent the auto-detected path explicitly: record the
-            // explicit choice so auto-detection can never override it later
-            // and live option reporting reflects explicit ownership.
+            // The GUI re-sent the auto-detected path explicitly: record
+            // explicit ownership and fall through if auto-load is still pending.
             syzygy_path_explicit_ = true;
             const bool pending_auto_load = !syzygy_configured_ && syzygy_auto_detected_;
             syzygy_auto_detected_ = false;
-            // If the auto path was detected but not loaded yet, fall through so
-            // the explicit setoption performs the load now.
             if (!pending_auto_load) {
                 return;
             }
@@ -1053,10 +1180,8 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
     }
 
     // Type-aware helpers keep the parse -> ignore-invalid -> stop/suppress ->
-    // commit sequence identical for every option: an invalid value never stops
-    // the active search and never changes engine state. Re-sending the value an
-    // option already has is a no-op too: GUIs routinely re-apply their settings
-    // between games, and aborting a live search for nothing desynchronises them.
+    // commit sequence identical for every option: an invalid or unchanged value
+    // never stops the active search and never alters engine state.
     const auto apply_boolean = [this, &value](bool current, const auto& commit) {
         bool parsed_boolean = false;
         if (parse_boolean(value, parsed_boolean) && parsed_boolean != current) {
@@ -1079,71 +1204,24 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
         std::uint32_t seed = 0;
         if (parse_random_seed(value, seed) && seed != random_seed_) {
             stop_and_suppress_active_search();
-
             random_seed_ = seed;
         }
         break;
     }
-    case UciOptionId::hash: {
-        std::uint64_t megabytes = 0;
-        if (parse_uint64(value, megabytes) && megabytes >= option->minimum &&
-            megabytes <= option->maximum &&
-            (megabytes != hash_mb_ || search_service_.hash_size_mb() != hash_mb_)) {
-            stop_and_suppress_active_search();
-            try {
-                const HashResizeResult result =
-                    search_service_.set_hash_size_mb(static_cast<std::size_t>(megabytes));
-                // Record the *effective* size: a failed or memory-capped resize
-                // must leave the previous value in place so a retry with the
-                // same requested size is not filtered out as a no-op.
-                hash_mb_ = result.effective_mb;
-                debug_json_event("hash_resize", detail::format_hash_resize_debug_json(result));
-                if (result.status == HashResizeStatus::reduced ||
-                    result.status == HashResizeStatus::disabled ||
-                    result.reason != HashResizeReason::none) {
-                    write_uci_info_string("hash requested " + std::to_string(result.requested_mb) +
-                                          " MB effective " + std::to_string(result.effective_mb) +
-                                          " MB status " + std::string(hash_status_name(result.status)) +
-                                          " reason " + std::string(hash_reason_name(result.reason)));
-                }
-            } catch (...) {
-                debug_event("hash resize failed outside the guarded allocation boundary");
-                write_uci_info_string("hash resize failed; previous table preserved");
-            }
-        }
+    case UciOptionId::hash:
+        apply_hash_option(option->minimum, option->maximum, value);
         break;
-    }
-
-
-    case UciOptionId::threads: {
-        // The handshake advertises a dynamic maximum; a larger request must be
-        // clamped (like Stockfish) instead of silently leaving Threads at 1.
-        std::uint64_t requested = 0;
-        if (parse_uint64(value, requested)) {
-            const std::uint64_t maximum = static_cast<std::uint64_t>(maximum_search_threads());
-            const std::uint64_t clamped = std::clamp<std::uint64_t>(requested, 1, maximum);
-            if (clamped != threads_) {
-                stop_and_suppress_active_search();
-                threads_ = static_cast<std::size_t>(clamped);
-            }
-            if (clamped != requested) {
-                write_uci_info_string("Threads " + std::to_string(requested) + " clamped to " +
-                                      std::to_string(clamped));
-            }
-        }
+    case UciOptionId::threads:
+        apply_threads_option(value);
         break;
-    }
-
     case UciOptionId::analyse_mode:
-        apply_boolean(analyse_mode_, [this](bool analyse_mode) { analyse_mode_ = analyse_mode; });
+        apply_boolean(analyse_mode_, [this](bool v) { analyse_mode_ = v; });
         break;
-
     case UciOptionId::multi_pv:
-        apply_unsigned(*option, multi_pv_, [this](std::uint64_t multi_pv) {
-            multi_pv_ = static_cast<std::size_t>(multi_pv);
+        apply_unsigned(*option, multi_pv_, [this](std::uint64_t v) {
+            multi_pv_ = static_cast<std::size_t>(v);
         });
         break;
-
     case UciOptionId::ponder: {
         // Ponder tells the GUI that the engine is prepared to ponder; it does
         // not change the running search, so never abort one for this option.
@@ -1153,30 +1231,25 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
         }
         break;
     }
-
     case UciOptionId::own_book: {
         bool parsed = false;
         if (parse_boolean(value, parsed)) {
             own_book_explicit_ = true;
-            apply_boolean(own_book_, [this](bool own_book) { own_book_ = own_book; });
+            apply_boolean(own_book_, [this](bool v) { own_book_ = v; });
         }
         break;
     }
-
     case UciOptionId::book_random:
-        apply_boolean(book_random_, [this](bool book_random) { book_random_ = book_random; });
+        apply_boolean(book_random_, [this](bool v) { book_random_ = v; });
         break;
-
     case UciOptionId::book_safety:
-        apply_boolean(book_safety_, [this](bool book_safety) { book_safety_ = book_safety; });
+        apply_boolean(book_safety_, [this](bool v) { book_safety_ = v; });
         break;
-
     case UciOptionId::book_safety_depth:
-        apply_unsigned(*option, book_safety_depth_, [this](std::uint64_t book_safety_depth) {
-            book_safety_depth_ = static_cast<std::uint8_t>(book_safety_depth);
+        apply_unsigned(*option, book_safety_depth_, [this](std::uint64_t v) {
+            book_safety_depth_ = static_cast<std::uint8_t>(v);
         });
         break;
-
     case UciOptionId::book_file:
         if (!value.empty() && value != book_file_) {
             stop_and_suppress_active_search();
@@ -1185,53 +1258,41 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
             opening_book_.set_file(path_from_utf8(value));
         }
         break;
-
     case UciOptionId::book_depth:
-        apply_unsigned(*option, book_depth_, [this](std::uint64_t book_depth) {
-            book_depth_ = static_cast<std::uint8_t>(book_depth);
+        apply_unsigned(*option, book_depth_, [this](std::uint64_t v) {
+            book_depth_ = static_cast<std::uint8_t>(v);
         });
         break;
-
     case UciOptionId::clear_hash:
         stop_and_suppress_active_search();
         search_service_.clear_hash();
         break;
-
     case UciOptionId::show_wdl:
-        apply_boolean(show_wdl_, [this](bool show_wdl) { show_wdl_ = show_wdl; });
+        apply_boolean(show_wdl_, [this](bool v) { show_wdl_ = v; });
         break;
-
     case UciOptionId::move_overhead:
-        apply_unsigned(*option, move_overhead_ms_, [this](std::uint64_t overhead) {
-            move_overhead_ms_ = static_cast<std::uint32_t>(overhead);
+        apply_unsigned(*option, move_overhead_ms_, [this](std::uint64_t v) {
+            move_overhead_ms_ = static_cast<std::uint32_t>(v);
         });
         break;
-
     case UciOptionId::dynamic_overhead:
-        apply_boolean(dynamic_overhead_, [this](bool dynamic_overhead) {
-            dynamic_overhead_ = dynamic_overhead;
-        });
+        apply_boolean(dynamic_overhead_, [this](bool v) { dynamic_overhead_ = v; });
         break;
-
     case UciOptionId::slow_mover:
-        apply_unsigned(*option, slow_mover_percent_, [this](std::uint64_t slow_mover) {
-            slow_mover_percent_ = static_cast<std::uint32_t>(slow_mover);
+        apply_unsigned(*option, slow_mover_percent_, [this](std::uint64_t v) {
+            slow_mover_percent_ = static_cast<std::uint32_t>(v);
         });
         break;
-
     case UciOptionId::contempt:
-        apply_unsigned(*option, contempt_cp_, [this](std::uint64_t contempt) {
-            contempt_cp_ = static_cast<std::uint32_t>(contempt);
+        apply_unsigned(*option, contempt_cp_, [this](std::uint64_t v) {
+            contempt_cp_ = static_cast<std::uint32_t>(v);
         });
         break;
-
     case UciOptionId::strength_mode:
-        apply_boolean(strength_mode_, [this](bool strength_mode) { strength_mode_ = strength_mode; });
+        apply_boolean(strength_mode_, [this](bool v) { strength_mode_ = v; });
         break;
-
     case UciOptionId::syzygy_path: {
-        // Any explicit SyzygyPath (including an empty one) disables automatic
-        // table discovery; the GUI is then the single authority for the path.
+        // Any explicit SyzygyPath (including empty) disables auto-discovery.
         syzygy_path_explicit_ = true;
         syzygy_auto_detected_ = false;
         const std::filesystem::path resolved = resolve_syzygy_option_path(value);
@@ -1243,139 +1304,53 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
         rebuild_syzygy();
         break;
     }
-
     case UciOptionId::syzygy_probe_depth:
         apply_unsigned(*option, syzygy_probe_depth_, [this](std::uint64_t depth) {
             syzygy_probe_depth_ = static_cast<std::uint8_t>(depth);
-            // Only the depth gate changes; keep the loaded Fathom tables and
-            // any running search alive.
             if (syzygy_) {
                 syzygy_->set_probe_depth(syzygy_probe_depth_);
             }
         });
         break;
-
     case UciOptionId::syzygy_probe_limit:
         apply_unsigned(*option, syzygy_probe_limit_, [this](std::uint64_t limit) {
             syzygy_probe_limit_ = static_cast<std::uint8_t>(limit);
-            // Only rebuild when tables have already been configured (explicit
-            // SyzygyPath or completed auto-discovery); otherwise keep lazy
-            // auto-discovery deferred so a subsequent empty SyzygyPath can
-            // still disable it and isready/go never double-loads.
+            // Only rebuild when tables are already configured; keep lazy
+            // auto-discovery deferred otherwise so a later empty SyzygyPath
+            // can still disable it.
             if (syzygy_configured_) {
                 rebuild_syzygy();
             }
         });
         break;
-
     case UciOptionId::syzygy_interior_depth:
         apply_unsigned(*option, syzygy_interior_depth_, [this](std::uint64_t depth) {
-            // Interior probing is a search-time policy, so no tablebase rebuild
-            // is needed; the value is snapshotted into each SearchOptions.
             syzygy_interior_depth_ = static_cast<std::uint8_t>(depth);
         });
         break;
-
     case UciOptionId::syzygy_50_move_rule:
         apply_boolean(syzygy_50_move_rule_, [this](bool fifty_move_rule) {
             syzygy_50_move_rule_ = fifty_move_rule;
-            // Root/DTC selection is a policy read, not a load change.
             if (syzygy_) {
                 syzygy_->set_fifty_move_rule(syzygy_50_move_rule_);
             }
         });
         break;
-
-    case UciOptionId::eval_mode: {
-        if (equals_ignore_case(value, "hce")) {
-            if (!hce_active_) {
-                stop_and_suppress_active_search();
-                search_service_.set_evaluator(std::make_shared<ClassicalEvaluator>());
-                hce_active_ = true;
-            }
-            write_uci_info_string("evaluator hce");
-            break;
-        }
-        if (!equals_ignore_case(value, "nnue")) {
-            break;
-        }
-        if (!hce_active_) {
-            break;
-        }
-        stop_and_suppress_active_search();
-        if (!eval_file_.empty()) {
-            if (try_install_nnue_file(eval_file_, "EvalMode nnue")) {
-                write_uci_info_string("evaluator nnue");
-            }
-            break;
-        }
-        if (boot_evaluator_ &&
-            dynamic_cast<const ClassicalEvaluator*>(boot_evaluator_.get()) == nullptr) {
-            search_service_.set_evaluator(boot_evaluator_);
-            hce_active_ = false;
-            write_uci_info_string("evaluator nnue");
-        } else {
-            write_uci_info_string("EvalMode nnue requires an EvalFile; keeping HCE");
-        }
+    case UciOptionId::eval_mode:
+        apply_eval_mode_option(value);
         break;
-    }
-
-    case UciOptionId::eval_file: {
-        if (value == "<autodiscovery>") {
-            // The advertised default is informational; a GUI replaying it must
-            // keep the boot evaluator instead of treating it as a path.
-            break;
-        }
-        if (value.empty()) {
-            // The advertised default is empty: keep the boot-time evaluator
-            // rather than failing a GUI that replays every default value.
-            break;
-        }
-        stop_and_suppress_active_search();
-        const std::filesystem::path parsed_path = path_from_utf8(value);
-        std::filesystem::path resolved;
-        if (!try_install_nnue_file(parsed_path, "EvalFile", &resolved)) {
-            break;
-        }
-        eval_file_ = parsed_path;
-        if (debug_logging_enabled()) {
-            debug_json_event("eval_file", "\"path\":" + debug_quoted(path_to_utf8(resolved)) +
-                                               ",\"enabled\":true");
-        }
-        std::lock_guard lock(output_mutex_);
-        write_uci_info_string_locked("evaluator nnue");
-        write_uci_info_string_locked("NNUE enabled from " + path_to_utf8(resolved));
+    case UciOptionId::eval_file:
+        apply_eval_file_option(value);
         break;
-    }
-
-    case UciOptionId::protocol: {
-        const std::optional<ProtocolMode> requested_mode = parse_protocol_mode(value);
-        if (!requested_mode.has_value()) {
-            break;
-        }
-        ProtocolMode current_mode = ProtocolMode::uci;
-        {
-            std::lock_guard lock(output_mutex_);
-            current_mode = protocol_mode_;
-        }
-        if (*requested_mode != current_mode) {
-            stop_and_suppress_active_search();
-            std::lock_guard lock(output_mutex_);
-            protocol_mode_ = *requested_mode;
-            xboard_force_ = false;
-            xboard_analyze_ = false;
-            xboard_pending_move_.reset();
-        }
+    case UciOptionId::protocol:
+        apply_protocol_option(value);
         break;
-    }
-
     case UciOptionId::debug:
         apply_boolean(debug_log_->enabled(), [this](bool debug) {
             debug_log_->set_enabled(debug);
             debug_log_->configure();
         });
         break;
-
     case UciOptionId::debug_file: {
         const std::filesystem::path parsed_path = path_from_utf8(value);
         if (parsed_path == debug_log_->requested_path()) {
@@ -2175,6 +2150,216 @@ void UciController::note_clock_baseline(
     }
 }
 
+std::optional<BookChoice> UciController::probe_opening_book_for_search(
+    const GameState& root, const SearchLimits& limits, const bool skip_book,
+    const bool force_analyze, std::uint32_t& ply_out) {
+    ply_out = 0;
+    const bool book_eligible = !skip_book && !force_analyze && !analyse_mode_ &&
+        multi_pv_ == 1 && !limits.infinite && !limits.ponder &&
+        !limits.search_moves_specified;
+    if (!book_eligible) {
+        return std::nullopt;
+    }
+    ply_out = root_ply(root);
+    // A book shipped beside the executable is used automatically unless the
+    // GUI asked for OwnBook explicitly. Missing or unreadable book files are
+    // silent: the search simply proceeds without one.
+    const bool book_auto = !own_book_explicit_ && book_is_available();
+    if (book_auto && !book_auto_reported_) {
+        book_auto_reported_ = true;
+        write_uci_info_string("book detected: " + path_to_utf8(resolved_book_path()) +
+                              " (OwnBook not set, using it)");
+    }
+    return opening_book_.choose(
+        root, ply_out, own_book_ || book_auto, book_depth_, random_seed_,
+        book_random_, book_safety_, book_safety_depth_);
+}
+
+SearchOptions UciController::build_search_options(
+    const std::uint64_t generation, const bool force_analyze,
+    const std::uint32_t observed_overhead, const std::optional<int> previous_score,
+    const std::chrono::steady_clock::time_point search_started) const {
+    SearchOptions options;
+    options.threads = threads_;
+    options.multi_pv = multi_pv_;
+    options.random_seed = random_seed_;
+    options.analyse_mode = analyse_mode_ || force_analyze;
+    options.show_wdl = show_wdl_;
+    options.move_overhead_ms = move_overhead_ms_;
+    options.dynamic_move_overhead = dynamic_overhead_;
+    options.observed_overhead_ms = observed_overhead;
+    options.previous_search_score = previous_score;
+    options.slow_mover_percent = slow_mover_percent_;
+    options.contempt_cp = static_cast<int>(contempt_cp_);
+    options.generation = generation;
+    options.strength_mode = strength_mode_;
+    options.syzygy = syzygy_;
+    options.syzygy_interior_depth = syzygy_interior_depth_;
+    options.search_started = search_started;
+    return options;
+}
+
+void UciController::handle_validated_search_completion(
+    const std::uint64_t generation, const bool allow_ponder_move,
+    const GameState& search_root, const SearchLimits& limits,
+    const std::shared_ptr<CompletionOnce>& completion_once,
+    const ProtocolMode search_protocol, const bool is_ponder_search,
+    const bool xboard_analyze_snapshot, const SearchResult& result) {
+    if (debug_logging_enabled()) {
+        debug_event("search complete generation " + std::to_string(generation));
+    }
+    CompletionCandidate candidate;
+    candidate.best_move = result.best_move;
+    candidate.pv = result.pv;
+    candidate.ponder_move = result.ponder_move;
+    candidate.identity = result.identity;
+    candidate.source = result.stats.tbhits != 0 ? CompletionSource::tablebase :
+        (limits.ponder ? CompletionSource::ponder : CompletionSource::search);
+    const SearchRequestIdentity expected = SearchRequestIdentity::from(search_root, generation);
+    std::string last_command;
+    {
+        std::lock_guard lock(output_mutex_);
+        if (generation == generation_ && allow_ponder_move && candidate.best_move.has_value() &&
+            candidate.best_move == principal_variation_best_move_) {
+            candidate.ponder_move = principal_variation_ponder_move_;
+        }
+        if (debug_logging_enabled()) {
+            last_command = last_command_;
+        }
+    }
+    const CompletionValidation validation = completion_gate_.validate(
+        search_root, limits, expected, candidate);
+    if (debug_logging_enabled()) {
+        const std::string source = result.stats.tbhits != 0 ? "tablebase" :
+            (limits.ponder ? "ponder" : "search");
+        debug_json_event(
+            "completion_validation",
+            detail::format_search_completion_debug_json(
+                generation, search_root, candidate, validation, result, source, last_command));
+    }
+    if (validation.disposition == CompletionDisposition::suppress_stale) {
+        if (debug_logging_enabled()) {
+            debug_event("stale search completion suppressed generation " +
+                        std::to_string(generation) + " result_generation " +
+                        std::to_string(result.identity.generation) + " result_key " +
+                        std::to_string(result.identity.root_key));
+        }
+        return;
+    }
+    if (validation.fallback_used && debug_logging_enabled()) {
+        debug_event("illegal or shadow-rejected search move replaced generation " +
+                    std::to_string(generation) + " fallback " +
+                    (validation.best_move.has_value() ? validation.best_move->uci() : "0000"));
+    }
+    if (!completion_once->try_claim()) {
+        if (debug_logging_enabled()) {
+            debug_event("duplicate search completion suppressed generation " +
+                        std::to_string(generation));
+        }
+        return;
+    }
+    if (validation.disposition == CompletionDisposition::quarantine) {
+        // UCI requires exactly one answer per `go`, and a protocol or rules
+        // disagreement must never kill the engine: claim the completion, report
+        // the condition on the info channel, and answer 0000.
+        if (debug_logging_enabled()) {
+            debug_event("no common legal move for nonterminal search root generation " +
+                        std::to_string(generation) + " fen " + search_root.fen() +
+                        "; answering 0000");
+        }
+        std::lock_guard lock(output_mutex_);
+        if (generation != generation_ || state_ == ControllerState::ShuttingDown) {
+            return;
+        }
+        if (is_ponder_search) {
+            clear_ponder_state_locked();
+        }
+        if (search_protocol == ProtocolMode::xboard &&
+            (is_ponder_search || xboard_analyze_snapshot)) {
+            return;
+        }
+        active_search_unbounded_ = false;
+        state_ = ControllerState::Idle;
+        if (search_protocol != ProtocolMode::xboard) {
+            output_ << "info string no common legal move for the search root; answering 0000\n"
+                    << std::flush;
+        }
+        write_no_move_reply(output_, search_protocol, search_root);
+        return;
+    }
+
+    SearchResult completed = result;
+    completed.best_move = validation.best_move;
+    completed.pv = validation.pv;
+    completed.ponder_move = validation.ponder_move;
+    if (debug_logging_enabled()) {
+        const std::string_view source = result.stats.tbhits != 0 ? "tablebase" :
+            (limits.ponder ? "ponder" : "search");
+        debug_json_event(
+            "move",
+            detail::format_search_move_debug_json(
+                generation, search_root, validation.best_move, source));
+    }
+    if (result.failed) {
+        // A setup/internal failure still answers with a legal fallback move,
+        // but it must not be indistinguishable from a real result at the
+        // protocol boundary.
+        std::lock_guard lock(output_mutex_);
+        if (generation == generation_ && search_protocol != ProtocolMode::xboard) {
+            output_ << "info string search failed ("
+                    << search_failure_reason_name(result.failure_reason)
+                    << "); using a safe fallback move\n"
+                    << std::flush;
+        }
+    }
+    write_search_completion(generation, completed, search_protocol, is_ponder_search,
+                            xboard_analyze_snapshot, search_root);
+}
+
+void UciController::handle_search_start_failure(
+    const std::uint64_t generation, const GameState& search_root,
+    const bool has_search_moves, const std::vector<Move>& fallback_search_moves,
+    const ProtocolMode search_protocol, const bool is_ponder_search,
+    const bool xboard_analyze_snapshot, const std::string_view error_message) {
+    // Defer root legal move generation to the rare setup-failure path so normal
+    // timed searches do not spend start latency building moves twice.
+    SearchResult start_failure_fallback;
+    start_failure_fallback.identity = SearchRequestIdentity::from(search_root, generation);
+    start_failure_fallback.completed = true;
+    start_failure_fallback.failed = true;
+    start_failure_fallback.failure_reason = SearchFailureReason::setup_failed;
+    std::array<Move, kMaximumLegalMoves> fallback_moves{};
+    const std::size_t move_count =
+        std::min(search_root.legal_moves_into(fallback_moves), fallback_moves.size());
+    for (std::size_t index = 0; index < move_count; ++index) {
+        const Move& move = fallback_moves[index];
+        if (!has_search_moves ||
+            std::find(fallback_search_moves.begin(), fallback_search_moves.end(), move) !=
+                fallback_search_moves.end()) {
+            start_failure_fallback.best_move = move;
+            start_failure_fallback.pv = {move};
+            break;
+        }
+    }
+    debug_event("search failed to start: " + std::string(error_message));
+    {
+        std::lock_guard lock(output_mutex_);
+        clear_ponder_state_locked();
+        if (search_protocol != ProtocolMode::xboard) {
+            output_ << "info string search could not start: " << error_message << '\n'
+                    << "info string search failed (setup_failed); using a safe fallback "
+                       "move\n"
+                    << std::flush;
+        }
+    }
+    write_search_completion(generation, start_failure_fallback, search_protocol,
+                            is_ponder_search, xboard_analyze_snapshot, search_root);
+    std::lock_guard lock(output_mutex_);
+    if (state_ != ControllerState::ShuttingDown) {
+        state_ = ControllerState::Idle;
+    }
+}
+
 void UciController::start_search(GameState root, SearchLimits limits, bool skip_book,
                                  bool force_analyze,
                                  std::chrono::steady_clock::time_point search_started) {
@@ -2201,25 +2386,10 @@ void UciController::start_search(GameState root, SearchLimits limits, bool skip_
                     " key " + std::to_string(root.position_key()) +
                     " fen " + root.fen());
     }
-    const bool book_eligible = !skip_book && !force_analyze && !analyse_mode_ && multi_pv_ == 1 &&
-        !limits.infinite && !limits.ponder && !limits.search_moves_specified;
-    std::optional<BookChoice> book_choice;
+
     std::uint32_t ply = 0;
-    if (book_eligible) {
-        ply = root_ply(root);
-        // A book shipped beside the executable is used automatically unless the
-        // GUI asked for OwnBook explicitly. Missing or unreadable book files are
-        // silent: the search simply proceeds without one.
-        const bool book_auto = !own_book_explicit_ && book_is_available();
-        if (book_auto && !book_auto_reported_) {
-            book_auto_reported_ = true;
-            write_uci_info_string("book detected: " + path_to_utf8(resolved_book_path()) +
-                                  " (OwnBook not set, using it)");
-        }
-        book_choice = opening_book_.choose(root, ply, own_book_ || book_auto, book_depth_,
-                                           random_seed_, book_random_, book_safety_,
-                                           book_safety_depth_);
-    }
+    const std::optional<BookChoice> book_choice =
+        probe_opening_book_for_search(root, limits, skip_book, force_analyze, ply);
     if (debug_logging_enabled()) {
         debug_json_event(
             "go",
@@ -2235,6 +2405,7 @@ void UciController::start_search(GameState root, SearchLimits limits, bool skip_
                               search_protocol);
         return;
     }
+
     const GameState search_root = root;
     const bool is_ponder_search = limits.ponder;
     const bool allow_ponder_move = !limits.search_moves_specified;
@@ -2259,148 +2430,17 @@ void UciController::start_search(GameState root, SearchLimits limits, bool skip_
     sink.on_complete = [this, generation, allow_ponder_move, search_root, limits, completion_once,
                         search_protocol, is_ponder_search,
                         xboard_analyze_snapshot](const SearchResult& result) {
-        if (debug_logging_enabled()) {
-            debug_event("search complete generation " + std::to_string(generation));
-        }
-        CompletionCandidate candidate;
-        candidate.best_move = result.best_move;
-        candidate.pv = result.pv;
-        candidate.ponder_move = result.ponder_move;
-        candidate.identity = result.identity;
-        candidate.source = result.stats.tbhits != 0 ? CompletionSource::tablebase :
-            (limits.ponder ? CompletionSource::ponder : CompletionSource::search);
-        const SearchRequestIdentity expected = SearchRequestIdentity::from(search_root, generation);
-        std::string last_command;
-        {
-            std::lock_guard lock(output_mutex_);
-            if (generation == generation_ && allow_ponder_move && candidate.best_move.has_value() &&
-                candidate.best_move == principal_variation_best_move_) {
-                candidate.ponder_move = principal_variation_ponder_move_;
-            }
-            if (debug_logging_enabled()) {
-                last_command = last_command_;
-            }
-        }
-        const CompletionValidation validation = completion_gate_.validate(
-            search_root, limits, expected, candidate);
-        if (debug_logging_enabled()) {
-            const std::string source = result.stats.tbhits != 0 ? "tablebase" :
-                (limits.ponder ? "ponder" : "search");
-            debug_json_event(
-                "completion_validation",
-                detail::format_search_completion_debug_json(
-                    generation, search_root, candidate, validation, result, source, last_command));
-        }
-        if (validation.disposition == CompletionDisposition::suppress_stale) {
-            if (debug_logging_enabled()) {
-                debug_event("stale search completion suppressed generation " +
-                            std::to_string(generation) + " result_generation " +
-                            std::to_string(result.identity.generation) + " result_key " +
-                            std::to_string(result.identity.root_key));
-            }
-            return;
-        }
-        if (validation.fallback_used && debug_logging_enabled()) {
-            debug_event("illegal or shadow-rejected search move replaced generation " +
-                        std::to_string(generation) + " fallback " +
-                        (validation.best_move.has_value() ? validation.best_move->uci() : "0000"));
-        }
-        if (validation.disposition == CompletionDisposition::quarantine) {
-            // UCI requires exactly one answer per `go`, and a protocol or
-            // rules disagreement must never kill the engine: claim the
-            // completion, report the condition on the info channel, and answer
-            // 0000. The engine stays alive for the next command; the previous
-            // quick_exit(74) turned a recoverable root inconsistency into
-            // engine death.
-            if (debug_logging_enabled()) {
-                debug_event("no common legal move for nonterminal search root generation " +
-                            std::to_string(generation) + " fen " + search_root.fen() +
-                            "; answering 0000");
-            }
-            if (!completion_once->try_claim()) {
-                if (debug_logging_enabled()) {
-                    debug_event("duplicate search completion suppressed generation " +
-                                std::to_string(generation));
-                }
-                return;
-            }
-            std::lock_guard lock(output_mutex_);
-            if (generation != generation_ || state_ == ControllerState::ShuttingDown) {
-                return;
-            }
-            if (is_ponder_search) {
-                clear_ponder_state_locked();
-            }
-            if (search_protocol == ProtocolMode::xboard &&
-                (is_ponder_search || xboard_analyze_snapshot)) {
-                return;
-            }
-            active_search_unbounded_ = false;
-            state_ = ControllerState::Idle;
-            if (search_protocol != ProtocolMode::xboard) {
-                output_ << "info string no common legal move for the search root; answering 0000\n"
-                        << std::flush;
-            }
-            write_no_move_reply(output_, search_protocol, search_root);
-            return;
-        }
-        if (!completion_once->try_claim()) {
-            if (debug_logging_enabled()) {
-                debug_event("duplicate search completion suppressed generation " +
-                            std::to_string(generation));
-            }
-            return;
-        }
-        SearchResult completed = result;
-        completed.best_move = validation.best_move;
-        completed.pv = validation.pv;
-        completed.ponder_move = validation.ponder_move;
-        if (debug_logging_enabled()) {
-            const std::string_view source = result.stats.tbhits != 0 ? "tablebase" :
-                (limits.ponder ? "ponder" : "search");
-            debug_json_event(
-                "move",
-                detail::format_search_move_debug_json(
-                    generation, search_root, validation.best_move, source));
-        }
-        if (result.failed) {
-            // A setup/internal failure still answers with a legal fallback move,
-            // but it must not be indistinguishable from a real result at the
-            // protocol boundary.
-            std::lock_guard lock(output_mutex_);
-            if (generation == generation_ && search_protocol != ProtocolMode::xboard) {
-                output_ << "info string search failed ("
-                        << search_failure_reason_name(result.failure_reason)
-                        << "); using a safe fallback move\n"
-                        << std::flush;
-            }
-        }
-        write_search_completion(generation, completed, search_protocol, is_ponder_search,
-                                xboard_analyze_snapshot, search_root);
+        handle_validated_search_completion(
+            generation, allow_ponder_move, search_root, limits, completion_once,
+            search_protocol, is_ponder_search, xboard_analyze_snapshot, result);
     };
 
     std::uint32_t observed_overhead = 0;
     std::optional<int> previous_score;
     note_clock_baseline(search_root, limits, generation, search_started,
                         &observed_overhead, &previous_score);
-
-    SearchOptions options;
-    options.threads = threads_;
-    options.multi_pv = multi_pv_;
-    options.random_seed = random_seed_;
-    options.analyse_mode = analyse_mode_ || force_analyze;
-    options.show_wdl = show_wdl_;
-    options.move_overhead_ms = move_overhead_ms_;
-    options.dynamic_move_overhead = dynamic_overhead_;
-    options.observed_overhead_ms = observed_overhead;
-    options.previous_search_score = previous_score;
-    options.slow_mover_percent = slow_mover_percent_;
-    options.contempt_cp = static_cast<int>(contempt_cp_);
-    options.generation = generation;
-    options.strength_mode = strength_mode_;
-    options.syzygy = syzygy_;
-    options.syzygy_interior_depth = syzygy_interior_depth_;
-    options.search_started = search_started;
+    const SearchOptions options = build_search_options(
+        generation, force_analyze, observed_overhead, previous_score, search_started);
     const bool has_search_moves = limits.search_moves_specified;
     const std::vector<Move> fallback_search_moves =
         has_search_moves ? limits.search_moves : std::vector<Move>{};
@@ -2408,43 +2448,9 @@ void UciController::start_search(GameState root, SearchLimits limits, bool skip_
         active_search_.emplace(
             search_service_.start(std::move(root), std::move(limits), std::move(sink), options));
     } catch (const std::exception& error) {
-        // Defer root legal move generation to the rare setup-failure path so
-        // normal timed searches do not spend start latency building moves twice.
-        SearchResult start_failure_fallback;
-        start_failure_fallback.identity = SearchRequestIdentity::from(search_root, generation);
-        start_failure_fallback.completed = true;
-        start_failure_fallback.failed = true;
-        start_failure_fallback.failure_reason = SearchFailureReason::setup_failed;
-        std::array<Move, kMaximumLegalMoves> fallback_moves{};
-        const std::size_t move_count =
-            std::min(search_root.legal_moves_into(fallback_moves), fallback_moves.size());
-        for (std::size_t index = 0; index < move_count; ++index) {
-            const Move& move = fallback_moves[index];
-            if (!has_search_moves ||
-                std::find(fallback_search_moves.begin(), fallback_search_moves.end(), move) !=
-                    fallback_search_moves.end()) {
-                start_failure_fallback.best_move = move;
-                start_failure_fallback.pv = {move};
-                break;
-            }
-        }
-        debug_event("search failed to start: " + std::string(error.what()));
-        {
-            std::lock_guard lock(output_mutex_);
-            clear_ponder_state_locked();
-            if (search_protocol != ProtocolMode::xboard) {
-                output_ << "info string search could not start: " << error.what() << '\n'
-                        << "info string search failed (setup_failed); using a safe fallback "
-                           "move\n"
-                        << std::flush;
-            }
-        }
-        write_search_completion(generation, start_failure_fallback, search_protocol, is_ponder_search,
-                                xboard_analyze_snapshot, search_root);
-        std::lock_guard lock(output_mutex_);
-        if (state_ != ControllerState::ShuttingDown) {
-            state_ = ControllerState::Idle;
-        }
+        handle_search_start_failure(
+            generation, search_root, has_search_moves, fallback_search_moves,
+            search_protocol, is_ponder_search, xboard_analyze_snapshot, error.what());
     }
 }
 

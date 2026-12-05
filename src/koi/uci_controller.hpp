@@ -110,9 +110,18 @@ private:
         ShuttingDown,
     };
 
+    [[nodiscard]] bool dispatch_command(std::string_view name, std::string_view remaining,
+                                        std::string_view line);
+    void switch_to_uci_family(ProtocolMode current_protocol, ProtocolMode target,
+                              bool preserve_cyclone);
     void handle_position(std::string_view args, std::string_view command_text);
     void handle_setoption(std::string_view args);
     void apply_setoption(std::string_view name, std::string_view value);
+    void apply_hash_option(std::uint64_t min_mb, std::uint64_t max_mb, std::string_view value);
+    void apply_threads_option(std::string_view value);
+    void apply_eval_mode_option(std::string_view value);
+    void apply_eval_file_option(std::string_view value);
+    void apply_protocol_option(std::string_view value);
     void handle_go(std::string_view args);
     void handle_ponderhit();
     void handle_annotate(std::string_view args);
@@ -145,11 +154,31 @@ private:
         std::size_t position_count, std::size_t hash_mb, std::size_t threads,
         const SearchLimits& limits);
     bool handle_xboard_command(std::string_view name, std::string_view args, bool& should_quit);
+    void handle_xboard_ping(std::string_view args);
+    void handle_xboard_setboard(std::string_view args);
+    void handle_xboard_level(std::string_view args);
+    void handle_xboard_move(std::string_view move_token);
     void start_xboard_search(bool analyze_mode);
     void apply_pending_xboard_move();
     void start_search(GameState root, SearchLimits limits, bool skip_book = false,
                       bool force_analyze = false,
                       std::chrono::steady_clock::time_point search_started = {});
+    [[nodiscard]] std::optional<BookChoice> probe_opening_book_for_search(
+        const GameState& root, const SearchLimits& limits, bool skip_book,
+        bool force_analyze, std::uint32_t& ply_out);
+    [[nodiscard]] SearchOptions build_search_options(
+        std::uint64_t generation, bool force_analyze, std::uint32_t observed_overhead,
+        std::optional<int> previous_score,
+        std::chrono::steady_clock::time_point search_started) const;
+    void handle_validated_search_completion(
+        std::uint64_t generation, bool allow_ponder_move, const GameState& search_root,
+        const SearchLimits& limits, const std::shared_ptr<CompletionOnce>& completion_once,
+        ProtocolMode search_protocol, bool is_ponder_search, bool xboard_analyze_snapshot,
+        const SearchResult& result);
+    void handle_search_start_failure(
+        std::uint64_t generation, const GameState& search_root, bool has_search_moves,
+        const std::vector<Move>& fallback_search_moves, ProtocolMode search_protocol,
+        bool is_ponder_search, bool xboard_analyze_snapshot, std::string_view error_message);
     [[nodiscard]] bool debug_logging_enabled() const noexcept;
     bool try_install_nnue_file(const std::filesystem::path& path, std::string_view option_label,
                                std::filesystem::path* resolved_out = nullptr);
