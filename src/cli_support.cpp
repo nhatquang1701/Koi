@@ -271,422 +271,227 @@ bool hce_requested_from_environment() noexcept {
         detail::equals_ignore_case(requested, "classical");
 }
 
-std::optional<int> parse_cli_options(
-    int argc, char* argv[], std::string_view version, std::string_view commit,
-    int default_bench_depth, std::size_t default_bench_hash_mb,
-    std::size_t default_bench_threads, bool (*is_valid_protocol)(std::string_view) noexcept,
-    CliOptions& out) {
-    out = CliOptions{};
-    out.bench_hash_mb = default_bench_hash_mb;
-    out.bench_threads = default_bench_threads;
+namespace {
 
-    bool cli_hce = false;
-    bool cli_nnue = false;
-    bool emit_engine_json = false;
-    bool bench_from_cli = false;
-    bool bench_hash_explicit = false;
-    bool bench_threads_explicit = false;
-    bool speedtest_from_cli = false;
-    bool speedtest_threads_explicit = false;
-    bool speedtest_hash_explicit = false;
-    constexpr std::size_t kMaximumBenchHashMb = 4'096;
-    const std::size_t max_bench_threads = maximum_search_threads();
-    const auto collect_trailing_fen = [argc, argv](int& idx,
-                                                   std::optional<std::string>& fen_out) {
-        std::string collected;
-        while (idx + 1 < argc) {
-            const std::string_view next(argv[idx + 1]);
-            // Single `-` is the empty en-passant square in an unquoted FEN, whereas
-            // longer leading-dash tokens (`-v`, `--help`, `--protocol`) remain flags.
-            if (next != "-" && next.starts_with('-')) {
-                break;
-            }
-            if (!collected.empty()) {
-                collected.push_back(' ');
-            }
-            collected.append(argv[++idx]);
+constexpr std::size_t kMaximumBenchHashMb = 4'096;
+
+void collect_trailing_fen(const int argc, char* argv[], int& idx,
+                          std::optional<std::string>& fen_out) {
+    std::string collected;
+    while (idx + 1 < argc) {
+        const std::string_view next(argv[idx + 1]);
+        // Single `-` is the empty en-passant square in an unquoted FEN, whereas
+        // longer leading-dash tokens (`-v`, `--help`, `--protocol`) remain flags.
+        if (next != "-" && next.starts_with('-')) {
+            break;
         }
         if (!collected.empty()) {
-            fen_out = std::move(collected);
+            collected.push_back(' ');
         }
-    };
+        collected.append(argv[++idx]);
+    }
+    if (!collected.empty()) {
+        fen_out = std::move(collected);
+    }
+}
 
-    const auto append_cli_command = [&out](std::string_view cmd) {
-        out.commands.emplace_back(cmd);
-        std::string joined;
-        for (const std::string& command : out.commands) {
-            if (!joined.empty()) {
-                joined.push_back('\n');
-            }
-            joined.append(command);
+void append_cli_command(CliOptions& out, const std::string_view cmd) {
+    out.commands.emplace_back(cmd);
+    std::string joined;
+    for (const std::string& command : out.commands) {
+        if (!joined.empty()) {
+            joined.push_back('\n');
         }
-        set_environment_value("KOI_CLI_COMMANDS", joined);
-    };
-    const auto set_inspect_command = [&](int& arg_index, bool& flag, const char* env_name) {
-        flag = true;
-        set_environment_value(env_name, "1");
-        collect_trailing_fen(arg_index, out.inspect_fen);
-        if (out.inspect_fen.has_value()) {
-            set_environment_value("KOI_CLI_FEN", *out.inspect_fen);
-        }
-    };
+        joined.append(command);
+    }
+    set_environment_value("KOI_CLI_COMMANDS", joined);
+}
 
-    for (int index = 1; index < argc; ++index) {
-        const std::string_view arg(argv[index]);
-        if (arg == "version" || arg == "--version" || arg == "-v") {
-            std::cout << "Koi " << version << " (" << commit << ")\n";
-            return 0;
+void set_inspect_command(const int argc, char* argv[], int& arg_index,
+                         CliOptions& out, bool& flag, const char* env_name) {
+    flag = true;
+    set_environment_value(env_name, "1");
+    collect_trailing_fen(argc, argv, arg_index, out.inspect_fen);
+    if (out.inspect_fen.has_value()) {
+        set_environment_value("KOI_CLI_FEN", *out.inspect_fen);
+    }
+}
+
+struct InspectCommandSpec {
+    std::string_view primary;
+    std::string_view alias;
+    bool CliOptions::*flag;
+    const char* env_name;
+};
+
+constexpr std::array<InspectCommandSpec, 9> kInspectCommands{{
+    {"d", "--display", &CliOptions::display, "KOI_CLI_DISPLAY"},
+    {"fen", "", &CliOptions::fen, "KOI_CLI_FEN_CMD"},
+    {"epd", "", &CliOptions::epd, "KOI_CLI_EPD"},
+    {"key", "", &CliOptions::key, "KOI_CLI_KEY"},
+    {"history", "", &CliOptions::history, "KOI_CLI_HISTORY"},
+    {"pgn", "", &CliOptions::pgn, "KOI_CLI_PGN"},
+    {"flip", "", &CliOptions::flip, "KOI_CLI_FLIP"},
+    {"book", "", &CliOptions::book, "KOI_CLI_BOOK"},
+    {"tb", "", &CliOptions::tb, "KOI_CLI_TB"},
+}};
+
+[[nodiscard]] const InspectCommandSpec* find_inspect_command(
+    const std::string_view arg) noexcept {
+    for (const InspectCommandSpec& spec : kInspectCommands) {
+        if (arg == spec.primary || (!spec.alias.empty() && arg == spec.alias)) {
+            return &spec;
         }
-        if (arg == "help" || arg == "--help" || arg == "-h") {
-            write_help(version, commit);
-            return 0;
-        }
-        if (arg == "--engine-json") {
-            emit_engine_json = true;
-            continue;
-        }
-        if (arg == "compiler" || arg == "--compiler") {
-            out.compiler = true;
-            set_environment_value("KOI_CLI_COMPILER", "1");
-            continue;
-        }
-        if (arg == "nnue") {
-            out.nnue_info = true;
-            set_environment_value("KOI_CLI_NNUE_INFO", "1");
-            if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
-                out.nnue_info_path = argv[++index];
-                set_environment_value("KOI_CLI_NNUE_INFO_PATH", *out.nnue_info_path);
-            }
-            continue;
-        }
-        if (arg == "d" || arg == "--display") {
-            set_inspect_command(index, out.display, "KOI_CLI_DISPLAY");
-            continue;
-        }
-        if (arg == "fen") {
-            set_inspect_command(index, out.fen, "KOI_CLI_FEN_CMD");
-            continue;
-        }
-        if (arg == "epd") {
-            set_inspect_command(index, out.epd, "KOI_CLI_EPD");
-            continue;
-        }
-        if (arg == "key") {
-            set_inspect_command(index, out.key, "KOI_CLI_KEY");
-            continue;
-        }
-        if (arg == "moves") {
-            if (index + 1 < argc) {
-                const std::string_view next_arg(argv[index + 1]);
-                if (next_arg == "--san" || next_arg == "san") {
-                    out.moves_san = true;
-                    set_environment_value("KOI_CLI_MOVES_SAN", "1");
-                    ++index;
-                }
-            }
-            set_inspect_command(index, out.moves, "KOI_CLI_MOVES");
-            continue;
-        }
-        if (arg == "history") {
-            set_inspect_command(index, out.history, "KOI_CLI_HISTORY");
-            continue;
-        }
-        if (arg == "pgn") {
-            set_inspect_command(index, out.pgn, "KOI_CLI_PGN");
-            continue;
-        }
-        if (arg == "flip") {
-            set_inspect_command(index, out.flip, "KOI_CLI_FLIP");
-            continue;
-        }
-        if (arg == "book") {
-            set_inspect_command(index, out.book, "KOI_CLI_BOOK");
-            continue;
-        }
-        if (arg == "tb") {
-            set_inspect_command(index, out.tb, "KOI_CLI_TB");
-            continue;
-        }
-        if (arg == "see") {
-            if (index + 1 >= argc) {
-                std::cerr << "koi: missing move for see (e.g. see e4d5 [fen]).\n";
-                return 2;
-            }
-            out.see_move = std::string(argv[++index]);
-            set_environment_value("KOI_CLI_SEE_MOVE", *out.see_move);
-            collect_trailing_fen(index, out.inspect_fen);
-            if (out.inspect_fen.has_value()) {
-                set_environment_value("KOI_CLI_FEN", *out.inspect_fen);
-            }
-            continue;
-        }
-        if (arg == "eval" || arg == "--eval") {
-            out.eval = true;
-            set_environment_value("KOI_CLI_EVAL", "1");
-            collect_trailing_fen(index, out.eval_fen);
-            if (out.eval_fen.has_value()) {
-                set_environment_value("KOI_CLI_EVAL_FEN", *out.eval_fen);
-            }
-            continue;
-        }
-        if (arg == "options" || arg == "--options") {
-            out.options = true;
-            set_environment_value("KOI_CLI_OPTIONS", "1");
-            continue;
-        }
-        if (arg == "perft") {
-            if (index + 1 >= argc) {
-                std::cerr << "koi: missing depth for perft (expected integer 1..10 or --suite).\n";
-                return 2;
-            }
-            const std::string_view depth_arg(argv[++index]);
-            if (depth_arg == "--suite" || depth_arg == "suite") {
-                if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
-                    std::cerr << "koi: perft --suite does not accept a position argument.\n";
-                    return 2;
-                }
-                out.perft_suite = true;
-                set_environment_value("KOI_CLI_PERFT_SUITE", "1");
-                continue;
-            }
-            std::size_t depth = 0;
-            if (!parse_bounded_uint(depth_arg, 1, 10, depth)) {
-                std::cerr << "koi: invalid perft depth '" << depth_arg
-                          << "' (expected integer 1..10).\n";
-                return 2;
-            }
-            out.perft_depth = static_cast<int>(depth);
-            set_environment_value("KOI_CLI_PERFT", std::to_string(depth));
-            collect_trailing_fen(index, out.perft_fen);
-            if (out.perft_fen.has_value()) {
-                set_environment_value("KOI_CLI_PERFT_FEN", *out.perft_fen);
-            }
-            continue;
-        }
-        if (arg == "bench" || arg == "--bench") {
-            bench_from_cli = true;
-            std::size_t depth = static_cast<std::size_t>(default_bench_depth);
-            std::size_t hash_mb = default_bench_hash_mb;
-            std::size_t threads = default_bench_threads;
-            if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
-                const std::string_view next_arg(argv[++index]);
-                if (!parse_bounded_uint(next_arg, 1, 64, depth)) {
-                    std::cerr << "koi: invalid bench depth '" << next_arg
-                              << "' (expected integer 1..64).\n";
-                    return 2;
-                }
-            }
-            if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
-                const std::string_view next_arg(argv[++index]);
-                if (!parse_bounded_uint(next_arg, 1, kMaximumBenchHashMb, hash_mb)) {
-                    std::cerr << "koi: invalid bench hash '" << next_arg
-                              << "' (expected integer 1.." << kMaximumBenchHashMb << ").\n";
-                    return 2;
-                }
-                bench_hash_explicit = true;
-            }
-            if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
-                const std::string_view next_arg(argv[++index]);
-                if (!parse_bounded_uint(next_arg, 1, max_bench_threads, threads)) {
-                    std::cerr << "koi: invalid bench threads '" << next_arg
-                              << "' (expected integer 1.." << max_bench_threads << ").\n";
-                    return 2;
-                }
-                bench_threads_explicit = true;
-            }
-            out.bench_depth = static_cast<int>(depth);
-            out.bench_hash_mb = hash_mb;
-            out.bench_threads = threads;
-            set_environment_value("KOI_BENCH_DEPTH", std::to_string(depth));
-            set_environment_value("KOI_BENCH_HASH", std::to_string(hash_mb));
-            set_environment_value("KOI_BENCH_THREADS", std::to_string(threads));
-            continue;
-        }
-        if (arg == "speedtest" || arg == "--speedtest") {
-            speedtest_from_cli = true;
-            std::size_t threads = out.speedtest_threads;
-            std::size_t hash_mb = out.speedtest_hash_mb;
-            std::size_t seconds = static_cast<std::size_t>(out.speedtest_seconds);
-            if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
-                const std::string_view next_arg(argv[++index]);
-                if (!parse_bounded_uint(next_arg, 1, max_bench_threads, threads)) {
-                    std::cerr << "koi: invalid speedtest threads '" << next_arg
-                              << "' (expected integer 1.." << max_bench_threads << ").\n";
-                    return 2;
-                }
-                speedtest_threads_explicit = true;
-            }
-            if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
-                const std::string_view next_arg(argv[++index]);
-                if (!parse_bounded_uint(next_arg, 1, kMaximumBenchHashMb, hash_mb)) {
-                    std::cerr << "koi: invalid speedtest hash '" << next_arg
-                              << "' (expected integer 1.." << kMaximumBenchHashMb << ").\n";
-                    return 2;
-                }
-                speedtest_hash_explicit = true;
-            }
-            if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
-                const std::string_view next_arg(argv[++index]);
-                if (!parse_bounded_uint(next_arg, 1, 60, seconds)) {
-                    std::cerr << "koi: invalid speedtest seconds '" << next_arg
-                              << "' (expected integer 1..60).\n";
-                    return 2;
-                }
-            }
-            out.speedtest = true;
-            out.speedtest_threads = threads;
-            out.speedtest_hash_mb = hash_mb;
-            out.speedtest_seconds = static_cast<int>(seconds);
-            set_environment_value("KOI_SPEEDTEST", "1");
-            set_environment_value("KOI_SPEEDTEST_THREADS", std::to_string(threads));
-            set_environment_value("KOI_SPEEDTEST_HASH", std::to_string(hash_mb));
-            set_environment_value("KOI_SPEEDTEST_SECONDS", std::to_string(seconds));
-            continue;
-        }
-        if (arg == "--hce") {
-            cli_hce = true;
-            set_environment_value("KOI_EVALUATOR", "hce");
-            continue;
-        }
-        std::string_view flag_value;
-        if (const auto status =
-                consume_value_flag(arg, index, argc, argv, "--nnue", "", flag_value);
-            status != ValueFlagStatus::kNotMatched) {
-            if (status == ValueFlagStatus::kMissing) {
-                std::cerr << "koi: missing path for --nnue.\n";
-                return 2;
-            }
-            cli_nnue = true;
-            set_environment_value("KOI_NNUE_PATH", flag_value);
-            set_environment_value("KOI_EVALUATOR", "nnue");
-            continue;
-        }
-        if (const auto status =
-                consume_value_flag(arg, index, argc, argv, "--book", "", flag_value);
-            status != ValueFlagStatus::kNotMatched) {
-            if (status == ValueFlagStatus::kMissing) {
-                std::cerr << "koi: missing path for --book.\n";
-                return 2;
-            }
-            out.book_path = std::string(flag_value);
-            set_environment_value("KOI_CLI_BOOK_PATH", *out.book_path);
-            continue;
-        }
-        if (const auto status =
-                consume_value_flag(arg, index, argc, argv, "--syzygy", "", flag_value);
-            status != ValueFlagStatus::kNotMatched) {
-            if (status == ValueFlagStatus::kMissing) {
-                std::cerr << "koi: missing path for --syzygy.\n";
-                return 2;
-            }
-            out.syzygy_path = std::string(flag_value);
-            set_environment_value("KOI_CLI_SYZYGY_PATH", *out.syzygy_path);
-            continue;
-        }
-        if (const auto status =
-                consume_value_flag(arg, index, argc, argv, "--cmd", "-c", flag_value);
-            status != ValueFlagStatus::kNotMatched) {
-            if (status == ValueFlagStatus::kMissing) {
-                std::cerr << "koi: missing command for --cmd.\n";
-                return 2;
-            }
-            append_cli_command(flag_value);
-            continue;
-        }
-        if (const auto status =
-                consume_value_flag(arg, index, argc, argv, "--protocol", "", flag_value);
-            status != ValueFlagStatus::kNotMatched) {
-            if (status == ValueFlagStatus::kMissing) {
-                std::cerr << "koi: missing argument for --protocol (expected uci, usi, "
-                             "ucci, ucicyclone, or xboard).\n";
-                return 2;
-            }
-            if (!is_valid_protocol(flag_value)) {
-                std::cerr << "koi: unknown protocol '" << flag_value
-                          << "' (supported: uci, usi, ucci, ucicyclone, xboard).\n";
-                return 2;
-            }
-            out.initial_protocol = std::string(flag_value);
-            set_environment_value("KOI_PROTOCOL", flag_value);
-            continue;
-        }
-        if (arg == "--hash" || arg.starts_with("--hash=") ||
-            arg == "--threads" || arg.starts_with("--threads=")) {
-            const bool is_hash = arg == "--hash" || arg.starts_with("--hash=");
-            const std::string_view flag = is_hash ? "--hash" : "--threads";
-            if (consume_value_flag(arg, index, argc, argv, flag, "", flag_value) ==
-                ValueFlagStatus::kMissing) {
-                std::cerr << "koi: missing value for " << flag << ".\n";
-                return 2;
-            }
-            const std::size_t limit = is_hash ? kMaximumBenchHashMb : max_bench_threads;
-            std::size_t parsed = 0;
-            if (!parse_bounded_uint(flag_value, 1, limit, parsed)) {
-                std::cerr << "koi: invalid " << (is_hash ? "hash" : "threads") << " '"
-                          << flag_value << "' (expected integer 1.." << limit << ").\n";
-                return 2;
-            }
-            if (is_hash) {
-                out.initial_hash_mb = parsed;
-                set_environment_value("KOI_CLI_HASH", std::to_string(parsed));
-            } else {
-                out.initial_threads = parsed;
-                set_environment_value("KOI_CLI_THREADS", std::to_string(parsed));
-            }
-            continue;
-        }
-        std::cerr << "koi: unknown option '" << arg
-                  << "' (supported: version/--version, help/--help, --engine-json, "
-                     "--protocol <name>, --hash <mb>, --threads <n>, -c/--cmd <command>, "
-                     "--hce, --nnue <path>, --book <path>, --syzygy <path>, "
-                     "bench [depth [hash [threads]]], speedtest [threads [hash [seconds]]], "
-                     "compiler, nnue [path], eval [fen], options, perft <depth|--suite> [fen], "
-                     "d [fen], fen [fen], epd [fen], key [fen], moves [--san] [fen], "
-                     "history [fen], pgn [fen], flip [fen], book [fen], "
-                     "tb [fen], see <move> [fen]).\n";
+    }
+    return nullptr;
+}
+
+[[nodiscard]] std::optional<int> parse_perft_subcommand(
+    const int argc, char* argv[], int& index, CliOptions& out) {
+    if (index + 1 >= argc) {
+        std::cerr << "koi: missing depth for perft (expected integer 1..10 or --suite).\n";
         return 2;
     }
-
-    if (cli_hce && cli_nnue) {
-        std::cerr << "koi: --hce and --nnue cannot be combined.\n";
+    const std::string_view depth_arg(argv[++index]);
+    if (depth_arg == "--suite" || depth_arg == "suite") {
+        if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
+            std::cerr << "koi: perft --suite does not accept a position argument.\n";
+            return 2;
+        }
+        out.perft_suite = true;
+        set_environment_value("KOI_CLI_PERFT_SUITE", "1");
+        return std::nullopt;
+    }
+    std::size_t depth = 0;
+    if (!parse_bounded_uint(depth_arg, 1, 10, depth)) {
+        std::cerr << "koi: invalid perft depth '" << depth_arg
+                  << "' (expected integer 1..10).\n";
         return 2;
     }
+    out.perft_depth = static_cast<int>(depth);
+    set_environment_value("KOI_CLI_PERFT", std::to_string(depth));
+    collect_trailing_fen(argc, argv, index, out.perft_fen);
+    if (out.perft_fen.has_value()) {
+        set_environment_value("KOI_CLI_PERFT_FEN", *out.perft_fen);
+    }
+    return std::nullopt;
+}
 
-    if (!out.initial_protocol.has_value()) {
-        if (const char* env_protocol = std::getenv("KOI_PROTOCOL");
-            env_protocol != nullptr && *env_protocol != '\0' &&
-            is_valid_protocol(env_protocol)) {
-            out.initial_protocol = env_protocol;
+[[nodiscard]] std::optional<int> parse_bench_subcommand(
+    const int argc, char* argv[], int& index, const int default_bench_depth,
+    const std::size_t default_bench_hash_mb, const std::size_t default_bench_threads,
+    const std::size_t max_bench_threads, CliOptions& out,
+    bool& bench_hash_explicit, bool& bench_threads_explicit) {
+    std::size_t depth = static_cast<std::size_t>(default_bench_depth);
+    std::size_t hash_mb = default_bench_hash_mb;
+    std::size_t threads = default_bench_threads;
+    if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
+        const std::string_view next_arg(argv[++index]);
+        if (!parse_bounded_uint(next_arg, 1, 64, depth)) {
+            std::cerr << "koi: invalid bench depth '" << next_arg
+                      << "' (expected integer 1..64).\n";
+            return 2;
         }
     }
-    restore_env_bounded_uint(out.initial_hash_mb, "KOI_CLI_HASH", 1ULL, kMaximumBenchHashMb);
-    restore_env_bounded_uint(out.initial_threads, "KOI_CLI_THREADS", 1ULL, max_bench_threads);
-    if (emit_engine_json) {
-        write_engine_json(argc, argv, version, out.initial_threads.value_or(1),
-                          out.initial_hash_mb.value_or(512));
-        return 0;
+    if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
+        const std::string_view next_arg(argv[++index]);
+        if (!parse_bounded_uint(next_arg, 1, kMaximumBenchHashMb, hash_mb)) {
+            std::cerr << "koi: invalid bench hash '" << next_arg
+                      << "' (expected integer 1.." << kMaximumBenchHashMb << ").\n";
+            return 2;
+        }
+        bench_hash_explicit = true;
     }
-    if (bench_from_cli) {
-        if (!bench_hash_explicit && out.initial_hash_mb.has_value()) {
-            out.bench_hash_mb = *out.initial_hash_mb;
-            set_environment_value("KOI_BENCH_HASH", std::to_string(out.bench_hash_mb));
+    if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
+        const std::string_view next_arg(argv[++index]);
+        if (!parse_bounded_uint(next_arg, 1, max_bench_threads, threads)) {
+            std::cerr << "koi: invalid bench threads '" << next_arg
+                      << "' (expected integer 1.." << max_bench_threads << ").\n";
+            return 2;
         }
-        if (!bench_threads_explicit && out.initial_threads.has_value()) {
-            out.bench_threads = *out.initial_threads;
-            set_environment_value("KOI_BENCH_THREADS", std::to_string(out.bench_threads));
+        bench_threads_explicit = true;
+    }
+    out.bench_depth = static_cast<int>(depth);
+    out.bench_hash_mb = hash_mb;
+    out.bench_threads = threads;
+    set_environment_value("KOI_BENCH_DEPTH", std::to_string(depth));
+    set_environment_value("KOI_BENCH_HASH", std::to_string(hash_mb));
+    set_environment_value("KOI_BENCH_THREADS", std::to_string(threads));
+    return std::nullopt;
+}
+
+[[nodiscard]] std::optional<int> parse_speedtest_subcommand(
+    const int argc, char* argv[], int& index, const std::size_t max_bench_threads,
+    CliOptions& out, bool& speedtest_threads_explicit, bool& speedtest_hash_explicit) {
+    std::size_t threads = out.speedtest_threads;
+    std::size_t hash_mb = out.speedtest_hash_mb;
+    std::size_t seconds = static_cast<std::size_t>(out.speedtest_seconds);
+    if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
+        const std::string_view next_arg(argv[++index]);
+        if (!parse_bounded_uint(next_arg, 1, max_bench_threads, threads)) {
+            std::cerr << "koi: invalid speedtest threads '" << next_arg
+                      << "' (expected integer 1.." << max_bench_threads << ").\n";
+            return 2;
+        }
+        speedtest_threads_explicit = true;
+    }
+    if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
+        const std::string_view next_arg(argv[++index]);
+        if (!parse_bounded_uint(next_arg, 1, kMaximumBenchHashMb, hash_mb)) {
+            std::cerr << "koi: invalid speedtest hash '" << next_arg
+                      << "' (expected integer 1.." << kMaximumBenchHashMb << ").\n";
+            return 2;
+        }
+        speedtest_hash_explicit = true;
+    }
+    if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
+        const std::string_view next_arg(argv[++index]);
+        if (!parse_bounded_uint(next_arg, 1, 60, seconds)) {
+            std::cerr << "koi: invalid speedtest seconds '" << next_arg
+                      << "' (expected integer 1..60).\n";
+            return 2;
         }
     }
-    if (speedtest_from_cli) {
-        if (!speedtest_threads_explicit && out.initial_threads.has_value()) {
-            out.speedtest_threads = *out.initial_threads;
-            set_environment_value("KOI_SPEEDTEST_THREADS",
-                                  std::to_string(out.speedtest_threads));
-        }
-        if (!speedtest_hash_explicit && out.initial_hash_mb.has_value()) {
-            out.speedtest_hash_mb = *out.initial_hash_mb;
-            set_environment_value("KOI_SPEEDTEST_HASH", std::to_string(out.speedtest_hash_mb));
-        }
+    out.speedtest = true;
+    out.speedtest_threads = threads;
+    out.speedtest_hash_mb = hash_mb;
+    out.speedtest_seconds = static_cast<int>(seconds);
+    set_environment_value("KOI_SPEEDTEST", "1");
+    set_environment_value("KOI_SPEEDTEST_THREADS", std::to_string(threads));
+    set_environment_value("KOI_SPEEDTEST_HASH", std::to_string(hash_mb));
+    set_environment_value("KOI_SPEEDTEST_SECONDS", std::to_string(seconds));
+    return std::nullopt;
+}
+
+[[nodiscard]] std::optional<int> parse_hash_or_threads_flag(
+    const std::string_view arg, int& index, const int argc, char* argv[],
+    const std::size_t max_bench_threads, CliOptions& out) {
+    const bool is_hash = arg == "--hash" || arg.starts_with("--hash=");
+    const std::string_view flag = is_hash ? "--hash" : "--threads";
+    std::string_view flag_value;
+    if (consume_value_flag(arg, index, argc, argv, flag, "", flag_value) ==
+        ValueFlagStatus::kMissing) {
+        std::cerr << "koi: missing value for " << flag << ".\n";
+        return 2;
     }
+    const std::size_t limit = is_hash ? kMaximumBenchHashMb : max_bench_threads;
+    std::size_t parsed = 0;
+    if (!parse_bounded_uint(flag_value, 1, limit, parsed)) {
+        std::cerr << "koi: invalid " << (is_hash ? "hash" : "threads") << " '"
+                  << flag_value << "' (expected integer 1.." << limit << ").\n";
+        return 2;
+    }
+    if (is_hash) {
+        out.initial_hash_mb = parsed;
+        set_environment_value("KOI_CLI_HASH", std::to_string(parsed));
+    } else {
+        out.initial_threads = parsed;
+        set_environment_value("KOI_CLI_THREADS", std::to_string(parsed));
+    }
+    return std::nullopt;
+}
+
+void restore_deferred_subcommand_env(CliOptions& out, const std::size_t max_bench_threads) {
     if (out.commands.empty()) {
         if (const char* env_commands = std::getenv("KOI_CLI_COMMANDS");
             env_commands != nullptr && *env_commands != '\0') {
@@ -746,11 +551,440 @@ std::optional<int> parse_cli_options(
             out.speedtest_seconds = *parsed_seconds;
         }
     }
-    if (!out.commands.empty() &&
-        (out.bench_depth.has_value() || out.speedtest || out.compiler || out.nnue_info ||
-         out.display || out.fen || out.epd || out.key || out.moves || out.history || out.pgn ||
-         out.flip || out.book || out.tb || out.see_move.has_value() || out.eval || out.options ||
-         out.perft_depth.has_value() || out.perft_suite)) {
+}
+
+[[nodiscard]] bool has_one_shot_subcommand(const CliOptions& out) noexcept {
+    return out.bench_depth.has_value() || out.speedtest || out.compiler || out.nnue_info ||
+        out.display || out.fen || out.epd || out.key || out.moves || out.history || out.pgn ||
+        out.flip || out.book || out.tb || out.see_move.has_value() || out.eval || out.options ||
+        out.perft_depth.has_value() || out.perft_suite;
+}
+
+[[nodiscard]] int run_nnue_info_command(const CliOptions& options, int argc, char* argv[]) {
+    const std::filesystem::path engine_directory = executable_directory(argc, argv);
+    const std::filesystem::path target_path =
+        resolve_boot_nnue_path(engine_directory, options.nnue_info_path).path;
+    if (target_path.empty()) {
+        std::cerr << "koi: no NNUE network found to inspect "
+                     "(pass a path or set KOI_NNUE_PATH).\n";
+        return 2;
+    }
+    const auto loaded = NnueLoader::load_file(target_path);
+    if (!loaded.has_value()) {
+        std::cerr << "koi: invalid NNUE network '" << path_to_utf8(target_path) << "' ("
+                  << loaded.error().message << ").\n";
+        return 2;
+    }
+    const std::string display_name = target_path.filename().empty()
+        ? path_to_utf8(target_path)
+        : path_to_utf8(target_path.filename());
+    std::cout << detail::format_nnue_info(display_name, *loaded) << std::flush;
+    return 0;
+}
+
+[[nodiscard]] int run_position_history_command(const CliOptions& options) {
+    detail::ParsedCliPosition parsed{GameState::startpos(), {}, GameState::startpos()};
+    if (options.inspect_fen.has_value()) {
+        std::string error;
+        const auto resolved =
+            detail::parse_cli_position_with_history(*options.inspect_fen, error);
+        if (!resolved.has_value()) {
+            std::cerr << "koi: " << error << '\n';
+            return 2;
+        }
+        parsed = *resolved;
+    }
+    std::cout << (options.pgn ? detail::format_pgn(parsed.origin, parsed.moves)
+                              : detail::format_move_history(parsed.origin, parsed.moves))
+              << std::flush;
+    return 0;
+}
+
+[[nodiscard]] int run_position_inspect_command(const CliOptions& options) {
+    const std::optional<GameState> root = resolve_cli_position(options.inspect_fen);
+    if (!root.has_value()) {
+        return 2;
+    }
+    if (options.flip) {
+        if (root->in_check()) {
+            std::cerr << "koi: flip rejected: position cannot legally switch sides.\n";
+            return 2;
+        }
+        const std::optional<std::string> flipped = detail::flip_position_fen(root->fen());
+        if (!flipped.has_value() || !GameState::from_fen(*flipped).has_value()) {
+            std::cerr << "koi: flip rejected: position cannot legally switch sides.\n";
+            return 2;
+        }
+        std::cout << *flipped << '\n' << std::flush;
+        return 0;
+    }
+    if (options.display) {
+        std::cout << detail::format_ascii_board(*root) << std::flush;
+    } else if (options.fen) {
+        std::cout << root->fen() << '\n' << std::flush;
+    } else if (options.epd) {
+        std::cout << detail::format_epd(*root) << std::flush;
+    } else if (options.key) {
+        std::cout << detail::format_key_info(*root) << std::flush;
+    } else {
+        std::cout << (options.moves_san ? detail::format_legal_moves_san(*root)
+                                        : detail::format_legal_moves(*root))
+                  << std::flush;
+    }
+    return 0;
+}
+
+[[nodiscard]] int run_see_command(const CliOptions& options) {
+    const std::optional<GameState> root = resolve_cli_position(options.inspect_fen);
+    if (!root.has_value()) {
+        return 2;
+    }
+    const std::optional<Move> move = detail::parse_move_uci_or_san(*root, *options.see_move);
+    if (!move.has_value() || !root->is_legal(*move)) {
+        std::cerr << "koi: illegal move '" << *options.see_move << "' for see.\n";
+        return 2;
+    }
+    const int gain = detail::static_exchange_gain(*root, *move);
+    std::cout << detail::format_see_result(move->uci(), gain) << std::flush;
+    return 0;
+}
+
+[[nodiscard]] int run_book_command(const CliOptions& options, int argc, char* argv[]) {
+    const std::optional<GameState> root = resolve_cli_position(options.inspect_fen);
+    if (!root.has_value()) {
+        return 2;
+    }
+    const std::filesystem::path engine_directory = executable_directory(argc, argv);
+    std::filesystem::path book_path;
+    bool book_usable = false;
+    if (options.book_path.has_value()) {
+        book_path = resolve_cli_asset_path(*options.book_path, engine_directory, false);
+        book_usable = OpeningBook::is_usable_file(book_path) &&
+            static_cast<bool>(std::ifstream(book_path, std::ios::binary));
+    } else if (const auto discovered = discover_opening_book(engine_directory);
+               discovered.has_value()) {
+        book_path = *discovered;
+        book_usable = true;
+    }
+    if (book_usable) {
+        OpeningBook book(engine_directory);
+        book.set_file(book_path);
+        std::cout << detail::format_book_entries(path_to_utf8(book_path.filename()),
+                                                 book.probe_all(*root))
+                  << std::flush;
+    } else {
+        std::cout << "Opening book : unavailable\n" << std::flush;
+    }
+    return 0;
+}
+
+[[nodiscard]] int run_tb_command(const CliOptions& options, int argc, char* argv[]) {
+    const std::optional<GameState> root = resolve_cli_position(options.inspect_fen);
+    if (!root.has_value()) {
+        return 2;
+    }
+    const std::filesystem::path engine_directory = executable_directory(argc, argv);
+    const std::filesystem::path tb_path = options.syzygy_path.has_value()
+        ? resolve_cli_asset_path(*options.syzygy_path, engine_directory, true)
+        : discover_syzygy_directory(engine_directory).value_or(std::filesystem::path{});
+    if (!tb_path.empty() && is_usable_syzygy_path(tb_path)) {
+        SyzygyTablebase tb(tb_path);
+        std::cout << detail::format_syzygy_probe(&tb, *root) << std::flush;
+    } else {
+        std::cout << detail::format_syzygy_probe(nullptr, *root) << std::flush;
+    }
+    return 0;
+}
+
+[[nodiscard]] int run_perft_divide_command(const CliOptions& options) {
+    const std::optional<GameState> resolved = resolve_cli_position(options.perft_fen);
+    if (!resolved.has_value()) {
+        return 2;
+    }
+    GameState root = *resolved;
+    root.detach_mirror();
+    std::array<Move, kMaximumLegalMoves> legal_moves{};
+    const std::size_t move_count =
+        std::min(root.legal_moves_into(legal_moves), legal_moves.size());
+    const auto started = std::chrono::steady_clock::now();
+    std::uint64_t total = 0;
+    std::vector<std::pair<Move, std::uint64_t>> counts;
+    counts.reserve(move_count);
+    for (std::size_t index = 0; index < move_count; ++index) {
+        const Move& move = legal_moves[index];
+        GameState child = root;
+        if (!child.make_move(move)) {
+            continue;
+        }
+        const std::uint64_t nodes = perft(child, *options.perft_depth - 1);
+        total += nodes;
+        counts.emplace_back(move, nodes);
+    }
+    const auto elapsed_ms = std::max<std::int64_t>(
+        1, std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now() - started)
+               .count());
+    for (const std::string& line :
+         detail::format_perft_divide_lines(counts, total, elapsed_ms)) {
+        std::cout << "info string " << line << '\n';
+    }
+    std::cout << std::flush;
+    return 0;
+}
+
+} // namespace
+
+std::optional<int> parse_cli_options(
+    int argc, char* argv[], std::string_view version, std::string_view commit,
+    int default_bench_depth, std::size_t default_bench_hash_mb,
+    std::size_t default_bench_threads, bool (*is_valid_protocol)(std::string_view) noexcept,
+    CliOptions& out) {
+    out = CliOptions{};
+    out.bench_hash_mb = default_bench_hash_mb;
+    out.bench_threads = default_bench_threads;
+
+    bool cli_hce = false;
+    bool cli_nnue = false;
+    bool emit_engine_json = false;
+    bool bench_from_cli = false;
+    bool bench_hash_explicit = false;
+    bool bench_threads_explicit = false;
+    bool speedtest_from_cli = false;
+    bool speedtest_threads_explicit = false;
+    bool speedtest_hash_explicit = false;
+    const std::size_t max_bench_threads = maximum_search_threads();
+
+    for (int index = 1; index < argc; ++index) {
+        const std::string_view arg(argv[index]);
+        if (arg == "version" || arg == "--version" || arg == "-v") {
+            std::cout << "Koi " << version << " (" << commit << ")\n";
+            return 0;
+        }
+        if (arg == "help" || arg == "--help" || arg == "-h") {
+            write_help(version, commit);
+            return 0;
+        }
+        if (arg == "--engine-json") {
+            emit_engine_json = true;
+            continue;
+        }
+        if (arg == "compiler" || arg == "--compiler") {
+            out.compiler = true;
+            set_environment_value("KOI_CLI_COMPILER", "1");
+            continue;
+        }
+        if (arg == "nnue") {
+            out.nnue_info = true;
+            set_environment_value("KOI_CLI_NNUE_INFO", "1");
+            if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
+                out.nnue_info_path = argv[++index];
+                set_environment_value("KOI_CLI_NNUE_INFO_PATH", *out.nnue_info_path);
+            }
+            continue;
+        }
+        if (const InspectCommandSpec* spec = find_inspect_command(arg); spec != nullptr) {
+            set_inspect_command(argc, argv, index, out, out.*(spec->flag), spec->env_name);
+            continue;
+        }
+        if (arg == "moves") {
+            if (index + 1 < argc) {
+                const std::string_view next_arg(argv[index + 1]);
+                if (next_arg == "--san" || next_arg == "san") {
+                    out.moves_san = true;
+                    set_environment_value("KOI_CLI_MOVES_SAN", "1");
+                    ++index;
+                }
+            }
+            set_inspect_command(argc, argv, index, out, out.moves, "KOI_CLI_MOVES");
+            continue;
+        }
+        if (arg == "see") {
+            if (index + 1 >= argc) {
+                std::cerr << "koi: missing move for see (e.g. see e4d5 [fen]).\n";
+                return 2;
+            }
+            out.see_move = std::string(argv[++index]);
+            set_environment_value("KOI_CLI_SEE_MOVE", *out.see_move);
+            collect_trailing_fen(argc, argv, index, out.inspect_fen);
+            if (out.inspect_fen.has_value()) {
+                set_environment_value("KOI_CLI_FEN", *out.inspect_fen);
+            }
+            continue;
+        }
+        if (arg == "eval" || arg == "--eval") {
+            out.eval = true;
+            set_environment_value("KOI_CLI_EVAL", "1");
+            collect_trailing_fen(argc, argv, index, out.eval_fen);
+            if (out.eval_fen.has_value()) {
+                set_environment_value("KOI_CLI_EVAL_FEN", *out.eval_fen);
+            }
+            continue;
+        }
+        if (arg == "options" || arg == "--options") {
+            out.options = true;
+            set_environment_value("KOI_CLI_OPTIONS", "1");
+            continue;
+        }
+        if (arg == "perft") {
+            if (const auto exit_code = parse_perft_subcommand(argc, argv, index, out);
+                exit_code.has_value()) {
+                return exit_code;
+            }
+            continue;
+        }
+        if (arg == "bench" || arg == "--bench") {
+            bench_from_cli = true;
+            if (const auto exit_code = parse_bench_subcommand(
+                    argc, argv, index, default_bench_depth, default_bench_hash_mb,
+                    default_bench_threads, max_bench_threads, out,
+                    bench_hash_explicit, bench_threads_explicit);
+                exit_code.has_value()) {
+                return exit_code;
+            }
+            continue;
+        }
+        if (arg == "speedtest" || arg == "--speedtest") {
+            speedtest_from_cli = true;
+            if (const auto exit_code = parse_speedtest_subcommand(
+                    argc, argv, index, max_bench_threads, out,
+                    speedtest_threads_explicit, speedtest_hash_explicit);
+                exit_code.has_value()) {
+                return exit_code;
+            }
+            continue;
+        }
+        if (arg == "--hce") {
+            cli_hce = true;
+            set_environment_value("KOI_EVALUATOR", "hce");
+            continue;
+        }
+
+        std::string_view flag_value;
+        if (const auto status =
+                consume_value_flag(arg, index, argc, argv, "--nnue", "", flag_value);
+            status != ValueFlagStatus::kNotMatched) {
+            if (status == ValueFlagStatus::kMissing) {
+                std::cerr << "koi: missing path for --nnue.\n";
+                return 2;
+            }
+            cli_nnue = true;
+            set_environment_value("KOI_NNUE_PATH", flag_value);
+            set_environment_value("KOI_EVALUATOR", "nnue");
+            continue;
+        }
+        if (const auto status =
+                consume_value_flag(arg, index, argc, argv, "--book", "", flag_value);
+            status != ValueFlagStatus::kNotMatched) {
+            if (status == ValueFlagStatus::kMissing) {
+                std::cerr << "koi: missing path for --book.\n";
+                return 2;
+            }
+            out.book_path = std::string(flag_value);
+            set_environment_value("KOI_CLI_BOOK_PATH", *out.book_path);
+            continue;
+        }
+        if (const auto status =
+                consume_value_flag(arg, index, argc, argv, "--syzygy", "", flag_value);
+            status != ValueFlagStatus::kNotMatched) {
+            if (status == ValueFlagStatus::kMissing) {
+                std::cerr << "koi: missing path for --syzygy.\n";
+                return 2;
+            }
+            out.syzygy_path = std::string(flag_value);
+            set_environment_value("KOI_CLI_SYZYGY_PATH", *out.syzygy_path);
+            continue;
+        }
+        if (const auto status =
+                consume_value_flag(arg, index, argc, argv, "--cmd", "-c", flag_value);
+            status != ValueFlagStatus::kNotMatched) {
+            if (status == ValueFlagStatus::kMissing) {
+                std::cerr << "koi: missing command for --cmd.\n";
+                return 2;
+            }
+            append_cli_command(out, flag_value);
+            continue;
+        }
+        if (const auto status =
+                consume_value_flag(arg, index, argc, argv, "--protocol", "", flag_value);
+            status != ValueFlagStatus::kNotMatched) {
+            if (status == ValueFlagStatus::kMissing) {
+                std::cerr << "koi: missing argument for --protocol (expected uci, usi, "
+                             "ucci, ucicyclone, or xboard).\n";
+                return 2;
+            }
+            if (!is_valid_protocol(flag_value)) {
+                std::cerr << "koi: unknown protocol '" << flag_value
+                          << "' (supported: uci, usi, ucci, ucicyclone, xboard).\n";
+                return 2;
+            }
+            out.initial_protocol = std::string(flag_value);
+            set_environment_value("KOI_PROTOCOL", flag_value);
+            continue;
+        }
+        if (arg == "--hash" || arg.starts_with("--hash=") ||
+            arg == "--threads" || arg.starts_with("--threads=")) {
+            if (const auto exit_code = parse_hash_or_threads_flag(
+                    arg, index, argc, argv, max_bench_threads, out);
+                exit_code.has_value()) {
+                return exit_code;
+            }
+            continue;
+        }
+
+        std::cerr << "koi: unknown option '" << arg
+                  << "' (supported: version/--version, help/--help, --engine-json, "
+                     "--protocol <name>, --hash <mb>, --threads <n>, -c/--cmd <command>, "
+                     "--hce, --nnue <path>, --book <path>, --syzygy <path>, "
+                     "bench [depth [hash [threads]]], speedtest [threads [hash [seconds]]], "
+                     "compiler, nnue [path], eval [fen], options, perft <depth|--suite> [fen], "
+                     "d [fen], fen [fen], epd [fen], key [fen], moves [--san] [fen], "
+                     "history [fen], pgn [fen], flip [fen], book [fen], "
+                     "tb [fen], see <move> [fen]).\n";
+        return 2;
+    }
+
+    if (cli_hce && cli_nnue) {
+        std::cerr << "koi: --hce and --nnue cannot be combined.\n";
+        return 2;
+    }
+
+    if (!out.initial_protocol.has_value()) {
+        if (const char* env_protocol = std::getenv("KOI_PROTOCOL");
+            env_protocol != nullptr && *env_protocol != '\0' &&
+            is_valid_protocol(env_protocol)) {
+            out.initial_protocol = env_protocol;
+        }
+    }
+    restore_env_bounded_uint(out.initial_hash_mb, "KOI_CLI_HASH", 1ULL, kMaximumBenchHashMb);
+    restore_env_bounded_uint(out.initial_threads, "KOI_CLI_THREADS", 1ULL, max_bench_threads);
+    if (emit_engine_json) {
+        write_engine_json(argc, argv, version, out.initial_threads.value_or(1),
+                          out.initial_hash_mb.value_or(512));
+        return 0;
+    }
+    if (bench_from_cli) {
+        if (!bench_hash_explicit && out.initial_hash_mb.has_value()) {
+            out.bench_hash_mb = *out.initial_hash_mb;
+            set_environment_value("KOI_BENCH_HASH", std::to_string(out.bench_hash_mb));
+        }
+        if (!bench_threads_explicit && out.initial_threads.has_value()) {
+            out.bench_threads = *out.initial_threads;
+            set_environment_value("KOI_BENCH_THREADS", std::to_string(out.bench_threads));
+        }
+    }
+    if (speedtest_from_cli) {
+        if (!speedtest_threads_explicit && out.initial_threads.has_value()) {
+            out.speedtest_threads = *out.initial_threads;
+            set_environment_value("KOI_SPEEDTEST_THREADS",
+                                  std::to_string(out.speedtest_threads));
+        }
+        if (!speedtest_hash_explicit && out.initial_hash_mb.has_value()) {
+            out.speedtest_hash_mb = *out.initial_hash_mb;
+            set_environment_value("KOI_SPEEDTEST_HASH", std::to_string(out.speedtest_hash_mb));
+        }
+    }
+    restore_deferred_subcommand_env(out, max_bench_threads);
+    if (!out.commands.empty() && has_one_shot_subcommand(out)) {
         std::cerr << "koi: --cmd cannot be combined with one-shot subcommands.\n";
         return 2;
     }
@@ -765,135 +999,23 @@ std::optional<int> run_zero_network_cli_command(
         return 0;
     }
     if (options.nnue_info) {
-        const std::filesystem::path engine_directory = executable_directory(argc, argv);
-        const std::filesystem::path target_path =
-            resolve_boot_nnue_path(engine_directory, options.nnue_info_path).path;
-        if (target_path.empty()) {
-            std::cerr << "koi: no NNUE network found to inspect "
-                         "(pass a path or set KOI_NNUE_PATH).\n";
-            return 2;
-        }
-        const auto loaded = NnueLoader::load_file(target_path);
-        if (!loaded.has_value()) {
-            std::cerr << "koi: invalid NNUE network '" << path_to_utf8(target_path) << "' ("
-                      << loaded.error().message << ").\n";
-            return 2;
-        }
-        const std::string display_name = target_path.filename().empty()
-            ? path_to_utf8(target_path)
-            : path_to_utf8(target_path.filename());
-        std::cout << detail::format_nnue_info(display_name, *loaded) << std::flush;
-        return 0;
+        return run_nnue_info_command(options, argc, argv);
     }
     if (options.pgn || options.history) {
-        detail::ParsedCliPosition parsed{GameState::startpos(), {}, GameState::startpos()};
-        if (options.inspect_fen.has_value()) {
-            std::string error;
-            const auto resolved =
-                detail::parse_cli_position_with_history(*options.inspect_fen, error);
-            if (!resolved.has_value()) {
-                std::cerr << "koi: " << error << '\n';
-                return 2;
-            }
-            parsed = *resolved;
-        }
-        std::cout << (options.pgn ? detail::format_pgn(parsed.origin, parsed.moves)
-                                  : detail::format_move_history(parsed.origin, parsed.moves))
-                  << std::flush;
-        return 0;
+        return run_position_history_command(options);
     }
     if (options.display || options.fen || options.epd || options.key || options.moves ||
         options.flip) {
-        const std::optional<GameState> root = resolve_cli_position(options.inspect_fen);
-        if (!root.has_value()) {
-            return 2;
-        }
-        if (options.flip) {
-            if (root->in_check()) {
-                std::cerr << "koi: flip rejected: position cannot legally switch sides.\n";
-                return 2;
-            }
-            const std::optional<std::string> flipped = detail::flip_position_fen(root->fen());
-            if (!flipped.has_value() || !GameState::from_fen(*flipped).has_value()) {
-                std::cerr << "koi: flip rejected: position cannot legally switch sides.\n";
-                return 2;
-            }
-            std::cout << *flipped << '\n' << std::flush;
-            return 0;
-        }
-        if (options.display) {
-            std::cout << detail::format_ascii_board(*root) << std::flush;
-        } else if (options.fen) {
-            std::cout << root->fen() << '\n' << std::flush;
-        } else if (options.epd) {
-            std::cout << detail::format_epd(*root) << std::flush;
-        } else if (options.key) {
-            std::cout << detail::format_key_info(*root) << std::flush;
-        } else {
-            std::cout << (options.moves_san ? detail::format_legal_moves_san(*root)
-                                            : detail::format_legal_moves(*root))
-                      << std::flush;
-        }
-        return 0;
+        return run_position_inspect_command(options);
     }
     if (options.see_move.has_value()) {
-        const std::optional<GameState> root = resolve_cli_position(options.inspect_fen);
-        if (!root.has_value()) {
-            return 2;
-        }
-        const std::optional<Move> move = detail::parse_move_uci_or_san(*root, *options.see_move);
-        if (!move.has_value() || !root->is_legal(*move)) {
-            std::cerr << "koi: illegal move '" << *options.see_move << "' for see.\n";
-            return 2;
-        }
-        const int gain = detail::static_exchange_gain(*root, *move);
-        std::cout << detail::format_see_result(move->uci(), gain) << std::flush;
-        return 0;
+        return run_see_command(options);
     }
     if (options.book) {
-        const std::optional<GameState> root = resolve_cli_position(options.inspect_fen);
-        if (!root.has_value()) {
-            return 2;
-        }
-        const std::filesystem::path engine_directory = executable_directory(argc, argv);
-        std::filesystem::path book_path;
-        bool book_usable = false;
-        if (options.book_path.has_value()) {
-            book_path = resolve_cli_asset_path(*options.book_path, engine_directory, false);
-            book_usable = OpeningBook::is_usable_file(book_path) &&
-                static_cast<bool>(std::ifstream(book_path, std::ios::binary));
-        } else if (const auto discovered = discover_opening_book(engine_directory);
-                   discovered.has_value()) {
-            book_path = *discovered;
-            book_usable = true;
-        }
-        if (book_usable) {
-            OpeningBook book(engine_directory);
-            book.set_file(book_path);
-            std::cout << detail::format_book_entries(path_to_utf8(book_path.filename()),
-                                                     book.probe_all(*root))
-                      << std::flush;
-        } else {
-            std::cout << "Opening book : unavailable\n" << std::flush;
-        }
-        return 0;
+        return run_book_command(options, argc, argv);
     }
     if (options.tb) {
-        const std::optional<GameState> root = resolve_cli_position(options.inspect_fen);
-        if (!root.has_value()) {
-            return 2;
-        }
-        const std::filesystem::path engine_directory = executable_directory(argc, argv);
-        const std::filesystem::path tb_path = options.syzygy_path.has_value()
-            ? resolve_cli_asset_path(*options.syzygy_path, engine_directory, true)
-            : discover_syzygy_directory(engine_directory).value_or(std::filesystem::path{});
-        if (!tb_path.empty() && is_usable_syzygy_path(tb_path)) {
-            SyzygyTablebase tb(tb_path);
-            std::cout << detail::format_syzygy_probe(&tb, *root) << std::flush;
-        } else {
-            std::cout << detail::format_syzygy_probe(nullptr, *root) << std::flush;
-        }
-        return 0;
+        return run_tb_command(options, argc, argv);
     }
     if (options.perft_suite) {
         const detail::PerftSuiteReport report = detail::run_perft_suite();
@@ -904,39 +1026,7 @@ std::optional<int> run_zero_network_cli_command(
         return report.passed == report.total ? 0 : 1;
     }
     if (options.perft_depth.has_value()) {
-        const std::optional<GameState> resolved = resolve_cli_position(options.perft_fen);
-        if (!resolved.has_value()) {
-            return 2;
-        }
-        GameState root = *resolved;
-        root.detach_mirror();
-        std::array<Move, kMaximumLegalMoves> legal_moves{};
-        const std::size_t move_count =
-            std::min(root.legal_moves_into(legal_moves), legal_moves.size());
-        const auto started = std::chrono::steady_clock::now();
-        std::uint64_t total = 0;
-        std::vector<std::pair<Move, std::uint64_t>> counts;
-        counts.reserve(move_count);
-        for (std::size_t index = 0; index < move_count; ++index) {
-            const Move& move = legal_moves[index];
-            GameState child = root;
-            if (!child.make_move(move)) {
-                continue;
-            }
-            const std::uint64_t nodes = perft(child, *options.perft_depth - 1);
-            total += nodes;
-            counts.emplace_back(move, nodes);
-        }
-        const auto elapsed_ms = std::max<std::int64_t>(
-            1, std::chrono::duration_cast<std::chrono::milliseconds>(
-                   std::chrono::steady_clock::now() - started)
-                   .count());
-        for (const std::string& line :
-             detail::format_perft_divide_lines(counts, total, elapsed_ms)) {
-            std::cout << "info string " << line << '\n';
-        }
-        std::cout << std::flush;
-        return 0;
+        return run_perft_divide_command(options);
     }
     return std::nullopt;
 }
