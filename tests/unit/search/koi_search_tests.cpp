@@ -5525,6 +5525,48 @@ void test_analyze_and_annotate_move_and_game_with_search_service() {
             "trapped-rook desperado capture must not be flagged as a sacrifice or brilliant");
 }
 
+void test_knn_vs_k_finds_mate_and_avoids_mating_blunder() {
+    auto evaluator = std::make_shared<koi::test::MaterialEvaluator>();
+    koi::SearchService service(evaluator, {}, 8);
+
+    koi::SearchLimits limits;
+    limits.depth = 4;
+    koi::SearchOptions options;
+    options.threads = 1;
+
+    // White has mate in 1 via d5c7# (Na6 guards b8, Kb6 guards a7/b7);
+    // playing a6c7+ instead lets Black escape to b8.
+    const koi::GameState mate_in_one = require_state("k7/8/NK6/3N4/8/8/8/8 w - - 0 1");
+    koi::SearchResult mate_result{};
+    {
+        koi::SearchEventSink sink;
+        sink.on_complete = [&mate_result](const koi::SearchResult& completed) {
+            mate_result = completed;
+        };
+        service.start(mate_in_one, limits, std::move(sink), options).wait();
+    }
+    require(mate_result.completed_depth >= 1 &&
+                mate_result.best_move.has_value() &&
+                mate_result.best_move->uci() == "d5c7" &&
+                mate_result.mate.has_value() && *mate_result.mate == 1,
+            "KNN vs K must search normally and find mate in 1 (d5c7#)");
+
+    // Black is in check with two legal moves: b8a8 walks into d5c7# while b8c8 escapes.
+    const koi::GameState avoid_mate = require_state("1k6/8/NK6/3N4/8/8/8/8 b - - 0 1");
+    koi::SearchResult escape_result{};
+    {
+        koi::SearchEventSink sink;
+        sink.on_complete = [&escape_result](const koi::SearchResult& completed) {
+            escape_result = completed;
+        };
+        service.start(avoid_mate, limits, std::move(sink), options).wait();
+    }
+    require(escape_result.completed_depth >= 2 &&
+                escape_result.best_move.has_value() &&
+                escape_result.best_move->uci() == "b8c8",
+            "bare king facing KNN must search and avoid walking into mate in 1 (b8c8, not b8a8)");
+}
+
 int main(int argc, char** argv) {
     const std::vector<koi::test::TestCase> tests{
         {"classical evaluator", test_evaluator_returns_material_and_pst_from_requested_perspective},
@@ -5681,6 +5723,8 @@ int main(int argc, char** argv) {
         {"move annotation search and game", test_analyze_and_annotate_move_and_game_with_search_service},
         {"MultiPV widens selective per-move aspiration bounds",
          test_multipv_widens_selective_per_move_aspiration_bounds},
+        {"KNN vs K mate-in-1 detection and avoidance",
+         test_knn_vs_k_finds_mate_and_avoids_mating_blunder},
     };
 
     // Every prior known failure now runs as an ordinary fatal behavior test.

@@ -242,7 +242,7 @@ automatic results:
 | `claimable_fifty_move` | Halfmove clock ≥ 100, not checkmate, and not under a suppressed null-move history | Claimable, same as above |
 | `automatic_fivefold` | Same position occurred at least 5 times, not checkmate | Automatic terminal draw |
 | `automatic_seventy_five_move` | Halfmove clock ≥ 150, not checkmate | Automatic terminal draw |
-| `dead_position` | Insufficient material, or the one recognized locked-pawn-wall pattern | Automatic terminal draw |
+| `dead_position` | Provably mate-free insufficient material (K vs K, KN vs K, KB vs K, or same-colored bishops only) | Automatic terminal draw |
 
 Details (`src/koi/position.cpp`):
 
@@ -255,10 +255,11 @@ Details (`src/koi/position.cpp`):
   **automatic** at 150 halfmoves. The 75-move rule takes precedence in
   `draw_status` before fivefold; fivefold before fifty-move claim; fifty-move
   claim before threefold claim.
-- `is_dead_position()` is deliberately narrow: it recognizes insufficient
-  material (no pawns/rooks/queens and at most one minor, or only same-colored
-  bishops) and exactly one documented 14-piece locked pawn wall, with a legal
-  en-passant capture as an exception.
+- `is_dead_position()` is deliberately narrow and matches FIDE 5.2.2
+  insufficient material: no pawns/rooks/queens and at most one minor piece in
+  total, or only bishops all standing on the same square color. Positions with
+  legal helpmates (such as KNN vs K or locked pawn chains with mobile bishops)
+  remain live so checkmate detection and search are never bypassed.
 - Claimable draws are never promoted to terminal by `is_terminal()`; automatic
   draws and dead positions are. At the root (`ply == 0`), `SearchContext` seeds
   the node score with `draw_value` and may improve on it with a legal move; at

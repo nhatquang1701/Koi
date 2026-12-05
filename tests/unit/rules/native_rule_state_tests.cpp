@@ -171,6 +171,29 @@ void test_move_clock_checkmate_and_dead_position_rules() {
     require(kings.is_dead_position() && kings.draw_status() == koi::DrawStatus::dead_position &&
                 kings.is_terminal(), "king versus king must be a dead position");
 
+    const GameState kn_vs_k = require_state("4k3/8/8/8/8/8/8/4K1N1 w - - 0 1");
+    require(kn_vs_k.is_dead_position() && kn_vs_k.draw_status() == koi::DrawStatus::dead_position,
+            "KN vs K must be a dead position");
+    const GameState same_bishops = require_state("8/8/4k3/8/2b5/8/4K3/3B4 w - - 0 1");
+    require(same_bishops.is_dead_position() &&
+                same_bishops.draw_status() == koi::DrawStatus::dead_position,
+            "same-colored bishops must be a dead position");
+    const GameState opp_bishops = require_state("8/8/4k3/8/3B4/8/4K3/3b4 w - - 0 1");
+    require(!opp_bishops.is_dead_position() && !opp_bishops.is_terminal(),
+            "opposite-colored bishops must stay live");
+    const GameState kn_vs_kn = require_state("4k3/8/8/8/8/8/3n4/3NK3 w - - 0 1");
+    require(!kn_vs_kn.is_dead_position() && !kn_vs_kn.is_terminal(),
+            "KN vs KN must stay live");
+    const GameState knn_vs_k = require_state("8/8/8/8/8/8/8/KNN4k w - - 0 1");
+    require(!knn_vs_k.is_dead_position() && knn_vs_k.draw_status() == koi::DrawStatus::none &&
+                !knn_vs_k.is_terminal(),
+            "KNN vs K has legal helpmates under FIDE 5.2.2 and must stay live");
+    const GameState knn_mate = require_state("k7/2N5/NK6/8/8/8/8/8 b - - 0 1");
+    require(!knn_mate.is_dead_position() && !knn_mate.is_forced_draw() &&
+                knn_mate.draw_status() == koi::DrawStatus::none && knn_mate.in_check() &&
+                !knn_mate.has_legal_move() && knn_mate.is_terminal(),
+            "a legal KNN vs K checkmate must not be classified as a dead-position draw");
+
     const GameState locked = require_state(
         "8/2b1k3/7p/p1p1p2P/PpP1P3/1P1BK3/8/8 w - - 0 1");
     // The bishops can leave their diagonals and a legal helpmate exists

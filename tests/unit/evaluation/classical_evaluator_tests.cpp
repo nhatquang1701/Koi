@@ -257,8 +257,21 @@ void test_trace_matches_evaluate_across_positions() {
             "active middlegame trace must populate phase, tempo, and non-insufficient flag");
     const koi::ClassicalEvalTrace ins =
         evaluator.trace(state_from_fen("4k3/8/8/8/8/8/8/4K3 w - - 0 1"));
-    require(ins.insufficient_material && ins.total_white_cp == 0,
+    require(ins.insufficient_material && !ins.opposite_bishop_draw && ins.total_white_cp == 0,
             "insufficient material trace flag and zero score must be set");
+    const koi::ClassicalEvalTrace same_bishops =
+        evaluator.trace(state_from_fen("8/8/4k3/8/2b5/8/4K3/3B4 w - - 0 1"));
+    require(same_bishops.insufficient_material && !same_bishops.opposite_bishop_draw &&
+                same_bishops.total_white_cp == 0,
+            "same-colored bishops must report insufficient material");
+    const koi::ClassicalEvalTrace opp_bishops =
+        evaluator.trace(state_from_fen("8/8/4k3/8/3B4/8/4K3/3b4 w - - 0 1"));
+    require(!opp_bishops.insufficient_material && opp_bishops.opposite_bishop_draw,
+            "opposite-colored bishops must reach the damping branch rather than insufficient material");
+    const koi::ClassicalEvalTrace kn_vs_kn =
+        evaluator.trace(state_from_fen("4k3/8/8/8/8/8/3n4/3NK3 w - - 0 1"));
+    require(!kn_vs_kn.insufficient_material && !kn_vs_kn.opposite_bishop_draw,
+            "KN vs KN must not be treated as insufficient material");
 }
 
 } // namespace

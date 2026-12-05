@@ -2366,13 +2366,8 @@ public:
         if (static_cast<int>(std::popcount(knights | bishops)) <= 1) {
             return true;
         }
-        // KNN vs K cannot mate: two knights of one colour and no other
-        // non-king material is a dead position.
-        if (bishops == 0 && std::popcount(knights) == 2 &&
-            (std::popcount(state.piece_bitboards[0][knight]) == 2 ||
-             std::popcount(state.piece_bitboards[1][knight]) == 2)) {
-            return true;
-        }
+        // Under FIDE Laws of Chess 5.2.2, KNN vs K is not a dead position
+        // because legal helpmates exist (e.g. k7/2N5/NK6/8/8/8/8/8 b - - 0 1).
         if (knights != 0) {
             return false;
         }

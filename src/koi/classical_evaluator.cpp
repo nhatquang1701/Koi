@@ -972,21 +972,28 @@ struct EvalBoard {
 }
 
 [[nodiscard]] bool insufficient_material(const EvalBoard& eval) noexcept {
-    for (std::size_t color = 0; color < 2; ++color) {
-        const std::uint64_t non_king = eval.colors[color] &
-            ~eval.pieces[color][type_index(PieceType::king)];
-        const std::uint64_t pawns = eval.pieces[color][type_index(PieceType::pawn)];
-        const std::uint64_t rooks = eval.pieces[color][type_index(PieceType::rook)];
-        const std::uint64_t queens = eval.pieces[color][type_index(PieceType::queen)];
-        if (pawns != 0 || rooks != 0 || queens != 0) {
-            return false;
-        }
-        const int minors = std::popcount(non_king);
-        if (minors > 1) {
-            return false;
-        }
+    constexpr std::uint64_t kDarkSquares = 0xAA55AA55AA55AA55ULL;
+    if ((eval.pieces[kWhite][type_index(PieceType::pawn)] |
+         eval.pieces[kBlack][type_index(PieceType::pawn)] |
+         eval.pieces[kWhite][type_index(PieceType::rook)] |
+         eval.pieces[kBlack][type_index(PieceType::rook)] |
+         eval.pieces[kWhite][type_index(PieceType::queen)] |
+         eval.pieces[kBlack][type_index(PieceType::queen)]) != 0) {
+        return false;
     }
-    return true;
+    const std::uint64_t knights =
+        eval.pieces[kWhite][type_index(PieceType::knight)] |
+        eval.pieces[kBlack][type_index(PieceType::knight)];
+    const std::uint64_t bishops =
+        eval.pieces[kWhite][type_index(PieceType::bishop)] |
+        eval.pieces[kBlack][type_index(PieceType::bishop)];
+    if (std::popcount(knights | bishops) <= 1) {
+        return true;
+    }
+    if (knights != 0) {
+        return false;
+    }
+    return (bishops & kDarkSquares) == 0 || (bishops & ~kDarkSquares) == 0;
 }
 
 [[nodiscard]] bool opposite_bishop_draw(const EvalBoard& eval) noexcept {
