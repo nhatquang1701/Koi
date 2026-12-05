@@ -2,13 +2,14 @@
 # Windows x64 builds use CMake + Ninja directly (`cmake --preset windows-release`).
 
 UNAME_S := $(shell uname -s)
+UNAME_M := $(shell uname -m)
 BUILD_DIR ?= build/make-release
 ASAN_DIR := $(BUILD_DIR)-asan
 PGO_GEN_DIR := $(BUILD_DIR)-pgo-gen
 PGO_DATA_DIR := $(BUILD_DIR)-pgo-data
 JOBS ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 EXE ?=
-EVALFILE ?= $(firstword $(wildcard artifacts/networks/koi-v11-*.nnue artifacts/networks/koi-v10-*.nnue artifacts/networks/koi-v9-*.nnue))
+EVALFILE ?= $(firstword $(wildcard artifacts/networks/koi-v12-*.nnue artifacts/networks/koi-v11-*.nnue artifacts/networks/koi-v10-*.nnue artifacts/networks/koi-v9-*.nnue))
 FEN ?=
 HASH ?=
 THREADS ?=
@@ -26,9 +27,28 @@ FEN_ARG = $(if $(FEN),"$(FEN)",)
 
 ifeq ($(UNAME_S),Darwin)
   CMAKE_FLAGS := -DCMAKE_BUILD_TYPE=Release -DKOI_BUILD_MODULES=OFF -DKOI_STATIC_RUNTIME=OFF
+  ENGINE_TARGETS := koi
 else
   CMAKE_FLAGS := -DCMAKE_BUILD_TYPE=Release -DKOI_BUILD_MODULES=OFF
+  ifneq ($(filter x86_64 amd64 AMD64,$(UNAME_M)),)
+    ENGINE_TARGETS := koi koi_avx2 koi_avx512
+  else
+    ENGINE_TARGETS := koi
+  endif
 endif
+
+define INSTALL_EXE
+@if [ -n "$(EXE)" ]; then \
+  SRC="$(BUILD_DIR)/koi"; \
+  ISA=$$("$(BUILD_DIR)/koi" compiler 2>/dev/null | sed -n 's/^SIMD \/ ISA[[:space:]]*:[[:space:]]*//p' | head -n 1); \
+  if echo "$$ISA" | grep -q "AVX-512" && [ -x "$(BUILD_DIR)/koi-avx512" ]; then \
+    SRC="$(BUILD_DIR)/koi-avx512"; \
+  elif echo "$$ISA" | grep -q "AVX2" && [ -x "$(BUILD_DIR)/koi-avx2" ]; then \
+    SRC="$(BUILD_DIR)/koi-avx2"; \
+  fi; \
+  cp "$$SRC" "$(EXE)" && chmod +x "$(EXE)"; \
+fi
+endef
 
 .PHONY: all release tools profile-build bench speedtest eval nnue options engine-json version compiler perft perft-suite d epd history pgn smoke test asan docs clean help
 
@@ -36,19 +56,19 @@ all: release
 
 release:
 	cmake -S . -B "$(BUILD_DIR)" $(GENERATOR) $(CMAKE_FLAGS)
-	cmake --build "$(BUILD_DIR)" --config Release --target koi -j "$(JOBS)"
-	@if [ -n "$(EXE)" ]; then cp "$(BUILD_DIR)/koi" "$(EXE)" && chmod +x "$(EXE)"; fi
+	cmake --build "$(BUILD_DIR)" --config Release --target $(ENGINE_TARGETS) -j "$(JOBS)"
+	$(INSTALL_EXE)
 
 tools:
 	cmake -S . -B "$(BUILD_DIR)" $(GENERATOR) $(CMAKE_FLAGS)
-	cmake --build "$(BUILD_DIR)" --config Release --target koi koi_bench koi_perft koi_replay koi_eval_features koi_nnue_fixture -j "$(JOBS)"
+	cmake --build "$(BUILD_DIR)" --config Release --target $(ENGINE_TARGETS) koi_bench koi_perft koi_replay koi_eval_features koi_nnue_fixture -j "$(JOBS)"
 
 profile-build:
 	rm -rf "$(PGO_GEN_DIR)" "$(PGO_DATA_DIR)"
 	mkdir -p "$(PGO_DATA_DIR)"
 	@PGO_DATA_ABS=$$(cd "$(PGO_DATA_DIR)" && pwd); \
 	cmake -S . -B "$(PGO_GEN_DIR)" $(GENERATOR) $(CMAKE_FLAGS) -DKOI_PGO=generate -DKOI_PGO_PROFILE_FILE="$$PGO_DATA_ABS" && \
-	cmake --build "$(PGO_GEN_DIR)" --config Release --target koi -j "$(JOBS)" && \
+	cmake --build "$(PGO_GEN_DIR)" --config Release --target $(ENGINE_TARGETS) -j "$(JOBS)" && \
 	LLVM_PROFILE_FILE="$$PGO_DATA_ABS/koi-%p.profraw" "$(PGO_GEN_DIR)/koi" $(EVAL_ARGS) bench "$(PGO_BENCH_DEPTH)" "$(BENCH_HASH)" "$(BENCH_THREADS)" && \
 	COMPILER_ID=$$(cat "$(PGO_GEN_DIR)"/CMakeFiles/*/CMakeCXXCompiler.cmake 2>/dev/null | sed -n 's/^set(CMAKE_CXX_COMPILER_ID "\([^"]*\)").*/\1/p' | head -n 1); \
 	COMPILER_BIN=$$(cat "$(PGO_GEN_DIR)"/CMakeFiles/*/CMakeCXXCompiler.cmake 2>/dev/null | sed -n 's/^set(CMAKE_CXX_COMPILER "\([^"]*\)").*/\1/p' | head -n 1); \
@@ -67,8 +87,8 @@ profile-build:
 	fi && \
 	rm -rf "$(BUILD_DIR)" && \
 	cmake -S . -B "$(BUILD_DIR)" $(GENERATOR) $(CMAKE_FLAGS) -DKOI_PGO=use -DKOI_PGO_PROFILE_FILE="$$PGO_ARG" && \
-	cmake --build "$(BUILD_DIR)" --config Release --target koi -j "$(JOBS)" && \
-	if [ -n "$(EXE)" ]; then cp "$(BUILD_DIR)/koi" "$(EXE)" && chmod +x "$(EXE)"; fi
+	cmake --build "$(BUILD_DIR)" --config Release --target $(ENGINE_TARGETS) -j "$(JOBS)"
+	$(INSTALL_EXE)
 
 bench: release
 	@"$(BUILD_DIR)/koi" $(EVAL_ARGS) bench "$(BENCH_DEPTH)" "$(BENCH_HASH)" "$(BENCH_THREADS)"
