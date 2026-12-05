@@ -315,7 +315,7 @@ void test_v2_golden_vector_and_inference_paths() {
     std::fill(network.hidden_bias.begin(), network.hidden_bias.end(), std::int32_t{0});
     std::fill(network.bottleneck_weights.begin(), network.bottleneck_weights.end(), std::int8_t{0});
     std::fill(network.bottleneck_bias.begin(), network.bottleneck_bias.end(), std::int32_t{0});
-    std::fill(network.output_weights.begin(), network.output_weights.end(), std::int32_t{0});
+    std::fill(network.output_weights.begin(), network.output_weights.end(), std::int8_t{0});
     network.output_bias = 5;
 
     constexpr std::size_t hidden = 256;
@@ -357,7 +357,7 @@ void test_avx2_compatible_path_preserves_wide_accumulation() {
     std::fill(network.hidden_bias.begin(), network.hidden_bias.end(), std::int32_t{0});
     std::fill(network.bottleneck_weights.begin(), network.bottleneck_weights.end(), std::int8_t{0});
     std::fill(network.bottleneck_bias.begin(), network.bottleneck_bias.end(), std::int32_t{0});
-    std::fill(network.output_weights.begin(), network.output_weights.end(), std::int32_t{0});
+    std::fill(network.output_weights.begin(), network.output_weights.end(), std::int8_t{0});
     network.hidden_bias[0] = std::numeric_limits<std::int32_t>::max();
     network.feature_weights[8U * 256U] = 1;
     network.bottleneck_weights[0] = 1;
@@ -392,7 +392,7 @@ void test_v3_shift_explicit_inference_and_container() {
     std::fill(network.hidden_bias.begin(), network.hidden_bias.end(), std::int32_t{0});
     std::fill(network.bottleneck_weights.begin(), network.bottleneck_weights.end(), std::int8_t{0});
     std::fill(network.bottleneck_bias.begin(), network.bottleneck_bias.end(), std::int32_t{0});
-    std::fill(network.output_weights.begin(), network.output_weights.end(), std::int32_t{0});
+    std::fill(network.output_weights.begin(), network.output_weights.end(), std::int8_t{0});
     network.output_bias = 0;
     network.manifest.version = koi::kKoiNnuePerspectiveV3FormatVersion;
     network.hidden_shift = 7;
@@ -481,10 +481,10 @@ int reference_v4_score(const koi::NnueNetwork& network,
 
 void test_v4_golden_pair_product_score() {
     koi::NnueNetwork network = koi::test::synthetic_network_v4();
-    std::fill(network.feature_weights.begin(), network.feature_weights.end(), 0);
-    std::fill(network.hidden_bias.begin(), network.hidden_bias.end(), 0);
-    std::fill(network.bottleneck_weights.begin(), network.bottleneck_weights.end(), 0);
-    std::fill(network.bottleneck_bias.begin(), network.bottleneck_bias.end(), 0);
+    std::fill(network.feature_weights.begin(), network.feature_weights.end(), std::int16_t{0});
+    std::fill(network.hidden_bias.begin(), network.hidden_bias.end(), std::int32_t{0});
+    std::fill(network.bottleneck_weights.begin(), network.bottleneck_weights.end(), std::int8_t{0});
+    std::fill(network.bottleneck_bias.begin(), network.bottleneck_bias.end(), std::int32_t{0});
     const koi::EvaluationFeatures features =
         koi::EvaluationFeatureExtractor::extract(koi::GameState::startpos());
     const koi::NnueSparseFeaturesV4 sparse =
@@ -598,10 +598,10 @@ void test_v4_inference_paths_agree_on_random_weights() {
 
 void test_v4_piece_count_bucket_selects_the_head() {
     koi::NnueNetwork network = koi::test::synthetic_network_v4();
-    std::fill(network.feature_weights.begin(), network.feature_weights.end(), 0);
-    std::fill(network.hidden_bias.begin(), network.hidden_bias.end(), 0);
-    std::fill(network.bottleneck_weights.begin(), network.bottleneck_weights.end(), 0);
-    std::fill(network.bottleneck_bias.begin(), network.bottleneck_bias.end(), 0);
+    std::fill(network.feature_weights.begin(), network.feature_weights.end(), std::int16_t{0});
+    std::fill(network.hidden_bias.begin(), network.hidden_bias.end(), std::int32_t{0});
+    std::fill(network.bottleneck_weights.begin(), network.bottleneck_weights.end(), std::int8_t{0});
+    std::fill(network.bottleneck_bias.begin(), network.bottleneck_bias.end(), std::int32_t{0});
     constexpr std::size_t kHidden = 32;
     network.hidden_bias[0] = 100;
     network.hidden_bias[kHidden / 2U] = 100;
@@ -628,10 +628,10 @@ void test_v4_piece_count_bucket_selects_the_head() {
 
 void test_v4_wide_accumulation_preserves_clipping() {
     koi::NnueNetwork network = koi::test::synthetic_network_v4();
-    std::fill(network.feature_weights.begin(), network.feature_weights.end(), 0);
-    std::fill(network.hidden_bias.begin(), network.hidden_bias.end(), 0);
-    std::fill(network.bottleneck_weights.begin(), network.bottleneck_weights.end(), 0);
-    std::fill(network.bottleneck_bias.begin(), network.bottleneck_bias.end(), 0);
+    std::fill(network.feature_weights.begin(), network.feature_weights.end(), std::int16_t{0});
+    std::fill(network.hidden_bias.begin(), network.hidden_bias.end(), std::int32_t{0});
+    std::fill(network.bottleneck_weights.begin(), network.bottleneck_weights.end(), std::int8_t{0});
+    std::fill(network.bottleneck_bias.begin(), network.bottleneck_bias.end(), std::int32_t{0});
     constexpr std::size_t kHidden = 32;
     network.hidden_bias[0] = std::numeric_limits<std::int32_t>::max();
     network.hidden_bias[1] = std::numeric_limits<std::int32_t>::min();
@@ -1830,10 +1830,10 @@ void test_v6_split_diff_shift_matches_independent_reference() {
     // bias + 2 vs 0.  (The previous extreme alternating weights saturated
     // every unit to the same 0/127 value in both heads, so the heads could
     // not be distinguished.)
-    std::fill(network.l1_weights.begin(), network.l1_weights.end(), 0);
-    std::fill(network.l1_diff_weights.begin(), network.l1_diff_weights.end(), 0);
-    std::fill(network.bottleneck_weights.begin(), network.bottleneck_weights.end(), 0);
-    std::fill(network.bottleneck_bias.begin(), network.bottleneck_bias.end(), 0);
+    std::fill(network.l1_weights.begin(), network.l1_weights.end(), std::int8_t{0});
+    std::fill(network.l1_diff_weights.begin(), network.l1_diff_weights.end(), std::int8_t{0});
+    std::fill(network.bottleneck_weights.begin(), network.bottleneck_weights.end(), std::int8_t{0});
+    std::fill(network.bottleneck_bias.begin(), network.bottleneck_bias.end(), std::int32_t{0});
     for (std::size_t index = 0; index < network.l1_bias.size(); ++index) {
         network.l1_bias[index] =
             static_cast<std::int32_t>(static_cast<int>(index * 13U) - 50);
@@ -1915,11 +1915,11 @@ void test_v6_diff_channel_is_applied() {
     // unit 1 accumulates -127 * sum(diff), so the head returns +/-127 whenever
     // the own/opponent difference is nonzero in either direction.
     koi::NnueNetwork network = koi::test::synthetic_network_v6();
-    std::fill(network.l1_weights.begin(), network.l1_weights.end(), 0);
-    std::fill(network.l1_diff_weights.begin(), network.l1_diff_weights.end(), 0);
-    std::fill(network.l1_bias.begin(), network.l1_bias.end(), 0);
-    std::fill(network.bottleneck_weights.begin(), network.bottleneck_weights.end(), 0);
-    std::fill(network.bottleneck_bias.begin(), network.bottleneck_bias.end(), 0);
+    std::fill(network.l1_weights.begin(), network.l1_weights.end(), std::int8_t{0});
+    std::fill(network.l1_diff_weights.begin(), network.l1_diff_weights.end(), std::int8_t{0});
+    std::fill(network.l1_bias.begin(), network.l1_bias.end(), std::int32_t{0});
+    std::fill(network.bottleneck_weights.begin(), network.bottleneck_weights.end(), std::int8_t{0});
+    std::fill(network.bottleneck_bias.begin(), network.bottleneck_bias.end(), std::int32_t{0});
     network.l1_shift = 0;
     network.output_shift = 0;
     constexpr std::size_t kHidden = 32;
@@ -2884,9 +2884,9 @@ void test_v10_container_round_trip_and_validation() {
 void test_v10_zero_residual_identity_and_mirror_invariance() {
     const koi::NnueNetwork net_v9 = koi::test::synthetic_network_v9(64U);
     koi::NnueNetwork net_v10_zero = koi::test::synthetic_network_v10(64U, 16U);
-    std::fill(net_v10_zero.l1_weights.begin(), net_v10_zero.l1_weights.end(), 0);
-    std::fill(net_v10_zero.l1_bias.begin(), net_v10_zero.l1_bias.end(), 0);
-    std::fill(net_v10_zero.res_out_weights.begin(), net_v10_zero.res_out_weights.end(), 0);
+    std::fill(net_v10_zero.l1_weights.begin(), net_v10_zero.l1_weights.end(), std::int8_t{0});
+    std::fill(net_v10_zero.l1_bias.begin(), net_v10_zero.l1_bias.end(), std::int32_t{0});
+    std::fill(net_v10_zero.res_out_weights.begin(), net_v10_zero.res_out_weights.end(), std::int16_t{0});
     const auto w_v9 = std::make_shared<const koi::NnueNetwork>(net_v9);
     const auto w_v10z = std::make_shared<const koi::NnueNetwork>(net_v10_zero);
     const auto w_v10 = std::make_shared<const koi::NnueNetwork>(
@@ -3094,9 +3094,9 @@ void test_v11_container_round_trip_and_validation() {
 void test_v11_zero_residual_identity_and_mirror_invariance() {
     const koi::NnueNetwork net_v10 = koi::test::synthetic_network_v10(64U, 16U);
     koi::NnueNetwork net_v11_zero_l2 = koi::test::synthetic_network_v11(64U, 16U, 16U);
-    std::fill(net_v11_zero_l2.l2_weights.begin(), net_v11_zero_l2.l2_weights.end(), 0);
-    std::fill(net_v11_zero_l2.l2_bias.begin(), net_v11_zero_l2.l2_bias.end(), 0);
-    std::fill(net_v11_zero_l2.res2_out_weights.begin(), net_v11_zero_l2.res2_out_weights.end(), 0);
+    std::fill(net_v11_zero_l2.l2_weights.begin(), net_v11_zero_l2.l2_weights.end(), std::int8_t{0});
+    std::fill(net_v11_zero_l2.l2_bias.begin(), net_v11_zero_l2.l2_bias.end(), std::int32_t{0});
+    std::fill(net_v11_zero_l2.res2_out_weights.begin(), net_v11_zero_l2.res2_out_weights.end(), std::int16_t{0});
     const auto w_v10 = std::make_shared<const koi::NnueNetwork>(net_v10);
     const auto w_v11z = std::make_shared<const koi::NnueNetwork>(net_v11_zero_l2);
     const auto w_v11 = std::make_shared<const koi::NnueNetwork>(
@@ -3971,8 +3971,17 @@ int main(int argc, char** argv) {
         emit_v6_fixture(std::filesystem::path(argv[2]));
         return 0;
     }
-    if (argc > 1 && argv[1] != nullptr) {
-        external_container_path = std::filesystem::path(argv[1]);
+    for (int index = 1; index < argc; ++index) {
+        if (argv[index] == nullptr) {
+            continue;
+        }
+        const std::string_view arg(argv[index]);
+        if (arg == "--list" || arg == "--quiet" || arg == "-q" ||
+            arg.starts_with("--filter=") || arg.starts_with("--shard=")) {
+            continue;
+        }
+        external_container_path = std::filesystem::path(arg);
+        break;
     }
 
     const std::vector<koi::test::TestCase> tests{
