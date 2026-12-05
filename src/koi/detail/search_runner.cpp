@@ -1997,28 +1997,21 @@ void apply_parallel_abort_fallback(
     }
 }
 
-void run_parallel_selective_confirmations(
-    RunnerContext& ctx, SearchContext& root_context, const int depth,
-    const bool multi_pv, const MoveMetadataList& parallel_moves,
-    std::vector<RootLine>& lines, std::vector<std::size_t>& ranked_indices) {
-    if (multi_pv || ctx.limits.search_moves_specified || root_context.aborted) {
-        return;
-    }
-
-    // Fixed-depth threaded confirmations deliberately look one or two plies
-    // deeper to choose a candidate. Retain the ordinary root lines until the
-    // selected move is refreshed at the requested horizon so deeper scores are
-    // never published under a shallower completed depth.
+struct ParallelSelectiveState {
     std::optional<std::vector<RootLine>> pre_selective_lines;
     bool needs_nominal_root_refresh = false;
-    const auto snapshot_before_selective_update = [&]() {
+
+    void snapshot(const std::vector<RootLine>& lines) {
         if (!pre_selective_lines.has_value()) {
             pre_selective_lines = lines;
         }
-    };
+    }
+};
 
-    // Pass 1: Bounded tactical lookahead for quiet moves whose immediate
-    // consequence is forcing (mirrors the serial selective path).
+void confirm_parallel_quiet_forcing(
+    RunnerContext& ctx, SearchContext& root_context, const int depth,
+    const MoveMetadataList& parallel_moves, std::vector<RootLine>& lines,
+    std::vector<std::size_t>& ranked_indices, ParallelSelectiveState& selective) {
     const bool diagnostic_fixed_depth_selective =
         ctx.limits.depth.has_value() && depth == kRootSelectiveDepth;
     const bool short_timed_selective =
@@ -2027,141 +2020,152 @@ void run_parallel_selective_confirmations(
           *ctx.limits.movetime <= kShortTimedSerialThreshold) ||
          (*ctx.limits.movetime < kShortTimedFallbackMinimum && !ctx.root.in_check())) &&
         depth + 1 == kRootSelectiveDepth;
-    if (!ctx.time_manager.should_stop(root_context.visited_nodes()) &&
-        (diagnostic_fixed_depth_selective || short_timed_selective)) {
-        const std::size_t best_candidate_index = ranked_indices.front();
-        const RootLine& shallow_best = lines[best_candidate_index];
-        const MoveMetadata& best_metadata = parallel_moves[best_candidate_index];
-        if (is_quiet_non_checking_move(best_metadata) &&
-            !mate_from_score(shallow_best.score).has_value()) {
-            const PositionFeatures root_features = ctx.root.position_features();
-            std::array<std::pair<std::size_t, MoveMetadata>, 3> candidates{};
-            std::size_t candidate_count = 0;
-            for (const std::size_t candidate_index : ranked_indices) {
-                if (candidate_index == best_candidate_index ||
-                    lines[candidate_index].score < shallow_best.score - kRootSelectiveMargin ||
-                    !lines[candidate_index].completed) {
-                    continue;
-                }
-                const MoveMetadata& metadata = parallel_moves[candidate_index];
-                if (!is_quiet_non_checking_move(metadata) ||
-                    !ctx.root.make_search_move(metadata)) {
-                    continue;
-                }
-                QuietForcingAfterView after_view;
-                build_quiet_forcing_after_view(
-                    ctx.root, root_features.side_to_move, after_view);
-                const bool forcing = quiet_move_is_forcing(
-                    root_features, ctx.root, after_view, metadata);
-                (void)ctx.root.unmake_move();
-                if (!forcing) {
-                    continue;
-                }
-                candidates[candidate_count++] = {candidate_index, metadata};
-                if (candidate_count == candidates.size()) {
-                    break;
-                }
-            }
+    if ((!diagnostic_fixed_depth_selective && !short_timed_selective) ||
+        ctx.time_manager.should_stop(root_context.visited_nodes()) ||
+        ranked_indices.empty()) {
+        return;
+    }
 
-            for (std::size_t idx = 0; idx < candidate_count; ++idx) {
-                const auto& [candidate_index, metadata] = candidates[idx];
-                if (ctx.time_manager.should_stop(root_context.visited_nodes())) {
-                    break;
-                }
-                ++root_context.stats.root_selective_candidates;
-                const SearchContext::RootVerification verification =
-                    root_context.selectively_research_root_move(
-                        ctx.root, metadata, depth + 1);
-                if (root_context.aborted) {
-                    break;
-                }
-                if (verification.authoritative &&
-                    verification.score > shallow_best.score + kRootSelectiveImprovement) {
-                    ++root_context.stats.root_selective_researches;
-                    snapshot_before_selective_update();
-                    apply_verified_root_line(lines[candidate_index], verification);
-                    needs_nominal_root_refresh = true;
-                    ranked_indices = RootCoordinator::rank(lines);
-                    break;
-                }
-            }
+    const std::size_t best_candidate_index = ranked_indices.front();
+    const RootLine& shallow_best = lines[best_candidate_index];
+    const MoveMetadata& best_metadata = parallel_moves[best_candidate_index];
+    if (!is_quiet_non_checking_move(best_metadata) ||
+        mate_from_score(shallow_best.score).has_value()) {
+        return;
+    }
+
+    const PositionFeatures root_features = ctx.root.position_features();
+    std::array<std::pair<std::size_t, MoveMetadata>, 3> candidates{};
+    std::size_t candidate_count = 0;
+    for (const std::size_t candidate_index : ranked_indices) {
+        if (candidate_index == best_candidate_index ||
+            lines[candidate_index].score < shallow_best.score - kRootSelectiveMargin ||
+            !lines[candidate_index].completed) {
+            continue;
+        }
+        const MoveMetadata& metadata = parallel_moves[candidate_index];
+        if (!is_quiet_non_checking_move(metadata) ||
+            !ctx.root.make_search_move(metadata)) {
+            continue;
+        }
+        QuietForcingAfterView after_view;
+        build_quiet_forcing_after_view(ctx.root, root_features.side_to_move, after_view);
+        const bool forcing = quiet_move_is_forcing(
+            root_features, ctx.root, after_view, metadata);
+        (void)ctx.root.unmake_move();
+        if (!forcing) {
+            continue;
+        }
+        candidates[candidate_count++] = {candidate_index, metadata};
+        if (candidate_count == candidates.size()) {
+            break;
         }
     }
 
-    // Pass 2: At fixed depth one, compare a small near-tied band of forcing
-    // moves against the quiet incumbent at a shared depth-two horizon.
-    const bool threaded_depth_one_forcing_selective =
-        ctx.limits.depth.has_value() && depth == 1;
-    if (threaded_depth_one_forcing_selective && !root_context.aborted &&
-        !ctx.time_manager.should_stop(root_context.visited_nodes()) &&
-        !ranked_indices.empty()) {
-        const std::size_t best_candidate_index = ranked_indices.front();
-        const RootLine& shallow_best = lines[best_candidate_index];
-        const MoveMetadata& best_metadata = parallel_moves[best_candidate_index];
-        if (is_quiet_non_checking_move(best_metadata) &&
-            !mate_from_score(shallow_best.score).has_value()) {
-            std::array<std::pair<std::size_t, MoveMetadata>, 3> candidates{};
-            std::size_t candidate_count = 0;
-            for (const std::size_t candidate_index : ranked_indices) {
-                if (candidate_index == best_candidate_index ||
-                    lines[candidate_index].score < shallow_best.score - kRootSelectiveMargin ||
-                    !lines[candidate_index].completed ||
-                    !is_forcing_move(parallel_moves[candidate_index])) {
-                    continue;
-                }
-                candidates[candidate_count++] = {candidate_index, parallel_moves[candidate_index]};
-                if (candidate_count == candidates.size()) {
-                    break;
-                }
-            }
-
-            if (candidate_count > 0) {
-                ++root_context.stats.root_selective_candidates;
-                const SearchContext::RootVerification incumbent_verification =
-                    root_context.selectively_research_root_move(
-                        ctx.root, best_metadata, depth + 1);
-                if (!root_context.aborted && incumbent_verification.authoritative) {
-                    const int shallow_best_score = shallow_best.score;
-                    int confirmed_score = incumbent_verification.score;
-                    std::size_t confirmed_index = best_candidate_index;
-                    snapshot_before_selective_update();
-                    apply_verified_root_line(
-                        lines[best_candidate_index], incumbent_verification);
-                    needs_nominal_root_refresh = true;
-
-                    for (std::size_t idx = 0; idx < candidate_count; ++idx) {
-                        const auto& [candidate_index, metadata] = candidates[idx];
-                        ++root_context.stats.root_selective_candidates;
-                        const SearchContext::RootVerification verification =
-                            root_context.selectively_research_root_move(
-                                ctx.root, metadata, depth + 1);
-                        if (root_context.aborted) {
-                            break;
-                        }
-                        if (!verification.authoritative) {
-                            continue;
-                        }
-                        apply_verified_root_line(lines[candidate_index], verification);
-                        if (verification.score > confirmed_score) {
-                            confirmed_score = verification.score;
-                            confirmed_index = candidate_index;
-                        }
-                    }
-                    if (!root_context.aborted) {
-                        if (confirmed_index != best_candidate_index ||
-                            confirmed_score != shallow_best_score) {
-                            ++root_context.stats.root_selective_researches;
-                        }
-                        ranked_indices = RootCoordinator::rank(lines);
-                    }
-                }
-            }
+    for (std::size_t idx = 0; idx < candidate_count; ++idx) {
+        const auto& [candidate_index, metadata] = candidates[idx];
+        if (ctx.time_manager.should_stop(root_context.visited_nodes())) {
+            break;
+        }
+        ++root_context.stats.root_selective_candidates;
+        const SearchContext::RootVerification verification =
+            root_context.selectively_research_root_move(ctx.root, metadata, depth + 1);
+        if (root_context.aborted) {
+            break;
+        }
+        if (verification.authoritative &&
+            verification.score > shallow_best.score + kRootSelectiveImprovement) {
+            ++root_context.stats.root_selective_researches;
+            selective.snapshot(lines);
+            apply_verified_root_line(lines[candidate_index], verification);
+            selective.needs_nominal_root_refresh = true;
+            ranked_indices = RootCoordinator::rank(lines);
+            break;
         }
     }
+}
 
-    // Pass 3: Re-evaluate the chosen move at the nominal iteration depth, or
-    // restore the pre-selective lines if refresh cannot finish cleanly.
-    if (!needs_nominal_root_refresh) {
+void confirm_parallel_depth_one_forcing(
+    RunnerContext& ctx, SearchContext& root_context, const int depth,
+    const MoveMetadataList& parallel_moves, std::vector<RootLine>& lines,
+    std::vector<std::size_t>& ranked_indices, ParallelSelectiveState& selective) {
+    if (!ctx.limits.depth.has_value() || depth != 1 || root_context.aborted ||
+        ctx.time_manager.should_stop(root_context.visited_nodes()) ||
+        ranked_indices.empty()) {
+        return;
+    }
+
+    const std::size_t best_candidate_index = ranked_indices.front();
+    const RootLine& shallow_best = lines[best_candidate_index];
+    const MoveMetadata& best_metadata = parallel_moves[best_candidate_index];
+    if (!is_quiet_non_checking_move(best_metadata) ||
+        mate_from_score(shallow_best.score).has_value()) {
+        return;
+    }
+
+    std::array<std::pair<std::size_t, MoveMetadata>, 3> candidates{};
+    std::size_t candidate_count = 0;
+    for (const std::size_t candidate_index : ranked_indices) {
+        if (candidate_index == best_candidate_index ||
+            lines[candidate_index].score < shallow_best.score - kRootSelectiveMargin ||
+            !lines[candidate_index].completed ||
+            !is_forcing_move(parallel_moves[candidate_index])) {
+            continue;
+        }
+        candidates[candidate_count++] = {candidate_index, parallel_moves[candidate_index]};
+        if (candidate_count == candidates.size()) {
+            break;
+        }
+    }
+    if (candidate_count == 0) {
+        return;
+    }
+
+    ++root_context.stats.root_selective_candidates;
+    const SearchContext::RootVerification incumbent_verification =
+        root_context.selectively_research_root_move(ctx.root, best_metadata, depth + 1);
+    if (root_context.aborted || !incumbent_verification.authoritative) {
+        return;
+    }
+
+    const int shallow_best_score = shallow_best.score;
+    int confirmed_score = incumbent_verification.score;
+    std::size_t confirmed_index = best_candidate_index;
+    selective.snapshot(lines);
+    apply_verified_root_line(lines[best_candidate_index], incumbent_verification);
+    selective.needs_nominal_root_refresh = true;
+
+    for (std::size_t idx = 0; idx < candidate_count; ++idx) {
+        const auto& [candidate_index, metadata] = candidates[idx];
+        ++root_context.stats.root_selective_candidates;
+        const SearchContext::RootVerification verification =
+            root_context.selectively_research_root_move(ctx.root, metadata, depth + 1);
+        if (root_context.aborted) {
+            break;
+        }
+        if (!verification.authoritative) {
+            continue;
+        }
+        apply_verified_root_line(lines[candidate_index], verification);
+        if (verification.score > confirmed_score) {
+            confirmed_score = verification.score;
+            confirmed_index = candidate_index;
+        }
+    }
+    if (!root_context.aborted) {
+        if (confirmed_index != best_candidate_index ||
+            confirmed_score != shallow_best_score) {
+            ++root_context.stats.root_selective_researches;
+        }
+        ranked_indices = RootCoordinator::rank(lines);
+    }
+}
+
+void refresh_parallel_nominal_root(
+    RunnerContext& ctx, SearchContext& root_context, const int depth,
+    const MoveMetadataList& parallel_moves, std::vector<RootLine>& lines,
+    std::vector<std::size_t>& ranked_indices, const ParallelSelectiveState& selective) {
+    if (!selective.needs_nominal_root_refresh) {
         return;
     }
     bool nominal_refresh_completed = false;
@@ -2177,23 +2181,42 @@ void run_parallel_selective_confirmations(
             if (!root_context.aborted && verification.authoritative) {
                 apply_verified_root_line(lines[selected_index], verification);
                 nominal_refresh_completed = true;
-                if (pre_selective_lines.has_value()) {
+                if (selective.pre_selective_lines.has_value()) {
                     // Keep only the selected candidate's nominal-depth refresh;
                     // restoring the other lines prevents mixed-horizon scores
-                    // from entering ranking, MultiPV publication, or the next
-                    // iteration's schedule.
+                    // from entering ranking, MultiPV publication, or scheduling.
                     const RootLine nominal_line = lines[selected_index];
-                    lines = *pre_selective_lines;
+                    lines = *selective.pre_selective_lines;
                     lines[selected_index] = nominal_line;
                     ranked_indices = RootCoordinator::rank(lines);
                 }
             }
         }
     }
-    if (!nominal_refresh_completed && pre_selective_lines.has_value()) {
-        lines = *pre_selective_lines;
+    if (!nominal_refresh_completed && selective.pre_selective_lines.has_value()) {
+        lines = *selective.pre_selective_lines;
         ranked_indices = RootCoordinator::rank(lines);
     }
+}
+
+void run_parallel_selective_confirmations(
+    RunnerContext& ctx, SearchContext& root_context, const int depth,
+    const bool multi_pv, const MoveMetadataList& parallel_moves,
+    std::vector<RootLine>& lines, std::vector<std::size_t>& ranked_indices) {
+    if (multi_pv || ctx.limits.search_moves_specified || root_context.aborted) {
+        return;
+    }
+    // Fixed-depth threaded confirmations deliberately look one or two plies
+    // deeper to choose a candidate. Retain the ordinary root lines until the
+    // selected move is refreshed at the requested horizon so deeper scores are
+    // never published under a shallower completed depth.
+    ParallelSelectiveState selective;
+    confirm_parallel_quiet_forcing(
+        ctx, root_context, depth, parallel_moves, lines, ranked_indices, selective);
+    confirm_parallel_depth_one_forcing(
+        ctx, root_context, depth, parallel_moves, lines, ranked_indices, selective);
+    refresh_parallel_nominal_root(
+        ctx, root_context, depth, parallel_moves, lines, ranked_indices, selective);
 }
 
 [[nodiscard]] bool apply_parallel_post_iteration_fallback(

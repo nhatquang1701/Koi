@@ -400,6 +400,149 @@ void parse_epd_move_list(const koi::GameState& state, std::string_view operand,
     }
 }
 
+void apply_epd_operations(
+    const koi::detail::ParsedEpdPrefix& epd, const std::string_view payload,
+    koi::GameState& parsed_state, BenchPosition& position, std::string& epd_id) {
+    std::string_view ops = epd.operations;
+    std::uint64_t halfmove_clock = 0;
+    std::uint64_t fullmove_number = 1;
+    bool has_epd_clocks = false;
+
+    while (!ops.empty()) {
+        const std::size_t semi = find_epd_operation_end(ops);
+        std::string_view op = koi::detail::trim_ascii(
+            semi == std::string_view::npos ? ops : ops.substr(0, semi));
+        ops = semi == std::string_view::npos
+            ? std::string_view{}
+            : ops.substr(semi + 1);
+        const auto opcode_opt = koi::detail::next_ascii_token(op);
+        if (!opcode_opt.has_value()) {
+            continue;
+        }
+        const std::string_view opcode = *opcode_opt;
+        const std::string_view operand = koi::detail::trim_ascii(op);
+        if (opcode == "id" && !operand.empty()) {
+            std::string cleaned = unquote_epd_string(operand);
+            if (!cleaned.empty()) {
+                epd_id = std::move(cleaned);
+            }
+        } else if (opcode == "bm" && !operand.empty()) {
+            parse_epd_move_list(parsed_state, operand, "bm", payload,
+                                position.accepted_moves, &position.expected_move);
+        } else if (opcode == "am" && !operand.empty()) {
+            parse_epd_move_list(parsed_state, operand, "am", payload,
+                                position.avoid_moves, nullptr);
+        } else if (opcode == "hmvc") {
+            std::uint64_t parsed_hmvc = 0;
+            if (operand.empty() ||
+                !koi::detail::parse_uint64(operand, parsed_hmvc) ||
+                parsed_hmvc > 65535) {
+                throw std::runtime_error(
+                    "invalid EPD hmvc value '" + std::string(operand) +
+                    "' in: " + std::string(payload));
+            }
+            halfmove_clock = parsed_hmvc;
+            has_epd_clocks = true;
+        } else if (opcode == "fmvn") {
+            std::uint64_t parsed_fmvn = 0;
+            if (operand.empty() ||
+                !koi::detail::parse_uint64(operand, parsed_fmvn) ||
+                parsed_fmvn < 1 || parsed_fmvn > 65535) {
+                throw std::runtime_error(
+                    "invalid EPD fmvn value '" + std::string(operand) +
+                    "' in: " + std::string(payload));
+            }
+            fullmove_number = parsed_fmvn;
+            has_epd_clocks = true;
+        }
+    }
+
+    if (has_epd_clocks) {
+        const std::string fen_clocked =
+            epd.four_field_fen + ' ' + std::to_string(halfmove_clock) + ' ' +
+            std::to_string(fullmove_number);
+        const auto clocked_state = koi::GameState::from_fen(fen_clocked);
+        if (!clocked_state.has_value()) {
+            throw std::runtime_error("invalid benchmark position: " + std::string(payload));
+        }
+        parsed_state = *clocked_state;
+    }
+}
+
+[[nodiscard]] BenchPosition parse_fen_file_line(
+    const std::string_view trimmed, const std::size_t one_based_index,
+    const std::string& path) {
+    // A line is `[name|]<FEN or UCI move list>`. The move-list form keeps
+    // opening corpora (name | e2e4 e7e5 ...) usable for depth sweeps.
+    std::string_view name;
+    std::string_view payload = trimmed;
+    if (const std::size_t separator = trimmed.find('|'); separator != std::string_view::npos) {
+        const std::string_view prefix = trimmed.substr(0, separator);
+        if (prefix.find('/') == std::string_view::npos &&
+            prefix.find(';') == std::string_view::npos &&
+            prefix.find('"') == std::string_view::npos) {
+            name = koi::detail::trim_ascii(prefix);
+            payload = koi::detail::trim_ascii(trimmed.substr(separator + 1));
+        }
+    }
+    if (payload.empty()) {
+        throw std::runtime_error("empty benchmark position in FEN file: " + path);
+    }
+
+    BenchPosition position;
+    std::string epd_id;
+    bool is_epd = false;
+    if (payload.find('/') != std::string_view::npos) {
+        std::optional<koi::GameState> parsed_state;
+        if (payload.find(';') == std::string_view::npos) {
+            if (const auto fen_state = koi::GameState::from_fen(payload); fen_state.has_value()) {
+                parsed_state = *fen_state;
+            }
+        }
+        if (!parsed_state.has_value()) {
+            const auto epd = koi::detail::parse_epd_prefix(payload);
+            if (!epd.has_value()) {
+                throw std::runtime_error("invalid benchmark position: " + std::string(payload));
+            }
+            parsed_state = epd->state;
+            if (!epd->operations.empty()) {
+                is_epd = true;
+                apply_epd_operations(*epd, payload, *parsed_state, position, epd_id);
+            }
+        }
+        position.fen = parsed_state->fen();
+    } else {
+        koi::GameState state = koi::GameState::startpos();
+        state.detach_mirror();
+        std::string_view remaining = payload;
+        while (const auto token = koi::detail::next_ascii_token(remaining)) {
+            const auto move = koi::detail::parse_move_uci_or_san(state, *token);
+            if (!move.has_value() || !state.make_move(*move)) {
+                throw std::runtime_error(
+                    "illegal move in FEN/EPD file: " + std::string(*token));
+            }
+        }
+        position.fen = state.fen();
+    }
+
+    position.category = is_epd ? "epd" : "fen-file";
+    if (!name.empty()) {
+        position.name = std::string(name);
+    } else if (!epd_id.empty()) {
+        position.name = std::move(epd_id);
+    } else {
+        position.name = "fen-";
+        if (one_based_index < 100) {
+            position.name += '0';
+        }
+        if (one_based_index < 10) {
+            position.name += '0';
+        }
+        position.name += std::to_string(one_based_index);
+    }
+    return position;
+}
+
 std::vector<BenchPosition> load_fen_positions(const std::string& path) {
     std::ifstream input(path, std::ios::binary);
     if (!input) {
@@ -415,138 +558,7 @@ std::vector<BenchPosition> load_fen_positions(const std::string& path) {
         if (trimmed.empty() || trimmed.front() == '#') {
             continue;
         }
-        // A line is `[name|]<FEN or UCI move list>`. The move-list form keeps
-        // opening corpora (name | e2e4 e7e5 ...) usable for depth sweeps.
-        std::string_view name;
-        std::string_view payload = trimmed;
-        const std::size_t separator = trimmed.find('|');
-        if (separator != std::string_view::npos) {
-            const std::string_view prefix = trimmed.substr(0, separator);
-            if (prefix.find('/') == std::string_view::npos &&
-                prefix.find(';') == std::string_view::npos &&
-                prefix.find('"') == std::string_view::npos) {
-                name = koi::detail::trim_ascii(prefix);
-                payload = koi::detail::trim_ascii(trimmed.substr(separator + 1));
-            }
-        }
-        if (payload.empty()) {
-            throw std::runtime_error("empty benchmark position in FEN file: " + path);
-        }
-        BenchPosition position;
-        std::string epd_id;
-        bool is_epd = false;
-        if (payload.find('/') != std::string_view::npos) {
-            std::optional<koi::GameState> parsed_state;
-            if (payload.find(';') == std::string_view::npos) {
-                if (const auto fen_state = koi::GameState::from_fen(payload); fen_state.has_value()) {
-                    parsed_state = *fen_state;
-                }
-            }
-            if (!parsed_state.has_value()) {
-                const auto epd = koi::detail::parse_epd_prefix(payload);
-                if (!epd.has_value()) {
-                    throw std::runtime_error(
-                        "invalid benchmark position: " + std::string(payload));
-                }
-                parsed_state = epd->state;
-                std::string_view ops = epd->operations;
-                if (!ops.empty()) {
-                    is_epd = true;
-                    std::uint64_t halfmove_clock = 0;
-                    std::uint64_t fullmove_number = 1;
-                    bool has_epd_clocks = false;
-                    while (!ops.empty()) {
-                        const std::size_t semi = find_epd_operation_end(ops);
-                        std::string_view op = koi::detail::trim_ascii(
-                            semi == std::string_view::npos ? ops : ops.substr(0, semi));
-                        ops = semi == std::string_view::npos
-                            ? std::string_view{}
-                            : ops.substr(semi + 1);
-                        const auto opcode_opt = koi::detail::next_ascii_token(op);
-                        if (!opcode_opt.has_value()) {
-                            continue;
-                        }
-                        const std::string_view opcode = *opcode_opt;
-                        const std::string_view operand = koi::detail::trim_ascii(op);
-                        if (opcode == "id" && !operand.empty()) {
-                            std::string cleaned = unquote_epd_string(operand);
-                            if (!cleaned.empty()) {
-                                epd_id = std::move(cleaned);
-                            }
-                        } else if (opcode == "bm" && !operand.empty()) {
-                            parse_epd_move_list(*parsed_state, operand, "bm", payload,
-                                                position.accepted_moves, &position.expected_move);
-                        } else if (opcode == "am" && !operand.empty()) {
-                            parse_epd_move_list(*parsed_state, operand, "am", payload,
-                                                position.avoid_moves, nullptr);
-                        } else if (opcode == "hmvc") {
-                            std::uint64_t parsed_hmvc = 0;
-                            if (operand.empty() ||
-                                !koi::detail::parse_uint64(operand, parsed_hmvc) ||
-                                parsed_hmvc > 65535) {
-                                throw std::runtime_error(
-                                    "invalid EPD hmvc value '" + std::string(operand) +
-                                    "' in: " + std::string(payload));
-                            }
-                            halfmove_clock = parsed_hmvc;
-                            has_epd_clocks = true;
-                        } else if (opcode == "fmvn") {
-                            std::uint64_t parsed_fmvn = 0;
-                            if (operand.empty() ||
-                                !koi::detail::parse_uint64(operand, parsed_fmvn) ||
-                                parsed_fmvn < 1 || parsed_fmvn > 65535) {
-                                throw std::runtime_error(
-                                    "invalid EPD fmvn value '" + std::string(operand) +
-                                    "' in: " + std::string(payload));
-                            }
-                            fullmove_number = parsed_fmvn;
-                            has_epd_clocks = true;
-                        }
-                    }
-                    if (has_epd_clocks) {
-                        const std::string fen_clocked =
-                            epd->four_field_fen + ' ' + std::to_string(halfmove_clock) + ' ' +
-                            std::to_string(fullmove_number);
-                        const auto clocked_state = koi::GameState::from_fen(fen_clocked);
-                        if (!clocked_state.has_value()) {
-                            throw std::runtime_error(
-                                "invalid benchmark position: " + std::string(payload));
-                        }
-                        parsed_state = *clocked_state;
-                    }
-                }
-            }
-            position.fen = parsed_state->fen();
-        } else {
-            koi::GameState state = koi::GameState::startpos();
-            state.detach_mirror();
-            std::string_view remaining = payload;
-            while (const auto token = koi::detail::next_ascii_token(remaining)) {
-                const auto move = koi::detail::parse_move_uci_or_san(state, *token);
-                if (!move.has_value() || !state.make_move(*move)) {
-                    throw std::runtime_error(
-                        "illegal move in FEN/EPD file: " + std::string(*token));
-                }
-            }
-            position.fen = state.fen();
-        }
-        position.category = is_epd ? "epd" : "fen-file";
-        if (!name.empty()) {
-            position.name = std::string(name);
-        } else if (!epd_id.empty()) {
-            position.name = std::move(epd_id);
-        } else {
-            const std::size_t index = positions.size() + 1;
-            position.name = "fen-";
-            if (index < 100) {
-                position.name += '0';
-            }
-            if (index < 10) {
-                position.name += '0';
-            }
-            position.name += std::to_string(index);
-        }
-        positions.push_back(std::move(position));
+        positions.push_back(parse_fen_file_line(trimmed, positions.size() + 1, path));
     }
     if (positions.empty()) {
         throw std::runtime_error("FEN file contains no positions: " + path);
@@ -1082,6 +1094,185 @@ void write_speed_json(const std::string& path, const BenchmarkConfig& config,
 constexpr std::string_view kBenchUsage =
     "usage: koi-bench [--hash MB] [--threads N] [--speed 1-100] [--timed] [--warm-hash] [--optional] [--nodes N] [--warmup K] [--repeat K] [--limit N] [--depth N] [--depth-sweep a..b] [--fen-file|--epd path] [--nnue path | --hce] [--profile-json path] [--iteration-profile-json path] [--report path]\n";
 
+void print_config_header(const BenchmarkConfig& config) {
+    std::cout << "Koi benchmark\n"
+              << "config threads " << config.threads
+              << " speed " << static_cast<unsigned>(config.speed_percent)
+              << " timed " << (config.timed ? 1 : 0)
+              << " hash " << (config.warm_hash ? "warm" : "cold");
+    if (config.optional && !config.fen_file_path.has_value()) {
+        std::cout << " suite " << suite_name(config);
+    }
+    if (config.node_limit != 0) {
+        std::cout << " nodes " << config.node_limit;
+    }
+    if (config.warmup != 0) {
+        std::cout << " warmup " << config.warmup;
+    }
+    if (config.repeat != 1) {
+        std::cout << " repeat " << config.repeat;
+    }
+    if (config.position_limit.has_value()) {
+        std::cout << " limit " << *config.position_limit;
+    }
+    if (config.fixed_depth.has_value()) {
+        std::cout << " depth " << static_cast<unsigned>(*config.fixed_depth);
+    }
+    if (config.depth_sweep.has_value()) {
+        std::cout << " depth-sweep " << static_cast<unsigned>(config.depth_sweep->first)
+                  << ".." << static_cast<unsigned>(config.depth_sweep->second);
+    }
+    if (config.fen_file_path.has_value()) {
+        std::cout << " fen-file " << *config.fen_file_path;
+    }
+    std::cout << '\n';
+}
+
+void print_position_run(
+    const BenchPosition& benchmark, const BenchmarkRun& run, const BenchmarkConfig& config) {
+    if (config.depth_sweep.has_value()) {
+        for (const DepthSample& sample : run.samples) {
+            if (sample.depth < config.depth_sweep->first ||
+                sample.depth > config.depth_sweep->second) {
+                continue;
+            }
+            std::cout << "position " << benchmark.name
+                      << " depth " << static_cast<unsigned>(sample.depth)
+                      << " nodes " << sample.nodes
+                      << " qnodes " << sample.qnodes
+                      << " tt_hits " << sample.tt_hits
+                      << " score " << sample.score_cp
+                      << " move " << (sample.best_move.empty() ? "0000" : sample.best_move);
+            if (config.timed) {
+                std::cout << " elapsed_ms " << sample.elapsed_ms
+                          << " nps " << sample.nps;
+            }
+            std::cout << '\n';
+        }
+        return;
+    }
+
+    const koi::SearchResult& result = run.result;
+    const std::string move_text =
+        result.best_move.has_value() ? result.best_move->uci() : "0000";
+    std::cout << "position " << benchmark.name
+              << " depth " << result.completed_depth
+              << " nodes " << result.stats.nodes
+              << " qnodes " << result.stats.qnodes
+              << " tt_hits " << result.stats.tt_hits
+              << " score " << result.score_cp;
+    if (!benchmark.expected_move.empty()) {
+        const bool matched = result.best_move.has_value() &&
+            accepts_move(benchmark, *result.best_move) &&
+            !avoids_move(benchmark, *result.best_move);
+        std::cout << " expected " << benchmark.expected_move
+                  << " move " << move_text
+                  << " match " << (matched ? 1 : 0);
+    } else if (!benchmark.avoid_moves.empty()) {
+        const bool avoided = result.best_move.has_value() &&
+            !avoids_move(benchmark, *result.best_move);
+        std::cout << " avoid " << benchmark.avoid_moves[0]
+                  << " move " << move_text
+                  << " match " << (avoided ? 1 : 0);
+    } else {
+        std::cout << " move " << move_text;
+    }
+    if (config.timed) {
+        const std::uint64_t visited = result.stats.nodes + result.stats.qnodes;
+        const std::uint64_t elapsed = static_cast<std::uint64_t>(run.wall_time.count());
+        std::cout << " elapsed_ms " << run.wall_time.count()
+                  << " nps " << compute_nps(visited, elapsed);
+    }
+    std::cout << '\n';
+}
+
+[[nodiscard]] std::vector<PositionProfile> run_benchmark_suite(
+    const std::vector<BenchPosition>& positions, const BenchmarkConfig& config,
+    koi::SearchService& service, const bool record) {
+    std::vector<PositionProfile> collected;
+    if (record && (config.profile_json_path.has_value() ||
+                   config.report_json_path.has_value())) {
+        collected.reserve(positions.size());
+    }
+    for (const BenchPosition& benchmark : positions) {
+        if (!config.warm_hash) {
+            // Reuse the configured hash allocation while keeping every cold
+            // position independent of entries produced by its predecessor.
+            service.clear_hash();
+        }
+        const BenchmarkRun run = run_position(benchmark, config, service);
+        if (!record) {
+            continue;
+        }
+        auto existing = std::find_if(collected.begin(), collected.end(),
+            [&benchmark](const PositionProfile& profile) {
+                return profile.benchmark.name == benchmark.name &&
+                    profile.measured_depth == benchmark.depth;
+            });
+        if (existing == collected.end()) {
+            collected.push_back(PositionProfile{benchmark, benchmark.depth, {run}});
+        } else {
+            existing->runs.push_back(run);
+        }
+        print_position_run(benchmark, run, config);
+    }
+    return collected;
+}
+
+void merge_repeat_profiles(std::vector<PositionProfile>& destination,
+                           const std::vector<PositionProfile>& pass_profiles) {
+    for (const PositionProfile& profile : pass_profiles) {
+        auto existing = std::find_if(destination.begin(), destination.end(),
+            [&profile](const PositionProfile& candidate) {
+                return candidate.benchmark.name == profile.benchmark.name &&
+                    candidate.measured_depth == profile.measured_depth;
+            });
+        if (existing != destination.end()) {
+            existing->runs.insert(existing->runs.end(),
+                                  profile.runs.begin(), profile.runs.end());
+        }
+    }
+}
+
+void print_repeat_median_summary(const std::vector<PositionProfile>& profile_runs,
+                                 const BenchmarkConfig& config) {
+    const bool sweep = config.depth_sweep.has_value();
+    std::cout << "repeat " << config.repeat << " median summary\n";
+    for (const PositionProfile& profile : profile_runs) {
+        if (sweep) {
+            std::map<std::uint8_t, std::vector<DepthSample>> grouped;
+            for (const BenchmarkRun& run : profile.runs) {
+                for (const DepthSample& sample : run.samples) {
+                    grouped[sample.depth].push_back(sample);
+                }
+            }
+            for (const auto& entry : grouped) {
+                const DepthSample& sample = median_sample(entry.second);
+                std::cout << "position " << profile.benchmark.name
+                          << " depth " << static_cast<unsigned>(sample.depth)
+                          << " nodes " << sample.nodes
+                          << " qnodes " << sample.qnodes
+                          << " score " << sample.score_cp
+                          << " elapsed_ms " << sample.elapsed_ms
+                          << " nps " << sample.nps
+                          << '\n';
+            }
+            continue;
+        }
+        const BenchmarkRun& run = median_run(profile.runs);
+        const koi::SearchResult& result = run.result;
+        const std::uint64_t visited = result.stats.nodes + result.stats.qnodes;
+        const std::uint64_t elapsed = static_cast<std::uint64_t>(run.wall_time.count());
+        std::cout << "position " << profile.benchmark.name
+                  << " nodes " << result.stats.nodes
+                  << " qnodes " << result.stats.qnodes
+                  << " score " << result.score_cp
+                  << " elapsed_ms " << run.wall_time.count()
+                  << " nps " << compute_nps(visited, elapsed)
+                  << '\n';
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1122,51 +1313,21 @@ int main(int argc, char** argv) {
     }
 
     try {
-        std::cout << "Koi benchmark\n";
-        std::cout << "config threads " << config->threads
-                  << " speed " << static_cast<unsigned>(config->speed_percent)
-                  << " timed " << (config->timed ? 1 : 0)
-                  << " hash " << (config->warm_hash ? "warm" : "cold");
-        if (config->optional && !config->fen_file_path.has_value()) {
-            std::cout << " suite " << suite_name(*config);
-        }
-        if (config->node_limit != 0) {
-            std::cout << " nodes " << config->node_limit;
-        }
-        if (config->warmup != 0) {
-            std::cout << " warmup " << config->warmup;
-        }
-        if (config->repeat != 1) {
-            std::cout << " repeat " << config->repeat;
-        }
-        if (config->position_limit.has_value()) {
-            std::cout << " limit " << *config->position_limit;
-        }
-        if (config->fixed_depth.has_value()) {
-            std::cout << " depth " << static_cast<unsigned>(*config->fixed_depth);
-        }
-        if (config->depth_sweep.has_value()) {
-            std::cout << " depth-sweep " << static_cast<unsigned>(config->depth_sweep->first)
-                      << ".." << static_cast<unsigned>(config->depth_sweep->second);
-        }
-        if (config->fen_file_path.has_value()) {
-            std::cout << " fen-file " << *config->fen_file_path;
-        }
-        std::cout << '\n';
-        std::vector<BenchPosition> positions = config->fen_file_path.has_value() ?
-            load_fen_positions(*config->fen_file_path) : load_suite_positions(config->optional);
+        print_config_header(*config);
+        std::vector<BenchPosition> positions = config->fen_file_path.has_value()
+            ? load_fen_positions(*config->fen_file_path)
+            : load_suite_positions(config->optional);
         if (config->position_limit.has_value() && positions.size() > *config->position_limit) {
             positions.resize(*config->position_limit);
         }
         for (BenchPosition& position : positions) {
             if (config->depth_sweep.has_value()) {
-                // A sweep runs one iterative-deepening search to the top of
-                // the range and retains every intermediate info sample.
                 position.depth = config->depth_sweep->second;
             } else if (config->fixed_depth.has_value()) {
                 position.depth = *config->fixed_depth;
             }
         }
+
         koi::EvaluatorSelection selection;
         if (config->hce) {
             selection.evaluator = std::make_shared<koi::ClassicalEvaluator>();
@@ -1183,146 +1344,25 @@ int main(int argc, char** argv) {
             }
             return 2;
         }
+
         koi::SearchService service(std::move(selection.evaluator), {}, config->hash_mb);
-        const bool sweep = config->depth_sweep.has_value();
-        const auto run_suite = [&](const bool record) {
-            std::vector<PositionProfile> collected;
-            if (record && (config->profile_json_path.has_value() ||
-                           config->report_json_path.has_value())) {
-                collected.reserve(positions.size());
-            }
-            for (const BenchPosition& benchmark : positions) {
-                if (!config->warm_hash) {
-                    // Reuse the configured hash allocation while keeping every cold
-                    // position independent of entries produced by its predecessor.
-                    service.clear_hash();
-                }
-                const BenchmarkRun run = run_position(benchmark, *config, service);
-                if (record) {
-                    auto existing = std::find_if(collected.begin(), collected.end(),
-                        [&benchmark](const PositionProfile& profile) {
-                            return profile.benchmark.name == benchmark.name &&
-                                profile.measured_depth == benchmark.depth;
-                        });
-                    if (existing == collected.end()) {
-                        collected.push_back(PositionProfile{benchmark, benchmark.depth, {run}});
-                    } else {
-                        existing->runs.push_back(run);
-                    }
-                    if (sweep) {
-                        for (const DepthSample& sample : run.samples) {
-                            if (sample.depth < config->depth_sweep->first ||
-                                sample.depth > config->depth_sweep->second) {
-                                continue;
-                            }
-                            std::cout << "position " << benchmark.name
-                                      << " depth " << static_cast<unsigned>(sample.depth)
-                                      << " nodes " << sample.nodes
-                                      << " qnodes " << sample.qnodes
-                                      << " tt_hits " << sample.tt_hits
-                                      << " score " << sample.score_cp
-                                      << " move " << (sample.best_move.empty() ? "0000" : sample.best_move);
-                            if (config->timed) {
-                                std::cout << " elapsed_ms " << sample.elapsed_ms
-                                          << " nps " << sample.nps;
-                            }
-                            std::cout << '\n';
-                        }
-                        continue;
-                    }
-                    const koi::SearchResult& result = run.result;
-                    const bool matched = result.best_move.has_value() &&
-                        accepts_move(benchmark, *result.best_move) &&
-                        !avoids_move(benchmark, *result.best_move);
-                    std::cout << "position " << benchmark.name
-                              << " depth " << result.completed_depth
-                              << " nodes " << result.stats.nodes
-                              << " qnodes " << result.stats.qnodes
-                              << " tt_hits " << result.stats.tt_hits
-                              << " score " << result.score_cp;
-                    if (!benchmark.expected_move.empty()) {
-                        std::cout << " expected " << benchmark.expected_move
-                                  << " move " << (result.best_move.has_value() ? result.best_move->uci() : "0000")
-                                  << " match " << (matched ? 1 : 0);
-                    } else if (!benchmark.avoid_moves.empty()) {
-                        const bool avoided = result.best_move.has_value() &&
-                            !avoids_move(benchmark, *result.best_move);
-                        std::cout << " avoid " << benchmark.avoid_moves[0]
-                                  << " move " << (result.best_move.has_value() ? result.best_move->uci() : "0000")
-                                  << " match " << (avoided ? 1 : 0);
-                    } else {
-                        std::cout << " move " << (result.best_move.has_value() ? result.best_move->uci() : "0000");
-                    }
-                    if (config->timed) {
-                        const std::uint64_t visited = result.stats.nodes + result.stats.qnodes;
-                        const std::uint64_t elapsed = static_cast<std::uint64_t>(run.wall_time.count());
-                        std::cout << " elapsed_ms " << run.wall_time.count()
-                                  << " nps " << compute_nps(visited, elapsed);
-                    }
-                    std::cout << '\n';
-                }
-            }
-            return collected;
-        };
-        // Warmup passes keep the transposition table hot so the measured pass
-        // reflects steady-state throughput rather than first-touch behavior.
+        // Warmup passes keep the transposition table hot so measured runs
+        // reflect steady-state throughput rather than first-touch behavior.
         for (std::size_t pass = 0; pass < config->warmup; ++pass) {
-            (void)run_suite(false);
+            (void)run_benchmark_suite(positions, *config, service, false);
         }
         std::vector<PositionProfile> profile_runs;
         for (std::size_t pass = 0; pass < config->repeat; ++pass) {
-            std::vector<PositionProfile> collected = run_suite(true);
+            std::vector<PositionProfile> collected =
+                run_benchmark_suite(positions, *config, service, true);
             if (pass == 0) {
                 profile_runs = std::move(collected);
             } else {
-                for (PositionProfile& profile : collected) {
-                    auto existing = std::find_if(profile_runs.begin(), profile_runs.end(),
-                        [&profile](const PositionProfile& candidate) {
-                            return candidate.benchmark.name == profile.benchmark.name &&
-                                candidate.measured_depth == profile.measured_depth;
-                        });
-                    if (existing != profile_runs.end()) {
-                        existing->runs.insert(existing->runs.end(),
-                                              profile.runs.begin(), profile.runs.end());
-                    }
-                }
+                merge_repeat_profiles(profile_runs, collected);
             }
         }
         if (config->repeat > 1) {
-            std::cout << "repeat " << config->repeat << " median summary\n";
-            for (const PositionProfile& profile : profile_runs) {
-                if (sweep) {
-                    std::map<std::uint8_t, std::vector<DepthSample>> grouped;
-                    for (const BenchmarkRun& run : profile.runs) {
-                        for (const DepthSample& sample : run.samples) {
-                            grouped[sample.depth].push_back(sample);
-                        }
-                    }
-                    for (const auto& entry : grouped) {
-                        const DepthSample& sample = median_sample(entry.second);
-                        std::cout << "position " << profile.benchmark.name
-                                  << " depth " << static_cast<unsigned>(sample.depth)
-                                  << " nodes " << sample.nodes
-                                  << " qnodes " << sample.qnodes
-                                  << " score " << sample.score_cp
-                                  << " elapsed_ms " << sample.elapsed_ms
-                                  << " nps " << sample.nps
-                                  << '\n';
-                    }
-                    continue;
-                }
-                const BenchmarkRun& run = median_run(profile.runs);
-                const koi::SearchResult& result = run.result;
-                const std::uint64_t visited = result.stats.nodes + result.stats.qnodes;
-                const std::uint64_t elapsed = static_cast<std::uint64_t>(run.wall_time.count());
-                std::cout << "position " << profile.benchmark.name
-                          << " nodes " << result.stats.nodes
-                          << " qnodes " << result.stats.qnodes
-                          << " score " << result.score_cp
-                          << " elapsed_ms " << run.wall_time.count()
-                          << " nps " << compute_nps(visited, elapsed)
-                          << '\n';
-            }
+            print_repeat_median_summary(profile_runs, *config);
         }
         if (config->profile_json_path.has_value()) {
             write_profile_json(*config->profile_json_path, *config, profile_runs);
