@@ -251,6 +251,84 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def select_v4_quantization(
+    weights: dict,
+    indices: np.ndarray | None,
+    offsets: np.ndarray | None,
+    scores: np.ndarray | None,
+    buckets: np.ndarray | None,
+    hidden: int,
+    hidden_shifts: list[int],
+    output_shifts: list[int],
+) -> tuple[float | None, int, int, dict]:
+    if scores is None:
+        hidden_shift = hidden_shifts[0]
+        output_shift = output_shifts[0]
+        return None, hidden_shift, output_shift, quantize_candidate(weights, hidden_shift, output_shift)
+
+    best = None
+    row_ids = np.arange(scores.size)
+    for hidden_shift in hidden_shifts:
+        params = quantize_candidate(weights, hidden_shift, output_shifts[0])
+        hidden_values = train_nnue_koi.hidden_activations(params, indices, offsets, row_ids, hidden)
+        for output_shift in output_shifts:
+            candidate = quantize_candidate(weights, hidden_shift, output_shift)
+            predicted = train_nnue_koi.integer_scores(candidate, hidden_values, buckets, hidden)
+            mae = float(np.mean(np.abs(predicted - scores)))
+            log(f"quantization v4 s1={hidden_shift} k3={output_shift} val_mae_cp {mae:.1f}")
+            if best is None or mae < best[0]:
+                best = (mae, hidden_shift, output_shift, candidate)
+    assert best is not None
+    mae, hidden_shift, output_shift, params = best
+    log(f"selected v4 s1={hidden_shift} k3={output_shift} val_mae_cp {mae:.1f}")
+    return mae, hidden_shift, output_shift, params
+
+
+def build_v4_metadata(
+    args: argparse.Namespace,
+    checkpoint: pathlib.Path,
+    checkpoint_dir: pathlib.Path,
+    validation: pathlib.Path | None,
+    validation_rows: int,
+    hidden: int,
+    hidden_shift: int,
+    output_shift: int,
+    float_mae: float | None,
+    round_trip_mae: float | None,
+    params: dict,
+    payload_hash: str,
+    container: bytes,
+) -> dict:
+    w1_saturation, w2_saturation = train_nnue_koi.saturation_fractions(params, hidden)
+    return {
+        "schema": "koi-nnue-training-metadata-v2",
+        "net_id": args.net_id or checkpoint_dir.name,
+        "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "corpus": str(validation) if validation is not None else "",
+        "rows_used": int(validation_rows),
+        "val_rows": int(validation_rows),
+        "feature_set": train_nnue_koi.FEATURE_SET.decode(),
+        "quantization": train_nnue_koi.QUANTIZATION.decode(),
+        "architecture": {
+            "input": train_nnue_koi.INPUT_UNITS,
+            "hidden": hidden,
+            "output_buckets": train_nnue_koi.OUTPUT_BUCKETS,
+        },
+        "activation": "crelu-pair",
+        "hidden_shift": hidden_shift,
+        "output_shift": output_shift,
+        "backend": "bullet",
+        "checkpoint": str(checkpoint),
+        "val_mae_cp": float_mae,
+        "val_round_trip_mae_cp": round_trip_mae,
+        "w1_saturation": w1_saturation,
+        "w2_saturation": w2_saturation,
+        "payload_sha256": payload_hash,
+        "network_sha256": hashlib.sha256(container).hexdigest(),
+        "command": " ".join(sys.argv),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -301,61 +379,28 @@ def main(argv: list[str] | None = None) -> int:
         log("export: no validation file; using first configured shifts without a search")
         indices = offsets = scores = buckets = None
 
-    best = None
-    if scores is not None:
-        for hidden_shift in args.hidden_shifts:
-            params = quantize_candidate(weights, hidden_shift, args.output_shifts[0])
-            hidden_values = train_nnue_koi.hidden_activations(
-                params, indices, offsets, np.arange(scores.size), hidden
-            )
-            for output_shift in args.output_shifts:
-                candidate = quantize_candidate(weights, hidden_shift, output_shift)
-                predicted = train_nnue_koi.integer_scores(candidate, hidden_values, buckets, hidden)
-                mae = float(np.mean(np.abs(predicted - scores)))
-                log(f"quantization v4 s1={hidden_shift} k3={output_shift} val_mae_cp {mae:.1f}")
-                if best is None or mae < best[0]:
-                    best = (mae, hidden_shift, output_shift, candidate)
-    if best is None:
-        hidden_shift = args.hidden_shifts[0]
-        output_shift = args.output_shifts[0]
-        params = quantize_candidate(weights, hidden_shift, output_shift)
-        mae = None
-    else:
-        mae, hidden_shift, output_shift, params = best
-        log(f"selected v4 s1={hidden_shift} k3={output_shift} val_mae_cp {mae:.1f}")
-
+    mae, hidden_shift, output_shift, params = select_v4_quantization(
+        weights, indices, offsets, scores, buckets, hidden, args.hidden_shifts, args.output_shifts
+    )
     payload = train_nnue_koi.nnue_payload_v4(params, hidden)
     container, payload_hash = train_nnue_koi.nnue_container_v4(payload, hidden, hidden_shift, output_shift)
     args.net_out.parent.mkdir(parents=True, exist_ok=True)
     args.net_out.write_bytes(container)
-    w1_saturation, w2_saturation = train_nnue_koi.saturation_fractions(params, hidden)
-    metadata = {
-        "schema": "koi-nnue-training-metadata-v2",
-        "net_id": args.net_id or checkpoint_dir.name,
-        "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "corpus": str(validation) if validation is not None else "",
-        "rows_used": int(scores.size) if scores is not None else 0,
-        "val_rows": int(scores.size) if scores is not None else 0,
-        "feature_set": train_nnue_koi.FEATURE_SET.decode(),
-        "quantization": train_nnue_koi.QUANTIZATION.decode(),
-        "architecture": {
-            "input": train_nnue_koi.INPUT_UNITS,
-            "hidden": hidden,
-            "output_buckets": train_nnue_koi.OUTPUT_BUCKETS,
-        },
-        "activation": "crelu-pair",
-        "hidden_shift": hidden_shift,
-        "output_shift": output_shift,
-        "backend": "bullet",
-        "checkpoint": str(checkpoint),
-        "val_mae_cp": float_mae,
-        "val_round_trip_mae_cp": mae,
-        "w1_saturation": w1_saturation,
-        "w2_saturation": w2_saturation,
-        "payload_sha256": payload_hash,
-        "network_sha256": hashlib.sha256(container).hexdigest(),
-        "command": " ".join(sys.argv),
-    }
+    metadata = build_v4_metadata(
+        args,
+        checkpoint,
+        checkpoint_dir,
+        validation,
+        scores.size if scores is not None else 0,
+        hidden,
+        hidden_shift,
+        output_shift,
+        float_mae,
+        mae,
+        params,
+        payload_hash,
+        container,
+    )
     args.meta_out.parent.mkdir(parents=True, exist_ok=True)
     args.meta_out.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     log(f"wrote {args.net_out} ({len(container)} bytes) and {args.meta_out}")

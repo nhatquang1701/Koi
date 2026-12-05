@@ -208,45 +208,16 @@ def move_accuracy_percent(win_prob_before: float, win_prob_after: float) -> floa
     return max(0.0, min(100.0, raw))
 
 
-def classify_move_annotation(
-    best_cp: int,
-    played_cp: int,
+def _classify_negative_annotation(
+    best_wp: float,
+    played_wp: float,
+    delta_wp: float,
+    cpl: int,
     *,
-    best_mate: int | None = None,
-    played_mate: int | None = None,
-    second_best_cp: int | None = None,
-    second_best_mate: int | None = None,
-    legal_move_count: int = 2,
-    played_move: str | None = None,
-    best_move: str | None = None,
-    is_book_move: bool = False,
-    is_sacrifice: bool = False,
-    is_capture_move: bool = False,
-    in_check: bool = False,
-    gives_check: bool = False,
-) -> str:
-    """Classify a move into brilliant/great/best/excellent/good/book/forced/inaccuracy/mistake/miss/blunder."""
-
-    if legal_move_count == 1:
-        return "forced"
-
-    cpl = compute_eval_cpl(best_cp, played_cp, best_mate=best_mate, played_mate=played_mate)
-    best_wp = win_probability_from_eval(best_cp, best_mate)
-    played_wp = win_probability_from_eval(played_cp, played_mate)
-    delta_wp = max(0.0, best_wp - played_wp)
-
-    has_winning_mate = best_mate is not None and int(best_mate) > 0
-    played_winning_mate = played_mate is not None and int(played_mate) > 0
-    played_allows_mate = played_mate is not None and int(played_mate) <= 0
-
-    if (
-        is_book_move
-        and not played_allows_mate
-        and delta_wp < 0.10
-        and (not has_winning_mate or played_winning_mate)
-    ):
-        return "book"
-
+    has_winning_mate: bool,
+    played_winning_mate: bool,
+    played_allows_mate: bool,
+) -> str | None:
     if has_winning_mate and played_allows_mate:
         return "blunder"
     if has_winning_mate and not played_winning_mate:
@@ -255,8 +226,7 @@ def classify_move_annotation(
         not played_allows_mate
         and best_wp >= 0.75
         and played_wp >= 0.47
-        and delta_wp >= 0.12
-        and delta_wp < 0.40
+        and 0.12 <= delta_wp < 0.40
     ):
         return "miss"
     if (
@@ -270,13 +240,24 @@ def classify_move_annotation(
         return "mistake"
     if delta_wp >= 0.05 or (cpl >= 50 and delta_wp >= 0.03):
         return "inaccuracy"
+    return None
 
-    exact_best = bool(best_move and played_move and played_move == best_move)
-    equal_mate_best = (not has_winning_mate) or (
-        played_winning_mate and int(played_mate) <= int(best_mate)
-    )
-    is_top_choice = exact_best or (cpl == 0 and delta_wp <= 0.005 and equal_mate_best)
 
+def _classify_positive_annotation(
+    best_wp: float,
+    played_wp: float,
+    delta_wp: float,
+    cpl: int,
+    *,
+    is_top_choice: bool,
+    played_winning_mate: bool,
+    second_best_cp: int | None,
+    second_best_mate: int | None,
+    is_sacrifice: bool,
+    is_capture_move: bool,
+    in_check: bool,
+    gives_check: bool,
+) -> str:
     has_second = second_best_cp is not None or second_best_mate is not None
     second_wp = (
         win_probability_from_eval(int(second_best_cp or 0), second_best_mate)
@@ -330,6 +311,78 @@ def classify_move_annotation(
     ):
         return "excellent"
     return "good"
+
+
+def classify_move_annotation(
+    best_cp: int,
+    played_cp: int,
+    *,
+    best_mate: int | None = None,
+    played_mate: int | None = None,
+    second_best_cp: int | None = None,
+    second_best_mate: int | None = None,
+    legal_move_count: int = 2,
+    played_move: str | None = None,
+    best_move: str | None = None,
+    is_book_move: bool = False,
+    is_sacrifice: bool = False,
+    is_capture_move: bool = False,
+    in_check: bool = False,
+    gives_check: bool = False,
+) -> str:
+    """Classify a move into brilliant/great/best/excellent/good/book/forced/inaccuracy/mistake/miss/blunder."""
+
+    if legal_move_count == 1:
+        return "forced"
+
+    cpl = compute_eval_cpl(best_cp, played_cp, best_mate=best_mate, played_mate=played_mate)
+    best_wp = win_probability_from_eval(best_cp, best_mate)
+    played_wp = win_probability_from_eval(played_cp, played_mate)
+    delta_wp = max(0.0, best_wp - played_wp)
+
+    has_winning_mate = best_mate is not None and int(best_mate) > 0
+    played_winning_mate = played_mate is not None and int(played_mate) > 0
+    played_allows_mate = played_mate is not None and int(played_mate) <= 0
+
+    if (
+        is_book_move
+        and not played_allows_mate
+        and delta_wp < 0.10
+        and (not has_winning_mate or played_winning_mate)
+    ):
+        return "book"
+
+    negative = _classify_negative_annotation(
+        best_wp,
+        played_wp,
+        delta_wp,
+        cpl,
+        has_winning_mate=has_winning_mate,
+        played_winning_mate=played_winning_mate,
+        played_allows_mate=played_allows_mate,
+    )
+    if negative is not None:
+        return negative
+
+    exact_best = bool(best_move and played_move and played_move == best_move)
+    equal_mate_best = (not has_winning_mate) or (
+        played_winning_mate and int(played_mate) <= int(best_mate)
+    )
+    is_top_choice = exact_best or (cpl == 0 and delta_wp <= 0.005 and equal_mate_best)
+    return _classify_positive_annotation(
+        best_wp,
+        played_wp,
+        delta_wp,
+        cpl,
+        is_top_choice=is_top_choice,
+        played_winning_mate=played_winning_mate,
+        second_best_cp=second_best_cp,
+        second_best_mate=second_best_mate,
+        is_sacrifice=is_sacrifice,
+        is_capture_move=is_capture_move,
+        in_check=in_check,
+        gives_check=gives_check,
+    )
 
 
 def annotate_move_eval(

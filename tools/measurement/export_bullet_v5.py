@@ -396,6 +396,127 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def select_v5_quantization(
+    params: dict,
+    validation: dict,
+    hidden: int,
+    hidden_shifts: list[int],
+    l1_shifts: list[int],
+    output_shifts: list[int],
+) -> tuple[float, dict]:
+    has_validation = validation["scores"].size > 0
+    target = validation["scores"].astype(np.int64) if has_validation else None
+
+    best: tuple | None = None
+    best_params: dict = {}
+    saturated: tuple | None = None
+    saturated_params: dict = {}
+    for hidden_shift in hidden_shifts:
+        feature_params = quantize_feature(params, hidden_shift)
+        own = opp = None
+        if has_validation:
+            own, opp = hidden_activations(feature_params, validation, hidden)
+        for l1_shift in l1_shifts:
+            l1_params = quantize_l1(params, l1_shift)
+            for output_shift in output_shifts:
+                output_params = quantize_output(params, output_shift)
+                w2_saturation = float(
+                    np.mean(np.abs(output_params["output_weights"]) >= W2_LIMIT)
+                )
+                if has_validation:
+                    scores = integer_scores(
+                        own,
+                        opp,
+                        l1_params,
+                        output_params,
+                        validation["buckets"],
+                        l1_shift,
+                        output_shift,
+                    )
+                    mae = float(np.mean(np.abs(scores - target)))
+                else:
+                    mae = float("inf")
+                log(
+                    f"quantization v5 s1={hidden_shift} s_l1={l1_shift} "
+                    f"k3={output_shift} val_mae_cp {mae:.2f} "
+                    f"w2_saturation {w2_saturation:.3f}"
+                )
+                if saturated is None or mae < saturated[0]:
+                    saturated = (mae, hidden_shift, l1_shift, output_shift)
+                    saturated_params = {**feature_params, **l1_params, **output_params}
+                if w2_saturation > MAX_OUTPUT_SATURATION:
+                    continue
+                if best is None or mae < best[0]:
+                    best = (mae, hidden_shift, l1_shift, output_shift)
+                    best_params = {**feature_params, **l1_params, **output_params}
+    if best is None:
+        assert saturated is not None
+        log("every quantization combination saturates the output weights")
+        best = saturated
+        best_params = saturated_params
+    assert best is not None
+    mae, hidden_shift, l1_shift, output_shift = best
+    log(
+        f"selected v5 s1={hidden_shift} s_l1={l1_shift} k3={output_shift} "
+        f"val_mae_cp {mae:.2f}"
+    )
+    quantized = {
+        **best_params,
+        "hidden_shift": hidden_shift,
+        "l1_shift": l1_shift,
+        "output_shift": output_shift,
+    }
+    return mae, quantized
+
+
+def build_v5_metadata(
+    args: argparse.Namespace,
+    raw_path: pathlib.Path,
+    validation_rows: int,
+    hidden: int,
+    quantized: dict,
+    float_mae: float | None,
+    round_trip_mae: float,
+    payload_digest: str,
+    container: bytes,
+) -> dict:
+    w1_saturation, l1_saturation, w2_saturation = saturation_fractions(quantized)
+    return {
+        "schema": "koi-nnue-training-metadata-v3",
+        "created": datetime.datetime.now(datetime.timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        ),
+        "backend": "bullet",
+        "corpus": str(args.validation) if args.validation else None,
+        "checkpoint": str(raw_path),
+        "rows_used": int(validation_rows),
+        "val_rows": int(validation_rows),
+        "feature_set": FEATURE_SET.decode(),
+        "quantization": QUANTIZATION.decode(),
+        "architecture": {
+            "input": INPUT_UNITS,
+            "hidden": hidden,
+            "l1": args.l1_units,
+            "output_buckets": OUTPUT_BUCKETS,
+            "groups": ["halfka-king-bucket-v1", "threat-pairs-v1"],
+        },
+        "activation": "crelu-pair-l1",
+        "hidden_shift": quantized["hidden_shift"],
+        "l1_shift": quantized["l1_shift"],
+        "output_shift": quantized["output_shift"],
+        "seed": args.seed,
+        "target_scale": TARGET_SCALE,
+        "val_mae_cp": float_mae,
+        "val_round_trip_mae_cp": None if round_trip_mae == float("inf") else round_trip_mae,
+        "w1_saturation": w1_saturation,
+        "l1_saturation": l1_saturation,
+        "w2_saturation": w2_saturation,
+        "payload_sha256": payload_digest,
+        "network_sha256": hashlib.sha256(container).hexdigest(),
+        "command": " ".join(sys.argv),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -429,113 +550,33 @@ def main(argv: list[str] | None = None) -> int:
         else:
             log("validation rows unavailable; selecting the first shift combination")
 
-        float_mae = None
-        has_validation = validation["scores"].size > 0
-        target = validation["scores"].astype(np.int64) if has_validation else None
-
-        best: tuple | None = None
-        best_params: dict = {}
-        saturated: tuple | None = None
-        saturated_params: dict = {}
-        for hidden_shift in args.hidden_shifts:
-            feature_params = quantize_feature(params, hidden_shift)
-            own = opp = None
-            if has_validation:
-                own, opp = hidden_activations(feature_params, validation, hidden)
-            for l1_shift in args.l1_shifts:
-                l1_params = quantize_l1(params, l1_shift)
-                for output_shift in output_shifts:
-                    output_params = quantize_output(params, output_shift)
-                    w2_saturation = float(
-                        np.mean(np.abs(output_params["output_weights"]) >= W2_LIMIT)
-                    )
-                    if has_validation:
-                        scores = integer_scores(
-                            own,
-                            opp,
-                            l1_params,
-                            output_params,
-                            validation["buckets"],
-                            l1_shift,
-                            output_shift,
-                        )
-                        mae = float(np.mean(np.abs(scores - target)))
-                    else:
-                        mae = float("inf")
-                    log(
-                        f"quantization v5 s1={hidden_shift} s_l1={l1_shift} "
-                        f"k3={output_shift} val_mae_cp {mae:.2f} "
-                        f"w2_saturation {w2_saturation:.3f}"
-                    )
-                    if saturated is None or mae < saturated[0]:
-                        saturated = (mae, hidden_shift, l1_shift, output_shift)
-                        saturated_params = {**feature_params, **l1_params, **output_params}
-                    if w2_saturation > MAX_OUTPUT_SATURATION:
-                        continue
-                    if best is None or mae < best[0]:
-                        best = (mae, hidden_shift, l1_shift, output_shift)
-                        best_params = {**feature_params, **l1_params, **output_params}
-        if best is None:
-            assert saturated is not None
-            log("every quantization combination saturates the output weights")
-            best = saturated
-            best_params = saturated_params
-        assert best is not None
-        mae, hidden_shift, l1_shift, output_shift = best
-        log(
-            f"selected v5 s1={hidden_shift} s_l1={l1_shift} k3={output_shift} "
-            f"val_mae_cp {mae:.2f}"
+        mae, quantized = select_v5_quantization(
+            params, validation, hidden, args.hidden_shifts, args.l1_shifts, output_shifts
         )
-        quantized = {
-            **best_params,
-            "hidden_shift": hidden_shift,
-            "l1_shift": l1_shift,
-            "output_shift": output_shift,
-        }
-
         payload = payload_bytes(quantized, hidden, args.l1_units)
         container, payload_digest = container_bytes(
-            payload, hidden, args.l1_units, hidden_shift, l1_shift, output_shift
+            payload,
+            hidden,
+            args.l1_units,
+            quantized["hidden_shift"],
+            quantized["l1_shift"],
+            quantized["output_shift"],
         )
         args.net_out.parent.mkdir(parents=True, exist_ok=True)
         args.net_out.write_bytes(container)
-        w1_saturation, l1_saturation, w2_saturation = saturation_fractions(quantized)
 
         if args.meta_out is not None:
-            metadata = {
-                "schema": "koi-nnue-training-metadata-v3",
-                "created": datetime.datetime.now(datetime.timezone.utc).strftime(
-                    "%Y-%m-%dT%H:%M:%SZ"
-                ),
-                "backend": "bullet",
-                "corpus": str(args.validation) if args.validation else None,
-                "checkpoint": str(raw_path),
-                "rows_used": int(validation["scores"].size),
-                "val_rows": int(validation["scores"].size),
-                "feature_set": FEATURE_SET.decode(),
-                "quantization": QUANTIZATION.decode(),
-                "architecture": {
-                    "input": INPUT_UNITS,
-                    "hidden": hidden,
-                    "l1": args.l1_units,
-                    "output_buckets": OUTPUT_BUCKETS,
-                    "groups": ["halfka-king-bucket-v1", "threat-pairs-v1"],
-                },
-                "activation": "crelu-pair-l1",
-                "hidden_shift": hidden_shift,
-                "l1_shift": l1_shift,
-                "output_shift": output_shift,
-                "seed": args.seed,
-                "target_scale": TARGET_SCALE,
-                "val_mae_cp": float_mae,
-                "val_round_trip_mae_cp": None if mae == float("inf") else mae,
-                "w1_saturation": w1_saturation,
-                "l1_saturation": l1_saturation,
-                "w2_saturation": w2_saturation,
-                "payload_sha256": payload_digest,
-                "network_sha256": hashlib.sha256(container).hexdigest(),
-                "command": " ".join(sys.argv),
-            }
+            metadata = build_v5_metadata(
+                args,
+                raw_path,
+                validation["scores"].size,
+                hidden,
+                quantized,
+                None,
+                mae,
+                payload_digest,
+                container,
+            )
             args.meta_out.parent.mkdir(parents=True, exist_ok=True)
             args.meta_out.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
         log(f"wrote {args.net_out} ({len(container)} bytes) and {args.meta_out}")
