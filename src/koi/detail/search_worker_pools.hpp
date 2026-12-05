@@ -542,6 +542,11 @@ private:
         const std::vector<bool>* move_has_previous = nullptr;
         bool multi_pv = false;
         bool root_in_check = false;
+        // Protected by `RootWorkerPool::mutex_`; tracks the best ranked root
+        // line finished so far in this job so interim reports publish the
+        // actual leader PV instead of whichever bad move finished last.
+        bool has_move_zero = false;
+        std::optional<std::size_t> best_line_index;
     };
 
     void worker_loop(std::size_t worker_index) noexcept {
@@ -777,10 +782,6 @@ private:
                     line.score = score;
                     line.stable_index = (*job->stable_root_indices)[move_index];
                     line.pv.prepend(root_move.move, child_pv);
-                    if (line.pv.length > 0) {
-                        leader_pv_ = line.pv;
-                        has_leader_pv_ = true;
-                    }
                     // A scout fail-low is an upper bound for this root move,
                     // not a completed comparable score. A full-window
                     // selective result, however, is still useful when a
@@ -797,7 +798,36 @@ private:
                     // selective paths must block root authority.
                     line.safe_upper_bound = !exact_score && score <= score_alpha &&
                         (!child_selective_bound || child_lower_bound);
-                    line.selective_upper_bound = child_selective_bound && child_lower_bound; }
+                    line.selective_upper_bound = child_selective_bound && child_lower_bound;
+                    if (move_index == 0) {
+                        job->has_move_zero = true;
+                    }
+                    if (line.pv.length > 0) {
+                        const auto outranks = [](const RootLine& candidate,
+                                                 const RootLine& incumbent) noexcept {
+                            if (candidate.completed != incumbent.completed) {
+                                return candidate.completed;
+                            }
+                            if (candidate.score != incumbent.score) {
+                                return candidate.score > incumbent.score;
+                            }
+                            if (candidate.exact != incumbent.exact) {
+                                return candidate.exact;
+                            }
+                            return candidate.stable_index < incumbent.stable_index;
+                        };
+                        if (!job->best_line_index.has_value() ||
+                            outranks(line, (*job->lines)[*job->best_line_index])) {
+                            job->best_line_index = move_index;
+                        }
+                        const RootLine& job_best = (*job->lines)[*job->best_line_index];
+                        if (!has_leader_pv_ || job->has_move_zero ||
+                            (job_best.completed && job_best.score >= leader_score_)) {
+                            leader_pv_ = job_best.pv;
+                            leader_score_ = job_best.score;
+                            has_leader_pv_ = true;
+                        }
+                    } }
                 } catch (...) {
                     failed_.store(true, std::memory_order_relaxed);
                     context.request_abort();
@@ -872,6 +902,7 @@ private:
     // live PV to report.
     PrincipalVariation leader_pv_{};
     bool has_leader_pv_ = false;
+    int leader_score_ = -kInfinity;
     std::condition_variable work_available_;
     std::condition_variable work_finished_;
     std::shared_ptr<Job> job_;

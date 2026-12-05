@@ -970,11 +970,10 @@ Behaviour details:
 - **Depth/score reporting**: completed iterations emit
   `info depth seldepth multipv [currmove] score ... nodes nps hashfull time pv ...`.
   Interim lines may report the in-flight root move as
-  `currmove <uci> currmovenumber <one-based index>`. A selective root iteration
-  republishes the most recent proven
-  score at the current depth while keeping its own PV; before any proven score it
-  publishes its own estimate unmarked, because omitting the score makes GUIs
-  display 0 cp (En Croissant analysis, Arena, ...).
+  `currmove <uci> currmovenumber <one-based index>`. Every completed iteration
+  publishes its own depth's score and PV; when root verification remained
+  selective, the score is published unmarked (UCI has no "estimate" marker, and
+  omitting the score makes GUIs display 0 cp) and WDL is omitted.
 - **Ponder suffix**: `bestmove` includes `ponder <reply>` whenever the completed
   principal variation contains a reply, independent of the `Ponder` option.
 - **No `UCI_LimitStrength` / `UCI_Elo`**: Koi does not advertise or implement

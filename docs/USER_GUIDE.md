@@ -799,11 +799,11 @@ from the starting position (for example, `bestmove e2e4`).
   so `go depth 6 wtime 200` cannot overrun the clock.
 - Search reports completed iterations as UCI `info depth ... score ... nodes
   ... nps ... hashfull ... time ... pv ...` lines, where `hashfull` is the
-  approximate transposition-table occupancy in permill (0..1000). An iteration
-  whose root verification stayed selective republishes the most recent proven
-  score at the current depth while keeping its own principal variation. Before
-  any proven score exists, the line publishes its estimate unmarked: UCI has no
-  "estimate" marker, and omitting the score makes analysis GUIs display 0 cp.
+  approximate transposition-table occupancy in permill (0..1000). Every
+  completed iteration publishes its own depth's score and principal variation;
+  when root verification remained selective, the score is published unmarked
+  (UCI has no "estimate" marker, and omitting the score makes analysis GUIs
+  display 0 cp) and `wdl` is omitted.
 - During a long search iteration the engine may publish the in-flight depth
   and principal variation with refreshed `nodes`, `nps`, and `time` values
   (interim progress lines), so a GUI readout does not freeze on the last

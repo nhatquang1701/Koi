@@ -2930,28 +2930,115 @@ void test_interim_publication_reports_in_flight_depth() {
     require(saw_live_pv, "the rank-one interim line must report the live in-flight leader's principal variation");
 }
 
-void test_selective_iteration_republishes_the_last_proven_score() {
+void test_selective_iterations_publish_live_scores_and_monotonic_multipv() {
+    auto evaluator = std::make_shared<koi::ClassicalEvaluator>();
+    koi::SearchService service(evaluator, {}, 16);
+
+    // Part A: depth 1 is an exact centipawn score on a quiet zugzwang root,
+    // while depth 3+ discovers forced mate in 2 (1. Ra1 Kg8 2. Ra8#). Deeper
+    // selective iterations must publish the new mate score instead of carrying
+    // forward depth 1's stale centipawn score.
+    {
+        const koi::GameState mate_state = require_state("7k/5p1p/5P1K/8/8/8/8/6R1 w - - 0 1");
+        koi::SearchLimits limits;
+        limits.depth = 4;
+        koi::SearchOptions options;
+        options.threads = 1;
+        options.interim_report_interval = std::chrono::milliseconds{0};
+
+        std::mutex info_mutex;
+        std::map<int, koi::SearchInfo> by_depth;
+        CompletedSearch completed;
+        koi::SearchHandle handle = service.start(
+            mate_state, limits,
+            {.on_info =
+                 [&info_mutex, &by_depth](const koi::SearchInfo& info) {
+                     std::lock_guard lock(info_mutex);
+                     by_depth[info.depth] = info;
+                 },
+             .on_complete = completed.sink().on_complete},
+            options);
+        handle.wait();
+        const koi::SearchResult result = completed.take_result();
+
+        std::lock_guard lock(info_mutex);
+        require(by_depth.contains(1) && !by_depth[1].mate.has_value(),
+                "depth 1 on the quiet mate-in-2 fixture should publish a centipawn score");
+        require(result.mate.has_value() && *result.mate == 2,
+                "depth 4 must find forced mate in 2");
+        require(by_depth.contains(4) && by_depth[4].mate.has_value() && *by_depth[4].mate == 2,
+                "deeper selective iterations must publish the discovered mate score instead of "
+                "freezing at depth 1's score");
+    }
+
+    // Part B: MultiPV scores at every depth must stay monotonically ordered by
+    // rank and match SearchResult rather than mixing stale depth-1 scores with
+    // current-depth scores for newly ranked moves.
+    {
+        koi::SearchLimits limits;
+        limits.depth = 4;
+        koi::SearchOptions options;
+        options.threads = 1;
+        options.multi_pv = 4;
+        options.interim_report_interval = std::chrono::milliseconds{0};
+
+        std::mutex info_mutex;
+        std::map<std::pair<int, int>, koi::SearchInfo> by_depth_rank;
+        CompletedSearch completed;
+        koi::SearchHandle handle = service.start(
+            koi::GameState::startpos(), limits,
+            {.on_info =
+                 [&info_mutex, &by_depth_rank](const koi::SearchInfo& info) {
+                     std::lock_guard lock(info_mutex);
+                     by_depth_rank[{info.depth, info.multipv}] = info;
+                 },
+             .on_complete = completed.sink().on_complete},
+            options);
+        handle.wait();
+        const koi::SearchResult result = completed.take_result();
+
+        std::lock_guard lock(info_mutex);
+        for (int depth = 1; depth <= 4; ++depth) {
+            for (int rank = 1; rank <= 4; ++rank) {
+                require(by_depth_rank.contains({depth, rank}),
+                        "every MultiPV depth must publish ranks 1..4");
+            }
+            for (int rank = 2; rank <= 4; ++rank) {
+                require(by_depth_rank[{depth, rank - 1}].score_cp >=
+                            by_depth_rank[{depth, rank}].score_cp,
+                        "MultiPV published scores must remain monotonically non-increasing by rank");
+            }
+        }
+        require(by_depth_rank[{4, 1}].score_cp == result.score_cp,
+                "final rank-1 published score must match SearchResult::score_cp");
+    }
+}
+
+void test_multipv_interim_leader_pv_rejects_losing_blunder() {
     auto evaluator = std::make_shared<koi::test::MaterialEvaluator>();
     koi::SearchService service(evaluator, {}, 16);
+    const koi::GameState state =
+        require_state("r2q1rk1/pp2ppbp/2p2np1/6B1/3PP1b1/Q1P2N2/P4PPP/3RKB1R w K - 0 13");
+    const koi::Move queen_blunder =
+        koi::test::require_value(koi::Move::parse_uci("a3e7"), "a3e7 must parse");
+
     koi::SearchLimits limits;
-    limits.depth = 3;
+    limits.depth = 4;
     koi::SearchOptions options;
     options.threads = 1;
+    options.multi_pv = 3;
+    options.interim_report_interval = std::chrono::milliseconds{1};
 
     std::mutex info_mutex;
-    std::optional<koi::SearchInfo> depth_two_info;
-    std::optional<koi::SearchInfo> depth_three_info;
+    std::vector<koi::SearchInfo> rank_one_lines;
     CompletedSearch completed;
     koi::SearchHandle handle = service.start(
-        koi::GameState::startpos(), limits,
+        state, limits,
         {.on_info =
-             [&info_mutex, &depth_two_info, &depth_three_info](const koi::SearchInfo& info) {
-                 std::lock_guard lock(info_mutex);
-                 if (info.depth == 2) {
-                     depth_two_info = info;
-                 }
-                 if (info.depth == 3) {
-                     depth_three_info = info;
+             [&info_mutex, &rank_one_lines](const koi::SearchInfo& info) {
+                 if (info.multipv == 1) {
+                     std::lock_guard lock(info_mutex);
+                     rank_one_lines.push_back(info);
                  }
              },
          .on_complete = completed.sink().on_complete},
@@ -2960,14 +3047,12 @@ void test_selective_iteration_republishes_the_last_proven_score() {
     (void)completed.take_result();
 
     std::lock_guard lock(info_mutex);
-    require(depth_two_info.has_value() &&
-                depth_two_info->bound != koi::SearchInfo::Bound::estimate,
-            "the startpos depth-two iteration must publish a proven score");
-    require(depth_three_info.has_value() &&
-                depth_three_info->bound != koi::SearchInfo::Bound::estimate,
-            "the depth-three iteration must publish a proven score");
-    require(depth_three_info->pv.size() > depth_two_info->pv.size(),
-            "the depth-three iteration must keep its own principal variation");
+    require(!rank_one_lines.empty(), "MultiPV search must emit rank-1 lines");
+    for (const koi::SearchInfo& info : rank_one_lines) {
+        require(!info.pv.empty() && info.pv.front() != queen_blunder,
+                "rank-1 interim and completed MultiPV lines must never publish a losing queen "
+                "blunder as the leader PV");
+    }
 }
 
 void test_interim_publication_reports_the_in_flight_principal_variation() {
@@ -5644,7 +5729,10 @@ int main(int argc, char** argv) {
         {"depth-zero node accounting", test_depth_zero_leaves_are_counted_as_quiescence_only},
         {"search info accounting", test_search_info_nodes_reports_all_visited_nodes},
         {"interim progress lines", test_interim_publication_reports_in_flight_depth},
-        {"selective score republish", test_selective_iteration_republishes_the_last_proven_score},
+        {"selective live scores and monotonic multipv",
+         test_selective_iterations_publish_live_scores_and_monotonic_multipv},
+        {"multipv interim leader pv rejects blunder",
+         test_multipv_interim_leader_pv_rejects_losing_blunder},
         {"interim progress determinism", test_interim_publication_preserves_serial_search_results},
         {"interim in-flight principal variation", test_interim_publication_reports_the_in_flight_principal_variation},
         {"lazy search features", test_search_feature_extraction_is_not_needed_at_every_normal_node},
