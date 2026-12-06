@@ -1149,6 +1149,165 @@ private:
 template <typename T>
 inline constexpr bool is_metadata_sink_v = requires { typename T::MetadataTag; };
 
+[[nodiscard]] bool parse_fen_board_placement(
+    const std::string_view placement, const bool strict, NativeState& candidate) noexcept {
+    candidate.board.fill({});
+    int rank = 7;
+    int file = 0;
+    int white_kings = 0;
+    int black_kings = 0;
+    int white_pawns = 0;
+    int black_pawns = 0;
+    int white_pieces = 0;
+    int black_pieces = 0;
+
+    for (const char value : placement) {
+        if (value == '/') {
+            if (file != 8 || rank == 0) {
+                return false;
+            }
+            --rank;
+            file = 0;
+            continue;
+        }
+        if (value >= '1' && value <= '8') {
+            file += value - '0';
+            if (file > 8) {
+                return false;
+            }
+            continue;
+        }
+        if (!std::string_view("PNBRQKpnbrqk").contains(value) || file >= 8 || rank < 0) {
+            return false;
+        }
+        if ((value == 'P' || value == 'p') && (rank == 0 || rank == 7)) {
+            return false;
+        }
+        const int square = rank * 8 + file++;
+        candidate.board[static_cast<std::size_t>(square)] = piece_from_char(value);
+        if (value == 'K') {
+            ++white_kings;
+        }
+        if (value == 'k') {
+            ++black_kings;
+        }
+        if (value >= 'A' && value <= 'Z') {
+            ++white_pieces;
+            if (value == 'P') {
+                ++white_pawns;
+            }
+        } else {
+            ++black_pieces;
+            if (value == 'p') {
+                ++black_pawns;
+            }
+        }
+    }
+
+    if (rank != 0 || file != 8 || white_kings != 1 || black_kings != 1) {
+        return false;
+    }
+    return !strict ||
+        (white_pawns <= 8 && black_pawns <= 8 && white_pieces <= 16 && black_pieces <= 16);
+}
+
+[[nodiscard]] bool has_piece_at(
+    const NativeState& candidate, const std::size_t square,
+    const PieceType type, const Color color) noexcept {
+    const Piece& piece = candidate.board[square];
+    return piece.type == type && piece.color == color;
+}
+
+[[nodiscard]] bool parse_fen_castling_rights(
+    const std::string_view field, NativeState& candidate) noexcept {
+    candidate.castling = 0;
+    if (field != "-") {
+        if (field.empty() || field.size() > 4) {
+            return false;
+        }
+        for (std::size_t index = 0; index < field.size(); ++index) {
+            const char right = field[index];
+            if (!std::string_view("KQkq").contains(right) ||
+                field.find(right, index + 1) != std::string_view::npos) {
+                return false;
+            }
+            if (right == 'K') candidate.castling |= kWhiteKingSide;
+            if (right == 'Q') candidate.castling |= kWhiteQueenSide;
+            if (right == 'k') candidate.castling |= kBlackKingSide;
+            if (right == 'q') candidate.castling |= kBlackQueenSide;
+        }
+    }
+
+    if ((candidate.castling & kWhiteKingSide) != 0 &&
+        (!has_piece_at(candidate, 4, PieceType::king, Color::white) ||
+         !has_piece_at(candidate, 7, PieceType::rook, Color::white))) {
+        return false;
+    }
+    if ((candidate.castling & kWhiteQueenSide) != 0 &&
+        (!has_piece_at(candidate, 4, PieceType::king, Color::white) ||
+         !has_piece_at(candidate, 0, PieceType::rook, Color::white))) {
+        return false;
+    }
+    if ((candidate.castling & kBlackKingSide) != 0 &&
+        (!has_piece_at(candidate, 60, PieceType::king, Color::black) ||
+         !has_piece_at(candidate, 63, PieceType::rook, Color::black))) {
+        return false;
+    }
+    if ((candidate.castling & kBlackQueenSide) != 0 &&
+        (!has_piece_at(candidate, 60, PieceType::king, Color::black) ||
+         !has_piece_at(candidate, 56, PieceType::rook, Color::black))) {
+        return false;
+    }
+    return true;
+}
+
+[[nodiscard]] bool parse_fen_en_passant(
+    const std::string_view field, NativeState& candidate) noexcept {
+    if (field == "-") {
+        return true;
+    }
+    if (candidate.halfmove != 0) {
+        return false;
+    }
+    const auto parsed = Square::parse(field);
+    if (!parsed.has_value()) {
+        return false;
+    }
+    const int target = parsed->index();
+    const bool expected_rank = candidate.side == Color::white ? (rank_of(target) == 5)
+                                                              : (rank_of(target) == 2);
+    if (!expected_rank || !candidate.board[static_cast<std::size_t>(target)].empty()) {
+        return false;
+    }
+    const int behind = target + (candidate.side == Color::white ? -8 : 8);
+    const int origin = target + (candidate.side == Color::white ? 8 : -8);
+    if (!valid_square(behind) || !valid_square(origin) ||
+        !has_piece_at(candidate, static_cast<std::size_t>(behind),
+                      PieceType::pawn, opposite(candidate.side)) ||
+        !candidate.board[static_cast<std::size_t>(origin)].empty()) {
+        return false;
+    }
+    candidate.en_passant = *parsed;
+    return true;
+}
+
+[[nodiscard]] bool validate_strict_king_state(const NativeState& candidate) noexcept {
+    const int white_king = king_square(candidate, Color::white);
+    const int black_king = king_square(candidate, Color::black);
+    if (std::abs(file_of(white_king) - file_of(black_king)) <= 1 &&
+        std::abs(rank_of(white_king) - rank_of(black_king)) <= 1) {
+        return false;
+    }
+    if (attacker_count(candidate, white_king, Color::black) > 2 ||
+        attacker_count(candidate, black_king, Color::white) > 2) {
+        return false;
+    }
+    // Positions whose non-moving side is already in check stay accepted: they
+    // are unreachable in a real game, but composed analysis boards and tactical
+    // fixtures use them, and the search treats them as ordinary positions.
+    return !(is_checked(candidate, Color::white) && is_checked(candidate, Color::black));
+}
+
 class NativePosition {
 public:
     NativeState state{};
@@ -1157,104 +1316,35 @@ public:
 
     bool set_fen(std::string_view fen, bool strict) noexcept {
         std::array<std::string_view, 6> fields{};
-        if (!split_fields(fen, fields)) return false;
+        if (!split_fields(fen, fields)) {
+            return false;
+        }
 
         NativeState candidate;
-        candidate.board.fill({});
-        int rank = 7;
-        int file = 0;
-        int white_kings = 0;
-        int black_kings = 0;
-        int white_pawns = 0;
-        int black_pawns = 0;
-        int white_pieces = 0;
-        int black_pieces = 0;
-        for (const char value : fields[0]) {
-            if (value == '/') {
-                if (file != 8 || rank == 0) return false;
-                --rank;
-                file = 0;
-                continue;
-            }
-            if (value >= '1' && value <= '8') {
-                file += value - '0';
-                if (file > 8) return false;
-                continue;
-            }
-            if (!std::string_view("PNBRQKpnbrqk").contains(value) || file >= 8 || rank < 0) {
-                return false;
-            }
-            if ((value == 'P' || value == 'p') && (rank == 0 || rank == 7)) return false;
-            const int square = rank * 8 + file++;
-            candidate.board[static_cast<std::size_t>(square)] = piece_from_char(value);
-            if (value == 'K') ++white_kings;
-            if (value == 'k') ++black_kings;
-            if (value >= 'A' && value <= 'Z') {
-                ++white_pieces;
-                if (value == 'P') ++white_pawns;
-            } else {
-                ++black_pieces;
-                if (value == 'p') ++black_pawns;
-            }
-        }
-        if (rank != 0 || file != 8 || white_kings != 1 || black_kings != 1) {
+        if (!parse_fen_board_placement(fields[0], strict, candidate)) {
             return false;
         }
-        if (strict && (white_pawns > 8 || black_pawns > 8 ||
-                       white_pieces > 16 || black_pieces > 16)) {
+        if (fields[1] == "w") {
+            candidate.side = Color::white;
+        } else if (fields[1] == "b") {
+            candidate.side = Color::black;
+        } else {
             return false;
         }
-        if (fields[1] == "w") candidate.side = Color::white;
-        else if (fields[1] == "b") candidate.side = Color::black;
-        else return false;
-
-        candidate.castling = 0;
-        if (fields[2] != "-") {
-            if (fields[2].empty() || fields[2].size() > 4) return false;
-            for (std::size_t index = 0; index < fields[2].size(); ++index) {
-                const char right = fields[2][index];
-                if (!std::string_view("KQkq").contains(right) ||
-                    fields[2].find(right, index + 1) != std::string_view::npos) return false;
-                if (right == 'K') candidate.castling |= kWhiteKingSide;
-                if (right == 'Q') candidate.castling |= kWhiteQueenSide;
-                if (right == 'k') candidate.castling |= kBlackKingSide;
-                if (right == 'q') candidate.castling |= kBlackQueenSide;
-            }
+        if (!parse_fen_castling_rights(fields[2], candidate)) {
+            return false;
         }
-        if ((candidate.castling & kWhiteKingSide) != 0 &&
-            (candidate.board[4].type != PieceType::king || candidate.board[4].color != Color::white ||
-             candidate.board[7].type != PieceType::rook || candidate.board[7].color != Color::white)) return false;
-        if ((candidate.castling & kWhiteQueenSide) != 0 &&
-            (candidate.board[4].type != PieceType::king || candidate.board[4].color != Color::white ||
-             candidate.board[0].type != PieceType::rook || candidate.board[0].color != Color::white)) return false;
-        if ((candidate.castling & kBlackKingSide) != 0 &&
-            (candidate.board[60].type != PieceType::king || candidate.board[60].color != Color::black ||
-             candidate.board[63].type != PieceType::rook || candidate.board[63].color != Color::black)) return false;
-        if ((candidate.castling & kBlackQueenSide) != 0 &&
-            (candidate.board[60].type != PieceType::king || candidate.board[60].color != Color::black ||
-             candidate.board[56].type != PieceType::rook || candidate.board[56].color != Color::black)) return false;
 
         std::uint32_t halfmove = 0;
         std::uint32_t fullmove = 0;
-        if (!parse_uint(fields[4], halfmove, true, 255) || !parse_uint(fields[5], fullmove, false, 32768)) return false;
+        if (!parse_uint(fields[4], halfmove, true, 255) ||
+            !parse_uint(fields[5], fullmove, false, 32768)) {
+            return false;
+        }
         candidate.halfmove = static_cast<std::uint16_t>(halfmove);
         candidate.fullmove = static_cast<std::uint16_t>(fullmove);
-        if (fields[3] != "-") {
-            if (candidate.halfmove != 0) return false;
-            const auto parsed = Square::parse(fields[3]);
-            if (!parsed.has_value()) return false;
-            const int target = parsed->index();
-            if ((candidate.side == Color::white && rank_of(target) != 5) ||
-                (candidate.side == Color::black && rank_of(target) != 2) ||
-                !candidate.board[static_cast<std::size_t>(target)].empty()) return false;
-            const int behind = target + (candidate.side == Color::white ? -8 : 8);
-            const int origin = target + (candidate.side == Color::white ? 8 : -8);
-            const Piece expected{PieceType::pawn, opposite(candidate.side)};
-            if (!valid_square(behind) || !valid_square(origin) ||
-                candidate.board[static_cast<std::size_t>(behind)].type != expected.type ||
-                candidate.board[static_cast<std::size_t>(behind)].color != expected.color ||
-                !candidate.board[static_cast<std::size_t>(origin)].empty()) return false;
-            candidate.en_passant = *parsed;
+        if (!parse_fen_en_passant(fields[3], candidate)) {
+            return false;
         }
 
         rebuild_derived(candidate);
@@ -1267,18 +1357,8 @@ public:
             !has_legal_en_passant_capture(candidate)) {
             candidate.en_passant = {};
         }
-        const int white_king = king_square(candidate, Color::white);
-        const int black_king = king_square(candidate, Color::black);
-        if (strict) {
-            if (std::abs(file_of(white_king) - file_of(black_king)) <= 1 &&
-                std::abs(rank_of(white_king) - rank_of(black_king)) <= 1) return false;
-            if (attacker_count(candidate, white_king, Color::black) > 2 ||
-                attacker_count(candidate, black_king, Color::white) > 2) return false;
-            if (is_checked(candidate, Color::white) && is_checked(candidate, Color::black)) return false;
-            // Positions whose non-moving side is already in check stay
-            // accepted: they are unreachable in a real game, but composed
-            // analysis boards and the project's own tactical fixtures use
-            // them, and the search treats them as ordinary positions.
+        if (strict && !validate_strict_king_state(candidate)) {
+            return false;
         }
         candidate.history_size = 0;
         state = candidate;
