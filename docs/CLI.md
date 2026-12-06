@@ -126,7 +126,7 @@ koi help          # or -h, --help
 === "`koi nnue`"
 
     ```text
-    NNUE file      : koi-v11-hm10-h256-l16-l216-70m-sf19.nnue
+    NNUE file      : koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue
     Format version : v11
     Feature set    : halfka-hm-v2
     Architecture   : 7680 -> 256 x 2 -> 8 (+ residual L1=16, L2=16)
@@ -141,7 +141,7 @@ koi help          # or -h, --help
     ```text
     Protocol        : uci
     Evaluator       : NNUE
-    EvalFile        : koi-v11-hm10-h256-l16-l216-70m-sf19.nnue (boot)
+    EvalFile        : koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue (boot)
     Hash            : 512 MB
     Threads         : 1
     MultiPV         : 1

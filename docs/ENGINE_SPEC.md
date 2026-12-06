@@ -1220,7 +1220,7 @@ name and version while the tag is the version alone.
   (v1.1.5–v1.2.0 shipped the faster `h128` v4 net; post-1.2.0 development promoted
   the `halfka-hm-v2` 256×2 SCReLU lineage from v9 through v10 to the v11
   dual-activation residual `L1=16 → L2=16` network
-  `koi-v11-hm10-h256-l16-l216-70m-sf19.nnue`).
+  `koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue`).
 - **Node-limited matches cannot promote a network on their own.** Equal-node
   results can hide an evaluation-cost regression; the equal-time gate is required.
 - **No strength limiting.** `UCI_LimitStrength` and `UCI_Elo` are not advertised

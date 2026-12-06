@@ -127,7 +127,7 @@ under `artifacts/verification`:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build\release_verify.ps1 `
-  -NnuePath .\artifacts\networks\koi-v11-hm10-h256-l16-l216-70m-sf19.nnue `
+  -NnuePath .\artifacts\networks\koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue `
   -CMakePath "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" `
   -OutputDirectory .\artifacts\verification\release-verify
 ```
@@ -147,9 +147,9 @@ From the configured build directory:
     .\build\release\koi-perft.exe 4
     .\build\release\koi-perft.exe --suite
     .\build\release\koi-perft.exe --divide 3 "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
-    .\build\release\koi-bench.exe --nnue .\artifacts\networks\koi-v11-hm10-h256-l16-l216-70m-sf19.nnue --threads 4 --speed 100 --timed
-    .\build\release\koi-bench.exe --nnue .\artifacts\networks\koi-v11-hm10-h256-l16-l216-70m-sf19.nnue --optional --profile-json .\artifacts\verification\optional-strength.json
-    .\build\release\koi-bench.exe --nnue .\artifacts\networks\koi-v11-hm10-h256-l16-l216-70m-sf19.nnue --nodes 20000 --timed --warm-hash --warmup 1 --repeat 5 --profile-json .\artifacts\verification\steady-state.json
+    .\build\release\koi-bench.exe --nnue .\artifacts\networks\koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue --threads 4 --speed 100 --timed
+    .\build\release\koi-bench.exe --nnue .\artifacts\networks\koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue --optional --profile-json .\artifacts\verification\optional-strength.json
+    .\build\release\koi-bench.exe --nnue .\artifacts\networks\koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue --nodes 20000 --timed --warm-hash --warmup 1 --repeat 5 --profile-json .\artifacts\verification\steady-state.json
     .\build\release\koi-replay.exe --pgn startpos moves e4 e5 Nf3
     ```
 
@@ -159,9 +159,9 @@ From the configured build directory:
     ./build/release/koi-perft 4
     ./build/release/koi-perft --suite
     ./build/release/koi-perft --divide 3 "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
-    ./build/release/koi-bench --nnue ./artifacts/networks/koi-v11-hm10-h256-l16-l216-70m-sf19.nnue --threads 4 --speed 100 --timed
-    ./build/release/koi-bench --nnue ./artifacts/networks/koi-v11-hm10-h256-l16-l216-70m-sf19.nnue --optional --profile-json ./artifacts/verification/optional-strength.json
-    ./build/release/koi-bench --nnue ./artifacts/networks/koi-v11-hm10-h256-l16-l216-70m-sf19.nnue --nodes 20000 --timed --warm-hash --warmup 1 --repeat 5 --profile-json ./artifacts/verification/steady-state.json
+    ./build/release/koi-bench --nnue ./artifacts/networks/koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue --threads 4 --speed 100 --timed
+    ./build/release/koi-bench --nnue ./artifacts/networks/koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue --optional --profile-json ./artifacts/verification/optional-strength.json
+    ./build/release/koi-bench --nnue ./artifacts/networks/koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue --nodes 20000 --timed --warm-hash --warmup 1 --repeat 5 --profile-json ./artifacts/verification/steady-state.json
     ./build/release/koi-replay --pgn startpos moves e4 e5 Nf3
     ```
 
@@ -231,7 +231,7 @@ or `--hce` to select Koi's evaluator):
     python .\tools\measurement\elo_oracle.py `
       --pgn .\tests\data\games\2026-09-08-koi-vs-stockfish-19.pgn `
       --koi .\build\release\koi.exe `
-      --koi-eval-file .\artifacts\networks\koi-v11-hm10-h256-l16-l216-70m-sf19.nnue `
+      --koi-eval-file .\artifacts\networks\koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue `
       --stockfish .\third_party\stockfish-19\stockfish-windows-x86-64-universal\stockfish\stockfish-windows-x86-64-universal.exe `
       --output .\artifacts\verification\elo-oracle.json `
       --movetime-ms 250 --threads 4
@@ -243,7 +243,7 @@ or `--hce` to select Koi's evaluator):
     python3 ./tools/measurement/elo_oracle.py \
       --pgn ./tests/data/games/2026-09-08-koi-vs-stockfish-19.pgn \
       --koi ./build/release/koi \
-      --koi-eval-file ./artifacts/networks/koi-v11-hm10-h256-l16-l216-70m-sf19.nnue \
+      --koi-eval-file ./artifacts/networks/koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue \
       --stockfish /path/to/stockfish \
       --output ./artifacts/verification/elo-oracle.json \
       --movetime-ms 250 --threads 4
@@ -259,7 +259,7 @@ kept outside the normal search metrics:
     python .\tools\measurement\elo_oracle.py `
       --pgn .\tests\data\games\2026-09-08-koi-vs-stockfish-19.pgn `
       --koi .\build\release\koi.exe `
-      --koi-eval-file .\artifacts\networks\koi-v11-hm10-h256-l16-l216-70m-sf19.nnue `
+      --koi-eval-file .\artifacts\networks\koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue `
       --stockfish .\third_party\stockfish-19\stockfish-windows-x86-64-universal\stockfish\stockfish-windows-x86-64-universal.exe `
       --book C:\LicensedBooks\book.bin --book-audit `
       --output .\artifacts\verification\book-audit.json `
@@ -272,7 +272,7 @@ kept outside the normal search metrics:
     python3 ./tools/measurement/elo_oracle.py \
       --pgn ./tests/data/games/2026-09-08-koi-vs-stockfish-19.pgn \
       --koi ./build/release/koi \
-      --koi-eval-file ./artifacts/networks/koi-v11-hm10-h256-l16-l216-70m-sf19.nnue \
+      --koi-eval-file ./artifacts/networks/koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue \
       --stockfish /path/to/stockfish \
       --book /path/to/licensed/book.bin --book-audit \
       --output ./artifacts/verification/book-audit.json \
@@ -335,7 +335,7 @@ the PyTorch CPU trainer (`tools/measurement/train_nnue_koi.py`):
     ```powershell
     python .\tools\nnue\run_bullet.py --help
     pwsh -NoProfile -File .\tools\nnue\net_match.ps1 -NnueNet .\artifacts\training\candidate.nnue `
-      -OpponentNet .\artifacts\networks\koi-v11-hm10-h256-l16-l216-70m-sf19.nnue -Games 160
+      -OpponentNet .\artifacts\networks\koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue -Games 160
     ```
 
 === "Linux & macOS"
@@ -343,7 +343,7 @@ the PyTorch CPU trainer (`tools/measurement/train_nnue_koi.py`):
     ```bash
     python3 ./tools/nnue/run_bullet.py --help
     pwsh -NoProfile -File ./tools/nnue/net_match.ps1 -NnueNet ./artifacts/training/candidate.nnue \
-      -OpponentNet ./artifacts/networks/koi-v11-hm10-h256-l16-l216-70m-sf19.nnue -Games 160
+      -OpponentNet ./artifacts/networks/koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue -Games 160
     ```
 
 Validation runs the 64-position `koi-bench --nnue` gate and a colour-split
