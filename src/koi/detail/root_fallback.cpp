@@ -620,11 +620,61 @@ static int root_evasion_fallback_score(
     return apply_claimable_draw_option(after_evasion, root_color, score);
 }
 
+static int overdue_evasion_priority(const MoveMetadata& move) noexcept {
+    if (move.is_capture()) {
+        return 0;
+    }
+    if (move.moving_piece == PieceType::king) {
+        return 1;
+    }
+    if (move.moving_piece == PieceType::queen || move.moving_piece == PieceType::rook) {
+        return 2;
+    }
+    return 3;
+}
+
+static int apply_overdue_major_capture_reply(
+    const GameState& after_evasion, const Color root_color,
+    const Evaluator& evaluator, std::mutex* evaluator_mutex,
+    int evasion_score) {
+    MoveMetadataList replies;
+    after_evasion.legal_moves_with_metadata(replies, false, false);
+    const auto major_capture = std::find_if(
+        replies.begin(), replies.end(), [](const MoveMetadata& move) {
+            return move.is_capture() &&
+                (move.captured_piece == PieceType::queen ||
+                 move.captured_piece == PieceType::rook);
+        });
+    if (major_capture == replies.end()) {
+        return evasion_score;
+    }
+    GameState after_reply = after_evasion;
+    if (!after_reply.make_search_move(*major_capture)) {
+        return evasion_score;
+    }
+    const auto reply_terminal =
+        fallback_terminal_or_draw_score(after_reply, root_color, 2);
+    int reply_score = reply_terminal.has_value()
+        ? *reply_terminal
+        : forcing_reply_fallback_score(
+              after_reply, root_color, evaluator, evaluator_mutex,
+              major_capture->captured_piece, nullptr);
+    if (!reply_terminal.has_value()) {
+        // The overdue continuation is an emergency safety oracle, not a
+        // complete search. Do not let a shallow evaluation after a major-piece
+        // capture erase the material loss that the continuation just established.
+        reply_score = std::min(
+            reply_score, -piece_value(major_capture->captured_piece));
+    }
+    // After the root side has answered the check, it is the opponent's turn,
+    // so a forcing reply minimizes the root-perspective score.
+    return std::min(evasion_score, reply_score);
+}
+
 static int overdue_check_reply_fallback_score(
     const GameState& after_check, const Color root_color,
     const Evaluator& evaluator, std::mutex* evaluator_mutex) {
     constexpr std::size_t kMaximumEvasions = 2;
-    constexpr std::size_t kMaximumForcingReplies = 1;
 
     if (const auto terminal = fallback_terminal_or_draw_score(
             after_check, root_color, 2); terminal.has_value()) {
@@ -637,25 +687,12 @@ static int overdue_check_reply_fallback_score(
         return after_check.in_check() ? -kMateScore + 2 : 0;
     }
 
-    // Examine king moves and captures before quiet interpositions so the
-    // bounded continuation is more likely to see the critical queen escape
-    // or recapture without scanning every evasion at full depth.
-    const auto evasion_priority = [](const MoveMetadata& move) {
-        if (move.is_capture()) {
-            return 0;
-        }
-        if (move.moving_piece == PieceType::king) {
-            return 1;
-        }
-        if (move.moving_piece == PieceType::queen ||
-            move.moving_piece == PieceType::rook) {
-            return 2;
-        }
-        return 3;
-    };
+    // Examine captures and king moves before quiet interpositions so the
+    // bounded continuation sees critical queen escapes or recaptures first.
     std::stable_sort(evasions.begin(), evasions.end(),
-                     [&](const MoveMetadata& left, const MoveMetadata& right) {
-                         return evasion_priority(left) < evasion_priority(right);
+                     [](const MoveMetadata& left, const MoveMetadata& right) {
+                         return overdue_evasion_priority(left) <
+                             overdue_evasion_priority(right);
                      });
 
     int best_evasion_score = -kInfinity;
@@ -678,71 +715,16 @@ static int overdue_check_reply_fallback_score(
             evaluator, after_evasion, root_color, evaluator_mutex);
         if (after_evasion.in_check()) {
             if (!after_evasion.has_legal_move()) {
-                // The evasion belongs to the root side.  A checking evasion
-                // that mates the opponent is a win for the root, not a loss.
+                // A checking evasion by the root side that mates the opponent
+                // is a win for the root, not a loss.
                 evasion_score = kMateScore - 2;
             }
             best_evasion_score = std::max(best_evasion_score, evasion_score);
             continue;
         }
 
-        MoveMetadataList replies;
-        after_evasion.legal_moves_with_metadata(replies, false, false);
-        std::array<const MoveMetadata*, kMaximumForcingReplies> selected_replies{
-            nullptr};
-        std::size_t selected_count = 0;
-        const auto append_reply = [&](const auto& predicate) {
-            if (selected_count >= selected_replies.size()) {
-                return;
-            }
-            const auto selected = std::find_if(
-                replies.begin(), replies.end(),
-                [&](const MoveMetadata& move) {
-                    if (std::find(selected_replies.begin(),
-                                  selected_replies.begin() + selected_count,
-                                  &move) != selected_replies.begin() + selected_count) {
-                        return false;
-                    }
-                    return predicate(move);
-                });
-            if (selected != replies.end()) {
-                selected_replies[selected_count++] = &*selected;
-            }
-        };
-        append_reply([](const MoveMetadata& move) {
-            return move.is_capture() &&
-                (move.captured_piece == PieceType::queen ||
-                 move.captured_piece == PieceType::rook);
-        });
-
-        for (std::size_t reply_index = 0; reply_index < selected_count; ++reply_index) {
-            const MoveMetadata& reply = *selected_replies[reply_index];
-            GameState after_reply = after_evasion;
-            if (!after_reply.make_search_move(reply)) {
-                continue;
-            }
-            const auto reply_terminal = fallback_terminal_or_draw_score(
-                after_reply, root_color, 2);
-            int reply_score = reply_terminal.has_value() ? *reply_terminal :
-                forcing_reply_fallback_score(
-                    after_reply, root_color, evaluator, evaluator_mutex,
-                    reply.captured_piece, nullptr);
-            if (!reply_terminal.has_value() && reply.is_capture() &&
-                       (reply.captured_piece == PieceType::queen ||
-                        reply.captured_piece == PieceType::rook)) {
-                // The overdue continuation is an emergency safety oracle,
-                // not a complete search.  Do not let a shallow evaluation
-                // after a major-piece capture erase the material loss that
-                // the continuation just established.
-                reply_score = std::min(
-                    reply_score, -piece_value(reply.captured_piece));
-            }
-            // After the root side has answered the check, it is the
-            // opponent's turn.  A forcing reply therefore minimizes the
-            // root-perspective score; taking max(static, reply) would let a
-            // shallow static evaluation hide a decisive rook/queen capture.
-            evasion_score = std::min(evasion_score, reply_score);
-        }
+        evasion_score = apply_overdue_major_capture_reply(
+            after_evasion, root_color, evaluator, evaluator_mutex, evasion_score);
         best_evasion_score = std::max(best_evasion_score, evasion_score);
     }
     return apply_claimable_draw_option(after_check, root_color, best_evasion_score);
@@ -1517,6 +1499,29 @@ std::optional<ShortFallbackChoice> short_search_fallback_move(
     }
 }
 
+static bool forcing_fallback_should_replace_current(
+    const GameState& root, const MoveMetadata& current_metadata,
+    const MoveMetadata& fallback_metadata) {
+    if (!current_metadata.gives_check || current_metadata.is_capture() ||
+        current_metadata.move.promotion() != Promotion::none) {
+        return true;
+    }
+    GameState after_current = root;
+    if (!after_current.make_search_move(current_metadata)) {
+        return true;
+    }
+    if (after_current.legal_moves_into({}) == 0) {
+        // Never replace a completed mate with a shallow fallback alternative.
+        return false;
+    }
+    if (fallback_metadata.is_capture()) {
+        // A checking capture supersedes a completed non-mating check.
+        return true;
+    }
+    // Keep a completed non-hanging check over another shallow non-capturing check.
+    return hanging_major_piece_check(after_current, current_metadata);
+}
+
 bool short_fallback_should_replace_completed_root(
     const GameState& root, const MoveMetadataList& legal_moves,
     const std::optional<Move>& current_move, const Move fallback_move) noexcept {
@@ -1532,75 +1537,35 @@ bool short_fallback_should_replace_completed_root(
             GameState after_fallback = root;
             if (after_fallback.make_search_move(*fallback_metadata) &&
                 hanging_major_piece_check(after_fallback, *fallback_metadata)) {
-                // Do not let a shallow emergency correction overturn a
-                // completed root iteration with a capturable major-piece
-                // check. The ordinary search/qsearch must establish such a
-                // sacrifice as sound before it becomes authoritative.
+                // Do not let a shallow emergency correction overturn a completed
+                // root iteration with a capturable major-piece check.
                 return false;
             }
         }
-        const bool fallback_forcing = is_forcing_move(*fallback_metadata);
         if (!current_move.has_value()) {
             return true;
         }
-
         const MoveMetadata* current_metadata =
             find_move_metadata(legal_moves, *current_move);
         if (current_metadata == nullptr) {
             return false;
         }
-        if (fallback_forcing) {
-            if (current_metadata->gives_check && !current_metadata->is_capture() &&
-                current_metadata->move.promotion() == Promotion::none) {
-                GameState after_current = root;
-                if (after_current.make_search_move(*current_metadata)) {
-                    const std::size_t evasion_count = after_current.legal_moves_into({});
-                    if (evasion_count == 0) {
-                        // Do not replace a completed mate with any shallow
-                        // alternative, even when that alternative captures.
-                        return false;
-                    }
-                    if (fallback_metadata->is_capture()) {
-                        // A completed non-mating checking move that can be
-                        // superseded by a checking capture has a concrete
-                        // material/tactical alternative worth keeping in the
-                        // bounded correction.
-                        return true;
-                    }
-                    if (!hanging_major_piece_check(after_current, *current_metadata)) {
-                        // A completed non-hanging check is already a forcing
-                        // result; another shallow non-capturing check alone is
-                        // not enough evidence to replace it.
-                        return false;
-                    }
-                }
-            }
-            return true;
+        if (is_forcing_move(*fallback_metadata)) {
+            return forcing_fallback_should_replace_current(
+                root, *current_metadata, *fallback_metadata);
         }
         const bool root_in_check = root.in_check();
         if (root_in_check &&
             current_metadata->moving_piece == PieceType::king &&
             fallback_metadata->moving_piece == PieceType::king) {
-            // A depth-one checked-root result can choose one legal king
-            // escape before the bounded forcing-reply scanner sees the
-            // difference between two quiet evasions.  Let the scanner's
-            // complete king-evasion comparison replace that result; unlike
-            // ordinary quiet moves, both candidates are legal responses to
-            // the same check and the fallback has already inspected their
-            // immediate forcing consequences.
+            // Let the complete king-evasion comparison replace a depth-one king escape.
             return fallback_move != *current_move;
         }
         if (current_metadata->is_capture()) {
-            const bool current_exposes = root_move_exposes_immediate_check(
-                root, *current_metadata);
-            if (current_metadata->captured_piece == PieceType::pawn && current_exposes) {
-                // A completed depth-one capture is normally protected from a
-                // quiet emergency replacement.  A pawn grab that leaves an
-                // immediate checking reply is the exception: the bounded
-                // fallback has already scored those replies, so permit only
-                // a quiet, non-promoting alternative.  Several moves in a
-                // tactical root can expose the same checking resource; a
-                // binary exposure test must not reject every alternative.
+            if (current_metadata->captured_piece == PieceType::pawn &&
+                root_move_exposes_immediate_check(root, *current_metadata)) {
+                // A pawn grab exposing an immediate check may only yield to a
+                // quiet, non-promoting alternative.
                 return is_quiet_non_checking_move(*fallback_metadata);
             }
             return true;

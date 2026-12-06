@@ -852,6 +852,156 @@ std::string format_syzygy_probe(const SyzygyTablebase* const syzygy, const GameS
     return buffer;
 }
 
+namespace {
+
+enum class NnueArchitectureStyle {
+    compact,
+    verbose,
+};
+
+[[nodiscard]] bool is_halfka_hm_version(const std::uint32_t version) noexcept {
+    return version == kKoiNnueHalfkaHmV9FormatVersion ||
+        version == kKoiNnueHalfkaHmV10FormatVersion ||
+        version == kKoiNnueHalfkaHmV11FormatVersion ||
+        version == kKoiNnueHalfkaHmV12FormatVersion;
+}
+
+void append_nnue_architecture(std::string& buffer, const NnueManifest& manifest,
+                              const NnueArchitectureStyle style) {
+    const bool verbose = style == NnueArchitectureStyle::verbose;
+    const std::string_view arrow = verbose ? " -> " : "->";
+    const std::string_view times_two = verbose ? " x 2" : "x2";
+
+    append_int(buffer, manifest.layer_sizes[0]);
+    buffer += arrow;
+    append_int(buffer, manifest.layer_sizes[1]);
+    if (manifest.version == kKoiNnueHalfkaHmV12FormatVersion) {
+        buffer += arrow;
+        append_int(buffer, manifest.layer_sizes[1] / 2U);
+        buffer += verbose ? " x 2 (pairwise) -> " : "x2(pair)->";
+        append_int(buffer, manifest.layer_sizes[2]);
+        buffer += verbose ? " (+ residual L1=" : " + res L1=";
+        append_int(buffer, manifest.layer_sizes[3] & 0xFFFFU);
+        buffer += verbose ? ", L2=" : " L2=";
+        append_int(buffer, (manifest.layer_sizes[3] >> 16U) & 0xFFFFU);
+        if (verbose) {
+            buffer.push_back(')');
+        }
+    } else if (manifest.version == kKoiNnueHalfkaHmV11FormatVersion) {
+        buffer += times_two;
+        buffer += arrow;
+        append_int(buffer, manifest.layer_sizes[2]);
+        buffer += verbose ? " (+ residual L1=" : " + res L1=";
+        append_int(buffer, manifest.layer_sizes[3] & 0xFFFFU);
+        buffer += verbose ? ", L2=" : " L2=";
+        append_int(buffer, (manifest.layer_sizes[3] >> 16U) & 0xFFFFU);
+        if (verbose) {
+            buffer.push_back(')');
+        }
+    } else if (manifest.version == kKoiNnueHalfkaHmV10FormatVersion) {
+        buffer += times_two;
+        buffer += arrow;
+        append_int(buffer, manifest.layer_sizes[2]);
+        buffer += verbose ? " (+ residual L1=" : " + res L1=";
+        append_int(buffer, manifest.layer_sizes[3]);
+        if (verbose) {
+            buffer.push_back(')');
+        }
+    } else if (manifest.version == kKoiNnueHalfkaHmV9FormatVersion ||
+               (manifest.version == kKoiNnueHalfkaKingBucketV1FormatVersion &&
+                manifest.layer_sizes[3] == 2U)) {
+        buffer += times_two;
+        buffer += arrow;
+        append_int(buffer, manifest.layer_sizes[2]);
+    } else if (manifest.version == kKoiNnueHalfkaKingBucketV1FormatVersion) {
+        buffer += arrow;
+        append_int(buffer, manifest.layer_sizes[2]);
+    } else if (manifest.version == kKoiNnueHalfkaThreatV5FormatVersion ||
+               manifest.version == kKoiNnueHalfkaThreatV6FormatVersion ||
+               manifest.version == kKoiNnueHalfkaThreatV8FormatVersion) {
+        buffer += times_two;
+        buffer += arrow;
+        append_int(buffer, manifest.layer_sizes[3]);
+        buffer += arrow;
+        append_int(buffer, manifest.layer_sizes[2]);
+    } else {
+        buffer += arrow;
+        append_int(buffer, manifest.layer_sizes[2]);
+        buffer += arrow;
+        append_int(buffer, manifest.layer_sizes[3]);
+    }
+}
+
+void append_nnue_quantization(std::string& buffer, const NnueNetwork& network,
+                              const bool include_shifts) {
+    const NnueManifest& manifest = network.manifest;
+    buffer += manifest.quantization;
+    if (is_halfka_hm_version(manifest.version)) {
+        buffer += " (QA=";
+        append_int(buffer, static_cast<unsigned>(network.qa));
+        buffer += ", QB=";
+        append_int(buffer, static_cast<unsigned>(network.qb));
+        buffer += ", scale=";
+        append_int(buffer, network.eval_scale);
+        buffer.push_back(')');
+    } else if (include_shifts &&
+               (network.hidden_shift != 0 || network.bottleneck_shift != 0 ||
+                network.output_shift != 0 || network.l1_shift != 0 ||
+                network.l1_diff_shift != 0)) {
+        buffer += " (shifts: h=";
+        append_int(buffer, static_cast<unsigned>(network.hidden_shift));
+        buffer += " b=";
+        append_int(buffer, static_cast<unsigned>(network.bottleneck_shift));
+        buffer += " o=";
+        append_int(buffer, static_cast<unsigned>(network.output_shift));
+        if (network.l1_shift != 0 || network.l1_diff_shift != 0) {
+            buffer += " l1=";
+            append_int(buffer, static_cast<unsigned>(network.l1_shift));
+            buffer += " diff=";
+            append_int(buffer, static_cast<unsigned>(network.l1_diff_shift));
+        }
+        buffer.push_back(')');
+    }
+}
+
+void append_classical_eval_trace(std::ostringstream& buffer,
+                                 const ClassicalEvalTrace& tr) {
+    const int phase = std::clamp(tr.phase, 0, 24);
+    auto write_row = [&buffer, phase](const char* label, const ClassicalScore s) {
+        const int total_cp = (s.mg * phase + s.eg * (24 - phase)) / 24;
+        buffer << std::left << std::setw(15) << label << "| "
+               << std::right << std::showpos << std::fixed << std::setprecision(2)
+               << std::setw(7) << (static_cast<double>(s.mg) / 100.0) << " | "
+               << std::setw(7) << (static_cast<double>(s.eg) / 100.0) << " | "
+               << std::setw(6) << (static_cast<double>(total_cp) / 100.0) << '\n';
+    };
+    buffer << "\nTerm           |      MG |      EG |   Total\n"
+           << "---------------+---------+---------+--------\n";
+    write_row("Material", tr.material);
+    write_row("PST", tr.pst);
+    write_row("Mobility", tr.mobility);
+    write_row("Pawns", tr.pawns);
+    write_row("King safety", tr.king_safety);
+    write_row("Threats", tr.threats);
+    write_row("Pieces", tr.piece_terms);
+    write_row("Space & dev", tr.space_dev);
+    write_row("Tempo", tr.tempo);
+    buffer << "---------------+---------+---------+--------\n"
+           << std::left << std::setw(15) << "Total (White)" << "| "
+           << std::right << std::showpos << std::fixed << std::setprecision(2)
+           << std::setw(7) << (static_cast<double>(tr.total.mg) / 100.0) << " | "
+           << std::setw(7) << (static_cast<double>(tr.total.eg) / 100.0) << " | "
+           << std::setw(6) << (static_cast<double>(tr.total_white_cp) / 100.0) << '\n'
+           << std::noshowpos;
+    if (tr.insufficient_material) {
+        buffer << "Note           : insufficient material draw (score 0 cp)\n";
+    } else if (tr.opposite_bishop_draw) {
+        buffer << "Note           : opposite-colored bishops damping applied (1/4)\n";
+    }
+}
+
+} // namespace
+
 std::string format_eval_summary(const GameState& position,
                                 const Evaluator* const evaluator,
                                 const bool hce_active) {
@@ -879,32 +1029,9 @@ std::string format_eval_summary(const GameState& position,
         buffer << "HCE (classical tapered)";
     } else if (nnue != nullptr && nnue->network() != nullptr) {
         const NnueManifest& m = nnue->network()->manifest;
-        buffer << "NNUE (v" << m.version << ' ' << m.feature_set << ", "
-               << m.layer_sizes[0] << "->" << m.layer_sizes[1];
-        if (m.version == kKoiNnueHalfkaHmV12FormatVersion) {
-            buffer << "->" << (m.layer_sizes[1] / 2U) << "x2(pair)->" << m.layer_sizes[2]
-                   << " + res L1=" << (m.layer_sizes[3] & 0xFFFFU)
-                   << " L2=" << ((m.layer_sizes[3] >> 16U) & 0xFFFFU);
-        } else if (m.version == kKoiNnueHalfkaHmV11FormatVersion) {
-            buffer << "x2->" << m.layer_sizes[2]
-                   << " + res L1=" << (m.layer_sizes[3] & 0xFFFFU)
-                   << " L2=" << ((m.layer_sizes[3] >> 16U) & 0xFFFFU);
-        } else if (m.version == kKoiNnueHalfkaHmV10FormatVersion) {
-            buffer << "x2->" << m.layer_sizes[2] << " + res L1=" << m.layer_sizes[3];
-        } else if (m.version == kKoiNnueHalfkaHmV9FormatVersion ||
-                   (m.version == kKoiNnueHalfkaKingBucketV1FormatVersion &&
-                    m.layer_sizes[3] == 2U)) {
-            buffer << "x2->" << m.layer_sizes[2];
-        } else if (m.version == kKoiNnueHalfkaKingBucketV1FormatVersion) {
-            buffer << "->" << m.layer_sizes[2];
-        } else if (m.version == kKoiNnueHalfkaThreatV5FormatVersion ||
-                   m.version == kKoiNnueHalfkaThreatV6FormatVersion ||
-                   m.version == kKoiNnueHalfkaThreatV8FormatVersion) {
-            buffer << "x2->" << m.layer_sizes[3] << "->" << m.layer_sizes[2];
-        } else {
-            buffer << "->" << m.layer_sizes[2] << "->" << m.layer_sizes[3];
-        }
-        buffer << ')';
+        std::string arch;
+        append_nnue_architecture(arch, m, NnueArchitectureStyle::compact);
+        buffer << "NNUE (v" << m.version << ' ' << m.feature_set << ", " << arch << ')';
     } else {
         buffer << "NNUE";
     }
@@ -927,51 +1054,12 @@ std::string format_eval_summary(const GameState& position,
             const std::size_t bucket = std::min<std::size_t>(7U, missing / 4U);
             buffer << "Output bucket  : " << bucket << " (of 8)\n";
         }
-        buffer << "Quantization   : " << m.quantization;
-        if (m.version == kKoiNnueHalfkaHmV9FormatVersion ||
-            m.version == kKoiNnueHalfkaHmV10FormatVersion ||
-            m.version == kKoiNnueHalfkaHmV11FormatVersion ||
-            m.version == kKoiNnueHalfkaHmV12FormatVersion) {
-            buffer << " (QA=" << static_cast<unsigned>(net.qa)
-                   << ", QB=" << static_cast<unsigned>(net.qb)
-                   << ", scale=" << net.eval_scale << ')';
-        }
-        buffer << '\n';
+        std::string quant;
+        append_nnue_quantization(quant, net, false);
+        buffer << "Quantization   : " << quant << '\n';
     }
     if (const auto* hce = dynamic_cast<const ClassicalEvaluator*>(evaluator); hce != nullptr) {
-        const ClassicalEvalTrace tr = hce->trace(position);
-        const int phase = std::clamp(tr.phase, 0, 24);
-        auto write_row = [&buffer, phase](const char* label, const ClassicalScore s) {
-            const int total_cp = (s.mg * phase + s.eg * (24 - phase)) / 24;
-            buffer << std::left << std::setw(15) << label << "| "
-                   << std::right << std::showpos << std::fixed << std::setprecision(2)
-                   << std::setw(7) << (static_cast<double>(s.mg) / 100.0) << " | "
-                   << std::setw(7) << (static_cast<double>(s.eg) / 100.0) << " | "
-                   << std::setw(6) << (static_cast<double>(total_cp) / 100.0) << '\n';
-        };
-        buffer << "\nTerm           |      MG |      EG |   Total\n"
-               << "---------------+---------+---------+--------\n";
-        write_row("Material", tr.material);
-        write_row("PST", tr.pst);
-        write_row("Mobility", tr.mobility);
-        write_row("Pawns", tr.pawns);
-        write_row("King safety", tr.king_safety);
-        write_row("Threats", tr.threats);
-        write_row("Pieces", tr.piece_terms);
-        write_row("Space & dev", tr.space_dev);
-        write_row("Tempo", tr.tempo);
-        buffer << "---------------+---------+---------+--------\n"
-               << std::left << std::setw(15) << "Total (White)" << "| "
-               << std::right << std::showpos << std::fixed << std::setprecision(2)
-               << std::setw(7) << (static_cast<double>(tr.total.mg) / 100.0) << " | "
-               << std::setw(7) << (static_cast<double>(tr.total.eg) / 100.0) << " | "
-               << std::setw(6) << (static_cast<double>(tr.total_white_cp) / 100.0) << '\n'
-               << std::noshowpos;
-        if (tr.insufficient_material) {
-            buffer << "Note           : insufficient material draw (score 0 cp)\n";
-        } else if (tr.opposite_bishop_draw) {
-            buffer << "Note           : opposite-colored bishops damping applied (1/4)\n";
-        }
+        append_classical_eval_trace(buffer, hce->trace(position));
     }
     return buffer.str();
 }
@@ -1089,84 +1177,9 @@ std::string format_nnue_info(const std::string_view display_path, const NnueNetw
     buffer += "\nFeature set    : ";
     buffer += manifest.feature_set;
     buffer += "\nArchitecture   : ";
-    append_int(buffer, manifest.layer_sizes[0]);
-    buffer += " -> ";
-    append_int(buffer, manifest.layer_sizes[1]);
-    if (manifest.version == kKoiNnueHalfkaHmV12FormatVersion) {
-        buffer += " -> ";
-        append_int(buffer, manifest.layer_sizes[1] / 2U);
-        buffer += " x 2 (pairwise) -> ";
-        append_int(buffer, manifest.layer_sizes[2]);
-        buffer += " (+ residual L1=";
-        append_int(buffer, manifest.layer_sizes[3] & 0xFFFFU);
-        buffer += ", L2=";
-        append_int(buffer, (manifest.layer_sizes[3] >> 16U) & 0xFFFFU);
-        buffer.push_back(')');
-    } else if (manifest.version == kKoiNnueHalfkaHmV11FormatVersion) {
-        buffer += " x 2 -> ";
-        append_int(buffer, manifest.layer_sizes[2]);
-        buffer += " (+ residual L1=";
-        append_int(buffer, manifest.layer_sizes[3] & 0xFFFFU);
-        buffer += ", L2=";
-        append_int(buffer, (manifest.layer_sizes[3] >> 16U) & 0xFFFFU);
-        buffer.push_back(')');
-    } else if (manifest.version == kKoiNnueHalfkaHmV10FormatVersion) {
-        buffer += " x 2 -> ";
-        append_int(buffer, manifest.layer_sizes[2]);
-        buffer += " (+ residual L1=";
-        append_int(buffer, manifest.layer_sizes[3]);
-        buffer.push_back(')');
-    } else if (manifest.version == kKoiNnueHalfkaHmV9FormatVersion ||
-               (manifest.version == kKoiNnueHalfkaKingBucketV1FormatVersion &&
-                manifest.layer_sizes[3] == 2U)) {
-        buffer += " x 2 -> ";
-        append_int(buffer, manifest.layer_sizes[2]);
-    } else if (manifest.version == kKoiNnueHalfkaKingBucketV1FormatVersion) {
-        buffer += " -> ";
-        append_int(buffer, manifest.layer_sizes[2]);
-    } else if (manifest.version == kKoiNnueHalfkaThreatV5FormatVersion ||
-               manifest.version == kKoiNnueHalfkaThreatV6FormatVersion ||
-               manifest.version == kKoiNnueHalfkaThreatV8FormatVersion) {
-        buffer += " x 2 -> ";
-        append_int(buffer, manifest.layer_sizes[3]);
-        buffer += " -> ";
-        append_int(buffer, manifest.layer_sizes[2]);
-    } else {
-        buffer += " -> ";
-        append_int(buffer, manifest.layer_sizes[2]);
-        buffer += " -> ";
-        append_int(buffer, manifest.layer_sizes[3]);
-    }
+    append_nnue_architecture(buffer, manifest, NnueArchitectureStyle::verbose);
     buffer += "\nQuantization   : ";
-    buffer += manifest.quantization;
-    if (manifest.version == kKoiNnueHalfkaHmV9FormatVersion ||
-        manifest.version == kKoiNnueHalfkaHmV10FormatVersion ||
-        manifest.version == kKoiNnueHalfkaHmV11FormatVersion ||
-        manifest.version == kKoiNnueHalfkaHmV12FormatVersion) {
-        buffer += " (QA=";
-        append_int(buffer, static_cast<unsigned>(network.qa));
-        buffer += ", QB=";
-        append_int(buffer, static_cast<unsigned>(network.qb));
-        buffer += ", scale=";
-        append_int(buffer, network.eval_scale);
-        buffer.push_back(')');
-    } else if (network.hidden_shift != 0 || network.bottleneck_shift != 0 ||
-               network.output_shift != 0 || network.l1_shift != 0 ||
-               network.l1_diff_shift != 0) {
-        buffer += " (shifts: h=";
-        append_int(buffer, static_cast<unsigned>(network.hidden_shift));
-        buffer += " b=";
-        append_int(buffer, static_cast<unsigned>(network.bottleneck_shift));
-        buffer += " o=";
-        append_int(buffer, static_cast<unsigned>(network.output_shift));
-        if (network.l1_shift != 0 || network.l1_diff_shift != 0) {
-            buffer += " l1=";
-            append_int(buffer, static_cast<unsigned>(network.l1_shift));
-            buffer += " diff=";
-            append_int(buffer, static_cast<unsigned>(network.l1_diff_shift));
-        }
-        buffer.push_back(')');
-    }
+    append_nnue_quantization(buffer, network, true);
     buffer += "\nPayload bytes  : ";
     append_int(buffer, manifest.payload_size);
     buffer += "\nPayload SHA256 : ";

@@ -1945,24 +1945,23 @@ def main_v6(args, rng, *, format_version: int = V6_VERSION,
     return 0
 
 
-def main_v4_dual(args, rng) -> int:
-    """Train, quantize, and export a Dual-Perspective HalfKA v4 network ([9216 -> H]x2 -> 8)."""
-    device, hidden_units, _ = prepare_dual_training(args)
-    limit = args.rows if args.rows > 0 else 0
-    (own_indices, own_offsets, opp_indices, opp_offsets, scores, buckets,
-     rows, pad_length, prepacked_dual) = _load_dual_training_corpus(
-        args, load_binary_dataset_v4_dual, load_text_corpus_v4_dual,
-        limit=limit, prepack=True,
-    )
-    val_order, train_order, targets = split_train_val(rows, args.val_fraction, rng, scores)
-
-    model = KoiNetV4Dual(hidden_units)
-    if args.init_nnue is not None:
-        init_model_from_nnue_files(
-            model, args.init_nnue, dual=True, dual_opp_scale=args.dual_opp_scale
-        )
-        log(f"warm-started v4-dual from {[str(p) for p in args.init_nnue]} "
-            f"(dual_opp_scale={args.dual_opp_scale})")
+def _train_v4_dual_model(
+    model,
+    own_indices,
+    own_offsets,
+    opp_indices,
+    opp_offsets,
+    buckets,
+    scores,
+    targets,
+    train_order,
+    val_order,
+    pad_length: int,
+    prepacked_dual,
+    args,
+    device,
+    rng,
+) -> int:
     if args.float_in is not None:
         model.load_state_dict(torch.load(args.float_in, map_location="cpu"))
         log(f"loaded float checkpoint from {args.float_in}")
@@ -2018,6 +2017,93 @@ def main_v4_dual(args, rng) -> int:
         if tracker.observe(epoch, val_mae, model, args.early_stop_patience):
             break
     tracker.finalize(model, device, args.float_out)
+    return epochs
+
+
+def _build_v4_metadata(
+    args,
+    *,
+    rows_used: int,
+    val_rows: int,
+    hidden_units: int,
+    hidden_shift: int,
+    output_shift: int,
+    epochs: int,
+    float_mae: float,
+    round_trip_mae: float,
+    w1_saturation: float,
+    w2_saturation: float,
+    payload_hash: str,
+    container: bytes,
+    dual: bool,
+    v8_halfka: bool = False,
+    output_scale: float | None = None,
+) -> dict:
+    architecture = {
+        "input": INPUT_UNITS,
+        "hidden": hidden_units,
+        "output_buckets": OUTPUT_BUCKETS,
+    }
+    if dual:
+        architecture["perspectives"] = 2
+    metadata = {
+        "schema": "koi-nnue-training-metadata-v2",
+        "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "corpus": str(args.dataset if args.dataset is not None else args.corpus),
+        "rows_used": int(rows_used),
+        "val_rows": int(val_rows),
+        "feature_set": FEATURE_SET.decode(),
+        "quantization": QUANTIZATION.decode(),
+        "arch": "v4-dual" if dual else ("v8" if v8_halfka else "v4"),
+        "format_version": VERSION if dual else (V8_VERSION if v8_halfka else VERSION),
+        "architecture": architecture,
+        "activation": "crelu-pair-dual" if dual else "crelu-pair",
+        "hidden_shift": hidden_shift,
+        "output_shift": output_shift,
+    }
+    if dual:
+        metadata["output_scale"] = output_scale
+        metadata["loss"] = args.loss
+    metadata.update({
+        "epochs": epochs,
+        "batch_size": args.batch_size,
+        "learning_rate": args.learning_rate,
+        "seed": args.seed,
+        "target_scale": TARGET_SCALE,
+        "val_mae_cp": float_mae,
+        "val_round_trip_mae_cp": round_trip_mae,
+        "w1_saturation": w1_saturation,
+        "w2_saturation": w2_saturation,
+        "payload_sha256": payload_hash,
+        "network_sha256": hashlib.sha256(container).hexdigest(),
+        "command": " ".join(sys.argv),
+    })
+    return metadata
+
+
+def main_v4_dual(args, rng) -> int:
+    """Train, quantize, and export a Dual-Perspective HalfKA v4 network ([9216 -> H]x2 -> 8)."""
+    device, hidden_units, _ = prepare_dual_training(args)
+    limit = args.rows if args.rows > 0 else 0
+    (own_indices, own_offsets, opp_indices, opp_offsets, scores, buckets,
+     rows, pad_length, prepacked_dual) = _load_dual_training_corpus(
+        args, load_binary_dataset_v4_dual, load_text_corpus_v4_dual,
+        limit=limit, prepack=True,
+    )
+    val_order, train_order, targets = split_train_val(rows, args.val_fraction, rng, scores)
+
+    model = KoiNetV4Dual(hidden_units)
+    if args.init_nnue is not None:
+        init_model_from_nnue_files(
+            model, args.init_nnue, dual=True, dual_opp_scale=args.dual_opp_scale
+        )
+        log(f"warm-started v4-dual from {[str(p) for p in args.init_nnue]} "
+            f"(dual_opp_scale={args.dual_opp_scale})")
+    epochs = _train_v4_dual_model(
+        model, own_indices, own_offsets, opp_indices, opp_offsets, buckets,
+        scores, targets, train_order, val_order, pad_length, prepacked_dual,
+        args, device, rng,
+    )
 
     tune_order = val_order if val_order.size <= args.tune_samples else \
         rng.choice(val_order, size=args.tune_samples, replace=False)
@@ -2037,40 +2123,23 @@ def main_v4_dual(args, rng) -> int:
     container, payload_hash = nnue_container_v4(
         payload, hidden_units, hidden_shift, output_shift, version=VERSION, dual=True
     )
-    metadata = {
-        "schema": "koi-nnue-training-metadata-v2",
-        "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "corpus": str(args.dataset if args.dataset is not None else args.corpus),
-        "rows_used": int(rows),
-        "val_rows": int(val_order.size),
-        "feature_set": FEATURE_SET.decode(),
-        "quantization": QUANTIZATION.decode(),
-        "arch": "v4-dual",
-        "format_version": VERSION,
-        "architecture": {
-            "input": INPUT_UNITS,
-            "hidden": hidden_units,
-            "output_buckets": OUTPUT_BUCKETS,
-            "perspectives": 2,
-        },
-        "activation": "crelu-pair-dual",
-        "hidden_shift": hidden_shift,
-        "output_shift": output_shift,
-        "output_scale": best_out_scale,
-        "loss": args.loss,
-        "epochs": epochs,
-        "batch_size": args.batch_size,
-        "learning_rate": args.learning_rate,
-        "seed": args.seed,
-        "target_scale": TARGET_SCALE,
-        "val_mae_cp": float_mae,
-        "val_round_trip_mae_cp": mae,
-        "w1_saturation": w1_saturation,
-        "w2_saturation": w2_saturation,
-        "payload_sha256": payload_hash,
-        "network_sha256": hashlib.sha256(container).hexdigest(),
-        "command": " ".join(sys.argv),
-    }
+    metadata = _build_v4_metadata(
+        args,
+        rows_used=rows,
+        val_rows=val_order.size,
+        hidden_units=hidden_units,
+        hidden_shift=hidden_shift,
+        output_shift=output_shift,
+        epochs=epochs,
+        float_mae=float_mae,
+        round_trip_mae=mae,
+        w1_saturation=w1_saturation,
+        w2_saturation=w2_saturation,
+        payload_hash=payload_hash,
+        container=container,
+        dual=True,
+        output_scale=best_out_scale,
+    )
     write_nnue_artifact(args.net_out, args.meta_out, container, metadata)
     return 0
 
@@ -2183,48 +2252,15 @@ def _select_v4_quantization(model, indices, offsets, buckets, scores, tune_order
     return best
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    if torch is None:
-        print("train_nnue_koi.py: PyTorch is required for training (pip install torch)",
-              file=sys.stderr)
-        return 2
-    if args.dataset is None and args.corpus is None:
-        print("train_nnue_koi.py: pass --dataset or --corpus", file=sys.stderr)
-        return 2
-    torch.set_num_threads(max(1, args.threads))
-    rng = np.random.default_rng(args.seed)
-    torch.manual_seed(args.seed)
-    # `--arch v8` is the halfka-only layout in the version-8 container.  The
-    # threat-input form (v6 math) lost three straight matches against the
-    # halfka-only nets, so it is no longer what "v8" means.
-    v8_halfka = args.arch == "v8"
-    try:
-        if args.arch == "v4-dual":
-            return main_v4_dual(args, rng)
-        if args.arch == "v6":
-            return main_v6(args, rng)
-        if args.arch == "v5":
-            return main_v5(args, rng)
-    except TrainerError as error:
-        print(f"train_nnue_koi.py: {error}", file=sys.stderr)
-        return 2
-
-    device = resolve_training_device()
-    log(f"training device {device} (torch {torch.__version__}, cuda {torch.version.cuda})")
+def _load_v4_training_corpus(args):
     started = time.time()
-    try:
-        limit = args.rows if args.rows > 0 else 0
-        if args.dataset is not None:
-            indices, offsets, scores = load_binary_dataset(args.dataset, limit)
-        else:
-            indices, offsets, scores = load_text_corpus(args.corpus, limit)
-    except TrainerError as error:
-        print(f"train_nnue_koi.py: {error}", file=sys.stderr)
-        return 2
+    limit = args.rows if args.rows > 0 else 0
+    if args.dataset is not None:
+        indices, offsets, scores = load_binary_dataset(args.dataset, limit)
+    else:
+        indices, offsets, scores = load_text_corpus(args.corpus, limit)
     if offsets.size <= 1:
-        print("train_nnue_koi.py: dataset has no usable rows", file=sys.stderr)
-        return 2
+        raise TrainerError("dataset has no usable rows")
     buckets = piece_count_buckets(offsets)
     pad_length = int((offsets[1:] - offsets[:-1]).max())
     prepacked = _prepack_padded(indices, offsets, pad_length)
@@ -2232,18 +2268,20 @@ def main(argv: list[str] | None = None) -> int:
         f"loaded {offsets.size - 1} rows ({indices.size / max(offsets.size - 1, 1):.1f} "
         f"active, pad {pad_length}) in {time.time() - started:.1f}s"
     )
+    return indices, offsets, scores, buckets, pad_length, prepacked
 
+
+def main_v4(args, rng, *, v8_halfka: bool) -> int:
+    device = resolve_training_device()
+    log(f"training device {device} (torch {torch.__version__}, cuda {torch.version.cuda})")
+    indices, offsets, scores, buckets, pad_length, prepacked = _load_v4_training_corpus(args)
     val_order, train_order, targets = split_train_val(
         offsets.size - 1, args.val_fraction, rng, scores, target_dtype=np.float64
     )
 
     model = KoiNet(args.hidden_units)
     if args.init_nnue is not None:
-        try:
-            init_model_from_nnue_files(model, args.init_nnue, dual=False)
-        except TrainerError as error:
-            print(f"train_nnue_koi.py: {error}", file=sys.stderr)
-            return 2
+        init_model_from_nnue_files(model, args.init_nnue, dual=False)
         log(f"warm-started v4 from {[str(p) for p in args.init_nnue]}")
     epochs = _train_v4_model(
         model, indices, offsets, buckets, scores, targets, train_order, val_order,
@@ -2266,39 +2304,53 @@ def main(argv: list[str] | None = None) -> int:
     container, payload_hash = nnue_container_v4(
         payload, args.hidden_units, hidden_shift, output_shift,
         version=(V8_VERSION if v8_halfka else VERSION))
-    metadata = {
-        "schema": "koi-nnue-training-metadata-v2",
-        "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "corpus": str(args.dataset if args.dataset is not None else args.corpus),
-        "rows_used": int(offsets.size - 1),
-        "val_rows": int(val_order.size),
-        "feature_set": FEATURE_SET.decode(),
-        "quantization": QUANTIZATION.decode(),
-        "arch": ("v8" if v8_halfka else "v4"),
-        "format_version": (V8_VERSION if v8_halfka else VERSION),
-        "architecture": {
-            "input": INPUT_UNITS,
-            "hidden": args.hidden_units,
-            "output_buckets": OUTPUT_BUCKETS,
-        },
-        "activation": "crelu-pair",
-        "hidden_shift": hidden_shift,
-        "output_shift": output_shift,
-        "epochs": epochs,
-        "batch_size": args.batch_size,
-        "learning_rate": args.learning_rate,
-        "seed": args.seed,
-        "target_scale": TARGET_SCALE,
-        "val_mae_cp": float_mae,
-        "val_round_trip_mae_cp": mae,
-        "w1_saturation": w1_saturation,
-        "w2_saturation": w2_saturation,
-        "payload_sha256": payload_hash,
-        "network_sha256": hashlib.sha256(container).hexdigest(),
-        "command": " ".join(sys.argv),
-    }
+    metadata = _build_v4_metadata(
+        args,
+        rows_used=offsets.size - 1,
+        val_rows=val_order.size,
+        hidden_units=args.hidden_units,
+        hidden_shift=hidden_shift,
+        output_shift=output_shift,
+        epochs=epochs,
+        float_mae=float_mae,
+        round_trip_mae=mae,
+        w1_saturation=w1_saturation,
+        w2_saturation=w2_saturation,
+        payload_hash=payload_hash,
+        container=container,
+        dual=False,
+        v8_halfka=v8_halfka,
+    )
     write_nnue_artifact(args.net_out, args.meta_out, container, metadata)
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if torch is None:
+        print("train_nnue_koi.py: PyTorch is required for training (pip install torch)",
+              file=sys.stderr)
+        return 2
+    if args.dataset is None and args.corpus is None:
+        print("train_nnue_koi.py: pass --dataset or --corpus", file=sys.stderr)
+        return 2
+    torch.set_num_threads(max(1, args.threads))
+    rng = np.random.default_rng(args.seed)
+    torch.manual_seed(args.seed)
+    # `--arch v8` is the halfka-only layout in the version-8 container.  The
+    # threat-input form (v6 math) lost three straight matches against the
+    # halfka-only nets, so it is no longer what "v8" means.
+    try:
+        if args.arch == "v4-dual":
+            return main_v4_dual(args, rng)
+        if args.arch == "v6":
+            return main_v6(args, rng)
+        if args.arch == "v5":
+            return main_v5(args, rng)
+        return main_v4(args, rng, v8_halfka=(args.arch == "v8"))
+    except TrainerError as error:
+        print(f"train_nnue_koi.py: {error}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
