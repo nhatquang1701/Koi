@@ -74,25 +74,15 @@ public:
         return NullMoveDecision{eligible, eligible ? (depth >= 6 ? 3 : 2) : 0};
     }
 
-    // The compatibility null_move() above intentionally retains its small,
-    // stable contract. Live search uses this dynamic form, which follows the
-    // Stockfish 19 shape: deeper nodes and positions comfortably above beta
-    // can afford a larger null reduction. Every eligible fail-high is then
-    // verified before Koi accepts the selective cutoff.
+    // Adaptive null-move pruning: deeper nodes and static scores comfortably
+    // above beta increase the reduction, while clamping to `depth - 1` keeps
+    // at least one regular ply below every probe so one-move quiet threats
+    // stay visible. Deep nodes (>= kNullMoveVerificationMinimumDepth) require
+    // a verification re-search before accepting the cutoff.
     [[nodiscard]] static constexpr DynamicNullMoveDecision dynamic_null_move(
         const int depth, const int alpha, const int beta, const int static_eval,
         const bool checked, const bool allowed, const bool pawn_endgame) noexcept {
         const NullMoveDecision base = null_move(depth, alpha, beta, checked, allowed);
-        // Stockfish 19 uses a +365 NNUE-calibrated confidence margin here.
-        // Koi's pinned NNUE evaluation has a different positional-score range,
-        // so retain the depth-scaled reduction while calibrating the margin to
-        // Koi's scale.  A null fail-high is still re-searched before cutoff,
-        // while the node-type, repetition, and sparse-material gates prevent
-        // zugzwang blindness.
-        // Require a static evaluation at least at beta before allowing a
-        // null-move cutoff, and clamp the reduction so depth >= 4 probes
-        // always search at least one regular ply (preventing 0-ply qsearch
-        // blindness to one-move quiet threats).
         if (!base.eligible || depth < kNullMoveMinDepth || pawn_endgame ||
             beta < kNullMoveBetaFloor || static_eval < beta) {
             return {};
@@ -103,12 +93,6 @@ public:
             depth - 1,
             kNullMoveBaseReduction + depth / kNullMoveDepthReductionDivisor +
                 std::min(excess / kNullMoveExcessDivisor, kNullMoveMaxExcessReduction));
-        // Verification is reserved for deep nodes, matching Stockfish 19's
-        // depth gate.  At those depths the reduced probe is a substantial
-        // search of the null-free position, so an unverified fail-high could
-        // overstate the bound; below the threshold the null probe itself must
-        // already have reached beta without a selective cutoff, and a second
-        // full search would only repeat the same shallow horizon.
         const bool verify = depth >= kNullMoveVerificationMinimumDepth;
         return DynamicNullMoveDecision{true, reduction, verify};
     }
@@ -170,9 +154,7 @@ public:
             ++reduction;
         }
         // A TT-PV entry is a stronger ordering signal than an ordinary TT
-        // move.  Stockfish's fixed-point LMR formula gives these nodes a
-        // compensating reduction decrease after its node-type adjustments;
-        // mirror that behavior in the integer-depth policy.
+        // move, so soften the reduction on previously PV nodes.
         if (tt_pv) {
             --reduction;
         }
@@ -185,19 +167,14 @@ public:
         if (!has_tt_move) {
             ++reduction;
         }
-        // Stockfish uses the number of fail-high children in the next ply as
-        // a direct signal that this move is likely to be a late/less useful
-        // continuation. Keep the old one-bit sibling signal as a small
-        // compensating hint when that stronger count is unavailable.
+        // Multiple fail-highs in the child frame (or a prior sibling fail-high)
+        // indicate later continuations are less likely to beat alpha.
         if (next_cutoff_count > 1) {
             ++reduction;
             if (next_cutoff_count > 2) {
                 ++reduction;
             }
         } else if (prior_fail_high) {
-            // A previous sibling already failed high, so a later move is an
-            // even less likely continuation: increase the reduction, matching
-            // the reference direction (the old -1 searched deeper instead).
             ++reduction;
         }
         // Moves with history_score >= kHighHistoryLmrExclusionThreshold (4,096)
@@ -216,10 +193,8 @@ public:
         } else if (capture && capture_history_score > kLmrHistoryStepThreshold) {
             --reduction;
         }
-        // Stockfish 19 still performs the late-move probe on PV nodes; its
-        // PV adjustment makes the probe shallower/less reduced but does not
-        // turn it into an unconditional full-depth move. Preserve that
-        // distinction in Koi's integer-depth representation.
+        // PV nodes still probe reduced late moves, just with the -1 PV easing
+        // applied above.
         reduction = std::clamp(
             reduction, 0, std::max(0, full_child_depth));
         return LateMoveDecision{
@@ -263,10 +238,8 @@ public:
         if (!eligible) {
             return {};
         }
-        // Both signals mean the static position is better for us than it was,
-        // so they must make the fail-high easier: subtract them from the
-        // margin (the worsening term previously added to it, the opposite
-        // direction to the reference and to the hindsight compensation).
+        // Both signals indicate the static position has improved for the side
+        // to move, so shrink the required fail-high margin accordingly.
         const int margin = std::max(
             0, kReverseFutilityBaseMargin + kReverseFutilityDepthMargin * depth -
                 (improving ? kReverseFutilityImprovingDiscount : 0) -

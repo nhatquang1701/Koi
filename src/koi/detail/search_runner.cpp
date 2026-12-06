@@ -191,31 +191,24 @@ void apply_confirmed_root_choice(
     }
 }
 
-// Compares the incumbent and a narrow band of exact mixed forcing/quiet or
-// same-target capture lines at depth 2 with full windows.
-void confirm_shallow_mixed_forcing_root(SerialRootConfirmationState& state) {
-    if (!state.limits.depth.has_value() ||
-        *state.limits.depth != kRootShallowConfirmationDepth ||
-        state.depth != kRootShallowConfirmationDepth ||
-        state.limits.search_moves_specified || state.context.aborted ||
-        state.root_score_snapshot.empty() || !state.result.best_move.has_value() ||
-        mate_from_score(state.score).has_value()) {
-        return;
-    }
-    const MoveMetadata* const incumbent_metadata =
-        find_legal_move(state.legal_moves, *state.result.best_move);
-    if (incumbent_metadata == nullptr) {
-        return;
-    }
-    const bool incumbent_forcing = is_forcing_move(*incumbent_metadata);
-    const auto is_same_target_capture =
-        [incumbent_metadata](const MoveMetadata& metadata) noexcept {
-        return incumbent_metadata->is_capture() && metadata.is_capture() &&
-            metadata.move.to() == incumbent_metadata->move.to();
-    };
-    const bool has_mixed_forcing_alternative = std::any_of(
+struct ShallowRootCandidate {
+    MoveMetadata metadata{};
+    int score = -kInfinity;
+    bool forcing = false;
+};
+
+[[nodiscard]] bool is_same_target_capture_move(
+    const MoveMetadata& incumbent, const MoveMetadata& candidate) noexcept {
+    return incumbent.is_capture() && candidate.is_capture() &&
+        candidate.move.to() == incumbent.move.to();
+}
+
+[[nodiscard]] bool has_mixed_forcing_root_alternative(
+    const SerialRootConfirmationState& state, const MoveMetadata& incumbent,
+    const bool incumbent_forcing) noexcept {
+    return std::any_of(
         state.root_score_snapshot.begin(), state.root_score_snapshot.end(),
-        [&state, incumbent_forcing, &is_same_target_capture](
+        [&state, &incumbent, incumbent_forcing](
             const SearchContext::RootMoveScore& root_score) {
             if (root_score.move == *state.result.best_move) {
                 return false;
@@ -225,19 +218,15 @@ void confirm_shallow_mixed_forcing_root(SerialRootConfirmationState& state) {
             if (metadata == nullptr) {
                 return false;
             }
-            const bool forcing = is_forcing_move(*metadata);
-            return (root_score.exact && forcing != incumbent_forcing) ||
-                is_same_target_capture(*metadata);
+            return (root_score.exact && is_forcing_move(*metadata) != incumbent_forcing) ||
+                is_same_target_capture_move(incumbent, *metadata);
         });
-    if (!has_mixed_forcing_alternative) {
-        return;
-    }
+}
 
-    struct ShallowRootCandidate {
-        MoveMetadata metadata{};
-        int score = -kInfinity;
-        bool forcing = false;
-    };
+[[nodiscard]] std::size_t collect_shallow_confirmation_candidates(
+    const SerialRootConfirmationState& state, const MoveMetadata& incumbent,
+    const bool incumbent_forcing,
+    std::array<ShallowRootCandidate, kMaximumRootShallowConfirmationCandidates>& out) {
     std::vector<ShallowRootCandidate> alternatives;
     alternatives.reserve(state.root_score_snapshot.size());
     for (const SearchContext::RootMoveScore& root_score : state.root_score_snapshot) {
@@ -248,7 +237,7 @@ void confirm_shallow_mixed_forcing_root(SerialRootConfirmationState& state) {
         if (metadata == nullptr) {
             continue;
         }
-        const bool same_target_capture = is_same_target_capture(*metadata);
+        const bool same_target_capture = is_same_target_capture_move(incumbent, *metadata);
         if (!root_score.exact && !same_target_capture) {
             // A scout bound may nominate a defensive recapture cluster, but no
             // other inexact root line enters the authoritative confirmation set.
@@ -275,16 +264,41 @@ void confirm_shallow_mixed_forcing_root(SerialRootConfirmationState& state) {
                 detail::move_tie_break_key(right.metadata.move);
         });
 
-    std::array<ShallowRootCandidate, kMaximumRootShallowConfirmationCandidates> candidates{};
-    std::size_t candidate_count = 0;
-    candidates[candidate_count++] =
-        ShallowRootCandidate{*incumbent_metadata, state.score, incumbent_forcing};
+    std::size_t count = 0;
+    out[count++] = ShallowRootCandidate{incumbent, state.score, incumbent_forcing};
     for (const ShallowRootCandidate& candidate : alternatives) {
-        if (candidate_count == candidates.size()) {
+        if (count == out.size()) {
             break;
         }
-        candidates[candidate_count++] = candidate;
+        out[count++] = candidate;
     }
+    return count;
+}
+
+// Compares the incumbent and a narrow band of exact mixed forcing/quiet or
+// same-target capture lines at depth 2 with full windows.
+void confirm_shallow_mixed_forcing_root(SerialRootConfirmationState& state) {
+    if (!state.limits.depth.has_value() ||
+        *state.limits.depth != kRootShallowConfirmationDepth ||
+        state.depth != kRootShallowConfirmationDepth ||
+        state.limits.search_moves_specified || state.context.aborted ||
+        state.root_score_snapshot.empty() || !state.result.best_move.has_value() ||
+        mate_from_score(state.score).has_value()) {
+        return;
+    }
+    const MoveMetadata* const incumbent_metadata =
+        find_legal_move(state.legal_moves, *state.result.best_move);
+    if (incumbent_metadata == nullptr) {
+        return;
+    }
+    const bool incumbent_forcing = is_forcing_move(*incumbent_metadata);
+    if (!has_mixed_forcing_root_alternative(state, *incumbent_metadata, incumbent_forcing)) {
+        return;
+    }
+
+    std::array<ShallowRootCandidate, kMaximumRootShallowConfirmationCandidates> candidates{};
+    const std::size_t candidate_count = collect_shallow_confirmation_candidates(
+        state, *incumbent_metadata, incumbent_forcing, candidates);
 
     int confirmed_score = -kInfinity;
     std::optional<Move> confirmed_move;
