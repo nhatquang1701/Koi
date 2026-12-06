@@ -1731,6 +1731,37 @@ template <typename SumT, bool WriteAccumulator = true>
     return clamp_score((total * static_cast<std::int64_t>(network.eval_scale)) / denom);
 }
 
+inline void accumulate_psqt_sparse(const NnueNetwork& network,
+                                   const std::span<const std::uint16_t> active,
+                                   std::int32_t* const dst) noexcept {
+    static_assert(kKoiNnueOutputBucketCount == 8U);
+    for (std::size_t b = 0; b < kKoiNnueOutputBucketCount; ++b) {
+        dst[b] = 0;
+    }
+    const std::int16_t* const psqt = network.psqt_weights.data();
+    const std::size_t total = network.psqt_weights.size();
+    for (const std::uint16_t feature : active) {
+        const std::size_t offset = static_cast<std::size_t>(feature) * kKoiNnueOutputBucketCount;
+        if (offset + kKoiNnueOutputBucketCount > total) {
+            continue;
+        }
+        const std::int16_t* const row = psqt + offset;
+        for (std::size_t b = 0; b < kKoiNnueOutputBucketCount; ++b) {
+            dst[b] += static_cast<std::int32_t>(row[b]);
+        }
+    }
+}
+
+[[nodiscard]] inline int apply_psqt_score(const int nn_score,
+                                          const std::int32_t* const own_psqt,
+                                          const std::int32_t* const opp_psqt,
+                                          const std::size_t bucket) noexcept {
+    const std::int64_t diff =
+        static_cast<std::int64_t>(own_psqt[bucket]) - static_cast<std::int64_t>(opp_psqt[bucket]);
+    const std::int64_t psqt_cp = diff / (2 * static_cast<std::int64_t>(kKoiNnuePsqtQuantScale));
+    return clamp_score(static_cast<std::int64_t>(nn_score) + psqt_cp);
+}
+
 inline void build_v11_dual_l2_inputs(const std::size_t l1_units,
                                      const std::uint32_t qa,
                                      const std::int32_t* const c_vals,
@@ -3897,8 +3928,16 @@ template <typename SumT, bool WriteAccumulator = true>
         accumulate_hidden_sparse_scalar(network, own_active, own_sums);
         accumulate_hidden_sparse_scalar(network, opp_active, opp_sums);
     }
-    return dispatch_finish_inference_v10_t<std::int32_t, true>(
+    const int nn_score = dispatch_finish_inference_v10_t<std::int32_t, true>(
         network, own_sums, opp_sums, bucket, accumulator, use_avx2, use_simd);
+    if (!uses_halfka_hm_psqt(network.manifest)) {
+        return nn_score;
+    }
+    std::array<std::int32_t, kKoiNnueOutputBucketCount> own_psqt{};
+    std::array<std::int32_t, kKoiNnueOutputBucketCount> opp_psqt{};
+    accumulate_psqt_sparse(network, own_active, own_psqt.data());
+    accumulate_psqt_sparse(network, opp_active, opp_psqt.data());
+    return apply_psqt_score(nn_score, own_psqt.data(), opp_psqt.data(), bucket);
 }
 
 // v5 inference: both perspective accumulators feed cross-perspective pair

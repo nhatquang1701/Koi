@@ -255,6 +255,7 @@ struct NnueTensorLayout {
     std::size_t l2_weights = 0;
     std::size_t l2_bias = 0;
     std::size_t res2_out_weights = 0;
+    std::size_t psqt_weights = 0;
     std::size_t output_weights = 0;
     bool has_output_bias = false;
     bool requires_halfka_hm_scale = false;
@@ -271,6 +272,7 @@ struct NnueTensorLayout {
             l2_weights * sizeof(std::int8_t) +
             l2_bias * sizeof(std::int32_t) +
             res2_out_weights * sizeof(std::int16_t) +
+            psqt_weights * sizeof(std::int16_t) +
             output_weights * sizeof(std::int8_t) +
             (has_output_bias ? sizeof(std::int32_t) : std::size_t{0});
     }
@@ -301,6 +303,9 @@ struct NnueTensorLayout {
                 layout.l2_weights = output_units * l2_units * (2U * l1_units);
                 layout.l2_bias = output_units * l2_units;
                 layout.res2_out_weights = output_units * l2_units;
+            }
+            if (detail::uses_halfka_hm_psqt(manifest)) {
+                layout.psqt_weights = input_units * output_units;
             }
         }
         return layout;
@@ -364,6 +369,7 @@ struct NnueTensorLayout {
         case kKoiNnueHalfkaHmV10FormatVersion:
         case kKoiNnueHalfkaHmV11FormatVersion:
         case kKoiNnueHalfkaHmV12FormatVersion:
+        case kKoiNnueHalfkaHmV13FormatVersion:
             return true;
         default:
             return false;
@@ -396,7 +402,7 @@ struct NnueTensorLayout {
     if (detail::uses_halfka_hm_v11_l2(manifest)) {
         if (manifest.feature_set != kKoiNnueHalfkaHmV2FeatureSet) {
             return make_error(NnueErrorCode::unsupported_feature_set,
-                              "NNUE v11/v12 requires the halfka-hm-v2 feature set");
+                              "NNUE v11/v12/v13 requires the halfka-hm-v2 feature set");
         }
         if (!base_dims_ok ||
             !is_valid_layer_units(detail::halfka_v11_l1_units(manifest),
@@ -405,7 +411,7 @@ struct NnueTensorLayout {
                                   kKoiNnueMinimumL2Units, kKoiNnueMaximumL2Units, 4U)) {
             return make_error(
                 NnueErrorCode::invalid_dimensions,
-                "NNUE v11/v12 layer manifest must be 7680 inputs, even hidden units in [32, 8192], "
+                "NNUE v11/v12/v13 layer manifest must be 7680 inputs, even hidden units in [32, 8192], "
                 "8 output buckets, and packed L1/L2 units in [8, 128] divisible by 4");
         }
         return std::nullopt;
@@ -551,7 +557,8 @@ bool nnue_arrays_match_manifest(const NnueNetwork& network) noexcept {
             network.res_out_weights.size() == layout.res_out_weights &&
             network.l2_weights.size() == layout.l2_weights &&
             network.l2_bias.size() == layout.l2_bias &&
-            network.res2_out_weights.size() == layout.res2_out_weights;
+            network.res2_out_weights.size() == layout.res2_out_weights &&
+            network.psqt_weights.size() == layout.psqt_weights;
     }
     if (uses_halfka_threat_features(network.manifest)) {
         return network.l1_weights.size() == layout.l1_weights &&
@@ -647,6 +654,9 @@ namespace {
             append_little_endian_span<std::int8_t>(payload, network.l2_weights);
             append_little_endian_span<std::int32_t>(payload, network.l2_bias);
             append_little_endian_span<std::int16_t>(payload, network.res2_out_weights);
+        }
+        if (detail::uses_halfka_hm_psqt(network.manifest)) {
+            append_little_endian_span<std::int16_t>(payload, network.psqt_weights);
         }
     } else if (!detail::is_halfka_king_bucket_v1(network.manifest) &&
                !detail::uses_halfka_threat_features(network.manifest) &&
@@ -953,6 +963,12 @@ struct ParsedContainerHeader {
                 payload, payload_offset, network.l2_bias, layout.l2_bias) ||
             !read_payload_vector<std::int16_t>(
                 payload, payload_offset, network.res2_out_weights, layout.res2_out_weights)) {
+            return false;
+        }
+    }
+    if (detail::uses_halfka_hm_psqt(network.manifest)) {
+        if (!read_payload_vector<std::int16_t>(
+                payload, payload_offset, network.psqt_weights, layout.psqt_weights)) {
             return false;
         }
     }

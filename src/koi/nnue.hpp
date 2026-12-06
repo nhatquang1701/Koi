@@ -66,6 +66,13 @@ inline constexpr std::uint32_t kKoiNnueHalfkaHmV11FormatVersion = 11;
 // pairwise clipped-ReLU multiplication (`a_i * a_{i + H/2}` per perspective,
 // `H/2 * 2 = H` head inputs, `x_q = (a * b) >> 9` in `[0, 127]`).
 inline constexpr std::uint32_t kKoiNnueHalfkaHmV12FormatVersion = 12;
+// Version 13 extends v11 (`halfka-hm-v2`, 7680 inputs, dual-L2 residual head)
+// with direct bucketed Piece-Square Table (PSQT) output weights: `7680 x 8`
+// `int16` weights quantized at `kKoiNnuePsqtQuantScale` (`16` = 1/16 cp per
+// unit), accumulated incrementally in `int32` per perspective and combined
+// antisymmetrically as `(own_psqt[bucket] - opp_psqt[bucket]) / 32`.
+inline constexpr std::uint32_t kKoiNnueHalfkaHmV13FormatVersion = 13;
+inline constexpr std::int32_t kKoiNnuePsqtQuantScale = 16;
 inline constexpr std::uint32_t kKoiNnueHalfkaKingBucketV1FeatureCount =
     static_cast<std::uint32_t>(kNnueHalfkaKingBucketV1FeatureCount);
 inline constexpr std::uint32_t kKoiNnueHalfkaThreatV5FeatureCount =
@@ -175,7 +182,7 @@ struct NnueNetwork {
     // (output_buckets x l1_units) int16 values at scale `qb`. Versions 2-9
     // leave this empty.
     std::vector<std::int16_t> res_out_weights;
-    // Version 11 bucketed dual-activation L2 residual head:
+    // Version 11/v12/v13 bucketed dual-activation L2 residual head:
     // `l2_weights` is bucket-major, unit-major (output_buckets x l2_units x 2*l1_units)
     // int8 weights at scale `qb` applied to `[SCReLU(L1), CReLU(L1)]` (both scaled to
     // `qa^2 / 512` in `[0, 127]`); `l2_bias` is (output_buckets x l2_units) int32 biases
@@ -184,11 +191,15 @@ struct NnueNetwork {
     std::vector<std::int8_t> l2_weights;
     std::vector<std::int32_t> l2_bias;
     std::vector<std::int16_t> res2_out_weights;
-    // Derived load-time cache for v10/v11/v12 transposed 4-byte-chunk L1 weights
+    // Version 13 direct bucketed PSQT weights: feature-major
+    // (input_units x output_buckets) int16 values at scale `kKoiNnuePsqtQuantScale`
+    // (1/16 cp). Versions 2-12 leave this empty.
+    std::vector<std::int16_t> psqt_weights;
+    // Derived load-time cache for v10/v11/v12/v13 transposed 4-byte-chunk L1 weights
     // (`[bucket][chunk][unit][4]` when `head_inputs % 4 == 0`).
     // Not serialized; populated automatically by `NnueLoader::load()`.
     std::vector<std::int8_t> l1_weights_transposed;
-    // Derived load-time cache for v11/v12 transposed 4-byte-chunk L2 weights
+    // Derived load-time cache for v11/v12/v13 transposed 4-byte-chunk L2 weights
     // (`[bucket][chunk][unit][4]` when `(2 * l1_units) % 4 == 0`).
     // Not serialized; populated automatically by `NnueLoader::load()`.
     std::vector<std::int8_t> l2_weights_transposed;
@@ -295,10 +306,12 @@ private:
     template <typename SumT>
     void refresh_finny_bucket_v4_impl(
         const std::array<std::array<std::uint64_t, 7>, 2>& current_bbs,
-        Color perspective, std::size_t bucket, SumT* target_sums);
+        Color perspective, std::size_t bucket, SumT* target_sums,
+        std::int32_t* target_psqt = nullptr);
     void refresh_finny_bucket_v4(
         const std::array<std::array<std::uint64_t, 7>, 2>& current_bbs,
-        Color perspective, std::size_t bucket, std::int32_t* target_sums);
+        Color perspective, std::size_t bucket, std::int32_t* target_sums,
+        std::int32_t* target_psqt = nullptr);
     void apply_feature_delta(std::size_t perspective, std::size_t slot,
                              std::uint16_t index, int sign);
     void apply_fused_perspective_deltas(const std::int32_t* parent_values,
@@ -349,6 +362,18 @@ private:
     [[nodiscard]] std::int16_t* finny_values_16_data(std::size_t index) noexcept {
         return int16_arena_.data() + int16_finny_offset_ + index * int16_finny_stride_;
     }
+    [[nodiscard]] std::int32_t* slot_psqt_data(std::size_t index, std::size_t slot) noexcept {
+        return psqt_arena_.data() + index * psqt_slot_stride_ +
+            slot * kKoiNnueOutputBucketCount;
+    }
+    [[nodiscard]] std::int32_t* scratch_psqt_data(std::size_t index) noexcept {
+        return psqt_arena_.data() + psqt_scratch_offset_ +
+            index * kKoiNnueOutputBucketCount;
+    }
+    [[nodiscard]] std::int32_t* finny_psqt_data(std::size_t index, std::size_t bucket) noexcept {
+        return psqt_arena_.data() + psqt_finny_offset_ + index * psqt_finny_stride_ +
+            bucket * kKoiNnueOutputBucketCount;
+    }
 
     std::size_t hidden_units_ = 0;
     std::array<std::vector<std::int32_t>, kIncrementalPerspectives> slot_values_;
@@ -391,12 +416,20 @@ private:
     bool dual_v4_ = false;
     bool halfka_hm_v9_ = false;
     bool halfka_hm_v10_ = false;
+    bool halfka_hm_psqt_ = false;
     bool overflow_safe_known_ = false;
     bool overflow_safe_ = false;
     bool int16_safe_known_ = false;
     bool int16_safe_ = false;
     bool storage_ready_ = false;
     std::size_t incremental_fallback_count_ = 0;
+    // Contiguous L1-resident arena for v13 incremental PSQT sums
+    // (`slot[2][132][8] + scratch[2][8] + finny[2][20][8]`); empty for v2-v12.
+    std::vector<std::int32_t> psqt_arena_;
+    std::size_t psqt_slot_stride_ = 0;
+    std::size_t psqt_scratch_offset_ = 0;
+    std::size_t psqt_finny_offset_ = 0;
+    std::size_t psqt_finny_stride_ = 0;
 };
 
 class NnueEvaluator final : public Evaluator {

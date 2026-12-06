@@ -863,7 +863,8 @@ enum class NnueArchitectureStyle {
     return version == kKoiNnueHalfkaHmV9FormatVersion ||
         version == kKoiNnueHalfkaHmV10FormatVersion ||
         version == kKoiNnueHalfkaHmV11FormatVersion ||
-        version == kKoiNnueHalfkaHmV12FormatVersion;
+        version == kKoiNnueHalfkaHmV12FormatVersion ||
+        version == kKoiNnueHalfkaHmV13FormatVersion;
 }
 
 void append_nnue_architecture(std::string& buffer, const NnueManifest& manifest,
@@ -881,6 +882,17 @@ void append_nnue_architecture(std::string& buffer, const NnueManifest& manifest,
         buffer += verbose ? " x 2 (pairwise) -> " : "x2(pair)->";
         append_int(buffer, manifest.layer_sizes[2]);
         buffer += verbose ? " (+ residual L1=" : " + res L1=";
+        append_int(buffer, manifest.layer_sizes[3] & 0xFFFFU);
+        buffer += verbose ? ", L2=" : " L2=";
+        append_int(buffer, (manifest.layer_sizes[3] >> 16U) & 0xFFFFU);
+        if (verbose) {
+            buffer.push_back(')');
+        }
+    } else if (manifest.version == kKoiNnueHalfkaHmV13FormatVersion) {
+        buffer += times_two;
+        buffer += arrow;
+        append_int(buffer, manifest.layer_sizes[2]);
+        buffer += verbose ? " (+ PSQT, residual L1=" : " + PSQT + res L1=";
         append_int(buffer, manifest.layer_sizes[3] & 0xFFFFU);
         buffer += verbose ? ", L2=" : " L2=";
         append_int(buffer, (manifest.layer_sizes[3] >> 16U) & 0xFFFFU);

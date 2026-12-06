@@ -316,4 +316,20 @@ NnueNetwork synthetic_network_v12(const std::uint32_t hidden_units,
     return network;
 }
 
+NnueNetwork synthetic_network_v13(const std::uint32_t hidden_units,
+                                  const std::uint32_t l1_units,
+                                  const std::uint32_t l2_units) {
+    NnueNetwork network = synthetic_network_v11(hidden_units, l1_units, l2_units);
+    network.manifest.version = kKoiNnueHalfkaHmV13FormatVersion;
+    const std::size_t input_units = network.manifest.layer_sizes[0];
+    const std::size_t output_buckets = network.manifest.layer_sizes[2];
+    network.psqt_weights.resize(input_units * output_buckets);
+    for (std::size_t index = 0; index < network.psqt_weights.size(); ++index) {
+        // Cover realistic piece-square centipawn magnitudes at Q_PSQT = 16 (+/- 1200 cp).
+        network.psqt_weights[index] =
+            static_cast<std::int16_t>(static_cast<int>((index * 173U) % 38'401U) - 19'200);
+    }
+    return network;
+}
+
 } // namespace koi::test

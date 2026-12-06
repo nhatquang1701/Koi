@@ -14,9 +14,11 @@ namespace {
 
 using detail::accumulate_hidden_sparse_16;
 using detail::accumulate_hidden_sparse_scalar;
+using detail::accumulate_psqt_sparse;
 using detail::apply_fused_sub1_add1_scalar;
 using detail::apply_fused_sub2_add1_scalar;
 using detail::apply_fused_sub2_add2_scalar;
+using detail::apply_psqt_score;
 using detail::avx2_available;
 using detail::compute_int16_accumulator_safe;
 using detail::dispatch_finish_inference_v9_t;
@@ -41,6 +43,7 @@ using detail::output_bucket_for_pieces;
 using detail::piece_count_bucket;
 using detail::piece_count_of;
 using detail::promotion_piece_type;
+using detail::uses_halfka_hm_psqt;
 using detail::uses_halfka_hm_residual;
 using detail::uses_halfka_hm_v2;
 using detail::uses_halfka_threat_features;
@@ -78,6 +81,13 @@ void apply_finny_diffs_s16(
     std::size_t count,
     std::int16_t* cached_sums,
     std::int16_t* target_sums,
+    std::span<const std::uint16_t> removed,
+    std::span<const std::uint16_t> added) noexcept;
+
+void apply_psqt_diffs(
+    const std::int16_t* base,
+    std::int32_t* cached_psqt,
+    std::int32_t* target_psqt,
     std::span<const std::uint16_t> removed,
     std::span<const std::uint16_t> added) noexcept;
 
@@ -252,6 +262,8 @@ KOI_NNUE_NOINLINE int NnueWorker::evaluate_state_fallback_impl(
 
     std::span<const std::int32_t> mover_sums;
     std::span<const std::int32_t> opponent_sums;
+    const std::int32_t* mover_psqt = nullptr;
+    const std::int32_t* opponent_psqt = nullptr;
     if (slot_cursor_ >= 0 &&
         slot_valid_[static_cast<std::size_t>(slot_cursor_)] != 0 &&
         slot_keys_[static_cast<std::size_t>(slot_cursor_)] == key) {
@@ -266,10 +278,18 @@ KOI_NNUE_NOINLINE int NnueWorker::evaluate_state_fallback_impl(
             slot_values_[mover_index].data() + slot * hidden_units_, hidden_units_);
         opponent_sums = std::span<const std::int32_t>(
             slot_values_[opponent_index].data() + slot * hidden_units_, hidden_units_);
+        if (halfka_hm_psqt_) {
+            mover_psqt = slot_psqt_data(mover_index, slot);
+            opponent_psqt = slot_psqt_data(opponent_index, slot);
+        }
         pieces = slot_pieces_[slot];
     } else if (scratch_valid_ && scratch_key_ == key) {
         mover_sums = std::span<const std::int32_t>(scratch_values_[mover_index]);
         opponent_sums = std::span<const std::int32_t>(scratch_values_[opponent_index]);
+        if (halfka_hm_psqt_) {
+            mover_psqt = scratch_psqt_data(mover_index);
+            opponent_psqt = scratch_psqt_data(opponent_index);
+        }
         pieces = scratch_pieces_;
     } else {
         if (!threat) {
@@ -287,7 +307,9 @@ KOI_NNUE_NOINLINE int NnueWorker::evaluate_state_fallback_impl(
                 const std::size_t bucket = hm_v2 ?
                     EvaluationFeatureExtractor::halfka_hm_v2_finny_slot_for_square(king_sq, real) :
                     EvaluationFeatureExtractor::halfka_king_bucket_for_square(king_sq, real);
-                refresh_finny_bucket_v4(bbs, real, bucket, scratch_values_[index].data());
+                refresh_finny_bucket_v4(
+                    bbs, real, bucket, scratch_values_[index].data(),
+                    halfka_hm_psqt_ ? scratch_psqt_data(index) : nullptr);
                 scratch_buckets_[index] = static_cast<std::uint8_t>(bucket);
             }
             scratch_pieces_ = static_cast<std::uint8_t>(std::popcount(snap.occupied));
@@ -325,6 +347,10 @@ KOI_NNUE_NOINLINE int NnueWorker::evaluate_state_fallback_impl(
         ++incremental_fallback_count_;
         mover_sums = std::span<const std::int32_t>(scratch_values_[mover_index]);
         opponent_sums = std::span<const std::int32_t>(scratch_values_[opponent_index]);
+        if (halfka_hm_psqt_) {
+            mover_psqt = scratch_psqt_data(mover_index);
+            opponent_psqt = scratch_psqt_data(opponent_index);
+        }
         pieces = scratch_pieces_;
     }
     const std::size_t bucket = output_bucket_for_pieces(pieces);
@@ -343,6 +369,9 @@ KOI_NNUE_NOINLINE int NnueWorker::evaluate_state_fallback_impl(
     } else if (halfka_hm_v10_) {
         score = dispatch_finish_inference_v10_t<std::int32_t, WriteAccumulator>(
             *weights_, mover_sums, opponent_sums, bucket, accumulator_, use_avx2, use_simd);
+        if (halfka_hm_psqt_) {
+            score = apply_psqt_score(score, mover_psqt, opponent_psqt, bucket);
+        }
     } else if (halfka_hm_v9_) {
         score = dispatch_finish_inference_v9_t<std::int32_t, WriteAccumulator>(
             *weights_, mover_sums, opponent_sums, bucket, accumulator_, use_avx2, use_simd);
@@ -408,6 +437,8 @@ int NnueWorker::evaluate_state_impl(const GameState& state, const Color perspect
     std::size_t pieces = 0;
     std::span<const std::int16_t> mover_sums_16;
     std::span<const std::int16_t> opponent_sums_16;
+    const std::int32_t* mover_psqt = nullptr;
+    const std::int32_t* opponent_psqt = nullptr;
     if (slot_cursor_ >= 0 &&
         slot_valid_[static_cast<std::size_t>(slot_cursor_)] != 0 &&
         slot_keys_[static_cast<std::size_t>(slot_cursor_)] == key) {
@@ -423,12 +454,20 @@ int NnueWorker::evaluate_state_impl(const GameState& state, const Color perspect
             slot_values_16_data(mover_index) + slot * hidden_units_, hidden_units_);
         opponent_sums_16 = std::span<const std::int16_t>(
             slot_values_16_data(opponent_index) + slot * hidden_units_, hidden_units_);
+        if (halfka_hm_psqt_) {
+            mover_psqt = slot_psqt_data(mover_index, slot);
+            opponent_psqt = slot_psqt_data(opponent_index, slot);
+        }
         pieces = slot_pieces_[slot];
     } else if (scratch_valid_ && scratch_key_ == key) {
         mover_sums_16 = std::span<const std::int16_t>(
             scratch_values_16_data(mover_index), hidden_units_);
         opponent_sums_16 = std::span<const std::int16_t>(
             scratch_values_16_data(opponent_index), hidden_units_);
+        if (halfka_hm_psqt_) {
+            mover_psqt = scratch_psqt_data(mover_index);
+            opponent_psqt = scratch_psqt_data(opponent_index);
+        }
         pieces = scratch_pieces_;
     } else {
         const ExchangeSnapshot snap = state.exchange_snapshot();
@@ -446,7 +485,8 @@ int NnueWorker::evaluate_state_impl(const GameState& state, const Color perspect
                 EvaluationFeatureExtractor::halfka_hm_v2_finny_slot_for_square(king_sq, real) :
                 EvaluationFeatureExtractor::halfka_king_bucket_for_square(king_sq, real);
             refresh_finny_bucket_v4_impl<std::int16_t>(
-                bbs, real, bucket_idx, scratch_values_16_data(index));
+                bbs, real, bucket_idx, scratch_values_16_data(index),
+                halfka_hm_psqt_ ? scratch_psqt_data(index) : nullptr);
             scratch_buckets_[index] = static_cast<std::uint8_t>(bucket_idx);
         }
         scratch_pieces_ = static_cast<std::uint8_t>(std::popcount(snap.occupied));
@@ -457,6 +497,10 @@ int NnueWorker::evaluate_state_impl(const GameState& state, const Color perspect
             scratch_values_16_data(mover_index), hidden_units_);
         opponent_sums_16 = std::span<const std::int16_t>(
             scratch_values_16_data(opponent_index), hidden_units_);
+        if (halfka_hm_psqt_) {
+            mover_psqt = scratch_psqt_data(mover_index);
+            opponent_psqt = scratch_psqt_data(opponent_index);
+        }
         pieces = scratch_pieces_;
     }
     const std::size_t bucket = output_bucket_for_pieces(pieces);
@@ -464,6 +508,9 @@ int NnueWorker::evaluate_state_impl(const GameState& state, const Color perspect
     if (halfka_hm_v10_) {
         score = dispatch_finish_inference_v10_t<std::int16_t, WriteAccumulator>(
             *weights_, mover_sums_16, opponent_sums_16, bucket, accumulator_, use_avx2, use_simd);
+        if (halfka_hm_psqt_) {
+            score = apply_psqt_score(score, mover_psqt, opponent_psqt, bucket);
+        }
     } else if (halfka_hm_v9_) {
         score = dispatch_finish_inference_v9_t<std::int16_t, WriteAccumulator>(
             *weights_, mover_sums_16, opponent_sums_16, bucket, accumulator_, use_avx2, use_simd);
@@ -535,6 +582,7 @@ void NnueWorker::ensure_incremental_storage() {
     dual_v4_ = is_halfka_dual_v4(weights_->manifest);
     halfka_hm_v9_ = is_halfka_hm_v9(weights_->manifest);
     halfka_hm_v10_ = uses_halfka_hm_residual(weights_->manifest);
+    halfka_hm_psqt_ = uses_halfka_hm_psqt(weights_->manifest);
     if (!int16_safe_known_) {
         int16_safe_ = compute_int16_accumulator_safe(*weights_);
         int16_safe_known_ = true;
@@ -544,6 +592,17 @@ void NnueWorker::ensure_incremental_storage() {
     const std::size_t finny_slots =
         (halfka_hm_v9_ || halfka_hm_v10_) ? kNnueFinnyBucketCapacity : kNnueKingBucketCount;
     const std::size_t slot_entries = kIncrementalSlotCount * hidden_units_;
+    if (halfka_hm_psqt_) {
+        psqt_slot_stride_ = kIncrementalSlotCount * kKoiNnueOutputBucketCount;
+        psqt_scratch_offset_ = kIncrementalPerspectives * psqt_slot_stride_;
+        psqt_finny_offset_ =
+            psqt_scratch_offset_ + kIncrementalPerspectives * kKoiNnueOutputBucketCount;
+        psqt_finny_stride_ = finny_slots * kKoiNnueOutputBucketCount;
+        psqt_arena_.assign(
+            psqt_finny_offset_ + kIncrementalPerspectives * psqt_finny_stride_, 0);
+    } else {
+        psqt_arena_.clear();
+    }
     if (int16_safe_) {
         int16_slot_stride_ = slot_entries;
         int16_scratch_offset_ = kIncrementalPerspectives * int16_slot_stride_;
@@ -661,7 +720,8 @@ void NnueWorker::refresh_finny_bucket_v4_impl(
     const std::array<std::array<std::uint64_t, 7>, 2>& current_bbs,
     const Color perspective,
     const std::size_t bucket,
-    SumT* const target_sums) {
+    SumT* const target_sums,
+    std::int32_t* const target_psqt) {
     const std::size_t index = perspective == Color::white ? 0U : 1U;
     SumT* cached_sums = nullptr;
     if constexpr (std::is_same_v<SumT, std::int16_t>) {
@@ -713,6 +773,11 @@ void NnueWorker::refresh_finny_bucket_v4_impl(
         finny_bitboards_[index][bucket] = current_bbs;
         finny_valid_[index][bucket] = 1;
         std::copy_n(cached_sums, hidden_units_, target_sums);
+        if (target_psqt != nullptr) {
+            std::int32_t* const cached_psqt = finny_psqt_data(index, bucket);
+            accumulate_psqt_sparse(*weights_, active, cached_psqt);
+            std::copy_n(cached_psqt, kKoiNnueOutputBucketCount, target_psqt);
+        }
         return;
     }
 
@@ -750,6 +815,14 @@ void NnueWorker::refresh_finny_bucket_v4_impl(
                     static_cast<std::uint16_t>(plane_base + (sq ^ sq_xor));
             }
         }
+    }
+
+    if (target_psqt != nullptr) {
+        apply_psqt_diffs(
+            weights_->psqt_weights.data(),
+            finny_psqt_data(index, bucket), target_psqt,
+            std::span<const std::uint16_t>(removed.data(), removed_count),
+            std::span<const std::uint16_t>(added.data(), added_count));
     }
 
     if constexpr (std::is_same_v<SumT, std::int16_t>) {
@@ -835,8 +908,10 @@ void NnueWorker::refresh_finny_bucket_v4(
     const std::array<std::array<std::uint64_t, 7>, 2>& current_bbs,
     const Color perspective,
     const std::size_t bucket,
-    std::int32_t* const target_sums) {
-    refresh_finny_bucket_v4_impl<std::int32_t>(current_bbs, perspective, bucket, target_sums);
+    std::int32_t* const target_sums,
+    std::int32_t* const target_psqt) {
+    refresh_finny_bucket_v4_impl<std::int32_t>(
+        current_bbs, perspective, bucket, target_sums, target_psqt);
 }
 
 void NnueWorker::refresh_slot_perspective_v4_finny(const GameState& state,
@@ -1367,8 +1442,6 @@ KOI_DELTA_ALWAYS_INLINE void apply_fused_s16_sub2_add2(
     }
 }
 
-#undef KOI_DELTA_ALWAYS_INLINE
-
 void apply_finny_diffs_s16(
     const std::int16_t* KOI_DELTA_RESTRICT const base,
     const std::size_t count,
@@ -1643,6 +1716,170 @@ void apply_finny_diffs_s16(
     }
 }
 
+KOI_DELTA_ALWAYS_INLINE void apply_psqt_sub1_add1(
+    const std::int16_t* KOI_DELTA_RESTRICT const base,
+    const std::int32_t* KOI_DELTA_RESTRICT const src,
+    std::int32_t* KOI_DELTA_RESTRICT const dst,
+    const std::uint16_t sub0,
+    const std::uint16_t add0) noexcept {
+    static_assert(kKoiNnueOutputBucketCount == 8U);
+    const std::int16_t* const w_sub0 = base + static_cast<std::size_t>(sub0) * 8U;
+    const std::int16_t* const w_add0 = base + static_cast<std::size_t>(add0) * 8U;
+#if KOI_NNUE_COMPILED_NEON
+    const int16x8_t s0 = vld1q_s16(w_sub0);
+    const int16x8_t a0 = vld1q_s16(w_add0);
+    int32x4_t lo = vld1q_s32(src);
+    int32x4_t hi = vld1q_s32(src + 4U);
+    lo = vaddw_s16(vsubw_s16(lo, vget_low_s16(s0)), vget_low_s16(a0));
+    hi = vaddw_s16(vsubw_s16(hi, vget_high_s16(s0)), vget_high_s16(a0));
+    vst1q_s32(dst, lo);
+    vst1q_s32(dst + 4U, hi);
+#elif KOI_NNUE_COMPILED_AVX2
+    if (avx2_available()) {
+        __m256i acc = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src));
+        acc = _mm256_sub_epi32(
+            acc, _mm256_cvtepi16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w_sub0))));
+        acc = _mm256_add_epi32(
+            acc, _mm256_cvtepi16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w_add0))));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst), acc);
+        return;
+    }
+    for (std::size_t b = 0; b < 8U; ++b) {
+        dst[b] = src[b] - static_cast<std::int32_t>(w_sub0[b]) +
+            static_cast<std::int32_t>(w_add0[b]);
+    }
+#else
+    for (std::size_t b = 0; b < 8U; ++b) {
+        dst[b] = src[b] - static_cast<std::int32_t>(w_sub0[b]) +
+            static_cast<std::int32_t>(w_add0[b]);
+    }
+#endif
+}
+
+KOI_DELTA_ALWAYS_INLINE void apply_psqt_sub2_add1(
+    const std::int16_t* KOI_DELTA_RESTRICT const base,
+    const std::int32_t* KOI_DELTA_RESTRICT const src,
+    std::int32_t* KOI_DELTA_RESTRICT const dst,
+    const std::uint16_t sub0,
+    const std::uint16_t sub1,
+    const std::uint16_t add0) noexcept {
+    static_assert(kKoiNnueOutputBucketCount == 8U);
+    const std::int16_t* const w_sub0 = base + static_cast<std::size_t>(sub0) * 8U;
+    const std::int16_t* const w_sub1 = base + static_cast<std::size_t>(sub1) * 8U;
+    const std::int16_t* const w_add0 = base + static_cast<std::size_t>(add0) * 8U;
+#if KOI_NNUE_COMPILED_NEON
+    const int16x8_t s0 = vld1q_s16(w_sub0);
+    const int16x8_t s1 = vld1q_s16(w_sub1);
+    const int16x8_t a0 = vld1q_s16(w_add0);
+    int32x4_t lo = vld1q_s32(src);
+    int32x4_t hi = vld1q_s32(src + 4U);
+    lo = vaddw_s16(vsubw_s16(vsubw_s16(lo, vget_low_s16(s0)), vget_low_s16(s1)), vget_low_s16(a0));
+    hi = vaddw_s16(vsubw_s16(vsubw_s16(hi, vget_high_s16(s0)), vget_high_s16(s1)), vget_high_s16(a0));
+    vst1q_s32(dst, lo);
+    vst1q_s32(dst + 4U, hi);
+#elif KOI_NNUE_COMPILED_AVX2
+    if (avx2_available()) {
+        __m256i acc = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src));
+        acc = _mm256_sub_epi32(
+            acc, _mm256_cvtepi16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w_sub0))));
+        acc = _mm256_sub_epi32(
+            acc, _mm256_cvtepi16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w_sub1))));
+        acc = _mm256_add_epi32(
+            acc, _mm256_cvtepi16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w_add0))));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst), acc);
+        return;
+    }
+    for (std::size_t b = 0; b < 8U; ++b) {
+        dst[b] = src[b] - static_cast<std::int32_t>(w_sub0[b]) -
+            static_cast<std::int32_t>(w_sub1[b]) + static_cast<std::int32_t>(w_add0[b]);
+    }
+#else
+    for (std::size_t b = 0; b < 8U; ++b) {
+        dst[b] = src[b] - static_cast<std::int32_t>(w_sub0[b]) -
+            static_cast<std::int32_t>(w_sub1[b]) + static_cast<std::int32_t>(w_add0[b]);
+    }
+#endif
+}
+
+KOI_DELTA_ALWAYS_INLINE void apply_psqt_sub2_add2(
+    const std::int16_t* KOI_DELTA_RESTRICT const base,
+    const std::int32_t* KOI_DELTA_RESTRICT const src,
+    std::int32_t* KOI_DELTA_RESTRICT const dst,
+    const std::uint16_t sub0,
+    const std::uint16_t sub1,
+    const std::uint16_t add0,
+    const std::uint16_t add1) noexcept {
+    static_assert(kKoiNnueOutputBucketCount == 8U);
+    const std::int16_t* const w_sub0 = base + static_cast<std::size_t>(sub0) * 8U;
+    const std::int16_t* const w_sub1 = base + static_cast<std::size_t>(sub1) * 8U;
+    const std::int16_t* const w_add0 = base + static_cast<std::size_t>(add0) * 8U;
+    const std::int16_t* const w_add1 = base + static_cast<std::size_t>(add1) * 8U;
+#if KOI_NNUE_COMPILED_NEON
+    const int16x8_t s0 = vld1q_s16(w_sub0);
+    const int16x8_t s1 = vld1q_s16(w_sub1);
+    const int16x8_t a0 = vld1q_s16(w_add0);
+    const int16x8_t a1 = vld1q_s16(w_add1);
+    int32x4_t lo = vld1q_s32(src);
+    int32x4_t hi = vld1q_s32(src + 4U);
+    lo = vaddw_s16(vaddw_s16(vsubw_s16(vsubw_s16(lo, vget_low_s16(s0)), vget_low_s16(s1)),
+                             vget_low_s16(a0)),
+                   vget_low_s16(a1));
+    hi = vaddw_s16(vaddw_s16(vsubw_s16(vsubw_s16(hi, vget_high_s16(s0)), vget_high_s16(s1)),
+                             vget_high_s16(a0)),
+                   vget_high_s16(a1));
+    vst1q_s32(dst, lo);
+    vst1q_s32(dst + 4U, hi);
+#elif KOI_NNUE_COMPILED_AVX2
+    if (avx2_available()) {
+        __m256i acc = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src));
+        acc = _mm256_sub_epi32(
+            acc, _mm256_cvtepi16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w_sub0))));
+        acc = _mm256_sub_epi32(
+            acc, _mm256_cvtepi16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w_sub1))));
+        acc = _mm256_add_epi32(
+            acc, _mm256_cvtepi16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w_add0))));
+        acc = _mm256_add_epi32(
+            acc, _mm256_cvtepi16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w_add1))));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst), acc);
+        return;
+    }
+    for (std::size_t b = 0; b < 8U; ++b) {
+        dst[b] = src[b] - static_cast<std::int32_t>(w_sub0[b]) -
+            static_cast<std::int32_t>(w_sub1[b]) + static_cast<std::int32_t>(w_add0[b]) +
+            static_cast<std::int32_t>(w_add1[b]);
+    }
+#else
+    for (std::size_t b = 0; b < 8U; ++b) {
+        dst[b] = src[b] - static_cast<std::int32_t>(w_sub0[b]) -
+            static_cast<std::int32_t>(w_sub1[b]) + static_cast<std::int32_t>(w_add0[b]) +
+            static_cast<std::int32_t>(w_add1[b]);
+    }
+#endif
+}
+
+void apply_psqt_diffs(
+    const std::int16_t* const base,
+    std::int32_t* const cached_psqt,
+    std::int32_t* const target_psqt,
+    const std::span<const std::uint16_t> removed,
+    const std::span<const std::uint16_t> added) noexcept {
+    static_assert(kKoiNnueOutputBucketCount == 8U);
+    for (const std::uint16_t feat : removed) {
+        const std::int16_t* const row = base + static_cast<std::size_t>(feat) * 8U;
+        for (std::size_t b = 0; b < 8U; ++b) {
+            cached_psqt[b] -= static_cast<std::int32_t>(row[b]);
+        }
+    }
+    for (const std::uint16_t feat : added) {
+        const std::int16_t* const row = base + static_cast<std::size_t>(feat) * 8U;
+        for (std::size_t b = 0; b < 8U; ++b) {
+            cached_psqt[b] += static_cast<std::int32_t>(row[b]);
+        }
+    }
+    std::copy_n(cached_psqt, 8U, target_psqt);
+}
+
+#undef KOI_DELTA_ALWAYS_INLINE
 #undef KOI_DELTA_RESTRICT
 
 } // namespace
@@ -1870,6 +2107,10 @@ bool NnueWorker::prepare_lazy_parent_slot_v4(const int ply, const std::size_t ch
                     std::copy_n(scratch_values_[index].data(), hidden_units_,
                                 slot_values_[index].data() + from_slot * hidden_units_);
                 }
+                if (halfka_hm_psqt_) {
+                    std::copy_n(scratch_psqt_data(index), kKoiNnueOutputBucketCount,
+                                slot_psqt_data(index, from_slot));
+                }
                 slot_buckets_[index][from_slot] = scratch_buckets_[index];
                 slot_computed_[index][from_slot] = 1;
             }
@@ -1910,7 +2151,8 @@ void NnueWorker::materialize_slot_perspective_v4_impl(const GameState& state,
             const Color real = index == 0U ? Color::white : Color::black;
             refresh_finny_bucket_v4_impl<SumT>(
                 state.piece_bitboards(), real, slot_buckets_[index][slot],
-                values_base + slot * hidden_units_);
+                values_base + slot * hidden_units_,
+                halfka_hm_psqt_ ? slot_psqt_data(index, slot) : nullptr);
             slot_computed_[index][slot] = 1;
             return;
         }
@@ -1919,6 +2161,8 @@ void NnueWorker::materialize_slot_perspective_v4_impl(const GameState& state,
     const Color real = index == 0U ? Color::white : Color::black;
     const std::int16_t* const weight_base = weights_->feature_weights.data();
     const std::size_t count = hidden_units_;
+    const bool update_psqt = halfka_hm_psqt_;
+    const std::int16_t* const psqt_base = update_psqt ? weights_->psqt_weights.data() : nullptr;
     const std::size_t bucket = slot_buckets_[index][slot];
     const bool hm_v2 = halfka_hm_v9_ || halfka_hm_v10_;
     const std::size_t feat_bucket = hm_v2 ? (bucket >> 1U) : bucket;
@@ -1931,6 +2175,7 @@ void NnueWorker::materialize_slot_perspective_v4_impl(const GameState& state,
         return static_cast<std::uint16_t>(base + plane * 64U + (sq.index() ^ sq_xor));
     };
     const SumT* src_ptr = values_base + s * count;
+    const std::int32_t* src_psqt = update_psqt ? slot_psqt_data(index, s) : nullptr;
     for (std::size_t cur = s + 1U; cur <= slot; ++cur) {
         const PendingMoveV4& pm = slot_pending_move_[cur];
         SumT* const target_ptr = values_base + cur * count;
@@ -1939,6 +2184,9 @@ void NnueWorker::materialize_slot_perspective_v4_impl(const GameState& state,
                 continue;
             }
             std::copy_n(src_ptr, count, target_ptr);
+            if (update_psqt) {
+                std::copy_n(src_psqt, kKoiNnueOutputBucketCount, slot_psqt_data(index, cur));
+            }
         } else {
             const Square from = pm.move.from();
             const Square to = pm.move.to();
@@ -1958,6 +2206,11 @@ void NnueWorker::materialize_slot_perspective_v4_impl(const GameState& state,
                         Piece{pm.captured_piece, opposite(pm.mover)}, captured);
                     apply_fused_s16_sub2_add1(
                         weight_base, count, src_ptr, target_ptr, sub0, sub1, add0);
+                    if (update_psqt) {
+                        std::int32_t* const dst_psqt = slot_psqt_data(index, cur);
+                        apply_psqt_sub2_add1(psqt_base, src_psqt, dst_psqt, sub0, sub1, add0);
+                        src_psqt = dst_psqt;
+                    }
                 } else if (pm.kind == MoveKind::castling) [[unlikely]] {
                     const bool king_side = pm.mover == Color::white ? to.index() == 6U :
                                                                       to.index() == 62U;
@@ -1971,9 +2224,19 @@ void NnueWorker::materialize_slot_perspective_v4_impl(const GameState& state,
                         Piece{PieceType::rook, pm.mover}, Square::from_index(rook_to));
                     apply_fused_s16_sub2_add2(
                         weight_base, count, src_ptr, target_ptr, sub0, sub1, add0, add1);
+                    if (update_psqt) {
+                        std::int32_t* const dst_psqt = slot_psqt_data(index, cur);
+                        apply_psqt_sub2_add2(psqt_base, src_psqt, dst_psqt, sub0, sub1, add0, add1);
+                        src_psqt = dst_psqt;
+                    }
                 } else {
                     apply_fused_s16_sub1_add1(
                         weight_base, count, src_ptr, target_ptr, sub0, add0);
+                    if (update_psqt) {
+                        std::int32_t* const dst_psqt = slot_psqt_data(index, cur);
+                        apply_psqt_sub1_add1(psqt_base, src_psqt, dst_psqt, sub0, add0);
+                        src_psqt = dst_psqt;
+                    }
                 }
             } else {
                 std::array<std::uint16_t, 2> removed{sub0, 0};
@@ -2006,6 +2269,19 @@ void NnueWorker::materialize_slot_perspective_v4_impl(const GameState& state,
                     src_ptr, target_ptr,
                     std::span<const std::uint16_t>(removed.data(), removed_count),
                     std::span<const std::uint16_t>(added.data(), added_count));
+                if (update_psqt) {
+                    std::int32_t* const dst_psqt = slot_psqt_data(index, cur);
+                    if (removed_count == 2U && added_count == 2U) {
+                        apply_psqt_sub2_add2(psqt_base, src_psqt, dst_psqt,
+                                             removed[0], removed[1], added[0], added[1]);
+                    } else if (removed_count == 2U) {
+                        apply_psqt_sub2_add1(psqt_base, src_psqt, dst_psqt,
+                                             removed[0], removed[1], added[0]);
+                    } else {
+                        apply_psqt_sub1_add1(psqt_base, src_psqt, dst_psqt, removed[0], added[0]);
+                    }
+                    src_psqt = dst_psqt;
+                }
             }
             src_ptr = target_ptr;
         }

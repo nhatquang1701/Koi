@@ -75,15 +75,26 @@ namespace koi::detail {
     return manifest.version == kKoiNnueHalfkaHmV12FormatVersion;
 }
 
+[[nodiscard]] constexpr bool is_halfka_hm_v13(
+    const NnueManifest& manifest) noexcept {
+    return manifest.version == kKoiNnueHalfkaHmV13FormatVersion;
+}
+
+[[nodiscard]] constexpr bool uses_halfka_hm_psqt(
+    const NnueManifest& manifest) noexcept {
+    return is_halfka_hm_v13(manifest);
+}
+
 [[nodiscard]] constexpr bool uses_halfka_hm_v11_l2(
     const NnueManifest& manifest) noexcept {
-    return is_halfka_hm_v11(manifest) || is_halfka_hm_v12(manifest);
+    return is_halfka_hm_v11(manifest) || is_halfka_hm_v12(manifest) ||
+        is_halfka_hm_v13(manifest);
 }
 
 [[nodiscard]] constexpr bool uses_halfka_hm_residual(
     const NnueManifest& manifest) noexcept {
     return is_halfka_hm_v10(manifest) || is_halfka_hm_v11(manifest) ||
-        is_halfka_hm_v12(manifest);
+        is_halfka_hm_v12(manifest) || is_halfka_hm_v13(manifest);
 }
 
 [[nodiscard]] constexpr std::size_t halfka_hm_head_inputs(

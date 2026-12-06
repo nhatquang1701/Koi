@@ -355,7 +355,10 @@ packing `(L2 << 16) | L1` into `layer_sizes[3]`, both in `8..128` divisible by 4
 Version 12 keeps v11's `halfka-hm-v2` feature set and bucketed dual-L2 residual
 head, but replaces per-neuron SCReLU (`2 * hidden` head inputs) with pairwise
 clipped-ReLU multiplication (`a_i * a_{i + hidden/2}` per perspective, `hidden`
-head inputs).
+head inputs). Version 13 extends v11 with direct bucketed Piece-Square Table
+(PSQT) output weights (`7680 × 8` `int16` weights at scale 16 = 1/16 cp),
+accumulated incrementally in `int32` per perspective and combined
+antisymmetrically as `(own_psqt[bucket] - opp_psqt[bucket]) / 32`.
 
 | Version | Feature set | Inputs | Head | Notes |
 | --- | --- | --- | --- | --- |
@@ -369,6 +372,7 @@ head inputs).
 | 10 | `halfka-hm-v2` | 7680 | v9 SCReLU skip + bucketed residual `L1` (`8..128`, multiple of 4) SCReLU → 8 buckets | Same 10 mirrored king buckets and header scale fields as v9; adds per-bucket `l1_weights` (int8), `l1_bias` (int32), and `res_out_weights` (int16) |
 | 11 | `halfka-hm-v2` | 7680 | v10 skip + `L1` + bucketed dual `[SCReLU, CReLU]` residual `L2` (`8..128`, multiple of 4) → 8 buckets | Packs `(L2 << 16) | L1` in `layer_sizes[3]`; adds per-bucket `l2_weights` (int8), `l2_bias` (int32), and `res2_out_weights` (int16) |
 | 12 | `halfka-hm-v2` | 7680 | Pairwise FT (`hidden -> hidden/2 × 2` head inputs) skip + `L1` + dual-activation `L2` → 8 buckets | Same packed `(L2 << 16) | L1` header and dual-L2 residual layout as v11, with pairwise `clamp(x_i,0,QA) * clamp(x_{i+H/2},0,QA)` head inputs |
+| 13 | `halfka-hm-v2` | 7680 | v11 dual-L2 residual + direct `7680 × 8` `int16` PSQT output buckets | Appends feature-major `7680 × 8` `int16` PSQT weights (`Q = 16`, 1/16 cp) after `res2_out_weights`; adds `(own_psqt[b] - opp_psqt[b]) / 32` cp to the v11 score |
 
 Feature geometry (`src/koi/evaluation_features.hpp`):
 
@@ -383,13 +387,13 @@ Feature geometry (`src/koi/evaluation_features.hpp`):
   Each attack relation yields one input; non-sliders index victim type and
   square, sliders also index attacker type and square.
 - Combined v5 input: 9216 + 27648 = **36864**.
-- Sparse feature capacities: 64 (v4/v9/v10/v11/v12), 128 (threat group), 160 (combined v5).
+- Sparse feature capacities: 64 (v4/v9/v10/v11/v12/v13), 128 (threat group), 160 (combined v5).
 
 Inference:
 
 - First layer is an int16 weight matrix over sparse binary inputs, accumulated
-  into int32 sums (or `int16` incremental accumulator sums in v4/v9/v10/v11/v12 when safe
-  range holds). Clipped ReLU clamps to `[0, 127]` (v2–v8); v9/v10/v11 apply SCReLU
+  into int32 sums (or `int16` incremental accumulator sums in v4/v9/v10/v11/v12/v13 when safe
+  range holds). Clipped ReLU clamps to `[0, 127]` (v2–v8); v9/v10/v11/v13 apply SCReLU
   with `clamp(acc, 0, qa)^2` across both perspectives (`2 * hidden` inputs), and v12
   applies pairwise `clamp(acc[i], 0, qa) * clamp(acc[i + hidden/2], 0, qa)` (`hidden`
   head inputs total across both perspectives, quantized as `x_q[k] = prod >> 9`).
@@ -425,9 +429,10 @@ Incremental accumulator (`NnueWorker`):
   accumulators stay thread-local.
 - v4+ networks keep two perspective accumulators in 132 slots (root plus deepest
   line). Every cached slot is keyed by position key; a skipped or failed
-  notification causes a refresh, never a wrong score. v9/v10/v11/v12 use a 20-slot
+  notification causes a refresh, never a wrong score. v9/v10/v11/v12/v13 use a 20-slot
   `(bucket, mirror)` Finny table so horizontal mirror flips (`e1` ↔ `d1`)
-  refresh incrementally from the mirrored bucket cache.
+  refresh incrementally from the mirrored bucket cache (and v13 maintains a
+  parallel 8-lane `int32` PSQT accumulator and Finny cache per perspective).
 - v5+ additionally stores each perspective's sorted threat list and applies a
   sorted-list difference on make/unmake.
 - The worker reports `incremental_make_count` and `incremental_fallback_count`
@@ -437,12 +442,12 @@ SIMD paths (`src/koi/nnue.cpp`):
 
 | Path | Availability | Scope |
 | --- | --- | --- |
-| AVX2 | x86-64 builds compiled with AVX2 **and** runtime `cpu_supports_avx2()` | Sparse/dense accumulator, v4 pair products and bucket dot product, v5 cross pair products and L1 stage, v9 SCReLU clamp and bucket dot product, v10/v11/v12 transposed 4-byte-chunk L1 and dual-L2 residual inference |
-| NEON | arm64 builds with `__ARM_NEON` | v4, v9, v10, v11, and v12 fused `int16` accumulator deltas, clamp/pack, and hidden-layer SCReLU/pairwise/CReLU + `SDOT` L1/L2 inference; scalar fallback for older formats |
+| AVX2 | x86-64 builds compiled with AVX2 **and** runtime `cpu_supports_avx2()` | Sparse/dense accumulator, v4 pair products and bucket dot product, v5 cross pair products and L1 stage, v9 SCReLU clamp and bucket dot product, v10/v11/v12/v13 transposed 4-byte-chunk L1, dual-L2 residual, and v13 PSQT delta inference |
+| NEON | arm64 builds with `__ARM_NEON` | v4, v9, v10, v11, v12, and v13 fused `int16` accumulator and PSQT deltas, clamp/pack, and hidden-layer SCReLU/pairwise/CReLU + `SDOT` L1/L2 inference; scalar fallback for older formats |
 | Scalar | Always compiled | Reference path and fallback; every vector path must agree exactly |
 
 The AVX2 code is only compiled on x86-64; arm64 builds use NEON kernels for v4,
-v9, v10, v11, and v12 incremental accumulator deltas, CReLU/SCReLU/pairwise clamp/pack, and hidden-layer
+v9, v10, v11, v12, and v13 incremental accumulator deltas, CReLU/SCReLU/pairwise clamp/pack, and hidden-layer
 inference, falling back to the scalar path for older formats. An AVX2 result that would overflow is rejected and
 recomputed scalar in the bucket-dot path so the vector path stays bit-identical.
 
@@ -1151,13 +1156,13 @@ empty for the 1.2.0 gate.
 | `koi-perft` | Legal-node count from `startpos` or an optional `[startpos\|fen [moves <uci\|san>...]]` at a non-negative depth (`--divide` for per-move totals and NPS; `--suite\|suite` for the 6-position CPW verification suite; `--help` for usage) |
 | `koi-replay` | Replays UCI or FIDE SAN moves from `startpos`/`fen` (4- or 6-field FENs) without exposing the vendored library; reports `legal`, `result`, `termination`, final FEN (or FIDE PGN with `--pgn`) |
 | `koi-eval-features` | Dump NNUE (`--nnue NET`) or clean-HCE (`--hce`) evaluations as CSV for a FEN or EPD corpus (`[--input FILE] [--output FILE] [--limit N]`) |
-| `koi-nnue-fixture` | Generates NNUE fixtures (`--arch v4\|v5\|v9\|v10\|v11\|v12`) for boundary/parity tests |
+| `koi-nnue-fixture` | Generates NNUE fixtures (`--arch v4\|v5\|v9\|v10\|v11\|v12\|v13`) for boundary/parity tests |
 | `tools/build/speed_gate.ps1` | Repeated `koi-bench --report` baseline/candidate comparison; defaults 5 runs, 2% total NPS regression, 2% row regression, rows under 20 ms excluded as timer-quantized |
 | `tools/build/release_verify.ps1` | Fresh Debug and Release configure/build, full CTest/process checks, Threads 1/2/4 tactical gates, benchmark/UCI/replay/En Croissant-style artifacts under `artifacts/verification` |
 | `tools/stability/uci_match.ps1` | Color-aware match harness; writes `koi-uci-match-v2` JSON + PGN with per-ply provenance |
 | `tools/stability/sprt_compare.ps1` | Candidate-vs-baseline SPRT wrapper; exit 0 accept, 1 reject, 2 more games |
 | `tools/measurement/elo_estimate.py` | Local anchor-ladder estimate with provenance checks |
-| `tools/measurement/nnue_info.py` | Offline container inspector and payload SHA-256 verifier for `v4`/`v5`/`v6`/`v8`/`v9`/`v10`/`v11`/`v12` `.nnue` files |
+| `tools/measurement/nnue_info.py` | Offline container inspector and payload SHA-256 verifier for `v4`/`v5`/`v6`/`v8`/`v9`/`v10`/`v11`/`v12`/`v13` `.nnue` files |
 | `tools/build/package_release.ps1` | Builds the package, manifest, archive, and checksums |
 
 `koi-bench` default output is deterministic and CI-shaped; `--timed` adds
@@ -1234,7 +1239,7 @@ name and version while the tag is the version alone.
   `SearchPolicy::dynamic_late_move`; any documentation that describes a "LMR
   table" is inaccurate for this tree.
 - **Platform feature gaps:** macOS arm64 ships no AVX2/AVX-512 siblings, uses
-  vectorized NEON fused inference for v4, v9, v10, v11, and v12 and scalar NNUE for legacy
+  vectorized NEON fused inference for v4, v9, v10, v11, v12, and v13 and scalar NNUE for legacy
   formats, disables named modules in the documented build, cannot use the
   static-runtime option, and has no CUDA path. Windows requires MSVC; Linux
   requires x86-64.
