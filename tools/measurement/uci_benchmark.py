@@ -303,6 +303,57 @@ def _parse_info(line: str) -> dict[str, int | None] | None:
     return {key: values.get(key) for key in ("depth", "nodes", "nps", "time_ms")}
 
 
+_DEPTH_ROW_FIELDS = ("nodes", "nps", "time_ms")
+
+
+def _row_is_complete(row: dict[str, int | None]) -> bool:
+    return all(row[field] is not None for field in _DEPTH_ROW_FIELDS)
+
+
+def _merge_depth_row(
+    depth_rows: dict[int, dict[str, int | None]],
+    row: dict[str, int | None],
+) -> None:
+    row_depth = int(row["depth"])
+    previous = depth_rows.get(row_depth)
+    # Keep the last complete row for a depth (completed iteration); merge
+    # interim partial rows only while no complete row exists.
+    if _row_is_complete(row):
+        depth_rows[row_depth] = row
+    elif previous is None or not _row_is_complete(previous):
+        depth_rows[row_depth] = {
+            field: row[field] if row[field] is not None else
+            (previous[field] if previous is not None else None)
+            for field in ("depth", *_DEPTH_ROW_FIELDS)
+        }
+
+
+def _validate_benchmark_options(
+    engine_name: str,
+    option_specs: list[dict[str, Any]],
+    threads: int,
+    hash_mb: int,
+) -> None:
+    options_by_name = {option["name"].casefold(): option for option in option_specs}
+    requested_options = {"Threads": threads, "Hash": hash_mb}
+    missing_options = [name for name in requested_options if name.casefold() not in options_by_name]
+    if missing_options:
+        raise RuntimeError(
+            f"{engine_name} engine does not advertise required UCI option(s): {', '.join(missing_options)}"
+        )
+    for name, value in requested_options.items():
+        option = options_by_name[name.casefold()]
+        if option["type"].casefold() != "spin":
+            raise RuntimeError(f"{engine_name} UCI option {name} must be a spin option")
+        minimum, maximum = option["min"], option["max"]
+        if minimum is None or maximum is None or minimum > maximum:
+            raise RuntimeError(f"{engine_name} UCI option {name} must advertise a valid spin range")
+        if not minimum <= value <= maximum:
+            raise RuntimeError(
+                f"{engine_name} requested {name} value {value} is outside advertised range {minimum}..{maximum}"
+            )
+
+
 def _search_position(process: subprocess.Popen[str], lines: queue.Queue[Any], fen: str,
                      go_command: str, timeout: float,
                      movetime_ms: int | None = None) -> dict[str, Any]:
@@ -352,23 +403,7 @@ def _search_position(process: subprocess.Popen[str], lines: queue.Queue[Any], fe
             raise RuntimeError(f"engine rejected FEN: {fen}")
         row = _parse_info(line)
         if row:
-            row_depth = int(row["depth"])
-            previous = depth_rows.get(row_depth)
-            row_complete = all(row[field] is not None for field in ("nodes", "nps", "time_ms"))
-            previous_complete = previous is not None and all(
-                previous[field] is not None for field in ("nodes", "nps", "time_ms"))
-            # Interim progress refreshes can carry the in-flight depth with a
-            # partial node count and the previous score.  Keep the LAST complete
-            # row for a depth (that is the completed iteration); merge field-wise
-            # only while no complete row exists.
-            if row_complete:
-                depth_rows[row_depth] = row
-            elif previous is None or not previous_complete:
-                depth_rows[row_depth] = {
-                    field: row[field] if row[field] is not None else
-                    (previous[field] if previous is not None else None)
-                    for field in ("depth", "nodes", "nps", "time_ms")
-                }
+            _merge_depth_row(depth_rows, row)
         elif line.startswith("bestmove "):
             tokens = line.split()
             bestmove = tokens[1] if len(tokens) > 1 else None
@@ -390,8 +425,7 @@ def _search_position(process: subprocess.Popen[str], lines: queue.Queue[Any], fe
         # Only a depth with a complete row (nodes + nps + time) counts as an
         # actually completed iteration; an interim in-flight row must not.
         "completed_depth": max(
-            (key for key, row in depth_rows.items()
-             if all(row[field] is not None for field in ("nodes", "nps", "time_ms"))),
+            (key for key, row in depth_rows.items() if _row_is_complete(row)),
             default=0),
         "bestmove": bestmove,
         "ponder": ponder,
@@ -422,24 +456,7 @@ def _run_one(engine_name: str, command: list[str], executable: Path, threads: in
     reader.start()
     try:
         identity, option_specs = _handshake(process, lines, timeout)
-        options_by_name = {option["name"].casefold(): option for option in option_specs}
-        requested_options = {"Threads": threads, "Hash": hash_mb}
-        missing_options = [name for name in requested_options if name.casefold() not in options_by_name]
-        if missing_options:
-            raise RuntimeError(
-                f"{engine_name} engine does not advertise required UCI option(s): {', '.join(missing_options)}"
-            )
-        for name, value in requested_options.items():
-            option = options_by_name[name.casefold()]
-            if option["type"].casefold() != "spin":
-                raise RuntimeError(f"{engine_name} UCI option {name} must be a spin option")
-            minimum, maximum = option["min"], option["max"]
-            if minimum is None or maximum is None or minimum > maximum:
-                raise RuntimeError(f"{engine_name} UCI option {name} must advertise a valid spin range")
-            if not minimum <= value <= maximum:
-                raise RuntimeError(
-                    f"{engine_name} requested {name} value {value} is outside advertised range {minimum}..{maximum}"
-                )
+        _validate_benchmark_options(engine_name, option_specs, threads, hash_mb)
         _send(process, f"setoption name Hash value {hash_mb}")
         _send(process, f"setoption name Threads value {threads}")
         _ready(process, lines, timeout)

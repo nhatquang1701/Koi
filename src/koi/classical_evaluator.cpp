@@ -606,6 +606,63 @@ void populate_side_attacks_and_mobility(
     return eval;
 }
 
+[[nodiscard]] Score passed_pawn_bonus(
+    const EvalBoard& eval, const std::size_t color, const std::size_t enemy,
+    const int square, const int file, const int own_rank,
+    const std::uint64_t fwd, const std::uint64_t ahead_bit,
+    const std::uint64_t passed_bb, const bool enemy_no_pieces,
+    const HceTuning& tuning) noexcept {
+    static constexpr std::array<int, 8> kPassedRankFactor{{0, 0, 0, 1, 3, 6, 10, 0}};
+    const bool white = color == kWhite;
+    const int rank_factor = kPassedRankFactor[static_cast<std::size_t>(own_rank)];
+    Score bonus = percent_of(
+        kPassedPawnRankBonus[static_cast<std::size_t>(own_rank)],
+        tuning.passed_rank);
+    if (eval.kings[color] >= 0 && eval.kings[enemy] >= 0) {
+        const int own_king_distance = square_distance(eval.kings[color], square);
+        const int enemy_king_distance = square_distance(eval.kings[enemy], square);
+        bonus += scaled(kPassedOwnKingDist, own_king_distance, own_king_distance);
+        bonus += scaled(kPassedEnemyKingDist, enemy_king_distance, enemy_king_distance);
+        if (rank_factor > 0) {
+            const int own_rank_dist = rank_factor * own_king_distance;
+            const int enemy_rank_dist = rank_factor * enemy_king_distance;
+            bonus += scaled(kPassedOwnKingRankDist, own_rank_dist, own_rank_dist);
+            bonus += scaled(kPassedEnemyKingRankDist, enemy_rank_dist, enemy_rank_dist);
+        }
+    }
+    if ((eval.occupied & ahead_bit) != 0) {
+        bonus += kPassedBlockedBonus;
+    } else {
+        bonus += (eval.attacked_squares[enemy] & ahead_bit) != 0
+            ? kPassedUnsafeAdvanceBonus
+            : kPassedSafeAdvanceBonus;
+        if ((eval.occupied & fwd) == 0 && (eval.attacked_squares[enemy] & fwd) == 0) {
+            bonus += kPassedFreeSafePathBonus;
+        }
+    }
+    if ((passed_bb & kConnectedPawnMask[color][static_cast<std::size_t>(square)]) != 0) {
+        bonus += kConnectedPasserBonus;
+    }
+    const std::uint64_t behind_file =
+        kForwardFileMask[enemy][static_cast<std::size_t>(square)];
+    if ((eval.pieces[color][type_index(PieceType::rook)] & behind_file) != 0) {
+        bonus += kRookBehindOwnPasser;
+    }
+    if ((eval.pieces[enemy][type_index(PieceType::rook)] & behind_file) != 0) {
+        bonus += kRookBehindEnemyPasser;
+    }
+    if (enemy_no_pieces && (eval.colors[color] & fwd) == 0 && eval.kings[enemy] >= 0) {
+        const int promo_square = (white ? 56 : 0) + file;
+        const int steps = 7 - own_rank - (own_rank == 1 ? 1 : 0);
+        const int tempo_adj =
+            eval.side_to_move == (white ? Color::white : Color::black) ? 0 : 1;
+        if (steps + tempo_adj < square_distance(eval.kings[enemy], promo_square)) {
+            bonus += kUnstoppablePasserBonus;
+        }
+    }
+    return percent_of(bonus, tuning.passed);
+}
+
 [[nodiscard]] Score pawn_structure(const EvalBoard& eval, const std::size_t color,
                                    const HceTuning& tuning) noexcept {
     Score score{};
@@ -671,56 +728,9 @@ void populate_side_attacks_and_mobility(
         }
 
         if (passed) {
-            static constexpr std::array<int, 8> kPassedRankFactor{{0, 0, 0, 1, 3, 6, 10, 0}};
-            const int rank_factor = kPassedRankFactor[static_cast<std::size_t>(own_rank)];
-            Score bonus = percent_of(
-                kPassedPawnRankBonus[static_cast<std::size_t>(own_rank)],
-                tuning.passed_rank);
-            if (eval.kings[color] >= 0 && eval.kings[enemy] >= 0) {
-                const int own_king_distance = square_distance(eval.kings[color], square);
-                const int enemy_king_distance = square_distance(eval.kings[enemy], square);
-                bonus += scaled(kPassedOwnKingDist, own_king_distance, own_king_distance);
-                bonus += scaled(kPassedEnemyKingDist, enemy_king_distance, enemy_king_distance);
-                if (rank_factor > 0) {
-                    const int own_rank_dist = rank_factor * own_king_distance;
-                    const int enemy_rank_dist = rank_factor * enemy_king_distance;
-                    bonus += scaled(kPassedOwnKingRankDist, own_rank_dist, own_rank_dist);
-                    bonus += scaled(kPassedEnemyKingRankDist, enemy_rank_dist, enemy_rank_dist);
-                }
-            }
-            if ((eval.occupied & ahead_bit) != 0) {
-                bonus += kPassedBlockedBonus;
-            } else {
-                if ((eval.attacked_squares[enemy] & ahead_bit) != 0) {
-                    bonus += kPassedUnsafeAdvanceBonus;
-                } else {
-                    bonus += kPassedSafeAdvanceBonus;
-                }
-                if ((eval.occupied & fwd) == 0 && (eval.attacked_squares[enemy] & fwd) == 0) {
-                    bonus += kPassedFreeSafePathBonus;
-                }
-            }
-            if ((passed_bb & kConnectedPawnMask[color][static_cast<std::size_t>(square)]) != 0) {
-                bonus += kConnectedPasserBonus;
-            }
-            const std::uint64_t behind_file =
-                kForwardFileMask[enemy][static_cast<std::size_t>(square)];
-            if ((eval.pieces[color][type_index(PieceType::rook)] & behind_file) != 0) {
-                bonus += kRookBehindOwnPasser;
-            }
-            if ((eval.pieces[enemy][type_index(PieceType::rook)] & behind_file) != 0) {
-                bonus += kRookBehindEnemyPasser;
-            }
-            if (enemy_no_pieces && (eval.colors[color] & fwd) == 0 && eval.kings[enemy] >= 0) {
-                const int promo_square = (white ? 56 : 0) + file;
-                const int steps = 7 - own_rank - (own_rank == 1 ? 1 : 0);
-                const int tempo_adj =
-                    eval.side_to_move == (white ? Color::white : Color::black) ? 0 : 1;
-                if (steps + tempo_adj < square_distance(eval.kings[enemy], promo_square)) {
-                    bonus += kUnstoppablePasserBonus;
-                }
-            }
-            score += percent_of(bonus, tuning.passed);
+            score += passed_pawn_bonus(
+                eval, color, enemy, square, file, own_rank, fwd, ahead_bit,
+                passed_bb, enemy_no_pieces, tuning);
         } else if (!opposed) {
             if (phalanx || supported ||
                 std::popcount(own_pawns &
@@ -861,68 +871,25 @@ void populate_side_attacks_and_mobility(
     return score;
 }
 
-[[nodiscard]] Score piece_features(const EvalBoard& eval, const std::size_t color) noexcept {
-    constexpr std::uint64_t kDarkSquares = 0xAA55AA55AA55AA55ULL;
-    constexpr std::uint64_t kLightSquares = ~kDarkSquares;
+[[nodiscard]] bool is_outpost_square(
+    const std::size_t color, const int square, const std::uint64_t enemy_pawns) noexcept {
     constexpr std::array<std::uint64_t, 2> kOutpostRanks{
         0x0000FFFFFF000000ULL,   // ranks 4..6 for White
         0x000000FFFFFF0000ULL};  // ranks 3..5 for Black
+    const std::uint64_t square_bit = bit_of(square);
+    const std::uint64_t ahead_adj =
+        kPassedPawnMask[color][static_cast<std::size_t>(square)] &
+        ~kForwardFileMask[color][static_cast<std::size_t>(square)];
+    return (kOutpostRanks[color] & square_bit) != 0 && (enemy_pawns & ahead_adj) == 0;
+}
 
+[[nodiscard]] Score rook_features(
+    const EvalBoard& eval, const std::size_t color, const std::size_t enemy,
+    const std::uint64_t own_pawns, const std::uint64_t all_pawns,
+    const std::uint64_t own_rooks) noexcept {
     Score score{};
     const bool white = color == kWhite;
-    const std::size_t enemy = 1 - color;
-    const std::uint64_t own_pawns = eval.pieces[color][type_index(PieceType::pawn)];
     const std::uint64_t enemy_pawns = eval.pieces[enemy][type_index(PieceType::pawn)];
-    const std::uint64_t all_pawns = own_pawns | enemy_pawns;
-    const std::uint64_t own_pawn_attacks = eval.pawn_attacks[color];
-    const int own_pawn_count = std::popcount(own_pawns);
-
-    if (std::popcount(eval.pieces[color][type_index(PieceType::bishop)]) >= 2) {
-        score += kBishopPairBonus;
-    }
-
-    const std::uint64_t knights = eval.pieces[color][type_index(PieceType::knight)];
-    for (std::uint64_t bb = knights; bb != 0;) {
-        const int square = std::countr_zero(bb);
-        bb &= bb - 1;
-        const std::uint64_t square_bit = bit_of(square);
-        const std::uint64_t ahead_adj =
-            kPassedPawnMask[color][static_cast<std::size_t>(square)] &
-            ~kForwardFileMask[color][static_cast<std::size_t>(square)];
-        if ((kOutpostRanks[color] & square_bit) != 0 && (enemy_pawns & ahead_adj) == 0) {
-            score += (own_pawn_attacks & square_bit) != 0
-                ? kKnightOutpostSupported
-                : kKnightOutpostUnsupported;
-        }
-    }
-
-    const std::uint64_t bishops = eval.pieces[color][type_index(PieceType::bishop)];
-    for (std::uint64_t bb = bishops; bb != 0;) {
-        const int square = std::countr_zero(bb);
-        bb &= bb - 1;
-        const std::uint64_t square_bit = bit_of(square);
-        const std::uint64_t ahead_adj =
-            kPassedPawnMask[color][static_cast<std::size_t>(square)] &
-            ~kForwardFileMask[color][static_cast<std::size_t>(square)];
-        if ((kOutpostRanks[color] & square_bit) != 0 && (enemy_pawns & ahead_adj) == 0) {
-            score += (own_pawn_attacks & square_bit) != 0
-                ? kBishopOutpostSupported
-                : kBishopOutpostUnsupported;
-        }
-        const std::uint64_t color_mask =
-            (square_bit & kDarkSquares) != 0 ? kDarkSquares : kLightSquares;
-        const int same_color_pawns = std::popcount(own_pawns & color_mask);
-        score += scaled(kBishopSameColorPawn, same_color_pawns, same_color_pawns);
-        if (std::popcount(detail::bishop_attacks(square, all_pawns) & kCenterMask) >= 2) {
-            score += kBishopLongDiagonal;
-        }
-    }
-
-    const std::uint64_t minors = knights | bishops;
-    const std::uint64_t behind_mask = white ? (own_pawns >> 8) : (own_pawns << 8);
-    const int minor_behind_count = std::popcount(behind_mask & minors);
-    score += scaled(kMinorBehindPawn, minor_behind_count, minor_behind_count);
-
     const std::uint64_t seventh_enemy_mask =
         white ? 0x00FF000000000000ULL : 0x000000000000FF00ULL;
     const bool enemy_king_back_rank = eval.kings[enemy] >= 0 &&
@@ -935,17 +902,14 @@ void populate_side_attacks_and_mobility(
     const int king_rank_norm = k_norm >= 0 ? rank_of(k_norm) : -1;
     const int king_file_norm = k_norm >= 0 ? file_of(k_norm) : -1;
 
-    const std::uint64_t own_rooks = eval.pieces[color][type_index(PieceType::rook)];
     for (std::uint64_t bb = own_rooks; bb != 0;) {
         const int square = std::countr_zero(bb);
         bb &= bb - 1;
         const int file = file_of(square);
         const std::uint64_t file_mask = 0x0101010101010101ULL << static_cast<unsigned>(file);
-        const bool own_pawn_on_file = (own_pawns & file_mask) != 0;
-        const bool any_pawn_on_file = (all_pawns & file_mask) != 0;
-        if (!any_pawn_on_file) {
+        if ((all_pawns & file_mask) == 0) {
             score += kRookOpenFileBonus;
-        } else if (!own_pawn_on_file) {
+        } else if ((own_pawns & file_mask) == 0) {
             score += kRookSemiOpenFileBonus;
         }
         if ((eval.pieces[enemy][type_index(PieceType::queen)] & file_mask) != 0) {
@@ -971,6 +935,63 @@ void populate_side_attacks_and_mobility(
             }
         }
     }
+    return score;
+}
+
+[[nodiscard]] Score piece_features(const EvalBoard& eval, const std::size_t color) noexcept {
+    constexpr std::uint64_t kDarkSquares = 0xAA55AA55AA55AA55ULL;
+    constexpr std::uint64_t kLightSquares = ~kDarkSquares;
+
+    Score score{};
+    const bool white = color == kWhite;
+    const std::size_t enemy = 1 - color;
+    const std::uint64_t own_pawns = eval.pieces[color][type_index(PieceType::pawn)];
+    const std::uint64_t enemy_pawns = eval.pieces[enemy][type_index(PieceType::pawn)];
+    const std::uint64_t all_pawns = own_pawns | enemy_pawns;
+    const std::uint64_t own_pawn_attacks = eval.pawn_attacks[color];
+    const int own_pawn_count = std::popcount(own_pawns);
+
+    if (std::popcount(eval.pieces[color][type_index(PieceType::bishop)]) >= 2) {
+        score += kBishopPairBonus;
+    }
+
+    const std::uint64_t knights = eval.pieces[color][type_index(PieceType::knight)];
+    for (std::uint64_t bb = knights; bb != 0;) {
+        const int square = std::countr_zero(bb);
+        bb &= bb - 1;
+        if (is_outpost_square(color, square, enemy_pawns)) {
+            score += (own_pawn_attacks & bit_of(square)) != 0
+                ? kKnightOutpostSupported
+                : kKnightOutpostUnsupported;
+        }
+    }
+
+    const std::uint64_t bishops = eval.pieces[color][type_index(PieceType::bishop)];
+    for (std::uint64_t bb = bishops; bb != 0;) {
+        const int square = std::countr_zero(bb);
+        bb &= bb - 1;
+        const std::uint64_t square_bit = bit_of(square);
+        if (is_outpost_square(color, square, enemy_pawns)) {
+            score += (own_pawn_attacks & square_bit) != 0
+                ? kBishopOutpostSupported
+                : kBishopOutpostUnsupported;
+        }
+        const std::uint64_t color_mask =
+            (square_bit & kDarkSquares) != 0 ? kDarkSquares : kLightSquares;
+        const int same_color_pawns = std::popcount(own_pawns & color_mask);
+        score += scaled(kBishopSameColorPawn, same_color_pawns, same_color_pawns);
+        if (std::popcount(detail::bishop_attacks(square, all_pawns) & kCenterMask) >= 2) {
+            score += kBishopLongDiagonal;
+        }
+    }
+
+    const std::uint64_t minors = knights | bishops;
+    const std::uint64_t behind_mask = white ? (own_pawns >> 8) : (own_pawns << 8);
+    const int minor_behind_count = std::popcount(behind_mask & minors);
+    score += scaled(kMinorBehindPawn, minor_behind_count, minor_behind_count);
+
+    const std::uint64_t own_rooks = eval.pieces[color][type_index(PieceType::rook)];
+    score += rook_features(eval, color, enemy, own_pawns, all_pawns, own_rooks);
 
     const int knight_pawn_term = std::popcount(knights) * own_pawn_count;
     const int rook_pawn_term = std::popcount(own_rooks) * own_pawn_count;
