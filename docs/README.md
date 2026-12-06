@@ -16,10 +16,12 @@ Welcome to the **Koi** documentation index. Start with the **[Documentation Home
 | Document | Description |
 | :--- | :--- |
 | **[System Architecture](ARCHITECTURE.md)** | Module diagram, file-by-file responsibilities under `src/koi`, concurrency ownership, and the 1.0.0 architecture contract. |
+| **[Codebase Walkthrough](CODEBASE_WALKTHROUGH.md)** | Step-by-step execution-order developer walkthrough of the build system, boot/CLI, UCI lifecycle, board/movegen, search, TT, time management, NNUE/HCE, assets, tooling, and modification checklists. |
 | **[Engine Specification](ENGINE_SPEC.md)** | Deep technical specification of rules, move generation, NNUE containers, search heuristics, time management formulas, and UCI protocol behavior. |
 | **[NNUE Pipeline](NNUE_PIPELINE.md)** | Self-play corpus generation, dataset encoding, PyTorch/Bullet training, quantization, and equal-time SPRT promotion gates. |
 | **[Apple Silicon Worker](mac-worker.md)** | Setting up a macOS `arm64` worker for speed gates, depth sweeps, and self-play matches. |
 | **[Contributing](../CONTRIBUTING.md)** | Build prerequisites, test commands, CI matrix, and contributor guidelines. |
+| **[Contributor License Agreement](../CLA.md)** | Copyright, patent, and clean-room provenance terms for contributing to Koi. |
 | **[Test Suite](../tests/README.md)** | Unit, integration, process, reliability fuzzer, and Python test inventory, labels, and determinism rules. |
 | **[Developer Tools](../tools/README.md)** | CLI benchmarks (`koi-bench`, `koi-perft`, `koi-replay`), Stockfish oracle, Elo estimation, and release packaging scripts. |
 

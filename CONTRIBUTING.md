@@ -1,6 +1,6 @@
 # Contributing to Koi
 
-**Koi** is a C++26 UCI chess engine for Windows x64, Linux x86-64, and macOS arm64 (Apple Silicon), built with MSVC, GCC 14+, or Clang 18+ / AppleClang 18+ using CMake and Ninja. Contributions that preserve protocol purity, determinism, and verified playing strength are welcome.
+**Koi** is a C++26 UCI chess engine for Windows x64, Linux x86-64, and macOS arm64 (Apple Silicon), built with MSVC, GCC 14+, or Clang 18+ / AppleClang 18+ using CMake and Ninja. Contributions that preserve protocol purity, determinism, and verified playing strength are welcome. New contributors can start with the [Codebase Walkthrough](docs/CODEBASE_WALKTHROUGH.md) for an execution-order tour of the repository.
 
 ---
 
@@ -109,6 +109,6 @@ python tools/docs/prepare_pages.py && mkdocs build --strict
 
 ---
 
-## License
+## License & Contributor License Agreement
 
-Contributions to Koi are licensed under the [GNU General Public License v3.0](LICENSE), Copyright © 2026 Nguyễn Nhật Quang.
+Contributions to Koi are licensed under the [GNU General Public License v3.0](LICENSE), Copyright © 2026 Nguyễn Nhật Quang, and are subject to the [Koi Contributor License Agreement (CLA)](CLA.md). By submitting a pull request or patch, you confirm that you have read and agree to the CLA.

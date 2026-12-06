@@ -26,9 +26,9 @@ It combines Fancy Magic / BMI2 PEXT bitboards, iterative-deepening Principal Var
 
     ---
 
-    Explore the module map, concurrency ownership, search pruning formulas, time management math, and NNUE container specs.
+    Explore the module map, step-by-step codebase walkthrough, concurrency ownership, search pruning formulas, time management math, and NNUE container specs.
 
-    [Architecture](docs/ARCHITECTURE.md) · [Engine Spec](docs/ENGINE_SPEC.md)
+    [Architecture](docs/ARCHITECTURE.md) · [Walkthrough](docs/CODEBASE_WALKTHROUGH.md) · [Engine Spec](docs/ENGINE_SPEC.md)
 
 -   **NNUE Pipeline & Development**
 
@@ -95,8 +95,9 @@ Inside a UCI session, Koi also accepts `d`, `fen`, `epd`, `key`, `moves [san]`, 
 | **[CLI & Interactive Reference](docs/CLI.md)** | Zero-network subcommands (`compiler`, `nnue`, `d`, `fen`, `epd`, `key`, `moves`, `history`, `pgn`, `flip`, `book`, `tb`, `see`, `perft`), `--hce`/`--nnue`/`--book`/`--syzygy` flags, `eval`, interactive commands, protocols, and dev tools. |
 | **[Lichess Bot](docs/lichess-bot.md)** | Running Koi on Lichess via `tools/bot/koi-bot.sh` with automated matchmaking and release updates. |
 | **[System Architecture](docs/ARCHITECTURE.md)** | Interactive module diagram, translation-unit responsibilities, threading model, and 1.0.0 architecture boundaries. |
+| **[Codebase Walkthrough](docs/CODEBASE_WALKTHROUGH.md)** | Step-by-step developer trace of the entire engine from CMake and boot through UCI, board rules, search, TT, time management, NNUE/HCE, assets, tooling, and modification checklists. |
 | **[Engine Specification](docs/ENGINE_SPEC.md)** | Complete technical specification of rules, search heuristics, NNUE v2–v12 containers, time formulas, and UCI contracts. |
 | **[NNUE Pipeline](docs/NNUE_PIPELINE.md)** | Self-play corpus generation, Bullet/PyTorch training, quantization, and equal-time SPRT promotion gates. |
-| **[Contributing](CONTRIBUTING.md)** | Prerequisites, CMake Presets, CTest matrix, engineering rules, and pull-request standards. |
+| **[Contributing](CONTRIBUTING.md) & [CLA](CLA.md)** | Prerequisites, CMake Presets, CTest matrix, engineering rules, pull-request standards, and the Contributor License Agreement. |
 | **[Developer Tools](tools/README.md) & [Test Suite](tests/README.md)** | `koi-bench`, `koi-perft`, `koi-replay`, PGO, Elo/SPRT harnesses, reliability fuzzers, and CTest labels. |
 | **[Releases](docs/releases/v1.2.0.md) & [Security](SECURITY.md)** | Release highlights, strength measurements, changelog, and vulnerability disclosure policy. |

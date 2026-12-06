@@ -94,10 +94,12 @@ nav:
       - Lichess Bot: docs/lichess-bot.md
   - Architecture & NNUE:
       - System Architecture: docs/ARCHITECTURE.md
+      - Codebase Walkthrough: docs/CODEBASE_WALKTHROUGH.md
       - NNUE Pipeline: docs/NNUE_PIPELINE.md
       - Engine Specification: docs/ENGINE_SPEC.md
   - Development:
       - Contributing: CONTRIBUTING.md
+      - Contributor License Agreement: CLA.md
       - Developer Tools: tools/README.md
       - Test Suite: tests/README.md
       - Apple Silicon Worker: docs/mac-worker.md

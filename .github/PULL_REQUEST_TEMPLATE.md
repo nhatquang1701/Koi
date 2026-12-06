@@ -18,6 +18,7 @@
 - [ ] If documentation changed: `python tools/docs/prepare_pages.py && mkdocs build --strict` passes with zero warnings
 - [ ] If non-functional search/eval change: `koi bench` node count is bit-identical
 - [ ] If functional search/eval change: SPRT / paired match result recorded below
+- [ ] I have read and agree to the [Koi Contributor License Agreement (CLA)](CLA.md)
 
 ### Bench / SPRT Results (if applicable)
 

@@ -165,10 +165,11 @@ Available presets in [CMakePresets.json](CMakePresets.json): `windows-release`, 
 - **[User Guide](docs/USER_GUIDE.md)** — Installation, UCI options, time controls, GUI setup, books, and Syzygy tablebases.
 - **[CLI Reference](docs/CLI.md)** — One-shot CLI subcommands, interactive UCI commands, companion dev tools, and environment variables.
 - **[System Architecture](docs/ARCHITECTURE.md)** — Module map, concurrency model, and the 1.0.0 architecture contract.
+- **[Codebase Walkthrough](docs/CODEBASE_WALKTHROUGH.md)** — Step-by-step developer guide tracing every subsystem from CMake and boot through search, evaluation, assets, and tests.
 - **[Engine Specification](docs/ENGINE_SPEC.md)** — Authoritative technical specification of rules, search, NNUE containers, and UCI semantics.
 - **[NNUE Pipeline](docs/NNUE_PIPELINE.md)** — Self-play data generation, Bullet/PyTorch training, quantization, and SPRT promotion gates.
 - **[Lichess Bot](docs/lichess-bot.md)** — Running Koi online via `lichess-bot` with automated matchmaking and updates.
-- **[Contributing](CONTRIBUTING.md)** · **[Developer Tools](tools/README.md)** · **[Test Suite](tests/README.md)** · **[Security Policy](SECURITY.md)**
+- **[Contributing](CONTRIBUTING.md)** · **[CLA](CLA.md)** · **[Developer Tools](tools/README.md)** · **[Test Suite](tests/README.md)** · **[Security Policy](SECURITY.md)**
 
 ---
 
