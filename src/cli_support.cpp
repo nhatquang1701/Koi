@@ -732,6 +732,250 @@ void restore_deferred_subcommand_env(CliOptions& out, const std::size_t max_benc
     return 0;
 }
 
+struct CliParseState {
+    bool cli_hce = false;
+    bool cli_nnue = false;
+    bool emit_engine_json = false;
+    bool bench_from_cli = false;
+    bool bench_hash_explicit = false;
+    bool bench_threads_explicit = false;
+    bool speedtest_from_cli = false;
+    bool speedtest_threads_explicit = false;
+    bool speedtest_hash_explicit = false;
+};
+
+struct CliArgResult {
+    bool matched = false;
+    std::optional<int> exit_code;
+};
+
+[[nodiscard]] CliArgResult try_parse_cli_subcommand(
+    const std::string_view arg, int& index, const int argc, char* argv[],
+    const std::string_view version, const std::string_view commit,
+    const int default_bench_depth, const std::size_t default_bench_hash_mb,
+    const std::size_t default_bench_threads, const std::size_t max_bench_threads,
+    CliOptions& out, CliParseState& state) {
+    if (arg == "version" || arg == "--version" || arg == "-v") {
+        std::cout << "Koi " << version << " (" << commit << ")\n";
+        return {true, 0};
+    }
+    if (arg == "help" || arg == "--help" || arg == "-h") {
+        write_help(version, commit);
+        return {true, 0};
+    }
+    if (arg == "--engine-json") {
+        state.emit_engine_json = true;
+        return {true, std::nullopt};
+    }
+    if (arg == "compiler" || arg == "--compiler") {
+        out.compiler = true;
+        set_environment_value("KOI_CLI_COMPILER", "1");
+        return {true, std::nullopt};
+    }
+    if (arg == "nnue") {
+        out.nnue_info = true;
+        set_environment_value("KOI_CLI_NNUE_INFO", "1");
+        if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
+            out.nnue_info_path = argv[++index];
+            set_environment_value("KOI_CLI_NNUE_INFO_PATH", *out.nnue_info_path);
+        }
+        return {true, std::nullopt};
+    }
+    if (const InspectCommandSpec* spec = find_inspect_command(arg); spec != nullptr) {
+        set_inspect_command(argc, argv, index, out, out.*(spec->flag), spec->env_name);
+        return {true, std::nullopt};
+    }
+    if (arg == "moves") {
+        if (index + 1 < argc) {
+            const std::string_view next_arg(argv[index + 1]);
+            if (next_arg == "--san" || next_arg == "san") {
+                out.moves_san = true;
+                set_environment_value("KOI_CLI_MOVES_SAN", "1");
+                ++index;
+            }
+        }
+        set_inspect_command(argc, argv, index, out, out.moves, "KOI_CLI_MOVES");
+        return {true, std::nullopt};
+    }
+    if (arg == "see") {
+        if (index + 1 >= argc) {
+            std::cerr << "koi: missing move for see (e.g. see e4d5 [fen]).\n";
+            return {true, 2};
+        }
+        out.see_move = std::string(argv[++index]);
+        set_environment_value("KOI_CLI_SEE_MOVE", *out.see_move);
+        collect_trailing_fen(argc, argv, index, out.inspect_fen);
+        if (out.inspect_fen.has_value()) {
+            set_environment_value("KOI_CLI_FEN", *out.inspect_fen);
+        }
+        return {true, std::nullopt};
+    }
+    if (arg == "eval" || arg == "--eval") {
+        out.eval = true;
+        set_environment_value("KOI_CLI_EVAL", "1");
+        collect_trailing_fen(argc, argv, index, out.eval_fen);
+        if (out.eval_fen.has_value()) {
+            set_environment_value("KOI_CLI_EVAL_FEN", *out.eval_fen);
+        }
+        return {true, std::nullopt};
+    }
+    if (arg == "options" || arg == "--options") {
+        out.options = true;
+        set_environment_value("KOI_CLI_OPTIONS", "1");
+        return {true, std::nullopt};
+    }
+    if (arg == "perft") {
+        return {true, parse_perft_subcommand(argc, argv, index, out)};
+    }
+    if (arg == "bench" || arg == "--bench") {
+        state.bench_from_cli = true;
+        return {true, parse_bench_subcommand(
+            argc, argv, index, default_bench_depth, default_bench_hash_mb,
+            default_bench_threads, max_bench_threads, out,
+            state.bench_hash_explicit, state.bench_threads_explicit)};
+    }
+    if (arg == "speedtest" || arg == "--speedtest") {
+        state.speedtest_from_cli = true;
+        return {true, parse_speedtest_subcommand(
+            argc, argv, index, max_bench_threads, out,
+            state.speedtest_threads_explicit, state.speedtest_hash_explicit)};
+    }
+    if (arg == "--hce") {
+        state.cli_hce = true;
+        set_environment_value("KOI_EVALUATOR", "hce");
+        return {true, std::nullopt};
+    }
+    return {false, std::nullopt};
+}
+
+[[nodiscard]] CliArgResult try_parse_cli_value_flag(
+    const std::string_view arg, int& index, const int argc, char* argv[],
+    const std::size_t max_bench_threads,
+    bool (*is_valid_protocol)(std::string_view) noexcept,
+    CliOptions& out, CliParseState& state) {
+    std::string_view flag_value;
+    if (const auto status =
+            consume_value_flag(arg, index, argc, argv, "--nnue", "", flag_value);
+        status != ValueFlagStatus::kNotMatched) {
+        if (status == ValueFlagStatus::kMissing) {
+            std::cerr << "koi: missing path for --nnue.\n";
+            return {true, 2};
+        }
+        state.cli_nnue = true;
+        set_environment_value("KOI_NNUE_PATH", flag_value);
+        set_environment_value("KOI_EVALUATOR", "nnue");
+        return {true, std::nullopt};
+    }
+    if (const auto status =
+            consume_value_flag(arg, index, argc, argv, "--book", "", flag_value);
+        status != ValueFlagStatus::kNotMatched) {
+        if (status == ValueFlagStatus::kMissing) {
+            std::cerr << "koi: missing path for --book.\n";
+            return {true, 2};
+        }
+        out.book_path = std::string(flag_value);
+        set_environment_value("KOI_CLI_BOOK_PATH", *out.book_path);
+        return {true, std::nullopt};
+    }
+    if (const auto status =
+            consume_value_flag(arg, index, argc, argv, "--syzygy", "", flag_value);
+        status != ValueFlagStatus::kNotMatched) {
+        if (status == ValueFlagStatus::kMissing) {
+            std::cerr << "koi: missing path for --syzygy.\n";
+            return {true, 2};
+        }
+        out.syzygy_path = std::string(flag_value);
+        set_environment_value("KOI_CLI_SYZYGY_PATH", *out.syzygy_path);
+        return {true, std::nullopt};
+    }
+    if (const auto status =
+            consume_value_flag(arg, index, argc, argv, "--cmd", "-c", flag_value);
+        status != ValueFlagStatus::kNotMatched) {
+        if (status == ValueFlagStatus::kMissing) {
+            std::cerr << "koi: missing command for --cmd.\n";
+            return {true, 2};
+        }
+        append_cli_command(out, flag_value);
+        return {true, std::nullopt};
+    }
+    if (const auto status =
+            consume_value_flag(arg, index, argc, argv, "--protocol", "", flag_value);
+        status != ValueFlagStatus::kNotMatched) {
+        if (status == ValueFlagStatus::kMissing) {
+            std::cerr << "koi: missing argument for --protocol (expected uci, usi, "
+                         "ucci, ucicyclone, or xboard).\n";
+            return {true, 2};
+        }
+        if (!is_valid_protocol(flag_value)) {
+            std::cerr << "koi: unknown protocol '" << flag_value
+                      << "' (supported: uci, usi, ucci, ucicyclone, xboard).\n";
+            return {true, 2};
+        }
+        out.initial_protocol = std::string(flag_value);
+        set_environment_value("KOI_PROTOCOL", flag_value);
+        return {true, std::nullopt};
+    }
+    if (arg == "--hash" || arg.starts_with("--hash=") ||
+        arg == "--threads" || arg.starts_with("--threads=")) {
+        return {true, parse_hash_or_threads_flag(
+            arg, index, argc, argv, max_bench_threads, out)};
+    }
+    return {false, std::nullopt};
+}
+
+[[nodiscard]] std::optional<int> finalize_cli_options(
+    const int argc, char* argv[], const std::string_view version,
+    const std::size_t max_bench_threads,
+    bool (*is_valid_protocol)(std::string_view) noexcept,
+    const CliParseState& state, CliOptions& out) {
+    if (state.cli_hce && state.cli_nnue) {
+        std::cerr << "koi: --hce and --nnue cannot be combined.\n";
+        return 2;
+    }
+
+    if (!out.initial_protocol.has_value()) {
+        if (const char* env_protocol = std::getenv("KOI_PROTOCOL");
+            env_protocol != nullptr && *env_protocol != '\0' &&
+            is_valid_protocol(env_protocol)) {
+            out.initial_protocol = env_protocol;
+        }
+    }
+    restore_env_bounded_uint(out.initial_hash_mb, "KOI_CLI_HASH", 1ULL, kMaximumBenchHashMb);
+    restore_env_bounded_uint(out.initial_threads, "KOI_CLI_THREADS", 1ULL, max_bench_threads);
+    if (state.emit_engine_json) {
+        write_engine_json(argc, argv, version, out.initial_threads.value_or(1),
+                          out.initial_hash_mb.value_or(512));
+        return 0;
+    }
+    if (state.bench_from_cli) {
+        if (!state.bench_hash_explicit && out.initial_hash_mb.has_value()) {
+            out.bench_hash_mb = *out.initial_hash_mb;
+            set_environment_value("KOI_BENCH_HASH", std::to_string(out.bench_hash_mb));
+        }
+        if (!state.bench_threads_explicit && out.initial_threads.has_value()) {
+            out.bench_threads = *out.initial_threads;
+            set_environment_value("KOI_BENCH_THREADS", std::to_string(out.bench_threads));
+        }
+    }
+    if (state.speedtest_from_cli) {
+        if (!state.speedtest_threads_explicit && out.initial_threads.has_value()) {
+            out.speedtest_threads = *out.initial_threads;
+            set_environment_value("KOI_SPEEDTEST_THREADS",
+                                  std::to_string(out.speedtest_threads));
+        }
+        if (!state.speedtest_hash_explicit && out.initial_hash_mb.has_value()) {
+            out.speedtest_hash_mb = *out.initial_hash_mb;
+            set_environment_value("KOI_SPEEDTEST_HASH", std::to_string(out.speedtest_hash_mb));
+        }
+    }
+    restore_deferred_subcommand_env(out, max_bench_threads);
+    if (!out.commands.empty() && has_one_shot_subcommand(out)) {
+        std::cerr << "koi: --cmd cannot be combined with one-shot subcommands.\n";
+        return 2;
+    }
+    return std::nullopt;
+}
+
 } // namespace
 
 std::optional<int> parse_cli_options(
@@ -743,190 +987,25 @@ std::optional<int> parse_cli_options(
     out.bench_hash_mb = default_bench_hash_mb;
     out.bench_threads = default_bench_threads;
 
-    bool cli_hce = false;
-    bool cli_nnue = false;
-    bool emit_engine_json = false;
-    bool bench_from_cli = false;
-    bool bench_hash_explicit = false;
-    bool bench_threads_explicit = false;
-    bool speedtest_from_cli = false;
-    bool speedtest_threads_explicit = false;
-    bool speedtest_hash_explicit = false;
+    CliParseState state;
     const std::size_t max_bench_threads = maximum_search_threads();
 
     for (int index = 1; index < argc; ++index) {
         const std::string_view arg(argv[index]);
-        if (arg == "version" || arg == "--version" || arg == "-v") {
-            std::cout << "Koi " << version << " (" << commit << ")\n";
-            return 0;
-        }
-        if (arg == "help" || arg == "--help" || arg == "-h") {
-            write_help(version, commit);
-            return 0;
-        }
-        if (arg == "--engine-json") {
-            emit_engine_json = true;
-            continue;
-        }
-        if (arg == "compiler" || arg == "--compiler") {
-            out.compiler = true;
-            set_environment_value("KOI_CLI_COMPILER", "1");
-            continue;
-        }
-        if (arg == "nnue") {
-            out.nnue_info = true;
-            set_environment_value("KOI_CLI_NNUE_INFO", "1");
-            if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
-                out.nnue_info_path = argv[++index];
-                set_environment_value("KOI_CLI_NNUE_INFO_PATH", *out.nnue_info_path);
+        if (const auto subcommand = try_parse_cli_subcommand(
+                arg, index, argc, argv, version, commit, default_bench_depth,
+                default_bench_hash_mb, default_bench_threads, max_bench_threads, out, state);
+            subcommand.matched) {
+            if (subcommand.exit_code.has_value()) {
+                return subcommand.exit_code;
             }
             continue;
         }
-        if (const InspectCommandSpec* spec = find_inspect_command(arg); spec != nullptr) {
-            set_inspect_command(argc, argv, index, out, out.*(spec->flag), spec->env_name);
-            continue;
-        }
-        if (arg == "moves") {
-            if (index + 1 < argc) {
-                const std::string_view next_arg(argv[index + 1]);
-                if (next_arg == "--san" || next_arg == "san") {
-                    out.moves_san = true;
-                    set_environment_value("KOI_CLI_MOVES_SAN", "1");
-                    ++index;
-                }
-            }
-            set_inspect_command(argc, argv, index, out, out.moves, "KOI_CLI_MOVES");
-            continue;
-        }
-        if (arg == "see") {
-            if (index + 1 >= argc) {
-                std::cerr << "koi: missing move for see (e.g. see e4d5 [fen]).\n";
-                return 2;
-            }
-            out.see_move = std::string(argv[++index]);
-            set_environment_value("KOI_CLI_SEE_MOVE", *out.see_move);
-            collect_trailing_fen(argc, argv, index, out.inspect_fen);
-            if (out.inspect_fen.has_value()) {
-                set_environment_value("KOI_CLI_FEN", *out.inspect_fen);
-            }
-            continue;
-        }
-        if (arg == "eval" || arg == "--eval") {
-            out.eval = true;
-            set_environment_value("KOI_CLI_EVAL", "1");
-            collect_trailing_fen(argc, argv, index, out.eval_fen);
-            if (out.eval_fen.has_value()) {
-                set_environment_value("KOI_CLI_EVAL_FEN", *out.eval_fen);
-            }
-            continue;
-        }
-        if (arg == "options" || arg == "--options") {
-            out.options = true;
-            set_environment_value("KOI_CLI_OPTIONS", "1");
-            continue;
-        }
-        if (arg == "perft") {
-            if (const auto exit_code = parse_perft_subcommand(argc, argv, index, out);
-                exit_code.has_value()) {
-                return exit_code;
-            }
-            continue;
-        }
-        if (arg == "bench" || arg == "--bench") {
-            bench_from_cli = true;
-            if (const auto exit_code = parse_bench_subcommand(
-                    argc, argv, index, default_bench_depth, default_bench_hash_mb,
-                    default_bench_threads, max_bench_threads, out,
-                    bench_hash_explicit, bench_threads_explicit);
-                exit_code.has_value()) {
-                return exit_code;
-            }
-            continue;
-        }
-        if (arg == "speedtest" || arg == "--speedtest") {
-            speedtest_from_cli = true;
-            if (const auto exit_code = parse_speedtest_subcommand(
-                    argc, argv, index, max_bench_threads, out,
-                    speedtest_threads_explicit, speedtest_hash_explicit);
-                exit_code.has_value()) {
-                return exit_code;
-            }
-            continue;
-        }
-        if (arg == "--hce") {
-            cli_hce = true;
-            set_environment_value("KOI_EVALUATOR", "hce");
-            continue;
-        }
-
-        std::string_view flag_value;
-        if (const auto status =
-                consume_value_flag(arg, index, argc, argv, "--nnue", "", flag_value);
-            status != ValueFlagStatus::kNotMatched) {
-            if (status == ValueFlagStatus::kMissing) {
-                std::cerr << "koi: missing path for --nnue.\n";
-                return 2;
-            }
-            cli_nnue = true;
-            set_environment_value("KOI_NNUE_PATH", flag_value);
-            set_environment_value("KOI_EVALUATOR", "nnue");
-            continue;
-        }
-        if (const auto status =
-                consume_value_flag(arg, index, argc, argv, "--book", "", flag_value);
-            status != ValueFlagStatus::kNotMatched) {
-            if (status == ValueFlagStatus::kMissing) {
-                std::cerr << "koi: missing path for --book.\n";
-                return 2;
-            }
-            out.book_path = std::string(flag_value);
-            set_environment_value("KOI_CLI_BOOK_PATH", *out.book_path);
-            continue;
-        }
-        if (const auto status =
-                consume_value_flag(arg, index, argc, argv, "--syzygy", "", flag_value);
-            status != ValueFlagStatus::kNotMatched) {
-            if (status == ValueFlagStatus::kMissing) {
-                std::cerr << "koi: missing path for --syzygy.\n";
-                return 2;
-            }
-            out.syzygy_path = std::string(flag_value);
-            set_environment_value("KOI_CLI_SYZYGY_PATH", *out.syzygy_path);
-            continue;
-        }
-        if (const auto status =
-                consume_value_flag(arg, index, argc, argv, "--cmd", "-c", flag_value);
-            status != ValueFlagStatus::kNotMatched) {
-            if (status == ValueFlagStatus::kMissing) {
-                std::cerr << "koi: missing command for --cmd.\n";
-                return 2;
-            }
-            append_cli_command(out, flag_value);
-            continue;
-        }
-        if (const auto status =
-                consume_value_flag(arg, index, argc, argv, "--protocol", "", flag_value);
-            status != ValueFlagStatus::kNotMatched) {
-            if (status == ValueFlagStatus::kMissing) {
-                std::cerr << "koi: missing argument for --protocol (expected uci, usi, "
-                             "ucci, ucicyclone, or xboard).\n";
-                return 2;
-            }
-            if (!is_valid_protocol(flag_value)) {
-                std::cerr << "koi: unknown protocol '" << flag_value
-                          << "' (supported: uci, usi, ucci, ucicyclone, xboard).\n";
-                return 2;
-            }
-            out.initial_protocol = std::string(flag_value);
-            set_environment_value("KOI_PROTOCOL", flag_value);
-            continue;
-        }
-        if (arg == "--hash" || arg.starts_with("--hash=") ||
-            arg == "--threads" || arg.starts_with("--threads=")) {
-            if (const auto exit_code = parse_hash_or_threads_flag(
-                    arg, index, argc, argv, max_bench_threads, out);
-                exit_code.has_value()) {
-                return exit_code;
+        if (const auto value_flag = try_parse_cli_value_flag(
+                arg, index, argc, argv, max_bench_threads, is_valid_protocol, out, state);
+            value_flag.matched) {
+            if (value_flag.exit_code.has_value()) {
+                return value_flag.exit_code;
             }
             continue;
         }
@@ -943,52 +1022,8 @@ std::optional<int> parse_cli_options(
         return 2;
     }
 
-    if (cli_hce && cli_nnue) {
-        std::cerr << "koi: --hce and --nnue cannot be combined.\n";
-        return 2;
-    }
-
-    if (!out.initial_protocol.has_value()) {
-        if (const char* env_protocol = std::getenv("KOI_PROTOCOL");
-            env_protocol != nullptr && *env_protocol != '\0' &&
-            is_valid_protocol(env_protocol)) {
-            out.initial_protocol = env_protocol;
-        }
-    }
-    restore_env_bounded_uint(out.initial_hash_mb, "KOI_CLI_HASH", 1ULL, kMaximumBenchHashMb);
-    restore_env_bounded_uint(out.initial_threads, "KOI_CLI_THREADS", 1ULL, max_bench_threads);
-    if (emit_engine_json) {
-        write_engine_json(argc, argv, version, out.initial_threads.value_or(1),
-                          out.initial_hash_mb.value_or(512));
-        return 0;
-    }
-    if (bench_from_cli) {
-        if (!bench_hash_explicit && out.initial_hash_mb.has_value()) {
-            out.bench_hash_mb = *out.initial_hash_mb;
-            set_environment_value("KOI_BENCH_HASH", std::to_string(out.bench_hash_mb));
-        }
-        if (!bench_threads_explicit && out.initial_threads.has_value()) {
-            out.bench_threads = *out.initial_threads;
-            set_environment_value("KOI_BENCH_THREADS", std::to_string(out.bench_threads));
-        }
-    }
-    if (speedtest_from_cli) {
-        if (!speedtest_threads_explicit && out.initial_threads.has_value()) {
-            out.speedtest_threads = *out.initial_threads;
-            set_environment_value("KOI_SPEEDTEST_THREADS",
-                                  std::to_string(out.speedtest_threads));
-        }
-        if (!speedtest_hash_explicit && out.initial_hash_mb.has_value()) {
-            out.speedtest_hash_mb = *out.initial_hash_mb;
-            set_environment_value("KOI_SPEEDTEST_HASH", std::to_string(out.speedtest_hash_mb));
-        }
-    }
-    restore_deferred_subcommand_env(out, max_bench_threads);
-    if (!out.commands.empty() && has_one_shot_subcommand(out)) {
-        std::cerr << "koi: --cmd cannot be combined with one-shot subcommands.\n";
-        return 2;
-    }
-    return std::nullopt;
+    return finalize_cli_options(
+        argc, argv, version, max_bench_threads, is_valid_protocol, state, out);
 }
 
 std::optional<int> run_zero_network_cli_command(

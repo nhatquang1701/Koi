@@ -243,106 +243,113 @@ template <typename Integer>
     }
 }
 
-[[nodiscard]] std::optional<std::size_t> payload_size_for(const NnueManifest& manifest) noexcept {
-    if (detail::uses_halfka_hm_v11_l2(manifest)) {
-        if (manifest.feature_set != kKoiNnueHalfkaHmV2FeatureSet) {
-            return std::nullopt;
-        }
-        const std::size_t input_units = manifest.layer_sizes[0];
-        const std::size_t hidden_units = manifest.layer_sizes[1];
+struct NnueTensorLayout {
+    std::size_t feature_weights = 0;
+    std::size_t hidden_bias = 0;
+    std::size_t l1_weights = 0;
+    std::size_t l1_diff_weights = 0;
+    std::size_t l1_bias = 0;
+    std::size_t bottleneck_weights = 0;
+    std::size_t bottleneck_bias = 0;
+    std::size_t res_out_weights = 0;
+    std::size_t l2_weights = 0;
+    std::size_t l2_bias = 0;
+    std::size_t res2_out_weights = 0;
+    std::size_t output_weights = 0;
+    bool has_output_bias = false;
+    bool requires_halfka_hm_scale = false;
+
+    [[nodiscard]] std::size_t payload_bytes() const noexcept {
+        return feature_weights * sizeof(std::int16_t) +
+            hidden_bias * sizeof(std::int32_t) +
+            l1_weights * sizeof(std::int8_t) +
+            l1_diff_weights * sizeof(std::int8_t) +
+            l1_bias * sizeof(std::int32_t) +
+            bottleneck_weights * sizeof(std::int8_t) +
+            bottleneck_bias * sizeof(std::int32_t) +
+            res_out_weights * sizeof(std::int16_t) +
+            l2_weights * sizeof(std::int8_t) +
+            l2_bias * sizeof(std::int32_t) +
+            res2_out_weights * sizeof(std::int16_t) +
+            output_weights * sizeof(std::int8_t) +
+            (has_output_bias ? sizeof(std::int32_t) : std::size_t{0});
+    }
+};
+
+// Single source of truth for per-tensor element counts across every container
+// version. Shared by payload sizing, in-memory manifest verification, and load.
+[[nodiscard]] NnueTensorLayout compute_tensor_layout(const NnueManifest& manifest) noexcept {
+    NnueTensorLayout layout;
+    const std::size_t input_units = manifest.layer_sizes[0];
+    const std::size_t hidden_units = manifest.layer_sizes[1];
+    const std::size_t output_units = manifest.layer_sizes[2];
+    layout.feature_weights = input_units * hidden_units;
+    layout.hidden_bias = hidden_units;
+    layout.bottleneck_bias = output_units;
+
+    if (detail::uses_halfka_hm_v2(manifest)) {
         const std::size_t head_inputs = detail::halfka_hm_head_inputs(manifest);
-        const std::size_t output_buckets = manifest.layer_sizes[2];
-        const std::size_t l1_units = detail::halfka_v11_l1_units(manifest);
-        const std::size_t l2_units = detail::halfka_v11_l2_units(manifest);
-        return input_units * hidden_units * sizeof(std::int16_t) +
-            hidden_units * sizeof(std::int32_t) +
-            output_buckets * head_inputs * sizeof(std::int8_t) +
-            output_buckets * sizeof(std::int32_t) +
-            output_buckets * l1_units * head_inputs * sizeof(std::int8_t) +
-            output_buckets * l1_units * sizeof(std::int32_t) +
-            output_buckets * l1_units * sizeof(std::int16_t) +
-            output_buckets * l2_units * (2U * l1_units) * sizeof(std::int8_t) +
-            output_buckets * l2_units * sizeof(std::int32_t) +
-            output_buckets * l2_units * sizeof(std::int16_t);
-    }
-    if (detail::is_halfka_hm_v10(manifest)) {
-        if (manifest.feature_set != kKoiNnueHalfkaHmV2FeatureSet) {
-            return std::nullopt;
+        layout.bottleneck_weights = output_units * head_inputs;
+        layout.requires_halfka_hm_scale = true;
+        if (detail::uses_halfka_hm_residual(manifest)) {
+            const std::size_t l1_units = detail::halfka_hm_l1_units(manifest);
+            layout.l1_weights = output_units * l1_units * head_inputs;
+            layout.l1_bias = output_units * l1_units;
+            layout.res_out_weights = output_units * l1_units;
+            if (detail::uses_halfka_hm_v11_l2(manifest)) {
+                const std::size_t l2_units = detail::halfka_v11_l2_units(manifest);
+                layout.l2_weights = output_units * l2_units * (2U * l1_units);
+                layout.l2_bias = output_units * l2_units;
+                layout.res2_out_weights = output_units * l2_units;
+            }
         }
-        const std::size_t input_units = manifest.layer_sizes[0];
-        const std::size_t hidden_units = manifest.layer_sizes[1];
-        const std::size_t output_buckets = manifest.layer_sizes[2];
-        const std::size_t l1_units = manifest.layer_sizes[3];
-        return input_units * hidden_units * sizeof(std::int16_t) +
-            hidden_units * sizeof(std::int32_t) +
-            output_buckets * (2U * hidden_units) * sizeof(std::int8_t) +
-            output_buckets * sizeof(std::int32_t) +
-            output_buckets * l1_units * (2U * hidden_units) * sizeof(std::int8_t) +
-            output_buckets * l1_units * sizeof(std::int32_t) +
-            output_buckets * l1_units * sizeof(std::int16_t);
-    }
-    if (detail::is_halfka_hm_v9(manifest)) {
-        if (manifest.feature_set != kKoiNnueHalfkaHmV2FeatureSet) {
-            return std::nullopt;
-        }
-        const std::size_t input_units = manifest.layer_sizes[0];
-        const std::size_t hidden_units = manifest.layer_sizes[1];
-        const std::size_t output_buckets = manifest.layer_sizes[2];
-        return input_units * hidden_units * sizeof(std::int16_t) +
-            hidden_units * sizeof(std::int32_t) +
-            output_buckets * (2U * hidden_units) * sizeof(std::int8_t) +
-            output_buckets * sizeof(std::int32_t);
+        return layout;
     }
     if (detail::uses_halfka_threat_features(manifest)) {
-        if (manifest.feature_set != kKoiNnueHalfkaThreatV5FeatureSet) {
-            return std::nullopt;
-        }
-        const std::size_t input_units = manifest.layer_sizes[0];
-        const std::size_t hidden_units = manifest.layer_sizes[1];
-        const std::size_t output_buckets = manifest.layer_sizes[2];
         const std::size_t l1_units = manifest.layer_sizes[3];
-        return input_units * hidden_units * sizeof(std::int16_t) +
-            hidden_units * sizeof(std::int32_t) +
-            l1_units * hidden_units * sizeof(std::int8_t) +
-            (detail::is_halfka_threat_v6(manifest) || detail::is_halfka_threat_v8(manifest) ?
-                 l1_units * hidden_units * sizeof(std::int8_t) : std::size_t{0}) +
-            l1_units * sizeof(std::int32_t) +
-            output_buckets * l1_units * sizeof(std::int8_t) +
-            output_buckets * sizeof(std::int32_t);
+        const bool has_split_diff = detail::is_halfka_threat_v6(manifest) ||
+            detail::is_halfka_threat_v8(manifest);
+        layout.l1_weights = l1_units * hidden_units;
+        layout.l1_diff_weights = has_split_diff ? l1_units * hidden_units : std::size_t{0};
+        layout.l1_bias = l1_units;
+        layout.bottleneck_weights = output_units * l1_units;
+        return layout;
     }
     if (detail::is_halfka_king_bucket_v1(manifest)) {
-        if (manifest.feature_set != kKoiNnueHalfkaKingBucketV1FeatureSet) {
-            return std::nullopt;
-        }
-        const std::size_t input_units = manifest.layer_sizes[0];
-        const std::size_t hidden_units = manifest.layer_sizes[1];
-        const std::size_t output_buckets = manifest.layer_sizes[2];
-        const std::size_t head_inputs = detail::halfka_v4_head_inputs(manifest);
-        return input_units * hidden_units * sizeof(std::int16_t) +
-            hidden_units * sizeof(std::int32_t) +
-            output_buckets * head_inputs * sizeof(std::int8_t) +
-            output_buckets * sizeof(std::int32_t);
+        layout.bottleneck_weights = output_units * detail::halfka_v4_head_inputs(manifest);
+        return layout;
     }
-    if (manifest.feature_set == kKoiNnueFeatureSet &&
-        manifest.layer_sizes != kKoiNnueLayerSizes) {
+
+    layout.bottleneck_weights = hidden_units * output_units;
+    layout.output_weights = output_units;
+    layout.has_output_bias = true;
+    return layout;
+}
+
+[[nodiscard]] bool manifest_feature_set_matches(const NnueManifest& manifest) noexcept {
+    if (detail::uses_halfka_hm_v2(manifest)) {
+        return manifest.feature_set == kKoiNnueHalfkaHmV2FeatureSet;
+    }
+    if (detail::uses_halfka_threat_features(manifest)) {
+        return manifest.feature_set == kKoiNnueHalfkaThreatV5FeatureSet;
+    }
+    if (detail::is_halfka_king_bucket_v1(manifest)) {
+        return manifest.feature_set == kKoiNnueHalfkaKingBucketV1FeatureSet;
+    }
+    if (manifest.feature_set == kKoiNnueFeatureSet) {
+        return manifest.layer_sizes == kKoiNnueLayerSizes;
+    }
+    if (manifest.feature_set == kKoiNnuePieceSquareKingPawnV2FeatureSet) {
+        return manifest.layer_sizes == kKoiNnuePieceSquareKingPawnV2LayerSizes;
+    }
+    return false;
+}
+
+[[nodiscard]] std::optional<std::size_t> payload_size_for(const NnueManifest& manifest) noexcept {
+    if (!manifest_feature_set_matches(manifest)) {
         return std::nullopt;
     }
-    if (manifest.feature_set == kKoiNnuePieceSquareKingPawnV2FeatureSet &&
-        manifest.layer_sizes != kKoiNnuePieceSquareKingPawnV2LayerSizes) {
-        return std::nullopt;
-    }
-    if (manifest.feature_set != kKoiNnueFeatureSet &&
-        manifest.feature_set != kKoiNnuePieceSquareKingPawnV2FeatureSet) {
-        return std::nullopt;
-    }
-    const std::size_t hidden_units = manifest.layer_sizes[1];
-    const std::size_t bottleneck_units = manifest.layer_sizes[2];
-    const std::size_t actual_input_units = manifest.layer_sizes[0];
-    return actual_input_units * hidden_units * sizeof(std::int16_t) +
-        hidden_units * sizeof(std::int32_t) +
-        hidden_units * bottleneck_units * sizeof(std::int8_t) +
-        bottleneck_units * sizeof(std::int32_t) +
-        bottleneck_units * sizeof(std::int8_t) + sizeof(std::int32_t);
+    return compute_tensor_layout(manifest).payload_bytes();
 }
 
 [[nodiscard]] bool is_supported_container_version(const std::uint32_t version) noexcept {
@@ -380,44 +387,35 @@ template <typename Integer>
     return make_error(NnueErrorCode::invalid_file_size, "NNUE container size does not match its manifest");
 }
 
-} // namespace
-
-namespace detail {
-
-std::optional<NnueError> validate_nnue_manifest(const NnueManifest& manifest) {
-    if (manifest.magic != kKoiNnueMagic) {
-        return make_error(NnueErrorCode::bad_magic, "NNUE container magic is not KOI-NNUE");
-    }
-    if (!is_supported_container_version(manifest.version)) {
-        return make_error(NnueErrorCode::unsupported_version, "unsupported Koi NNUE container version");
-    }
-
+[[nodiscard]] std::optional<NnueError> validate_halfka_hm_manifest(const NnueManifest& manifest) {
     const std::uint32_t hidden_units = manifest.layer_sizes[1];
-    if (uses_halfka_hm_v11_l2(manifest)) {
+    const bool base_dims_ok = manifest.layer_sizes[0] == kKoiNnueHalfkaHmV2FeatureCount &&
+        manifest.layer_sizes[2] == kKoiNnueOutputBucketCount &&
+        is_valid_even_hidden_units(hidden_units);
+
+    if (detail::uses_halfka_hm_v11_l2(manifest)) {
         if (manifest.feature_set != kKoiNnueHalfkaHmV2FeatureSet) {
             return make_error(NnueErrorCode::unsupported_feature_set,
                               "NNUE v11/v12 requires the halfka-hm-v2 feature set");
         }
-        if (manifest.layer_sizes[0] != kKoiNnueHalfkaHmV2FeatureCount ||
-            manifest.layer_sizes[2] != kKoiNnueOutputBucketCount ||
-            !is_valid_even_hidden_units(hidden_units) ||
-            !is_valid_layer_units(halfka_v11_l1_units(manifest),
+        if (!base_dims_ok ||
+            !is_valid_layer_units(detail::halfka_v11_l1_units(manifest),
                                   kKoiNnueMinimumL1Units, kKoiNnueMaximumL1Units, 4U) ||
-            !is_valid_layer_units(halfka_v11_l2_units(manifest),
+            !is_valid_layer_units(detail::halfka_v11_l2_units(manifest),
                                   kKoiNnueMinimumL2Units, kKoiNnueMaximumL2Units, 4U)) {
             return make_error(
                 NnueErrorCode::invalid_dimensions,
                 "NNUE v11/v12 layer manifest must be 7680 inputs, even hidden units in [32, 8192], "
                 "8 output buckets, and packed L1/L2 units in [8, 128] divisible by 4");
         }
-    } else if (is_halfka_hm_v10(manifest)) {
+        return std::nullopt;
+    }
+    if (detail::is_halfka_hm_v10(manifest)) {
         if (manifest.feature_set != kKoiNnueHalfkaHmV2FeatureSet) {
             return make_error(NnueErrorCode::unsupported_feature_set,
                               "NNUE v10 requires the halfka-hm-v2 feature set");
         }
-        if (manifest.layer_sizes[0] != kKoiNnueHalfkaHmV2FeatureCount ||
-            manifest.layer_sizes[2] != kKoiNnueOutputBucketCount ||
-            !is_valid_even_hidden_units(hidden_units) ||
+        if (!base_dims_ok ||
             !is_valid_layer_units(manifest.layer_sizes[3],
                                   kKoiNnueMinimumL1Units, kKoiNnueMaximumL1Units, 4U)) {
             return make_error(
@@ -425,21 +423,25 @@ std::optional<NnueError> validate_nnue_manifest(const NnueManifest& manifest) {
                 "NNUE v10 layer manifest must be 7680 inputs, even hidden units in [32, 8192], "
                 "8 output buckets, and L1 units in [8, 128] divisible by 4");
         }
-    } else if (is_halfka_hm_v9(manifest)) {
-        if (manifest.feature_set != kKoiNnueHalfkaHmV2FeatureSet) {
-            return make_error(NnueErrorCode::unsupported_feature_set,
-                              "NNUE v9 requires the halfka-hm-v2 feature set");
-        }
-        if (manifest.layer_sizes[0] != kKoiNnueHalfkaHmV2FeatureCount ||
-            manifest.layer_sizes[2] != kKoiNnueOutputBucketCount ||
-            manifest.layer_sizes[3] != 1U ||
-            !is_valid_even_hidden_units(hidden_units)) {
-            return make_error(
-                NnueErrorCode::invalid_dimensions,
-                "NNUE v9 layer manifest must be 7680 inputs, even hidden units in [32, 8192], "
-                "8 output buckets, and perspective count 1");
-        }
-    } else if (uses_halfka_threat_features(manifest)) {
+        return std::nullopt;
+    }
+    if (manifest.feature_set != kKoiNnueHalfkaHmV2FeatureSet) {
+        return make_error(NnueErrorCode::unsupported_feature_set,
+                          "NNUE v9 requires the halfka-hm-v2 feature set");
+    }
+    if (!base_dims_ok || manifest.layer_sizes[3] != 1U) {
+        return make_error(
+            NnueErrorCode::invalid_dimensions,
+            "NNUE v9 layer manifest must be 7680 inputs, even hidden units in [32, 8192], "
+            "8 output buckets, and perspective count 1");
+    }
+    return std::nullopt;
+}
+
+[[nodiscard]] std::optional<NnueError> validate_halfka_king_bucket_manifest(
+    const NnueManifest& manifest) {
+    const std::uint32_t hidden_units = manifest.layer_sizes[1];
+    if (detail::uses_halfka_threat_features(manifest)) {
         if (manifest.feature_set != kKoiNnueHalfkaThreatV5FeatureSet) {
             return make_error(NnueErrorCode::unsupported_feature_set,
                               "NNUE v5/v6 requires the halfka-king-bucket-v1+threat-pairs-v1 feature set");
@@ -454,40 +456,69 @@ std::optional<NnueError> validate_nnue_manifest(const NnueManifest& manifest) {
                 "NNUE v5/v6 layer manifest must be 36864 inputs, even hidden units in [32, 8192], "
                 "8 output buckets, and 8..128 L1 units");
         }
-    } else if (is_halfka_king_bucket_v1(manifest)) {
-        if (manifest.feature_set != kKoiNnueHalfkaKingBucketV1FeatureSet) {
-            return make_error(NnueErrorCode::unsupported_feature_set,
-                              "NNUE v4 requires the halfka-king-bucket-v1 feature set");
-        }
-        if (manifest.layer_sizes[0] != kKoiNnueHalfkaKingBucketV1FeatureCount ||
-            manifest.layer_sizes[2] != kKoiNnueOutputBucketCount ||
-            (manifest.layer_sizes[3] != 0 && manifest.layer_sizes[3] != 2U) ||
-            !is_valid_even_hidden_units(hidden_units)) {
-            return make_error(
-                NnueErrorCode::invalid_dimensions,
-                "NNUE v4 layer manifest must be 9216 inputs, even hidden units in [32, 8192], "
-                "8 output buckets, and a 0 (single) or 2 (dual-perspective) head word");
-        }
+        return std::nullopt;
+    }
+    if (manifest.feature_set != kKoiNnueHalfkaKingBucketV1FeatureSet) {
+        return make_error(NnueErrorCode::unsupported_feature_set,
+                          "NNUE v4 requires the halfka-king-bucket-v1 feature set");
+    }
+    if (manifest.layer_sizes[0] != kKoiNnueHalfkaKingBucketV1FeatureCount ||
+        manifest.layer_sizes[2] != kKoiNnueOutputBucketCount ||
+        (manifest.layer_sizes[3] != 0 && manifest.layer_sizes[3] != 2U) ||
+        !is_valid_even_hidden_units(hidden_units)) {
+        return make_error(
+            NnueErrorCode::invalid_dimensions,
+            "NNUE v4 layer manifest must be 9216 inputs, even hidden units in [32, 8192], "
+            "8 output buckets, and a 0 (single) or 2 (dual-perspective) head word");
+    }
+    return std::nullopt;
+}
+
+[[nodiscard]] std::optional<NnueError> validate_legacy_manifest(const NnueManifest& manifest) {
+    if (manifest.version == kKoiNnuePerspectiveV3FormatVersion &&
+        manifest.feature_set != kKoiNnuePieceSquareKingPawnV2FeatureSet) {
+        return make_error(NnueErrorCode::unsupported_feature_set,
+                          "NNUE v3 requires the piece-square-king-pawn-v2 feature set");
+    }
+    if (manifest.feature_set != kKoiNnueFeatureSet &&
+        manifest.feature_set != kKoiNnuePieceSquareKingPawnV2FeatureSet) {
+        return make_error(NnueErrorCode::unsupported_feature_set,
+                          "unsupported Koi NNUE feature set");
+    }
+    const NnueLayerSizes expected = manifest.feature_set == kKoiNnueFeatureSet ?
+        kKoiNnueLayerSizes : kKoiNnuePieceSquareKingPawnV2LayerSizes;
+    if (manifest.layer_sizes != expected) {
+        return make_error(
+            NnueErrorCode::invalid_dimensions,
+            manifest.feature_set == kKoiNnueFeatureSet ?
+                "NNUE v1 layer dimensions must be 768, 128, 32, 1" :
+                "NNUE v2 layer dimensions must be 960, 256, 32, 1");
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+namespace detail {
+
+std::optional<NnueError> validate_nnue_manifest(const NnueManifest& manifest) {
+    if (manifest.magic != kKoiNnueMagic) {
+        return make_error(NnueErrorCode::bad_magic, "NNUE container magic is not KOI-NNUE");
+    }
+    if (!is_supported_container_version(manifest.version)) {
+        return make_error(NnueErrorCode::unsupported_version, "unsupported Koi NNUE container version");
+    }
+
+    std::optional<NnueError> family_error;
+    if (uses_halfka_hm_v2(manifest)) {
+        family_error = validate_halfka_hm_manifest(manifest);
+    } else if (uses_halfka_threat_features(manifest) || is_halfka_king_bucket_v1(manifest)) {
+        family_error = validate_halfka_king_bucket_manifest(manifest);
     } else {
-        if (manifest.version == kKoiNnuePerspectiveV3FormatVersion &&
-            manifest.feature_set != kKoiNnuePieceSquareKingPawnV2FeatureSet) {
-            return make_error(NnueErrorCode::unsupported_feature_set,
-                              "NNUE v3 requires the piece-square-king-pawn-v2 feature set");
-        }
-        if (manifest.feature_set != kKoiNnueFeatureSet &&
-            manifest.feature_set != kKoiNnuePieceSquareKingPawnV2FeatureSet) {
-            return make_error(NnueErrorCode::unsupported_feature_set,
-                              "unsupported Koi NNUE feature set");
-        }
-        const NnueLayerSizes expected = manifest.feature_set == kKoiNnueFeatureSet ?
-            kKoiNnueLayerSizes : kKoiNnuePieceSquareKingPawnV2LayerSizes;
-        if (manifest.layer_sizes != expected) {
-            return make_error(
-                NnueErrorCode::invalid_dimensions,
-                manifest.feature_set == kKoiNnueFeatureSet ?
-                    "NNUE v1 layer dimensions must be 768, 128, 32, 1" :
-                    "NNUE v2 layer dimensions must be 960, 256, 32, 1");
-        }
+        family_error = validate_legacy_manifest(manifest);
+    }
+    if (family_error.has_value()) {
+        return family_error;
     }
 
     if (manifest.quantization != kKoiNnueQuantization) {
@@ -498,92 +529,36 @@ std::optional<NnueError> validate_nnue_manifest(const NnueManifest& manifest) {
 }
 
 bool nnue_arrays_match_manifest(const NnueNetwork& network) noexcept {
-    const auto& sizes = network.manifest.layer_sizes;
-    if (uses_halfka_hm_v11_l2(network.manifest)) {
-        const std::size_t output_buckets = sizes[2];
-        const std::size_t head_inputs = halfka_hm_head_inputs(network.manifest);
-        const std::size_t l1_units = halfka_v11_l1_units(network.manifest);
-        const std::size_t l2_units = halfka_v11_l2_units(network.manifest);
-        return network.qa >= 1U && network.qb >= 1U &&
-            network.eval_scale >= 1U && network.eval_scale <= kKoiNnueMaximumEvalScale &&
-            network.feature_weights.size() ==
-                static_cast<std::size_t>(sizes[0]) * sizes[1] &&
-            network.hidden_bias.size() == sizes[1] &&
-            network.bottleneck_weights.size() == output_buckets * head_inputs &&
-            network.bottleneck_bias.size() == output_buckets &&
-            network.l1_weights.size() == output_buckets * l1_units * head_inputs &&
-            network.l1_bias.size() == output_buckets * l1_units &&
-            network.res_out_weights.size() == output_buckets * l1_units &&
-            network.l2_weights.size() ==
-                output_buckets * l2_units * (2U * l1_units) &&
-            network.l2_bias.size() == output_buckets * l2_units &&
-            network.res2_out_weights.size() == output_buckets * l2_units &&
-            network.l1_diff_weights.empty() && network.output_weights.empty();
+    const NnueTensorLayout layout = compute_tensor_layout(network.manifest);
+    if (layout.requires_halfka_hm_scale &&
+        (network.qa < 1U || network.qb < 1U ||
+         network.eval_scale < 1U || network.eval_scale > kKoiNnueMaximumEvalScale)) {
+        return false;
     }
-    if (is_halfka_hm_v10(network.manifest)) {
-        const std::size_t output_buckets = sizes[2];
-        const std::size_t l1_units = sizes[3];
-        return network.qa >= 1U && network.qb >= 1U &&
-            network.eval_scale >= 1U && network.eval_scale <= kKoiNnueMaximumEvalScale &&
-            network.feature_weights.size() ==
-                static_cast<std::size_t>(sizes[0]) * sizes[1] &&
-            network.hidden_bias.size() == sizes[1] &&
-            network.bottleneck_weights.size() ==
-                output_buckets * (2U * sizes[1]) &&
-            network.bottleneck_bias.size() == output_buckets &&
-            network.l1_weights.size() ==
-                output_buckets * l1_units * (2U * sizes[1]) &&
-            network.l1_bias.size() == output_buckets * l1_units &&
-            network.res_out_weights.size() == output_buckets * l1_units &&
-            network.l2_weights.empty() && network.l2_bias.empty() &&
-            network.res2_out_weights.empty() &&
-            network.l1_diff_weights.empty() && network.output_weights.empty();
+    const bool base_match =
+        network.feature_weights.size() == layout.feature_weights &&
+        network.hidden_bias.size() == layout.hidden_bias &&
+        network.bottleneck_weights.size() == layout.bottleneck_weights &&
+        network.bottleneck_bias.size() == layout.bottleneck_bias &&
+        network.output_weights.size() == layout.output_weights;
+    if (!base_match) {
+        return false;
     }
-    if (is_halfka_hm_v9(network.manifest)) {
-        return network.qa >= 1U && network.qb >= 1U &&
-            network.eval_scale >= 1U && network.eval_scale <= kKoiNnueMaximumEvalScale &&
-            network.feature_weights.size() ==
-                static_cast<std::size_t>(sizes[0]) * sizes[1] &&
-            network.hidden_bias.size() == sizes[1] &&
-            network.bottleneck_weights.size() ==
-                static_cast<std::size_t>(sizes[2]) * (2U * sizes[1]) &&
-            network.bottleneck_bias.size() == sizes[2] &&
-            network.l1_weights.empty() && network.l1_diff_weights.empty() &&
-            network.l1_bias.empty() && network.output_weights.empty() &&
-            network.res_out_weights.empty() && network.l2_weights.empty() &&
-            network.l2_bias.empty() && network.res2_out_weights.empty();
+    if (uses_halfka_hm_v2(network.manifest)) {
+        return network.l1_weights.size() == layout.l1_weights &&
+            network.l1_diff_weights.size() == layout.l1_diff_weights &&
+            network.l1_bias.size() == layout.l1_bias &&
+            network.res_out_weights.size() == layout.res_out_weights &&
+            network.l2_weights.size() == layout.l2_weights &&
+            network.l2_bias.size() == layout.l2_bias &&
+            network.res2_out_weights.size() == layout.res2_out_weights;
     }
     if (uses_halfka_threat_features(network.manifest)) {
-        // v6 and v8 both carry the threat-input diff head; v8 only changes the
-        // container version and metadata, not the array layout.
-        const bool v6 = is_halfka_threat_v6(network.manifest) ||
-            is_halfka_threat_v8(network.manifest);
-        return network.feature_weights.size() ==
-                static_cast<std::size_t>(sizes[0]) * sizes[1] &&
-            network.hidden_bias.size() == sizes[1] &&
-            network.l1_weights.size() == static_cast<std::size_t>(sizes[3]) * sizes[1] &&
-            network.l1_diff_weights.size() ==
-                (v6 ? static_cast<std::size_t>(sizes[3]) * sizes[1] : std::size_t{0}) &&
-            network.l1_bias.size() == sizes[3] &&
-            network.bottleneck_weights.size() == static_cast<std::size_t>(sizes[2]) * sizes[3] &&
-            network.bottleneck_bias.size() == sizes[2] &&
-            network.output_weights.empty();
+        return network.l1_weights.size() == layout.l1_weights &&
+            network.l1_diff_weights.size() == layout.l1_diff_weights &&
+            network.l1_bias.size() == layout.l1_bias;
     }
-    if (is_halfka_king_bucket_v1(network.manifest)) {
-        const std::size_t head_inputs = halfka_v4_head_inputs(network.manifest);
-        return network.feature_weights.size() ==
-                static_cast<std::size_t>(sizes[0]) * sizes[1] &&
-            network.hidden_bias.size() == sizes[1] &&
-            network.bottleneck_weights.size() ==
-                static_cast<std::size_t>(sizes[2]) * head_inputs &&
-            network.bottleneck_bias.size() == sizes[2] &&
-            network.output_weights.empty();
-    }
-    return network.feature_weights.size() == static_cast<std::size_t>(sizes[0]) * sizes[1] &&
-        network.hidden_bias.size() == sizes[1] &&
-        network.bottleneck_weights.size() == static_cast<std::size_t>(sizes[1]) * sizes[2] &&
-        network.bottleneck_bias.size() == sizes[2] &&
-        network.output_weights.size() == sizes[2];
+    return true;
 }
 
 bool nnue_network_is_usable(const NnueNetwork& network) {
@@ -961,35 +936,36 @@ struct ParsedContainerHeader {
 
 [[nodiscard]] bool decode_residual_head_payload(
     const std::span<const std::uint8_t> payload, std::size_t& payload_offset,
-    const std::size_t output_units, const std::size_t hm_head_inputs,
-    const std::size_t l1_units, const std::size_t l2_units,
-    const bool has_v11_l2, NnueNetwork& network) {
+    const NnueTensorLayout& layout, NnueNetwork& network) {
     if (!read_payload_vector<std::int8_t>(
-            payload, payload_offset, network.l1_weights, output_units * l1_units * hm_head_inputs) ||
+            payload, payload_offset, network.l1_weights, layout.l1_weights) ||
         !read_payload_vector<std::int32_t>(
-            payload, payload_offset, network.l1_bias, output_units * l1_units) ||
+            payload, payload_offset, network.l1_bias, layout.l1_bias) ||
         !read_payload_vector<std::int16_t>(
-            payload, payload_offset, network.res_out_weights, output_units * l1_units)) {
+            payload, payload_offset, network.res_out_weights, layout.res_out_weights)) {
         return false;
     }
+    const bool has_v11_l2 = detail::uses_halfka_hm_v11_l2(network.manifest);
     if (has_v11_l2) {
         if (!read_payload_vector<std::int8_t>(
-                payload, payload_offset, network.l2_weights,
-                output_units * l2_units * (2U * l1_units)) ||
+                payload, payload_offset, network.l2_weights, layout.l2_weights) ||
             !read_payload_vector<std::int32_t>(
-                payload, payload_offset, network.l2_bias, output_units * l2_units) ||
+                payload, payload_offset, network.l2_bias, layout.l2_bias) ||
             !read_payload_vector<std::int16_t>(
-                payload, payload_offset, network.res2_out_weights, output_units * l2_units)) {
+                payload, payload_offset, network.res2_out_weights, layout.res2_out_weights)) {
             return false;
         }
     }
+    const std::size_t output_units = network.manifest.layer_sizes[2];
+    const std::size_t hm_head_inputs = detail::halfka_hm_head_inputs(network.manifest);
+    const std::size_t l1_units = detail::halfka_hm_l1_units(network.manifest);
     transpose_sdot_4byte_chunks(
         network.l1_weights, output_units, l1_units, hm_head_inputs,
         network.l1_weights_transposed);
     if (has_v11_l2) {
         transpose_sdot_4byte_chunks(
-            network.l2_weights, output_units, l2_units, 2U * l1_units,
-            network.l2_weights_transposed);
+            network.l2_weights, output_units, detail::halfka_v11_l2_units(network.manifest),
+            2U * l1_units, network.l2_weights_transposed);
     }
     return true;
 }
@@ -1015,63 +991,40 @@ std::expected<NnueNetwork, NnueError> NnueLoader::load(
     network.eval_scale = header->scale.eval_scale;
 
     const std::span<const std::uint8_t> payload = header->payload;
-    const std::size_t input_units = network.manifest.layer_sizes[0];
-    const std::size_t hidden_units = network.manifest.layer_sizes[1];
-    const std::size_t output_units = network.manifest.layer_sizes[2];
-    const bool threat = detail::uses_halfka_threat_features(network.manifest);
-    const bool halfka_v4 = detail::is_halfka_king_bucket_v1(network.manifest);
-    const bool halfka_v9 = detail::is_halfka_hm_v9(network.manifest);
-    const bool halfka_v11_l2 = detail::uses_halfka_hm_v11_l2(network.manifest);
-    const bool halfka_res = detail::uses_halfka_hm_residual(network.manifest);
-    const bool halfka_hm = halfka_v9 || halfka_res;
-    const std::size_t hm_head_inputs = detail::halfka_hm_head_inputs(network.manifest);
-    const std::size_t l1_units = halfka_v11_l2 ?
-        detail::halfka_v11_l1_units(network.manifest) : network.manifest.layer_sizes[3];
-    const std::size_t l2_units = halfka_v11_l2 ?
-        detail::halfka_v11_l2_units(network.manifest) : 0U;
-
+    const NnueTensorLayout layout = compute_tensor_layout(network.manifest);
     std::size_t payload_offset = 0;
+
     if (!read_payload_vector<std::int16_t>(
-            payload, payload_offset, network.feature_weights, input_units * hidden_units) ||
+            payload, payload_offset, network.feature_weights, layout.feature_weights) ||
         !read_payload_vector<std::int32_t>(
-            payload, payload_offset, network.hidden_bias, hidden_units)) {
+            payload, payload_offset, network.hidden_bias, layout.hidden_bias)) {
         return std::unexpected(invalid_file_size_error());
     }
-    if (threat) {
-        const bool has_split_diff = detail::is_halfka_threat_v6(network.manifest) ||
-            detail::is_halfka_threat_v8(network.manifest);
+    if (detail::uses_halfka_threat_features(network.manifest)) {
         if (!read_payload_vector<std::int8_t>(
-                payload, payload_offset, network.l1_weights, l1_units * hidden_units) ||
-            (has_split_diff && !read_payload_vector<std::int8_t>(
-                payload, payload_offset, network.l1_diff_weights, l1_units * hidden_units)) ||
+                payload, payload_offset, network.l1_weights, layout.l1_weights) ||
+            (layout.l1_diff_weights > 0U && !read_payload_vector<std::int8_t>(
+                payload, payload_offset, network.l1_diff_weights, layout.l1_diff_weights)) ||
             !read_payload_vector<std::int32_t>(
-                payload, payload_offset, network.l1_bias, l1_units)) {
+                payload, payload_offset, network.l1_bias, layout.l1_bias)) {
             return std::unexpected(invalid_file_size_error());
         }
     }
-
-    const std::size_t v4_head_inputs = detail::halfka_v4_head_inputs(network.manifest);
-    const std::size_t bottleneck_count =
-        threat ? output_units * l1_units :
-        (halfka_hm ? output_units * hm_head_inputs :
-        (halfka_v4 ? output_units * v4_head_inputs : hidden_units * output_units));
     if (!read_payload_vector<std::int8_t>(
-            payload, payload_offset, network.bottleneck_weights, bottleneck_count) ||
+            payload, payload_offset, network.bottleneck_weights, layout.bottleneck_weights) ||
         !read_payload_vector<std::int32_t>(
-            payload, payload_offset, network.bottleneck_bias, output_units)) {
+            payload, payload_offset, network.bottleneck_bias, layout.bottleneck_bias)) {
         return std::unexpected(invalid_file_size_error());
     }
 
-    if (halfka_res) {
-        if (!decode_residual_head_payload(
-                payload, payload_offset, output_units, hm_head_inputs,
-                l1_units, l2_units, halfka_v11_l2, network)) {
+    if (detail::uses_halfka_hm_residual(network.manifest)) {
+        if (!decode_residual_head_payload(payload, payload_offset, layout, network)) {
             return std::unexpected(invalid_file_size_error());
         }
-    } else if (!halfka_v4 && !halfka_hm && !threat) {
+    } else if (layout.has_output_bias) {
         std::uint32_t output_bias = 0;
         if (!read_payload_vector<std::int8_t>(
-                payload, payload_offset, network.output_weights, output_units) ||
+                payload, payload_offset, network.output_weights, layout.output_weights) ||
             !read_little_endian(payload, payload_offset, output_bias)) {
             return std::unexpected(invalid_file_size_error());
         }
