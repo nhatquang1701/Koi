@@ -1239,6 +1239,122 @@ void scan_overdue_fallback_consequences(
     }
 }
 
+struct FallbackCandidateTraits {
+    std::optional<int> king_escape_risk;
+    bool safe_capture = false;
+    bool safe_material_capture = false;
+    bool safe_forcing_capture = false;
+    bool forcing_check = false;
+    bool broad_quiet_check = false;
+    bool safe_equal_non_pawn_exchange = false;
+    bool safe_non_pawn_capture = false;
+};
+
+struct FallbackTieDecision {
+    bool promotes_by_tie = false;
+    bool blocked_by_incumbent = false;
+};
+
+[[nodiscard]] FallbackCandidateTraits classify_fallback_candidate(
+    const FallbackScanContext& ctx, const MoveMetadata& metadata,
+    const GameState& after_move, const bool after_move_in_check,
+    const FallbackCandidateEvaluation& eval) {
+    FallbackCandidateTraits traits;
+    const std::size_t check_evasion_count =
+        after_move_in_check ? after_move.legal_moves_into({}) : std::size_t{0};
+    traits.king_escape_risk =
+        emergency_king_escape_risk(ctx.root_in_check, ctx.root_color, metadata, after_move);
+    traits.safe_capture =
+        metadata.is_capture() && metadata.see_computed && metadata.see_score >= 0;
+    traits.safe_material_capture = traits.safe_capture &&
+        (metadata.captured_piece != PieceType::pawn || eval.forcing_reply_count <= 1);
+    traits.safe_forcing_capture = traits.safe_capture && after_move_in_check;
+    traits.forcing_check = after_move_in_check &&
+        check_evasion_count <= kMaximumEmergencyForcingCheckEvasions;
+    traits.broad_quiet_check =
+        after_move_in_check && !traits.forcing_check && !metadata.is_capture();
+    traits.safe_equal_non_pawn_exchange = is_safe_equal_non_pawn_exchange(metadata);
+    traits.safe_non_pawn_capture = traits.safe_capture &&
+        (metadata.captured_piece == PieceType::queen ||
+         (metadata.moving_piece == PieceType::pawn &&
+          (metadata.captured_piece == PieceType::bishop ||
+           metadata.captured_piece == PieceType::knight)));
+    return traits;
+}
+
+// Compute tie-break predicates before any quiet-forcing consequence update so
+// relative margins stay anchored to the candidate's base fallback score.
+[[nodiscard]] FallbackTieDecision evaluate_fallback_tie_rules(
+    const FallbackScanContext& ctx, const MoveMetadata& metadata,
+    const FallbackCandidateTraits& traits, const int base_score,
+    const FallbackSelectionState& state) noexcept {
+    const bool preserve_king_evasion_tie = ctx.root_in_check &&
+        state.best_is_king_evasion && !traits.king_escape_risk.has_value() &&
+        base_score <= state.best_score + kEmergencyKingEscapeSafetyMargin;
+    const bool prefer_quiet_king_evasion = ctx.root_in_check &&
+        state.best_is_king_evasion && state.best_king_evasion_is_capture &&
+        traits.king_escape_risk.has_value() && !metadata.is_capture() &&
+        base_score >= state.best_score - kEmergencyQuietForcingMargin;
+    const bool preserve_quiet_king_evasion = ctx.root_in_check &&
+        state.best_is_king_evasion && !state.best_king_evasion_is_capture &&
+        !state.best_is_safe_capture && metadata.is_capture() &&
+        base_score <= state.best_score + kEmergencyQuietForcingMargin;
+    const bool safer_king_evasion = traits.king_escape_risk.has_value() &&
+        state.best_is_king_evasion &&
+        base_score >= state.best_score - kEmergencyKingEscapeSafetyMargin &&
+        *traits.king_escape_risk < state.best_king_escape_risk;
+    const int quiet_safety_tie_margin = state.best_is_safe_capture
+        ? kEmergencySafeExchangeTieMargin : kEmergencySafeCaptureTieMargin;
+    const bool quiet_move_tie = !metadata.is_capture() && !traits.safe_capture &&
+        state.best_is_safe_capture &&
+        base_score <= state.best_score + quiet_safety_tie_margin;
+    const bool quiet_forcing_check_tie = !metadata.is_capture() &&
+        !traits.forcing_check && state.best_is_forcing_check &&
+        base_score <= state.best_score + kEmergencyQuietForcingMargin;
+    const bool safe_capture_tie = traits.safe_forcing_capture &&
+        !state.best_is_safe_capture &&
+        base_score >= state.best_score - kEmergencySafeCaptureTieMargin;
+    const bool safe_capture_safety_tie = traits.safe_capture && traits.safe_material_capture &&
+        !traits.safe_forcing_capture && !state.best_is_safe_capture &&
+        base_score >= state.best_score - kEmergencySafeExchangeTieMargin;
+    const bool forcing_check_tie = traits.forcing_check && !state.best_is_forcing_check &&
+        base_score >= state.best_score - kEmergencyQuietForcingMargin;
+    const bool preserve_safe_forcing_capture = state.best_is_safe_forcing_capture &&
+        !metadata.is_capture() && metadata.gives_check &&
+        base_score <= state.best_score + kEmergencyQuietForcingMargin;
+    const bool safe_equal_exchange_tie = traits.safe_equal_non_pawn_exchange &&
+        !state.best_is_safe_capture && !state.best_is_safe_forcing_capture &&
+        !state.best_is_safe_equal_non_pawn_exchange &&
+        base_score >= state.best_score - kEmergencySafeExchangeTieMargin;
+
+    return FallbackTieDecision{
+        safer_king_evasion || safe_capture_tie || safe_capture_safety_tie ||
+            safe_equal_exchange_tie || forcing_check_tie || prefer_quiet_king_evasion,
+        (quiet_move_tie && !prefer_quiet_king_evasion) || quiet_forcing_check_tie ||
+            preserve_safe_forcing_capture || preserve_king_evasion_tie ||
+            preserve_quiet_king_evasion,
+    };
+}
+
+void record_deferred_unsafe_candidate(
+    const MoveMetadata& metadata, const int base_score,
+    FallbackSelectionState& state) noexcept {
+    const int unsafe_score = base_score -
+        (metadata.moving_piece == PieceType::pawn && !metadata.is_capture()
+             ? kEmergencyUnsafePawnQuietPenalty : 0);
+    const bool is_quiet_non_promo =
+        !metadata.is_capture() && metadata.move.promotion() == Promotion::none;
+    if (!state.first_unsafe_quiet_move.has_value() && is_quiet_non_promo) {
+        state.first_unsafe_quiet_move = metadata.move;
+        state.first_unsafe_quiet_score = unsafe_score;
+    }
+    if (!state.unsafe_best_move.has_value() || unsafe_score > state.unsafe_best_score) {
+        state.unsafe_best_score = unsafe_score;
+        state.unsafe_best_move = metadata.move;
+        state.unsafe_best_is_quiet = is_quiet_non_promo;
+    }
+}
+
 void rank_fallback_candidate(
     const FallbackScanContext& ctx, const MoveMetadata& metadata,
     const GameState& after_move, const bool after_move_in_check,
@@ -1264,69 +1380,12 @@ void rank_fallback_candidate(
         return;
     }
 
-    const std::size_t check_evasion_count =
-        after_move_in_check ? after_move.legal_moves_into({}) : std::size_t{0};
-    const std::optional<int> king_escape_risk =
-        emergency_king_escape_risk(ctx.root_in_check, ctx.root_color, metadata, after_move);
+    const FallbackCandidateTraits traits =
+        classify_fallback_candidate(ctx, metadata, after_move, after_move_in_check, eval);
+    const FallbackTieDecision tie_decision =
+        evaluate_fallback_tie_rules(ctx, metadata, traits, eval.score, state);
 
-    const bool safe_capture = metadata.is_capture() && metadata.see_computed &&
-        metadata.see_score >= 0;
-    const bool safe_material_capture = safe_capture &&
-        (metadata.captured_piece != PieceType::pawn || eval.forcing_reply_count <= 1);
-    const bool safe_forcing_capture = safe_capture && after_move_in_check;
-    const bool forcing_check = after_move_in_check &&
-        check_evasion_count <= kMaximumEmergencyForcingCheckEvasions;
-    const bool broad_quiet_check =
-        after_move_in_check && !forcing_check && !metadata.is_capture();
-    const bool safe_equal_non_pawn_exchange = is_safe_equal_non_pawn_exchange(metadata);
-    const bool safe_non_pawn_capture = safe_capture &&
-        (metadata.captured_piece == PieceType::queen ||
-         (metadata.moving_piece == PieceType::pawn &&
-          (metadata.captured_piece == PieceType::bishop ||
-           metadata.captured_piece == PieceType::knight)));
-
-    // Compute tie-break predicates before any quiet-forcing consequence update
-    // so relative margins stay anchored to the candidate's base fallback score.
-    const bool preserve_king_evasion_tie = ctx.root_in_check &&
-        state.best_is_king_evasion && !king_escape_risk.has_value() &&
-        eval.score <= state.best_score + kEmergencyKingEscapeSafetyMargin;
-    const bool prefer_quiet_king_evasion = ctx.root_in_check &&
-        state.best_is_king_evasion && state.best_king_evasion_is_capture &&
-        king_escape_risk.has_value() && !metadata.is_capture() &&
-        eval.score >= state.best_score - kEmergencyQuietForcingMargin;
-    const bool preserve_quiet_king_evasion = ctx.root_in_check &&
-        state.best_is_king_evasion && !state.best_king_evasion_is_capture &&
-        !state.best_is_safe_capture && metadata.is_capture() &&
-        eval.score <= state.best_score + kEmergencyQuietForcingMargin;
-    const bool safer_king_evasion = king_escape_risk.has_value() &&
-        state.best_is_king_evasion &&
-        eval.score >= state.best_score - kEmergencyKingEscapeSafetyMargin &&
-        *king_escape_risk < state.best_king_escape_risk;
-    const int quiet_safety_tie_margin = state.best_is_safe_capture
-        ? kEmergencySafeExchangeTieMargin : kEmergencySafeCaptureTieMargin;
-    const bool quiet_move_tie = !metadata.is_capture() && !safe_capture &&
-        state.best_is_safe_capture &&
-        eval.score <= state.best_score + quiet_safety_tie_margin;
-    const bool quiet_forcing_check_tie = !metadata.is_capture() &&
-        !forcing_check && state.best_is_forcing_check &&
-        eval.score <= state.best_score + kEmergencyQuietForcingMargin;
-    const bool safe_capture_tie = safe_forcing_capture &&
-        !state.best_is_safe_capture &&
-        eval.score >= state.best_score - kEmergencySafeCaptureTieMargin;
-    const bool safe_capture_safety_tie = safe_capture && safe_material_capture &&
-        !safe_forcing_capture && !state.best_is_safe_capture &&
-        eval.score >= state.best_score - kEmergencySafeExchangeTieMargin;
-    const bool forcing_check_tie = forcing_check && !state.best_is_forcing_check &&
-        eval.score >= state.best_score - kEmergencyQuietForcingMargin;
-    const bool preserve_safe_forcing_capture = state.best_is_safe_forcing_capture &&
-        !metadata.is_capture() && metadata.gives_check &&
-        eval.score <= state.best_score + kEmergencyQuietForcingMargin;
-    const bool safe_equal_exchange_tie = safe_equal_non_pawn_exchange &&
-        !state.best_is_safe_capture && !state.best_is_safe_forcing_capture &&
-        !state.best_is_safe_equal_non_pawn_exchange &&
-        eval.score >= state.best_score - kEmergencySafeExchangeTieMargin;
-
-    if (broad_quiet_check) {
+    if (traits.broad_quiet_check) {
         // Defer non-hanging major-piece checks with broad evasion sets; ignore
         // broad minor-piece and pawn checks at this shallow horizon.
         const bool major_check = metadata.moving_piece == PieceType::queen ||
@@ -1342,21 +1401,8 @@ void rank_fallback_candidate(
     }
 
     if (eval.exposes_immediate_check && !ctx.root_in_check &&
-        !safe_equal_non_pawn_exchange && !safe_non_pawn_capture) {
-        const int unsafe_score = eval.score -
-            (metadata.moving_piece == PieceType::pawn && !metadata.is_capture()
-                 ? kEmergencyUnsafePawnQuietPenalty : 0);
-        const bool is_quiet_non_promo =
-            !metadata.is_capture() && metadata.move.promotion() == Promotion::none;
-        if (!state.first_unsafe_quiet_move.has_value() && is_quiet_non_promo) {
-            state.first_unsafe_quiet_move = metadata.move;
-            state.first_unsafe_quiet_score = unsafe_score;
-        }
-        if (!state.unsafe_best_move.has_value() || unsafe_score > state.unsafe_best_score) {
-            state.unsafe_best_score = unsafe_score;
-            state.unsafe_best_move = metadata.move;
-            state.unsafe_best_is_quiet = is_quiet_non_promo;
-        }
+        !traits.safe_equal_non_pawn_exchange && !traits.safe_non_pawn_capture) {
+        record_deferred_unsafe_candidate(metadata, eval.score, state);
         return;
     }
 
@@ -1387,22 +1433,17 @@ void rank_fallback_candidate(
     }
 
     const bool promotes_candidate = !state.best_move.has_value() ||
-        eval.score > state.best_score || safer_king_evasion || safe_capture_tie ||
-        safe_capture_safety_tie || safe_equal_exchange_tie || forcing_check_tie ||
-        prefer_quiet_king_evasion;
-    const bool blocked_by_incumbent = (quiet_move_tie && !prefer_quiet_king_evasion) ||
-        quiet_forcing_check_tie || preserve_safe_forcing_capture ||
-        preserve_king_evasion_tie || preserve_quiet_king_evasion;
-    if (promotes_candidate && !blocked_by_incumbent) {
+        eval.score > state.best_score || tie_decision.promotes_by_tie;
+    if (promotes_candidate && !tie_decision.blocked_by_incumbent) {
         state.best_score = eval.score;
         state.best_move = metadata.move;
-        state.best_is_king_evasion = king_escape_risk.has_value();
+        state.best_is_king_evasion = traits.king_escape_risk.has_value();
         state.best_king_evasion_is_capture = state.best_is_king_evasion && metadata.is_capture();
-        state.best_king_escape_risk = king_escape_risk.value_or(kInfinity);
-        state.best_is_safe_capture = safe_material_capture;
-        state.best_is_safe_forcing_capture = safe_forcing_capture;
-        state.best_is_safe_equal_non_pawn_exchange = safe_equal_non_pawn_exchange;
-        state.best_is_forcing_check = forcing_check;
+        state.best_king_escape_risk = traits.king_escape_risk.value_or(kInfinity);
+        state.best_is_safe_capture = traits.safe_material_capture;
+        state.best_is_safe_forcing_capture = traits.safe_forcing_capture;
+        state.best_is_safe_equal_non_pawn_exchange = traits.safe_equal_non_pawn_exchange;
+        state.best_is_forcing_check = traits.forcing_check;
         state.best_is_hanging_major_check = eval.hanging_major_check;
     }
 }
