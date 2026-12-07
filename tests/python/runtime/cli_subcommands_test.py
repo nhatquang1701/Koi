@@ -186,16 +186,14 @@ class CliSubcommandsTest(unittest.TestCase):
         self.assertEqual(mate_moves_san.returncode, 0, mate_moves_san.stderr)
         self.assertEqual(mate_moves_san.stdout.strip(), "Legal moves (0): (none)")
 
-        interactive_san_annot = self._run(
-            ["--hce", "-c", "moves san", "-c", "makemove e4 e5 Nf3", "-c", "annotate game depth 1"],
+        interactive_san_hist = self._run(
+            ["--hce", "-c", "moves san", "-c", "makemove e4 e5 Nf3", "-c", "history"],
             disable_nnue=True,
         )
-        self.assertEqual(interactive_san_annot.returncode, 0, interactive_san_annot.stderr)
-        self.assertEqual(interactive_san_annot.stderr, "")
-        self.assertIn("Legal moves (20): Na3 Nc3 Nf3 Nh3 ", interactive_san_annot.stdout)
-        self.assertIn("info string annotate move e2e4 ", interactive_san_annot.stdout)
-        self.assertIn("info string annotate summary white ", interactive_san_annot.stdout)
-        self.assertIn("info string annotate summary black ", interactive_san_annot.stdout)
+        self.assertEqual(interactive_san_hist.returncode, 0, interactive_san_hist.stderr)
+        self.assertEqual(interactive_san_hist.stderr, "")
+        self.assertIn("Legal moves (20): Na3 Nc3 Nf3 Nh3 ", interactive_san_hist.stdout)
+        self.assertIn("1. e4 e5 2. Nf3", interactive_san_hist.stdout)
 
         mate_moves = self._run(["moves", "8/8/8/8/8/6K1/5Q2/7k b - - 0 1"], disable_nnue=True)
         self.assertEqual(mate_moves.returncode, 0, mate_moves.stderr)

@@ -16,7 +16,6 @@
 #include "koi/game_state.hpp"
 #include "koi/hash_types.hpp"
 #include "koi/move.hpp"
-#include "koi/move_annotation.hpp"
 #include "koi/search_types.hpp"
 
 namespace koi {
@@ -163,9 +162,6 @@ struct PerftSuiteReport {
 
 [[nodiscard]] std::vector<Move> legal_pv_prefix(
     const GameState& root, const std::vector<Move>& pv);
-[[nodiscard]] bool parse_annotate_limits(
-    std::span<const std::string_view> tokens, std::size_t first_index,
-    SearchLimits& limits, std::string& error);
 
 [[nodiscard]] SearchLimits parse_go_limits(
     std::string_view arguments,
@@ -188,9 +184,6 @@ struct PerftSuiteReport {
     const SyzygyTablebase* syzygy, const GameState& position);
 [[nodiscard]] std::string format_eval_summary(
     const GameState& position, const Evaluator* evaluator, bool hce_active);
-[[nodiscard]] std::string format_annotate_move_line(const MoveAnnotationResult& result);
-[[nodiscard]] std::string format_annotate_summary_line(
-    const char* side_name, const PlayerAnnotationSummary& summary);
 [[nodiscard]] std::optional<std::string> flip_position_fen(std::string_view fen);
 struct ParsedCliPosition {
     GameState origin;

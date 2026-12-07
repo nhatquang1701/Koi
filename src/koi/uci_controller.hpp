@@ -128,8 +128,6 @@ private:
     void apply_debug_file_option(std::string_view value);
     void handle_go(std::string_view args);
     void handle_ponderhit();
-    void handle_annotate(std::string_view args);
-    [[nodiscard]] MoveAnnotationOptions build_annotation_options(const SearchLimits& limits) const;
     void handle_display();
     void handle_fen();
     void handle_epd();

@@ -42,7 +42,7 @@
 | **Pruning & Ordering** | Adaptive Null-Move Pruning with verification · Reverse Futility, Futility, Razoring, ProbCut, SEE pruning · Internal Iterative Reductions (IIR) & Singular Extensions / Multi-Cut · Late Move Reductions (LMR) · Quiet, Capture, Pawn, Continuation (6-ply), Counter-Move, and 6-table Static Eval Correction Histories |
 | **Evaluation** | **HalfKA-HM v11 NNUE** (`7680 → 256×2 → 8` + dual-layer residual `L1=16 → L2=16`, SCReLU, 10 mirrored king buckets, 8 output buckets, 20-slot Finny cache) with AVX-512 / AVX2 / ARM NEON kernels · Built-in tapered classical evaluator (`EvalMode=hce` or `KOI_EVALUATOR=hce`) |
 | **Protocols & Assets** | **UCI**, **XBoard/CECP v2**, **USI**, **UCCI**, **UCI_Cyclone** (`--protocol` / `Protocol` option) · Flag-proof time management · In-place `ponder`/`ponderhit` · `UCI_ShowWDL` · Bundled Stockfish-verified CC0 Polyglot book (`book.bin`) · Automatic Syzygy 3–7 man WDL/DTZ probing (`syzygy/`) |
-| **Hardware & CLI** | Silent x86-64 CPU dispatch (`koi-avx512` → `koi-avx2` → baseline) · Native Apple Silicon `arm64` · Interactive & CLI `bench`, `speedtest`, `options`, `d`, `fen`, `epd`, `key`, `moves`, `pgn`, `book`, `tb`, `eval`, `nnue`, `flip`, `makemove`, `undo`, `history`, `annotate`, `see`, `compiler`, `perft`, and `-c`/`--cmd` batch execution |
+| **Hardware & CLI** | Silent x86-64 CPU dispatch (`koi-avx512` → `koi-avx2` → baseline) · Native Apple Silicon `arm64` · Interactive & CLI `bench`, `speedtest`, `options`, `d`, `fen`, `epd`, `key`, `moves`, `pgn`, `book`, `tb`, `eval`, `nnue`, `flip`, `makemove`, `undo`, `history`, `see`, `compiler`, `perft`, and `-c`/`--cmd` batch execution |
 
 ---
 
@@ -129,7 +129,6 @@ Inside an interactive session (`koi`):
 | `undo [plies]` | Steps back `N` plies (default `1`) in the current position's move history |
 | `history` | Prints the position origin (`startpos` or FEN), ply count, UCI moves, FIDE SAN movetext, and full `position ...` command |
 | `pgn` | Exports the current position and move history as FIDE PGN (Seven Tag Roster, SAN movetext, result) |
-| `annotate <move\|game>` | Classifies a UCI/SAN move or current game history with accuracy %, centipawn loss, and NAG glyphs |
 | `see <move>` | Computes the bitboard static exchange evaluation (SEE) of a legal UCI or FIDE SAN move in centipawns |
 | `compiler` | Prints version, git commit, compiler toolchain, C++ standard, and compiled ISA (`AVX-512` / `AVX2` / `NEON` / `PEXT`) |
 | `perft <depth>` / `go perft <depth>` | Runs an interruptible perft divide (`depth 1..10`) from the current position |

@@ -55,10 +55,6 @@ UCI_LIKE_OPS = [
     "go ponder depth 1",
     "ponderhit",
     "stop",
-    "annotate e2e4 depth 0",
-    "annotate e2e4 movetime -1",
-    "annotate e2e4 infinite",
-    "annotate game depth 1",
     "bogus_command_token",
 ]
 
@@ -116,7 +112,6 @@ XBOARD_OPS = [
     "option OwnBook=false",
     "option BogusOption=1",
     "perft 1",
-    "annotate e2e4 depth 1",
     "position fen malformed",
 ]
 

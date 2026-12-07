@@ -2633,66 +2633,6 @@ void test_bestmove_reports_the_ponder_move_without_the_option() {
             "the reported ponder move must be legal after the bestmove");
 }
 
-void test_uci_annotate_move_and_game_commands() {
-    const std::string transcript =
-        "uci\n"
-        "isready\n"
-        "annotate\n"
-        "annotate z9z9\n"
-        "annotate e2e4 nodes 0\n"
-        "annotate game\n"
-        "position startpos moves f2f3 e7e5 g2g4 d8h4\n"
-        "annotate game depth 3\n"
-        "position startpos\n"
-        "annotate e2e4 depth 2\n"
-        "ucinewgame\n"
-        "annotate game\n"
-        "quit\n";
-
-    const ControllerResult result = run_controller(transcript);
-    require(result.exit_code == 0, "annotate transcript must exit 0");
-    require(result.diagnostics.empty(),
-            "annotate errors must report via UCI info strings, not stderr");
-
-    const std::vector<std::string> lines = output_lines(result.output);
-    const std::vector<std::string> annotate_lines =
-        lines_starting_with(lines, "info string annotate ");
-    require(annotate_lines.size() == 12,
-            "expected 4 errors + 4 game moves + 2 summaries + 1 single move + 1 post-reset error");
-
-    require(annotate_lines[0].find("annotate error: missing move or game target") !=
-                std::string::npos,
-            "missing annotate target diagnostic expected");
-    require(annotate_lines[1].find("annotate error: invalid move z9z9") != std::string::npos,
-            "invalid move diagnostic expected");
-    require(annotate_lines[2].find("annotate error: annotation nodes must be positive") !=
-                std::string::npos,
-            "invalid limit diagnostic expected");
-    require(annotate_lines[3].find("annotate error: no moves in current position") !=
-                std::string::npos,
-            "empty position move history diagnostic expected");
-
-    require(annotate_lines[4].find("annotate move f2f3 ply 0 side white ") != std::string::npos,
-            "first ply annotation expected");
-    require(annotate_lines[6].find("annotate move g2g4 ply 2 side white ") != std::string::npos &&
-                annotate_lines[6].find("classification blunder ") != std::string::npos &&
-                annotate_lines[6].find(" glyph ??") != std::string::npos &&
-                annotate_lines[6].find(" nag 4") != std::string::npos,
-            "g2g4 Fool's Mate blunder line must carry classification, glyph, and NAG");
-    require(annotate_lines[7].find("annotate move d8h4 ply 3 side black ") != std::string::npos,
-            "fourth ply annotation expected");
-    require(annotate_lines[8].find("annotate summary white moves 2 ") != std::string::npos &&
-                annotate_lines[8].find(" blunder 1") != std::string::npos,
-            "white summary must report 2 moves and 1 blunder");
-    require(annotate_lines[9].find("annotate summary black moves 2 ") != std::string::npos,
-            "black summary must report 2 moves");
-    require(annotate_lines[10].find("annotate move e2e4 ply 0 side white ") != std::string::npos,
-            "single-move annotate after position reset expected");
-    require(result.output.find("annotate error: no moves in current position",
-                               result.output.find("annotate move e2e4")) != std::string::npos,
-            "ucinewgame must clear stored game moves before subsequent annotate game");
-}
-
 void test_protocol_option_and_handshake_modes() {
     require(koi::UciController::is_valid_protocol("uci") &&
                 koi::UciController::is_valid_protocol("usi") &&
@@ -3046,37 +2986,7 @@ void test_xboard_terminal_and_failure_replies_stay_protocol_clean() {
     }
 }
 
-void test_annotate_rejects_invalid_limits_and_debug_log_stays_nonthrowing() {
-    const ControllerResult result = run_controller(
-        "uci\n"
-        "isready\n"
-        "position startpos\n"
-        "annotate e2e4 depth 0\n"
-        "annotate e2e4 depth\n"
-        "annotate e2e4 movetime -1\n"
-        "annotate e2e4 infinite\n"
-        "annotate e2e4 ponder\n"
-        "annotate e2e4 nodes 100\n"
-        "quit\n");
-    require(result.exit_code == 0 && result.diagnostics.empty(),
-            "invalid annotate limit rejection must keep controller clean");
-    const std::vector<std::string> lines =
-        lines_starting_with(output_lines(result.output), "info string annotate ");
-    require(lines.size() == 6,
-            "expected five annotate errors followed by one valid default/node-capped annotation");
-    require(lines[0].find("annotate error: annotation depth must be positive") != std::string::npos &&
-                lines[1].find("annotate error: annotation depth must be positive") !=
-                    std::string::npos &&
-                lines[2].find("annotate error: annotation movetime must be non-negative") !=
-                    std::string::npos &&
-                lines[3].find("annotate error: unsupported annotation limit: infinite") !=
-                    std::string::npos &&
-                lines[4].find("annotate error: unsupported annotation limit: ponder") !=
-                    std::string::npos,
-            "invalid or unsupported annotate limits must report explicit errors");
-    require(lines[5].find("annotate move e2e4 ") != std::string::npos,
-            "valid annotate limits after errors must still run");
-
+void test_debug_log_stays_nonthrowing() {
     koi::test::TempDirectory temp;
     koi::detail::DebugLog log;
     log.set_requested_path("missing_subdir/koi-debug.log");
@@ -3146,8 +3056,7 @@ void test_xboard_suppresses_uci_info_strings_across_all_handlers() {
         "setboard 7k/6Q1/6K1/8/8/8/8/8 b - - 0 1\n"
         "new\n"
         "position malformed_in_xboard\n"
-        "perft 1\n"
-        "annotate e2e4 depth 1\n" +
+        "perft 1\n" +
         oversized + "\n"
         "sd 1\n"
         "go\n"
@@ -3507,7 +3416,6 @@ void test_interactive_engine_commands_display_eval_compiler_and_bench() {
         "epd\n"
         "position startpos\n"
         "moves san\n"
-        "annotate e4 depth 1\n"
         "position startpos moves e2e4\n"
         "moves --san\n"
         "quit\n");
@@ -3517,7 +3425,7 @@ void test_interactive_engine_commands_display_eval_compiler_and_bench() {
     const int pgn_exit = pgn_ctrl->run();
     const std::string pgn_raw = pgn_out.str();
     require(pgn_exit == 0 && pgn_diag.str().empty(),
-            "interactive pgn and SAN annotate sequence must shut down cleanly");
+            "interactive pgn/epd/moves san sequence must shut down cleanly");
     require(pgn_raw.find("[Event \"Koi Session\"]\n") != std::string::npos &&
                 pgn_raw.find("[Result \"0-1\"]\n") != std::string::npos &&
                 pgn_raw.find("1. f3 e5 2. g4 Qh4# 0-1\n") != std::string::npos &&
@@ -3525,10 +3433,8 @@ void test_interactive_engine_commands_display_eval_compiler_and_bench() {
                     "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - hmvc 1; fmvn 2;\n") !=
                     std::string::npos &&
                 pgn_raw.find("Legal moves (20): Na3 Nc3 Nf3 Nh3 ") != std::string::npos &&
-                pgn_raw.find("Legal moves (20): Na6 Nc6 Nf6 Nh6 ") != std::string::npos &&
-                pgn_raw.find("info string annotate move e2e4 ply 0 side white ") !=
-                    std::string::npos,
-            "interactive pgn/epd/moves san and SAN annotate output mismatch; got:\n" + pgn_raw);
+                pgn_raw.find("Legal moves (20): Na6 Nc6 Nf6 Nh6 ") != std::string::npos,
+            "interactive pgn/epd/moves san output mismatch; got:\n" + pgn_raw);
 }
 
 void test_uci_support_helpers_direct() {
@@ -3558,19 +3464,6 @@ void test_uci_support_helpers_direct() {
                 parse_setoption_for_protocol(ucci_views, true)->name == "Hash" &&
                 parse_setoption_for_protocol(ucci_views, true)->value == "256",
             "parse_setoption_for_protocol UCCI shorthand mismatch");
-    koi::SearchLimits ann_limits;
-    std::string ann_err;
-    const std::vector<std::string_view> ann_views =
-        split_ascii_tokens("game depth 6 movetime 250 nodes 5000");
-    require(parse_annotate_limits(ann_views, 1, ann_limits, ann_err) &&
-                ann_limits.depth == 6 &&
-                ann_limits.movetime == std::chrono::milliseconds{250} &&
-                ann_limits.nodes == 5000ULL,
-            "parse_annotate_limits mismatch");
-    const std::vector<std::string_view> bad_ann_views = split_ascii_tokens("game bogus 1");
-    require(!parse_annotate_limits(bad_ann_views, 1, ann_limits, ann_err) &&
-                ann_err.find("unsupported annotation limit") != std::string::npos,
-            "parse_annotate_limits must reject unknown limits");
 
     const std::optional<std::string> flipped =
         flip_position_fen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e3 0 1");
@@ -3672,35 +3565,6 @@ void test_uci_support_helpers_direct() {
     const std::optional<koi::Move> e2e4 = koi::Move::parse_uci("e2e4");
     const std::optional<koi::Move> d2d4 = koi::Move::parse_uci("d2d4");
     require(e2e4.has_value() && d2d4.has_value(), "expected valid UCI moves");
-
-    koi::MoveAnnotationResult move_ann;
-    move_ann.ply = 4;
-    move_ann.side_to_move = koi::Color::black;
-    move_ann.played_move = *d2d4;
-    move_ann.best_move = *e2e4;
-    move_ann.annotation = koi::MoveAnnotation::best;
-    move_ann.centipawn_loss = 0;
-    move_ann.accuracy_percent = 99.5;
-    move_ann.win_prob_before = 0.520;
-    move_ann.win_prob_after = 0.515;
-    move_ann.played_eval = {.score_cp = 15};
-    move_ann.best_eval = {.score_cp = 15};
-    move_ann.depth = 12;
-    move_ann.best_pv = {*e2e4};
-    const std::string ann_line = format_annotate_move_line(move_ann);
-    require(ann_line.rfind("annotate move d2d4 ply 4 side black best e2e4", 0) == 0 &&
-                ann_line.find("info string") == std::string::npos &&
-                ann_line.find(" pv e2e4") != std::string::npos,
-            "format_annotate_move_line must be protocol-literal-free; got: " + ann_line);
-
-    koi::PlayerAnnotationSummary summary;
-    summary.move_count = 10;
-    summary.best = 6;
-    summary.inaccuracy = 1;
-    const std::string sum_line = format_annotate_summary_line("white", summary);
-    require(sum_line.rfind("annotate summary white moves 10", 0) == 0 &&
-                sum_line.find("info string") == std::string::npos,
-            "format_annotate_summary_line must be protocol-literal-free; got: " + sum_line);
 
     const std::string empty_book = format_book_entries("book.bin", {});
     const std::string filled_book = format_book_entries(
@@ -3933,7 +3797,7 @@ void test_uci_support_helpers_direct() {
     const std::string help_text = format_interactive_help();
     for (const char* cmd : {"bench", "speedtest", "options", "d", "fen", "epd", "key", "moves",
                             "book", "tb", "eval", "nnue", "flip", "makemove", "undo", "history",
-                            "pgn", "annotate", "see", "perft", "wait", "compiler", "help"}) {
+                            "pgn", "see", "perft", "wait", "compiler", "help"}) {
         require(help_text.find(cmd) != std::string::npos,
                 std::string("format_interactive_help missing command: ") + cmd);
     }
@@ -5098,7 +4962,6 @@ int main(int argc, char** argv) {
         {"same-value option reapplication", test_reapplying_the_current_option_value_keeps_the_search_alive},
         {"ponder move without the option", test_bestmove_reports_the_ponder_move_without_the_option},
         {"network overhead estimator", test_network_overhead_estimator_tracks_gui_latency},
-        {"uci annotate commands", test_uci_annotate_move_and_game_commands},
         {"Protocol presets and handshakes", test_protocol_option_and_handshake_modes},
         {"USI and UCCI compatibility commands", test_usi_and_ucci_commands_in_standard_chess},
         {"XBoard CECP v2 protocol commands", test_xboard_cecp_protocol_gameplay_and_controls},
@@ -5107,8 +4970,7 @@ int main(int argc, char** argv) {
          test_cross_protocol_switch_stops_active_search_and_preserves_cyclone},
         {"XBoard terminal and failure replies",
          test_xboard_terminal_and_failure_replies_stay_protocol_clean},
-        {"annotate limit validation and debug log safety",
-         test_annotate_rejects_invalid_limits_and_debug_log_stays_nonthrowing},
+        {"debug log safety", test_debug_log_stays_nonthrowing},
         {"XBoard UCI info string suppression",
          test_xboard_suppresses_uci_info_strings_across_all_handlers},
         {"interactive d eval compiler and bench commands",

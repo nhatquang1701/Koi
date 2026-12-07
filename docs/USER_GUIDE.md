@@ -684,7 +684,6 @@ In addition to standard UCI/XBoard sessions, `koi` supports standard chess-engin
   - `undo [plies]` — steps back `N` plies (default `1`) in the current position's move history.
   - `history` — prints the position origin (`startpos` or FEN), ply count, UCI moves, FIDE SAN movetext, and full `position ...` command.
   - `pgn` — exports the current position and move history as FIDE PGN (Seven Tag Roster, SAN movetext, and result).
-  - `annotate <move|game> [limits]` — evaluates a UCI/SAN move or the full game history with win-probability accuracy, centipawn loss, and NAG glyphs.
   - `see <move>` — prints the bitboard static exchange evaluation (SEE) of a legal UCI or FIDE SAN move in centipawns.
   - `compiler` — prints build version, commit hash, compiler toolchain, C++ standard, and compiled ISA (`AVX-512` / `AVX2` / `NEON` / `PEXT`).
   - `bench [depth [hash [threads]]]` — runs the deterministic benchmark (defaults: depth 10, 16 MB hash, 1 thread) and prints `Total time (ms)`, `Nodes searched`, and `Nodes/second`.

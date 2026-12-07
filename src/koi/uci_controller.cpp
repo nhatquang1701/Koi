@@ -20,7 +20,6 @@
 #include <vector>
 
 #include "koi/classical_evaluator.hpp"
-#include "koi/move_annotation.hpp"
 #include "koi/nnue.hpp"
 #include "koi/perft.hpp"
 #include "koi/time_manager.hpp"
@@ -47,8 +46,6 @@ using detail::debug_quoted;
 using detail::equals_ignore_case;
 using detail::find_uci_option;
 using detail::flip_position_fen;
-using detail::format_annotate_move_line;
-using detail::format_annotate_summary_line;
 using detail::hash_reason_name;
 using detail::hash_status_name;
 using detail::is_bare_coordinate_move_token;
@@ -60,7 +57,6 @@ using detail::kUciOptions;
 using detail::legal_move_digest;
 using detail::legal_pv_prefix;
 using detail::next_ascii_token;
-using detail::parse_annotate_limits;
 using detail::parse_boolean;
 using detail::parse_random_seed;
 using detail::parse_setoption_for_protocol;
@@ -806,8 +802,6 @@ bool UciController::dispatch_command(const std::string_view name,
         handle_setoption(remaining);
     } else if (name == "go") {
         handle_go(remaining);
-    } else if (name == "annotate") {
-        handle_annotate(remaining);
     } else if (name == "d") {
         handle_display();
     } else if (name == "fen") {
@@ -1433,87 +1427,6 @@ void UciController::handle_go(const std::string_view args) {
         active_ponder_ = true;
     }
     start_search(position_, std::move(limits), false, false, go_received);
-}
-
-MoveAnnotationOptions UciController::build_annotation_options(const SearchLimits& limits) const {
-    MoveAnnotationOptions options;
-    options.depth = limits.depth;
-    options.movetime = limits.movetime;
-    options.nodes = limits.nodes;
-    options.threads = threads_;
-    options.analyse_mode = true;
-    options.contempt_cp = static_cast<int>(contempt_cp_);
-    options.random_seed = random_seed_;
-    options.syzygy = syzygy_;
-    options.syzygy_interior_depth = syzygy_interior_depth_;
-    options.opening_book = &opening_book_;
-    options.book_enabled = own_book_ || (!own_book_explicit_ && book_is_available());
-    options.book_depth = book_depth_;
-    options.book_safety = book_safety_;
-    options.book_safety_depth = book_safety_depth_;
-    return options;
-}
-
-void UciController::handle_annotate(const std::string_view args) {
-    {
-        std::lock_guard lock(output_mutex_);
-        if (protocol_mode_ == ProtocolMode::xboard) {
-            return;
-        }
-    }
-    stop_and_suppress_active_search();
-    ensure_auto_syzygy_loaded();
-
-    const std::vector<std::string_view> tokens = split_ascii_tokens(args);
-    if (tokens.empty()) {
-        write_uci_info_string("annotate error: missing move or game target");
-        return;
-    }
-
-    SearchLimits limits;
-    if (tokens.size() > 1) {
-        std::string limit_error;
-        if (!parse_annotate_limits(tokens, 1, limits, limit_error)) {
-            write_uci_info_string("annotate error: " + limit_error);
-            return;
-        }
-    }
-
-    const MoveAnnotationOptions options = build_annotation_options(limits);
-
-    if (tokens[0] == "game") {
-        if (position_moves_.empty()) {
-            write_uci_info_string("annotate error: no moves in current position");
-            return;
-        }
-        const auto annotated =
-            annotate_game(search_service_, position_origin_, position_moves_, options);
-        if (!annotated) {
-            write_uci_info_string("annotate error: " + annotated.error());
-            return;
-        }
-        std::lock_guard lock(output_mutex_);
-        for (const MoveAnnotationResult& entry : annotated->moves) {
-            write_uci_info_string_locked(format_annotate_move_line(entry));
-        }
-        write_uci_info_string_locked(format_annotate_summary_line("white", annotated->white));
-        write_uci_info_string_locked(format_annotate_summary_line("black", annotated->black));
-        return;
-    }
-
-    const std::optional<Move> played_move = detail::parse_move_uci_or_san(position_, tokens[0]);
-    if (!played_move.has_value()) {
-        write_uci_info_string("annotate error: invalid move " + std::string(tokens[0]));
-        return;
-    }
-
-    const auto annotated =
-        analyze_and_annotate_move(search_service_, position_, *played_move, options);
-    if (!annotated) {
-        write_uci_info_string("annotate error: " + annotated.error());
-        return;
-    }
-    write_uci_info_string(format_annotate_move_line(*annotated));
 }
 
 void UciController::handle_display() {

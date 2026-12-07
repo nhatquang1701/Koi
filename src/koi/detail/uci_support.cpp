@@ -72,13 +72,6 @@ bool parse_milliseconds(const std::string_view value, std::chrono::milliseconds&
     return true;
 }
 
-std::string format_eval_tokens(const MoveScoreEval& eval) {
-    if (eval.mate.has_value()) {
-        return "mate " + std::to_string(*eval.mate);
-    }
-    return "cp " + std::to_string(eval.score_cp);
-}
-
 std::optional<ParsedOption> parse_setoption(const std::span<const std::string_view> tokens) {
     if (tokens.size() < 2 || tokens[0] != "name") {
         return std::nullopt;
@@ -579,46 +572,6 @@ std::vector<Move> legal_pv_prefix(const GameState& root, const std::vector<Move>
     return prefix;
 }
 
-bool parse_annotate_limits(const std::span<const std::string_view> tokens,
-                           const std::size_t first_index, SearchLimits& limits,
-                           std::string& error) {
-    for (std::size_t index = first_index; index < tokens.size();) {
-        const std::string_view token = tokens[index];
-        if (token == "depth") {
-            std::uint64_t parsed = 0;
-            if (index + 1 >= tokens.size() || !parse_uint64(tokens[index + 1], parsed) ||
-                parsed == 0 ||
-                parsed > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
-                error = "annotation depth must be positive";
-                return false;
-            }
-            limits.depth = static_cast<int>(parsed);
-            index += 2;
-        } else if (token == "movetime") {
-            std::chrono::milliseconds parsed{};
-            if (index + 1 >= tokens.size() || !parse_milliseconds(tokens[index + 1], parsed)) {
-                error = "annotation movetime must be non-negative";
-                return false;
-            }
-            limits.movetime = parsed;
-            index += 2;
-        } else if (token == "nodes") {
-            std::uint64_t parsed = 0;
-            if (index + 1 >= tokens.size() || !parse_uint64(tokens[index + 1], parsed) ||
-                parsed == 0) {
-                error = "annotation nodes must be positive";
-                return false;
-            }
-            limits.nodes = parsed;
-            index += 2;
-        } else {
-            error = "unsupported annotation limit: " + std::string(token);
-            return false;
-        }
-    }
-    return true;
-}
-
 std::string format_ascii_board(const GameState& position) {
     std::array<Piece, 64> board{};
     position.copy_board_to(board);
@@ -1101,7 +1054,6 @@ std::string format_interactive_help() {
         "  undo [plies]                        Step back N plies (default 1) in position history\n"
         "  history                             Show position origin, move history, and UCI command\n"
         "  pgn                                 Export current position and move history as FIDE PGN\n"
-        "  annotate <move|game> [limits]       Classify a UCI/SAN move or game history with accuracy & CPL\n"
         "  see <move>                          Show static exchange evaluation for a legal UCI/SAN move\n"
         "  perft <depth|suite>                 Run interruptible perft divide (1..10) or 6-position CPW suite\n"
         "  bench [depth [hash [threads]]]      Run OpenBench-compatible benchmark\n"
@@ -1485,60 +1437,6 @@ std::uint32_t derive_network_overhead_ms(const std::int64_t previous_remaining_m
         return previous_estimate_ms - std::max<std::uint32_t>(1U, step);
     }
     return previous_estimate_ms;
-}
-
-std::string format_annotate_move_line(const MoveAnnotationResult& result) {
-    std::ostringstream line;
-    std::array<char, 5> played_buf{};
-    std::array<char, 5> best_buf{};
-    line << std::fixed;
-    line << "annotate move " << result.played_move.format_uci(played_buf)
-         << " ply " << result.ply
-         << " side " << (result.side_to_move == Color::white ? "white" : "black")
-         << " best " << result.best_move.format_uci(best_buf)
-         << " classification " << move_annotation_name(result.annotation)
-         << " cpl " << result.centipawn_loss
-         << " accuracy " << std::setprecision(1) << result.accuracy_percent
-         << " wp_before " << std::setprecision(3) << result.win_prob_before
-         << " wp_after " << std::setprecision(3) << result.win_prob_after
-         << " eval " << format_eval_tokens(result.played_eval)
-         << " best_eval " << format_eval_tokens(result.best_eval)
-         << " depth " << result.depth;
-    if (const std::string_view glyph = move_annotation_glyph(result.annotation); !glyph.empty()) {
-        line << " glyph " << glyph;
-    }
-    if (const int nag = move_annotation_nag(result.annotation); nag > 0) {
-        line << " nag " << nag;
-    }
-    if (!result.best_pv.empty()) {
-        line << " pv";
-        for (const Move& pv_move : result.best_pv) {
-            line << ' ' << pv_move.format_uci(best_buf);
-        }
-    }
-    return line.str();
-}
-
-std::string format_annotate_summary_line(const char* side_name,
-                                         const PlayerAnnotationSummary& summary) {
-    std::ostringstream line;
-    line << std::fixed;
-    line << "annotate summary " << side_name
-         << " moves " << summary.move_count
-         << " accuracy " << std::setprecision(1) << summary.average_accuracy
-         << " avg_cpl " << std::setprecision(1) << summary.average_cpl
-         << " brilliant " << summary.brilliant
-         << " great " << summary.great
-         << " best " << summary.best
-         << " excellent " << summary.excellent
-         << " good " << summary.good
-         << " book " << summary.book
-         << " forced " << summary.forced
-         << " inaccuracy " << summary.inaccuracy
-         << " mistake " << summary.mistake
-         << " miss " << summary.miss
-         << " blunder " << summary.blunder;
-    return line.str();
 }
 
 std::optional<std::string> flip_position_fen(const std::string_view fen) {

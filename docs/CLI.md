@@ -178,7 +178,6 @@ Inside a live `koi` stdin session, standard UCI commands (`uci`, `isready`, `uci
 | `undo` | `[plies]` | Step back `N` plies (default `1`) in the current position's move history |
 | `history` | — | Print the position origin (`startpos` or FEN), ply count, UCI moves, FIDE SAN movetext (`SAN :`), and full `position ...` command |
 | `pgn` | — | Export the current position and move history as FIDE PGN (Seven Tag Roster, `[SetUp]`/`[FEN]` when custom, SAN movetext, and result) |
-| `annotate` | `<move\|game> [limits]` | Classify a UCI/SAN move or current game history with win-probability accuracy, centipawn loss, and NAG glyphs |
 | `see` | `<move>` | Compute bitboard Static Exchange Evaluation (SEE) gain for a legal UCI or SAN move in centipawns |
 | `perft` | `<depth\|suite>` | Run an interruptible perft divide (`1..10`) with elapsed time and NPS from the current position, or run the 6-position CPW verification suite (`suite` / `--suite`) |
 | `bench` | `[depth [hash [threads]]]` | Run the 16-position deterministic benchmark inside the active session |

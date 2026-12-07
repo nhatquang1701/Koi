@@ -34,33 +34,6 @@ DEFAULT_THREADS = 4
 DEFAULT_ENGINE_TIMEOUT_SECONDS = 30
 BOOK_DEPTH = 16
 BOOK_RANDOM = False
-WIN_PROB_SCALE = 0.00368208
-CLASSIFICATION_GLYPHS = {
-    "brilliant": "!!",
-    "great": "!",
-    "best": "",
-    "excellent": "",
-    "good": "",
-    "book": "",
-    "forced": "",
-    "inaccuracy": "?!",
-    "mistake": "?",
-    "miss": "?",
-    "blunder": "??",
-}
-CLASSIFICATION_NAGS = {
-    "brilliant": 3,
-    "great": 1,
-    "best": None,
-    "excellent": None,
-    "good": None,
-    "book": None,
-    "forced": 7,
-    "inaccuracy": 6,
-    "mistake": 2,
-    "miss": 2,
-    "blunder": 4,
-}
 ENGINE_VERSION_RE = re.compile(r"\b(?:v)?(\d+(?:\.\d+)+(?:[-+._A-Za-z0-9]*)?)\b")
 UCI_MOVE_RE = re.compile(r"^(?:[a-h][1-8][a-h][1-8](?:[nbrq])?|0000)$")
 BOOK_INFO_RE = re.compile(
@@ -159,309 +132,6 @@ def classify_cpl(cpl: int | None) -> str | None:
     if loss < 300:
         return "mistake"
     return "blunder"
-
-
-def _effective_side_cp(score_cp: int, mate: int | None) -> int:
-    if mate is not None:
-        clamped = min(abs(int(mate)), 1000)
-        return (MATE_SCORE_CP - clamped) if int(mate) > 0 else (-MATE_SCORE_CP + clamped)
-    return max(-MATE_SCORE_CP + 1001, min(MATE_SCORE_CP - 1001, int(score_cp)))
-
-
-def compute_eval_cpl(
-    best_cp: int,
-    played_cp: int,
-    best_mate: int | None = None,
-    played_mate: int | None = None,
-) -> int:
-    """Return non-negative centipawn loss between side-to-move normalized evaluations."""
-
-    return max(0, _effective_side_cp(best_cp, best_mate) - _effective_side_cp(played_cp, played_mate))
-
-
-def win_probability_from_cp(score_cp: int) -> float:
-    """Convert side-to-move centipawns to expected score in [0.0, 1.0]."""
-
-    clamped = max(-10000.0, min(10000.0, float(score_cp)))
-    return 1.0 / (1.0 + math.exp(-WIN_PROB_SCALE * clamped))
-
-
-def win_probability_from_eval(score_cp: int, mate: int | None = None) -> float:
-    """Convert a side-to-move score or mate distance into expected win probability."""
-
-    if mate is not None:
-        return 1.0 if int(mate) > 0 else 0.0
-    return win_probability_from_cp(score_cp)
-
-
-def move_accuracy_percent(win_prob_before: float, win_prob_after: float) -> float:
-    """Return Lichess/CAPS-style move accuracy in [0.0, 100.0] from win-probability drop."""
-
-    raw_before = float(win_prob_before)
-    raw_after = float(win_prob_after)
-    before = max(0.0, min(1.0, raw_before)) if math.isfinite(raw_before) else 0.5
-    after = max(0.0, min(1.0, raw_after)) if math.isfinite(raw_after) else before
-    drop = max(0.0, before - after)
-    if drop <= 1e-12:
-        return 100.0
-    raw = 103.1668 * math.exp(-0.04354 * (drop * 100.0)) - 3.1669
-    return max(0.0, min(100.0, raw))
-
-
-def _classify_negative_annotation(
-    best_wp: float,
-    played_wp: float,
-    delta_wp: float,
-    cpl: int,
-    *,
-    has_winning_mate: bool,
-    played_winning_mate: bool,
-    played_allows_mate: bool,
-) -> str | None:
-    if has_winning_mate and played_allows_mate:
-        return "blunder"
-    if has_winning_mate and not played_winning_mate:
-        return "blunder" if played_wp < 0.60 else "miss"
-    if (
-        not played_allows_mate
-        and best_wp >= 0.75
-        and played_wp >= 0.47
-        and 0.12 <= delta_wp < 0.40
-    ):
-        return "miss"
-    if (
-        played_allows_mate
-        or (delta_wp >= 0.20 and played_wp < 0.45)
-        or delta_wp >= 0.30
-        or (not has_winning_mate and best_wp < 0.75 and cpl >= 300)
-    ):
-        return "blunder"
-    if delta_wp >= 0.10 or (cpl >= 100 and delta_wp >= 0.06):
-        return "mistake"
-    if delta_wp >= 0.05 or (cpl >= 50 and delta_wp >= 0.03):
-        return "inaccuracy"
-    return None
-
-
-def _classify_positive_annotation(
-    best_wp: float,
-    played_wp: float,
-    delta_wp: float,
-    cpl: int,
-    *,
-    is_top_choice: bool,
-    played_winning_mate: bool,
-    second_best_cp: int | None,
-    second_best_mate: int | None,
-    is_sacrifice: bool,
-    is_capture_move: bool,
-    in_check: bool,
-    gives_check: bool,
-) -> str:
-    has_second = second_best_cp is not None or second_best_mate is not None
-    second_wp = (
-        win_probability_from_eval(int(second_best_cp or 0), second_best_mate)
-        if has_second
-        else 0.0
-    )
-    second_gap_wp = max(0.0, best_wp - second_wp) if has_second else 0.0
-    second_is_winning_mate = (
-        has_second and second_best_mate is not None and int(second_best_mate) > 0
-    )
-
-    forced_defensive_capture = (
-        is_capture_move
-        and has_second
-        and second_wp < 0.25
-        and not played_winning_mate
-        and not gives_check
-        and best_wp < 0.80
-    )
-    overwhelming_position = (
-        has_second and second_wp > 0.80 and not played_winning_mate
-    ) or (best_wp > 0.90 and (not played_winning_mate or second_is_winning_mate))
-
-    if (
-        is_sacrifice
-        and not in_check
-        and not forced_defensive_capture
-        and not overwhelming_position
-        and (is_top_choice or (cpl <= 10 and delta_wp <= 0.015))
-        and played_wp >= 0.45
-        and (not has_second or second_gap_wp >= 0.025)
-    ):
-        return "brilliant"
-
-    unique_winning_mate = (
-        played_winning_mate and not second_is_winning_mate and second_wp <= 0.92
-    )
-    if (
-        is_top_choice
-        and has_second
-        and (
-            (second_gap_wp >= 0.10 and played_wp >= 0.25 and second_wp <= 0.85)
-            or unique_winning_mate
-        )
-    ):
-        return "great"
-    if is_top_choice:
-        return "best"
-    if delta_wp <= 0.02 and (
-        cpl <= 25 or (best_wp >= 0.85 and delta_wp <= 0.015 and cpl <= 60)
-    ):
-        return "excellent"
-    return "good"
-
-
-def classify_move_annotation(
-    best_cp: int,
-    played_cp: int,
-    *,
-    best_mate: int | None = None,
-    played_mate: int | None = None,
-    second_best_cp: int | None = None,
-    second_best_mate: int | None = None,
-    legal_move_count: int = 2,
-    played_move: str | None = None,
-    best_move: str | None = None,
-    is_book_move: bool = False,
-    is_sacrifice: bool = False,
-    is_capture_move: bool = False,
-    in_check: bool = False,
-    gives_check: bool = False,
-) -> str:
-    """Classify a move into brilliant/great/best/excellent/good/book/forced/inaccuracy/mistake/miss/blunder."""
-
-    if legal_move_count == 1:
-        return "forced"
-
-    cpl = compute_eval_cpl(best_cp, played_cp, best_mate=best_mate, played_mate=played_mate)
-    best_wp = win_probability_from_eval(best_cp, best_mate)
-    played_wp = win_probability_from_eval(played_cp, played_mate)
-    delta_wp = max(0.0, best_wp - played_wp)
-
-    has_winning_mate = best_mate is not None and int(best_mate) > 0
-    played_winning_mate = played_mate is not None and int(played_mate) > 0
-    played_allows_mate = played_mate is not None and int(played_mate) <= 0
-
-    if (
-        is_book_move
-        and not played_allows_mate
-        and delta_wp < 0.10
-        and (not has_winning_mate or played_winning_mate)
-    ):
-        return "book"
-
-    negative = _classify_negative_annotation(
-        best_wp,
-        played_wp,
-        delta_wp,
-        cpl,
-        has_winning_mate=has_winning_mate,
-        played_winning_mate=played_winning_mate,
-        played_allows_mate=played_allows_mate,
-    )
-    if negative is not None:
-        return negative
-
-    exact_best = bool(best_move and played_move and played_move == best_move)
-    equal_mate_best = (not has_winning_mate) or (
-        played_winning_mate and int(played_mate) <= int(best_mate)
-    )
-    is_top_choice = exact_best or (cpl == 0 and delta_wp <= 0.005 and equal_mate_best)
-    return _classify_positive_annotation(
-        best_wp,
-        played_wp,
-        delta_wp,
-        cpl,
-        is_top_choice=is_top_choice,
-        played_winning_mate=played_winning_mate,
-        second_best_cp=second_best_cp,
-        second_best_mate=second_best_mate,
-        is_sacrifice=is_sacrifice,
-        is_capture_move=is_capture_move,
-        in_check=in_check,
-        gives_check=gives_check,
-    )
-
-
-def annotate_move_eval(
-    best_cp: int,
-    played_cp: int,
-    *,
-    best_mate: int | None = None,
-    played_mate: int | None = None,
-    second_best_cp: int | None = None,
-    second_best_mate: int | None = None,
-    legal_move_count: int = 2,
-    played_move: str | None = None,
-    best_move: str | None = None,
-    is_book_move: bool = False,
-    is_sacrifice: bool = False,
-    is_capture_move: bool = False,
-    in_check: bool = False,
-    gives_check: bool = False,
-) -> dict[str, Any]:
-    """Return full move annotation metrics (classification, glyph, NAG, CPL, win%, accuracy%)."""
-
-    cpl = compute_eval_cpl(best_cp, played_cp, best_mate=best_mate, played_mate=played_mate)
-    wp_before = win_probability_from_eval(best_cp, best_mate)
-    wp_after = win_probability_from_eval(played_cp, played_mate)
-    accuracy = move_accuracy_percent(wp_before, wp_after)
-    annotation = classify_move_annotation(
-        best_cp,
-        played_cp,
-        best_mate=best_mate,
-        played_mate=played_mate,
-        second_best_cp=second_best_cp,
-        second_best_mate=second_best_mate,
-        legal_move_count=legal_move_count,
-        played_move=played_move,
-        best_move=best_move,
-        is_book_move=is_book_move,
-        is_sacrifice=is_sacrifice,
-        is_capture_move=is_capture_move,
-        in_check=in_check,
-        gives_check=gives_check,
-    )
-    if annotation in {"book", "forced"}:
-        accuracy = 100.0
-        if annotation == "forced":
-            cpl = 0
-    return {
-        "annotation": annotation,
-        "glyph": CLASSIFICATION_GLYPHS[annotation],
-        "nag": CLASSIFICATION_NAGS[annotation],
-        "cpl": cpl,
-        "win_prob_before": round(wp_before, 4),
-        "win_prob_after": round(wp_after, 4),
-        "accuracy_percent": round(accuracy, 2),
-    }
-
-
-def format_pgn_move_annotation(
-    san: str,
-    annotation: str,
-    *,
-    comment: str = "",
-    include_nag: bool = True,
-    include_glyph: bool = False,
-) -> str:
-    """Format one SAN move with optional PGN suffix glyph, NAG ($N), and {comment}."""
-
-    parts = [san]
-    if include_glyph:
-        glyph = CLASSIFICATION_GLYPHS.get(annotation, "")
-        if glyph:
-            parts[0] = f"{san}{glyph}"
-    if include_nag:
-        nag = CLASSIFICATION_NAGS.get(annotation)
-        if nag is not None:
-            parts.append(f"${nag}")
-    if comment:
-        sanitized_comment = comment.replace("}", ")")
-        parts.append(f"{{{sanitized_comment}}}")
-    return " ".join(parts)
 
 
 def parse_info_line(line: str, root_side: str) -> ParsedInfo | None:
@@ -1240,24 +910,12 @@ def _position_record(position: dict[str, Any]) -> dict[str, Any]:
     return copy.deepcopy(position)
 
 
-def _mover_perspective_eval(
-    score: UciScore, moving_side: str, is_child: bool
-) -> tuple[int, int | None]:
-    mover_cp = score.normalized_cp if moving_side == "white" else -score.normalized_cp
-    if score.score_type != "mate":
-        return mover_cp, None
-    if not is_child:
-        return mover_cp, score.value
-    return mover_cp, (1 if score.value == 0 else -score.value)
-
-
 def _candidate_move_entry(
     move_uci: str,
     san: str,
     resulting_fen: str,
     child_result: SearchResult,
     cpl: int,
-    annotation: dict[str, Any],
 ) -> dict[str, Any]:
     return {
         "uci": move_uci,
@@ -1266,12 +924,6 @@ def _candidate_move_entry(
         "stockfish_resulting_position": _result_dict(child_result),
         "cpl": cpl,
         "classification": classify_cpl(cpl),
-        "annotation": annotation["annotation"],
-        "glyph": annotation["glyph"],
-        "nag": annotation["nag"],
-        "win_prob_before": annotation["win_prob_before"],
-        "win_prob_after": annotation["win_prob_after"],
-        "accuracy_percent": annotation["accuracy_percent"],
     }
 
 
@@ -1313,40 +965,17 @@ def _analyze_search_position(
     actual_cpl = calculate_cpl(root_score.normalized_cp, actual_score.normalized_cp, moving_side)
     koi_cpl = calculate_cpl(root_score.normalized_cp, koi_score.normalized_cp, moving_side)
 
-    sf_best_move = (
-        root_result.final_info.pv[0]
-        if root_result.final_info and root_result.final_info.pv
-        else root_result.bestmove
-    )
-    best_side_cp, best_side_mate = _mover_perspective_eval(root_score, moving_side, False)
-    actual_side_cp, actual_side_mate = _mover_perspective_eval(actual_score, moving_side, True)
-    koi_side_cp, koi_side_mate = _mover_perspective_eval(koi_score, moving_side, True)
-    legal_count = len(chess.Board(fen).legal_moves)
-
-    actual_annotation = annotate_move_eval(
-        best_side_cp, actual_side_cp,
-        best_mate=best_side_mate, played_mate=actual_side_mate,
-        legal_move_count=legal_count,
-        played_move=position["actual_move_uci"], best_move=sf_best_move,
-    )
-    koi_annotation = annotate_move_eval(
-        best_side_cp, koi_side_cp,
-        best_mate=best_side_mate, played_mate=koi_side_mate,
-        legal_move_count=legal_count,
-        played_move=koi_result.bestmove, best_move=sf_best_move,
-    )
-
     record = _position_record(position)
     record["search"] = {
         "koi_search": _result_dict(koi_result),
         "stockfish_root": _result_dict(root_result),
         "actual_game_move": _candidate_move_entry(
             position["actual_move_uci"], actual_san, actual_child_fen,
-            actual_result, actual_cpl, actual_annotation,
+            actual_result, actual_cpl,
         ),
         "koi_suggested_move": _candidate_move_entry(
             koi_result.bestmove, koi_san, koi_child_fen,
-            koi_child_result, koi_cpl, koi_annotation,
+            koi_child_result, koi_cpl,
         ),
         "timings_ms": {
             "koi_search": koi_result.elapsed_ms,
