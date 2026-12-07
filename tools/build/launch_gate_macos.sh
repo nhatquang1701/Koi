@@ -6,7 +6,7 @@
 #   tools/build/launch_gate_macos.sh \
 #     -BaselineExecutable build/<name>-baseline-release/koi-bench \
 #     -CandidateExecutable build/release/koi-bench \
-#     -NnuePath artifacts/networks/koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue \
+#     -NnuePath artifacts/networks/koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue \
 #     -OutputDirectory artifacts/verification/speed-gate/<name> \
 #     -Runs 5 -Threads 1 -DepthSweep 2..5 \
 #     -FenFile artifacts/verification/speed-gate/<name>/sparse-qsearch-fens.txt

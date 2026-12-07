@@ -44,13 +44,13 @@ The current development and next-release official network is a **v11 `halfka-hm-
 
 | Property | Value |
 | :--- | :--- |
-| **Filename** | `koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue` |
+| **Filename** | `koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue` |
 | **Container** | `KOI-NNUE` v11 (`halfka-hm-v2`, `qa=255`, `qb=64`, `eval_scale=400`) |
 | **Architecture** | `7680 → 256×2 (SCReLU) → 1` linear skip + bucketed dual-activation (`CReLU ∥ SCReLU`) residual `L1=16 → L2=16` across 10 horizontally-mirrored king buckets and 8 piece-count output buckets |
 | **Runtime caching** | 20-slot `(bucket, mirror)` Finny table with fused AVX2 / ARM NEON int16 accumulators and transposed 4-byte-chunk L1/L2 kernels |
-| **SHA-256** | `1e6e66146d8ef3f87192cf02ed18779aa3d10bbf89295781454528d7aa765b2a` |
+| **SHA-256** | `92f02ee41f42df95798228f014d3ce2ce42ec3ade1c8ff05cb04f05711d35a70` |
 | **Download** | [Koi NNUEs release hub](https://github.com/nhatquang1701/Koi/releases/tag/koi-nnues) |
-| **Strength delta** | **+16.72 Elo** (`1+0` SPRT `520g` accept, 95% CI `[+4.52, +28.96]`, `LLR +3.027`, Penta `[0, 29, 180, 48, 3]` with zero `0-2` losses, White `50.38%` / Black `54.23%`, positive in middlegame and endgame, `0` anomalies) and **+30.48 Elo** (`200ms` `160g`) over the previous v11 official network `koi-v11-hm10-h256-l16-l216-70m-sf19.nnue` |
+| **Strength delta** | **+7.53 Elo** (`1+0` `600g`, 95% CI `[-4.07, +19.15]`, `LLR +0.722`, Penta `[2, 37, 210, 48, 3]`, paired color diff `+6.5` pts White / `+6.5` pts Black, `vlong>=200` endgames `+17` net wins, `+0.031` ply deeper, `0.0%` NPS tax, `0` anomalies) and **+13.03 Elo** (`200ms` `160g`; `760g` combined `+8.69 Elo`) over the previous v11 official network `koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue` (trained on 65.3M Lichess quiet SF19 `n10k` + 6.70M Koi self-play SF19 `n10k` positions) |
 
 ## Historical Milestone: First Official Network (v7, 2026-10-25)
 

@@ -55,7 +55,7 @@ with one color and one derived seed, so the match is refused instead of
 silently repeating a game.
 
 .EXAMPLE
-pwsh -NoProfile -File tools/nnue/net_match.ps1 -NnueNet artifacts/networks/koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue -OpponentNet artifacts/networks/koi-v11-hm10-h256-l16-l216-70m-sf19.nnue -TimeControl '1+0' -Games 200
+pwsh -NoProfile -File tools/nnue/net_match.ps1 -NnueNet artifacts/networks/koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue -OpponentNet artifacts/networks/koi-v11-hm10-h256-l16-l216-70m-sf19.nnue -TimeControl '1+0' -Games 200
 #>
 
 param(

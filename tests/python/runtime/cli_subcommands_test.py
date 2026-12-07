@@ -446,6 +446,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 (
                     candidate
                     for candidate in (
+                        ROOT / "artifacts" / "networks" / "koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue",
                         ROOT / "artifacts" / "networks" / "koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue",
                         ROOT / "artifacts" / "networks" / "koi-v11-hm10-h256-l16-l216-70m-sf19.nnue",
                         ROOT / "artifacts" / "networks" / "koi-v10-hm10-h256-l16-res-58m-sf19.nnue",
@@ -551,6 +552,7 @@ class CliSubcommandsTest(unittest.TestCase):
             for candidate in (
                 self.engine.parent / "koi.nnue",
                 self.engine.parent / "nnue" / "koi.nnue",
+                ROOT / "artifacts" / "networks" / "koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue",
                 ROOT / "artifacts" / "networks" / "koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue",
                 ROOT / "artifacts" / "networks" / "koi-v11-hm10-h256-l16-l216-70m-sf19.nnue",
                 ROOT / "artifacts" / "networks" / "koi-v10-hm10-h256-l16-res-58m-sf19.nnue",
@@ -711,6 +713,7 @@ class CliSubcommandsTest(unittest.TestCase):
             for candidate in (
                 self.engine.parent / "koi.nnue",
                 self.engine.parent / "nnue" / "koi.nnue",
+                ROOT / "artifacts" / "networks" / "koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue",
                 ROOT / "artifacts" / "networks" / "koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue",
                 ROOT / "artifacts" / "networks" / "koi-v11-hm10-h256-l16-l216-70m-sf19.nnue",
                 ROOT / "artifacts" / "networks" / "koi-v10-hm10-h256-l16-res-58m-sf19.nnue",
