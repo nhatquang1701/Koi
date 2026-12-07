@@ -864,7 +864,8 @@ enum class NnueArchitectureStyle {
         version == kKoiNnueHalfkaHmV10FormatVersion ||
         version == kKoiNnueHalfkaHmV11FormatVersion ||
         version == kKoiNnueHalfkaHmV12FormatVersion ||
-        version == kKoiNnueHalfkaHmV13FormatVersion;
+        version == kKoiNnueHalfkaHmV13FormatVersion ||
+        version == kKoiNnueHalfkaHm32V14FormatVersion;
 }
 
 void append_nnue_architecture(std::string& buffer, const NnueManifest& manifest,
@@ -899,7 +900,8 @@ void append_nnue_architecture(std::string& buffer, const NnueManifest& manifest,
         if (verbose) {
             buffer.push_back(')');
         }
-    } else if (manifest.version == kKoiNnueHalfkaHmV11FormatVersion) {
+    } else if (manifest.version == kKoiNnueHalfkaHmV11FormatVersion ||
+               manifest.version == kKoiNnueHalfkaHm32V14FormatVersion) {
         buffer += times_two;
         buffer += arrow;
         append_int(buffer, manifest.layer_sizes[2]);

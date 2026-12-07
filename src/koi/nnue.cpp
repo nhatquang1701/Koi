@@ -38,6 +38,7 @@ using detail::infer_network_sparse_v9;
 using detail::infer_network_sparse_v10;
 using detail::is_halfka_dual_v4;
 using detail::is_halfka_hm_v9;
+using detail::is_halfka_hm32_v14;
 using detail::is_halfka_king_bucket_v1;
 using detail::output_bucket_for_pieces;
 using detail::piece_count_bucket;
@@ -122,7 +123,21 @@ NnueWorker::NnueWorker(std::shared_ptr<const NnueNetwork> weights,
         dual_v4_ = dual_v4;
         halfka_hm_v9_ = hm_v9;
         halfka_hm_v10_ = hm_v10;
+        halfka_hm32_ = is_halfka_hm32_v14(weights_->manifest);
     }
+}
+
+std::size_t NnueWorker::finny_slot_for_square(
+    const Square king_sq, const Color perspective) const noexcept {
+    if (halfka_hm32_) {
+        return EvaluationFeatureExtractor::halfka_hm32_v1_finny_slot_for_square(
+            king_sq, perspective);
+    }
+    if (halfka_hm_v9_ || halfka_hm_v10_) {
+        return EvaluationFeatureExtractor::halfka_hm_v2_finny_slot_for_square(
+            king_sq, perspective);
+    }
+    return EvaluationFeatureExtractor::halfka_king_bucket_for_square(king_sq, perspective);
 }
 
 void NnueWorker::ensure_accumulator_storage() {
@@ -159,9 +174,12 @@ int NnueWorker::evaluate(const EvaluationFeatures& features, const Color perspec
     int score = 0;
     if (use_hm_v9 || use_hm_v10) {
         const Color mover = features.position.side_to_move;
-        const NnueSparseFeaturesV4 own =
+        const bool use_hm32 = is_halfka_hm32_v14(weights_->manifest);
+        const NnueSparseFeaturesV4 own = use_hm32 ?
+            EvaluationFeatureExtractor::encode_sparse_v14(features, mover) :
             EvaluationFeatureExtractor::encode_sparse_v9(features, mover);
-        const NnueSparseFeaturesV4 opp =
+        const NnueSparseFeaturesV4 opp = use_hm32 ?
+            EvaluationFeatureExtractor::encode_sparse_v14(features, opposite(mover)) :
             EvaluationFeatureExtractor::encode_sparse_v9(features, opposite(mover));
         score = use_hm_v10 ?
             infer_network_sparse_v10(
@@ -295,7 +313,6 @@ KOI_NNUE_NOINLINE int NnueWorker::evaluate_state_fallback_impl(
         if (!threat) {
             const ExchangeSnapshot snap = state.exchange_snapshot();
             const auto& bbs = *snap.piece_bitboards;
-            const bool hm_v2 = halfka_hm_v9_ || halfka_hm_v10_;
             for (std::size_t index = 0; index < kIncrementalPerspectives; ++index) {
                 const Color real = index == 0U ? Color::white : Color::black;
                 const std::size_t color_idx = real == Color::white ? 0U : 1U;
@@ -304,9 +321,7 @@ KOI_NNUE_NOINLINE int NnueWorker::evaluate_state_fallback_impl(
                 const Square king_sq = king_bb != 0 ?
                     Square::from_index(static_cast<std::uint8_t>(std::countr_zero(king_bb))) :
                     Square{};
-                const std::size_t bucket = hm_v2 ?
-                    EvaluationFeatureExtractor::halfka_hm_v2_finny_slot_for_square(king_sq, real) :
-                    EvaluationFeatureExtractor::halfka_king_bucket_for_square(king_sq, real);
+                const std::size_t bucket = finny_slot_for_square(king_sq, real);
                 refresh_finny_bucket_v4(
                     bbs, real, bucket, scratch_values_[index].data(),
                     halfka_hm_psqt_ ? scratch_psqt_data(index) : nullptr);
@@ -472,7 +487,6 @@ int NnueWorker::evaluate_state_impl(const GameState& state, const Color perspect
     } else {
         const ExchangeSnapshot snap = state.exchange_snapshot();
         const auto& bbs = *snap.piece_bitboards;
-        const bool hm_v2 = halfka_hm_v9_ || halfka_hm_v10_;
         for (std::size_t index = 0; index < kIncrementalPerspectives; ++index) {
             const Color real = index == 0U ? Color::white : Color::black;
             const std::size_t color_idx = real == Color::white ? 0U : 1U;
@@ -481,9 +495,7 @@ int NnueWorker::evaluate_state_impl(const GameState& state, const Color perspect
             const Square king_sq = king_bb != 0 ?
                 Square::from_index(static_cast<std::uint8_t>(std::countr_zero(king_bb))) :
                 Square{};
-            const std::size_t bucket_idx = hm_v2 ?
-                EvaluationFeatureExtractor::halfka_hm_v2_finny_slot_for_square(king_sq, real) :
-                EvaluationFeatureExtractor::halfka_king_bucket_for_square(king_sq, real);
+            const std::size_t bucket_idx = finny_slot_for_square(king_sq, real);
             refresh_finny_bucket_v4_impl<std::int16_t>(
                 bbs, real, bucket_idx, scratch_values_16_data(index),
                 halfka_hm_psqt_ ? scratch_psqt_data(index) : nullptr);
@@ -583,14 +595,22 @@ void NnueWorker::ensure_incremental_storage() {
     halfka_hm_v9_ = is_halfka_hm_v9(weights_->manifest);
     halfka_hm_v10_ = uses_halfka_hm_residual(weights_->manifest);
     halfka_hm_psqt_ = uses_halfka_hm_psqt(weights_->manifest);
+    halfka_hm32_ = is_halfka_hm32_v14(weights_->manifest);
     if (!int16_safe_known_) {
         int16_safe_ = compute_int16_accumulator_safe(*weights_);
         int16_safe_known_ = true;
     } else if (threat_features_) {
         int16_safe_ = false;
     }
-    const std::size_t finny_slots =
-        (halfka_hm_v9_ || halfka_hm_v10_) ? kNnueFinnyBucketCapacity : kNnueKingBucketCount;
+    const std::size_t finny_slots = halfka_hm32_ ?
+        kNnueHalfkaHm32V1FinnyBucketCount :
+        ((halfka_hm_v9_ || halfka_hm_v10_) ? kNnueHalfkaHmV2FinnyBucketCount : kNnueKingBucketCount);
+    finny_slots_ = finny_slots;
+    if (!threat_features_) {
+        finny_bitboards_.assign(kIncrementalPerspectives * finny_slots_, FinnyBitboards{});
+    } else {
+        finny_bitboards_.clear();
+    }
     const std::size_t slot_entries = kIncrementalSlotCount * hidden_units_;
     if (halfka_hm_psqt_) {
         psqt_slot_stride_ = kIncrementalSlotCount * kKoiNnueOutputBucketCount;
@@ -770,7 +790,7 @@ void NnueWorker::refresh_finny_bucket_v4_impl(
                 accumulate_hidden_sparse_scalar(*weights_, active, cached_span);
             }
         }
-        finny_bitboards_[index][bucket] = current_bbs;
+        finny_bitboards_[index * finny_slots_ + bucket] = current_bbs;
         finny_valid_[index][bucket] = 1;
         std::copy_n(cached_sums, hidden_units_, target_sums);
         if (target_psqt != nullptr) {
@@ -781,7 +801,7 @@ void NnueWorker::refresh_finny_bucket_v4_impl(
         return;
     }
 
-    auto& cached_bbs = finny_bitboards_[index][bucket];
+    auto& cached_bbs = finny_bitboards_[index * finny_slots_ + bucket];
     std::array<std::uint16_t, 64> removed;
     std::array<std::uint16_t, 64> added;
     std::size_t removed_count = 0;
@@ -925,9 +945,7 @@ void NnueWorker::refresh_slot_perspective_v4_finny(const GameState& state,
     const Square king_sq = king_bb != 0 ?
         Square::from_index(static_cast<std::uint8_t>(std::countr_zero(king_bb))) :
         Square{};
-    const std::size_t bucket = (halfka_hm_v9_ || halfka_hm_v10_) ?
-        EvaluationFeatureExtractor::halfka_hm_v2_finny_slot_for_square(king_sq, perspective) :
-        EvaluationFeatureExtractor::halfka_king_bucket_for_square(king_sq, perspective);
+    const std::size_t bucket = finny_slot_for_square(king_sq, perspective);
     refresh_finny_bucket_v4(
         bbs, perspective, bucket,
         slot_values_[index].data() + slot * hidden_units_);
@@ -2332,12 +2350,8 @@ void NnueWorker::on_make_move_with_key(const GameState& child, const MoveMetadat
         const PieceType moving = metadata.moving_piece;
         if (moving == PieceType::king) {
             const std::size_t mover_idx = mover == Color::white ? 0U : 1U;
-            slot_buckets_[mover_idx][child_idx] = static_cast<std::uint8_t>(
-                (halfka_hm_v9_ || halfka_hm_v10_) ?
-                    EvaluationFeatureExtractor::halfka_hm_v2_finny_slot_for_square(
-                        metadata.move.to(), mover) :
-                    EvaluationFeatureExtractor::halfka_king_bucket_for_square(
-                        metadata.move.to(), mover));
+            slot_buckets_[mover_idx][child_idx] =
+                static_cast<std::uint8_t>(finny_slot_for_square(metadata.move.to(), mover));
             slot_buckets_[1U - mover_idx][child_idx] =
                 slot_buckets_[1U - mover_idx][from_slot];
         } else {

@@ -106,6 +106,7 @@ nav:
       - Security Policy: SECURITY.md
   - Releases:
       - Documentation Map: docs/overview.md
+      - Versioning Policy: docs/VERSIONING.md
       - Latest (v1.2.0): docs/releases/v1.2.0.md
       - Release History:
           - v1.1.6: docs/releases/v1.1.6.md

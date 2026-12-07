@@ -332,6 +332,9 @@ struct NnueTensorLayout {
 }
 
 [[nodiscard]] bool manifest_feature_set_matches(const NnueManifest& manifest) noexcept {
+    if (detail::is_halfka_hm32_v14(manifest)) {
+        return manifest.feature_set == kKoiNnueHalfkaHm32V1FeatureSet;
+    }
     if (detail::uses_halfka_hm_v2(manifest)) {
         return manifest.feature_set == kKoiNnueHalfkaHmV2FeatureSet;
     }
@@ -370,6 +373,7 @@ struct NnueTensorLayout {
         case kKoiNnueHalfkaHmV11FormatVersion:
         case kKoiNnueHalfkaHmV12FormatVersion:
         case kKoiNnueHalfkaHmV13FormatVersion:
+        case kKoiNnueHalfkaHm32V14FormatVersion:
             return true;
         default:
             return false;
@@ -395,14 +399,20 @@ struct NnueTensorLayout {
 
 [[nodiscard]] std::optional<NnueError> validate_halfka_hm_manifest(const NnueManifest& manifest) {
     const std::uint32_t hidden_units = manifest.layer_sizes[1];
-    const bool base_dims_ok = manifest.layer_sizes[0] == kKoiNnueHalfkaHmV2FeatureCount &&
+    const bool is_hm32 = detail::is_halfka_hm32_v14(manifest);
+    const std::uint32_t expected_inputs =
+        is_hm32 ? kKoiNnueHalfkaHm32V1FeatureCount : kKoiNnueHalfkaHmV2FeatureCount;
+    const std::string_view expected_feature_set =
+        is_hm32 ? kKoiNnueHalfkaHm32V1FeatureSet : kKoiNnueHalfkaHmV2FeatureSet;
+    const bool base_dims_ok = manifest.layer_sizes[0] == expected_inputs &&
         manifest.layer_sizes[2] == kKoiNnueOutputBucketCount &&
         is_valid_even_hidden_units(hidden_units);
 
     if (detail::uses_halfka_hm_v11_l2(manifest)) {
-        if (manifest.feature_set != kKoiNnueHalfkaHmV2FeatureSet) {
+        if (manifest.feature_set != expected_feature_set) {
             return make_error(NnueErrorCode::unsupported_feature_set,
-                              "NNUE v11/v12/v13 requires the halfka-hm-v2 feature set");
+                              is_hm32 ? "NNUE v14 requires the halfka-hm32-v1 feature set" :
+                                        "NNUE v11/v12/v13 requires the halfka-hm-v2 feature set");
         }
         if (!base_dims_ok ||
             !is_valid_layer_units(detail::halfka_v11_l1_units(manifest),
@@ -411,8 +421,11 @@ struct NnueTensorLayout {
                                   kKoiNnueMinimumL2Units, kKoiNnueMaximumL2Units, 4U)) {
             return make_error(
                 NnueErrorCode::invalid_dimensions,
-                "NNUE v11/v12/v13 layer manifest must be 7680 inputs, even hidden units in [32, 8192], "
-                "8 output buckets, and packed L1/L2 units in [8, 128] divisible by 4");
+                is_hm32 ?
+                    "NNUE v14 layer manifest must be 24576 inputs, even hidden units in [32, 8192], "
+                    "8 output buckets, and packed L1/L2 units in [8, 128] divisible by 4" :
+                    "NNUE v11/v12/v13 layer manifest must be 7680 inputs, even hidden units in [32, 8192], "
+                    "8 output buckets, and packed L1/L2 units in [8, 128] divisible by 4");
         }
         return std::nullopt;
     }
@@ -594,7 +607,7 @@ namespace {
             network.output_shift != 0 || network.l1_shift != 0 || network.l1_diff_shift != 0) {
             return make_error(
                 NnueErrorCode::malformed_manifest,
-                "NNUE v9/v10/v11/v12 must carry valid qa/qb/eval_scale and zero shift fields");
+                "NNUE v9..v14 must carry valid qa/qb/eval_scale and zero shift fields");
         }
     } else if (detail::uses_halfka_threat_features(network.manifest)) {
         if (network.hidden_shift > kKoiNnueMaximumShift ||
@@ -750,7 +763,7 @@ struct NnueScaleMetadata {
     if (detail::uses_halfka_hm_v2(manifest)) {
         if (container.size() - offset < 4) {
             return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
-                                              "NNUE v9/v10/v11/v12 scale metadata is truncated"));
+                                              "NNUE v9..v14 scale metadata is truncated"));
         }
         meta.qa = container[offset++];
         meta.qb = container[offset++];
@@ -758,7 +771,7 @@ struct NnueScaleMetadata {
             meta.qa == 0 || meta.qb == 0 || meta.eval_scale == 0 ||
             meta.eval_scale > kKoiNnueMaximumEvalScale) {
             return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
-                                              "NNUE v9/v10/v11/v12 qa/qb/eval_scale is invalid"));
+                                              "NNUE v9..v14 qa/qb/eval_scale is invalid"));
         }
         return meta;
     }

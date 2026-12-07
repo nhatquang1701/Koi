@@ -18,6 +18,8 @@ inline constexpr std::string_view kNnueHalfkaThreatV5FeatureSet =
     "halfka-king-bucket-v1+threat-pairs-v1";
 inline constexpr std::string_view kNnueHalfkaHmV2FeatureSet =
     "halfka-hm-v2";
+inline constexpr std::string_view kNnueHalfkaHm32V1FeatureSet =
+    "halfka-hm32-v1";
 
 inline constexpr std::size_t kNnuePieceSquareV1FeatureCount = 768;
 inline constexpr std::size_t kNnueKingContextFeatureCount = 128;
@@ -41,7 +43,17 @@ inline constexpr std::size_t kNnueHalfkaKingBucketV1FeatureCount =
 inline constexpr std::size_t kNnueHalfkaHmV2KingBucketCount = 10;
 inline constexpr std::size_t kNnueHalfkaHmV2FeatureCount =
     kNnueHalfkaHmV2KingBucketCount * kNnueHalfkaKingBucketPiecePlaneCount * 64;
-inline constexpr std::size_t kNnueFinnyBucketCapacity = 20;
+inline constexpr std::size_t kNnueHalfkaHmV2FinnyBucketCount = 20;
+
+// halfka-hm32-v1: 32 horizontally-mirrored king buckets (one per mirrored king
+// square) x 12 piece planes x 64 squares = 24576 inputs.  The Finny cache
+// tracks each (bucket, mirror_bit) pair separately, requiring 64 slots per
+// perspective.
+inline constexpr std::size_t kNnueHalfkaHm32V1KingBucketCount = 32;
+inline constexpr std::size_t kNnueHalfkaHm32V1FeatureCount =
+    kNnueHalfkaHm32V1KingBucketCount * kNnueHalfkaKingBucketPiecePlaneCount * 64;
+inline constexpr std::size_t kNnueHalfkaHm32V1FinnyBucketCount = 64;
+inline constexpr std::size_t kNnueFinnyBucketCapacity = kNnueHalfkaHm32V1FinnyBucketCount;
 
 // threat-pairs-v1: attack relations, bucketed by the own-king bucket.  Every
 // attack relation in the position (either colour attacking the other)
@@ -141,6 +153,10 @@ public:
         const EvaluationFeatures&, Color perspective) noexcept;
     [[nodiscard]] static NnueSparseFeaturesV4 encode_sparse_v9(
         const EvaluationFeatures&) noexcept;
+    [[nodiscard]] static NnueSparseFeaturesV4 encode_sparse_v14(
+        const EvaluationFeatures&, Color perspective) noexcept;
+    [[nodiscard]] static NnueSparseFeaturesV4 encode_sparse_v14(
+        const EvaluationFeatures&) noexcept;
     // threat-pairs-v1 alone, and the combined v5 list (group A then group B,
     // sorted).  Both take a real-color perspective, like encode_sparse_v4.
     [[nodiscard]] static NnueSparseFeaturesThreatV1 encode_sparse_threat_v1(
@@ -221,6 +237,29 @@ public:
     [[nodiscard]] static constexpr std::size_t halfka_hm_v2_finny_slot_for_square(
         const Square king_square, const Color perspective) noexcept {
         const std::size_t bucket = halfka_hm_v2_king_bucket_for_square(king_square, perspective);
+        const std::size_t mirror_bit =
+            halfka_hm_v2_horizontal_mirror(king_square, perspective) != 0U ? 1U : 0U;
+        return bucket * 2U + mirror_bit;
+    }
+
+    // halfka-hm32-v1: 32 horizontally-mirrored king buckets (one per mirrored
+    // king square) + 1-bit horizontal mirror flag in finny_slot = bucket * 2 + mirror_bit.
+    [[nodiscard]] static constexpr std::size_t halfka_hm32_v1_king_bucket_for_square(
+        const Square king_square, const Color perspective) noexcept {
+        if (king_square.index() >= Square::kInvalid) {
+            return 0U;
+        }
+        const std::size_t ksq_v = perspective == Color::white ?
+            king_square.index() : (king_square.index() ^ 56U);
+        const std::size_t file = ksq_v & 7U;
+        const std::size_t file_0_3 = file >= 4U ? (file ^ 7U) : file;
+        const std::size_t rank = ksq_v >> 3U;
+        return rank * 4U + file_0_3;
+    }
+
+    [[nodiscard]] static constexpr std::size_t halfka_hm32_v1_finny_slot_for_square(
+        const Square king_square, const Color perspective) noexcept {
+        const std::size_t bucket = halfka_hm32_v1_king_bucket_for_square(king_square, perspective);
         const std::size_t mirror_bit =
             halfka_hm_v2_horizontal_mirror(king_square, perspective) != 0U ? 1U : 0U;
         return bucket * 2U + mirror_bit;

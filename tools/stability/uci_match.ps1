@@ -60,9 +60,9 @@ param(
 
     [string]$KoiOptionsJsonPath = '',
 
-    # Optional evaluator attestation. For nnue-v4/v5/v6/v8/v9/v10/v11/v12/v13 pass an existing
+    # Optional evaluator attestation. For nnue-v4..nnue-v14 pass an existing
     # network with -KoiEvalFile. Existing KoiOptions EvalFile remains supported.
-    [ValidateSet('classical', 'nnue-v4', 'nnue-v5', 'nnue-v6', 'nnue-v8', 'nnue-v9', 'nnue-v10', 'nnue-v11', 'nnue-v12', 'nnue-v13')]
+    [ValidateSet('classical', 'nnue-v4', 'nnue-v5', 'nnue-v6', 'nnue-v8', 'nnue-v9', 'nnue-v10', 'nnue-v11', 'nnue-v12', 'nnue-v13', 'nnue-v14')]
     [string]$KoiEvaluatorMode = 'classical',
 
     [string]$KoiEvalFile = '',
@@ -256,6 +256,7 @@ if (-not [string]::IsNullOrWhiteSpace($evalFileValue)) {
             'nnue-v11' { 11 }
             'nnue-v12' { 12 }
             'nnue-v13' { 13 }
+            'nnue-v14' { 14 }
         }
         if ($networkVersion -ne $expectedNetworkVersion) {
             throw "Koi EvalFile for '$KoiEvaluatorMode' does not contain NNUE v$expectedNetworkVersion."

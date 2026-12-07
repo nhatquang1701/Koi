@@ -125,6 +125,8 @@ void test_architectures_generate_deterministic_loadable_distinct_containers() {
     const auto v12_second = scratch.file("v12-second.nnue");
     const auto v13 = scratch.file("v13.nnue");
     const auto v13_second = scratch.file("v13-second.nnue");
+    const auto v14 = scratch.file("v14.nnue");
+    const auto v14_second = scratch.file("v14-second.nnue");
 
     koi::test::require(run_fixture("v4", &v4_first) == 0,
                        "v4 fixture generation should succeed");
@@ -154,6 +156,10 @@ void test_architectures_generate_deterministic_loadable_distinct_containers() {
                        "v13 fixture generation should succeed");
     koi::test::require(run_fixture("v13", &v13_second) == 0,
                        "repeated v13 fixture generation should succeed");
+    koi::test::require(run_fixture("v14", &v14) == 0,
+                       "v14 fixture generation should succeed");
+    koi::test::require(run_fixture("v14", &v14_second) == 0,
+                       "repeated v14 fixture generation should succeed");
 
     const auto v4_first_bytes = read_bytes(v4_first);
     const auto v4_second_bytes = read_bytes(v4_second);
@@ -169,6 +175,8 @@ void test_architectures_generate_deterministic_loadable_distinct_containers() {
     const auto v12_second_bytes = read_bytes(v12_second);
     const auto v13_bytes = read_bytes(v13);
     const auto v13_second_bytes = read_bytes(v13_second);
+    const auto v14_bytes = read_bytes(v14);
+    const auto v14_second_bytes = read_bytes(v14_second);
     koi::test::require(!v4_first_bytes.empty() && v4_first_bytes == v4_second_bytes,
                        "repeated v4 generation must produce identical bytes");
     koi::test::require(!v5_bytes.empty(), "v5 generation must produce bytes");
@@ -184,10 +192,13 @@ void test_architectures_generate_deterministic_loadable_distinct_containers() {
                        "repeated v12 generation must produce identical bytes");
     koi::test::require(!v13_bytes.empty() && v13_bytes == v13_second_bytes,
                        "repeated v13 generation must produce identical bytes");
+    koi::test::require(!v14_bytes.empty() && v14_bytes == v14_second_bytes,
+                       "repeated v14 generation must produce identical bytes");
     koi::test::require(v4_first_bytes != v5_bytes && v4_first_bytes != v9_bytes &&
                            v5_bytes != v9_bytes && v9_bytes != v10_bytes &&
                            v10_bytes != v11_bytes && v11_bytes != v12_bytes &&
-                           v12_bytes != v13_bytes && v11_bytes != v13_bytes,
+                           v12_bytes != v13_bytes && v11_bytes != v13_bytes &&
+                           v11_bytes != v14_bytes && v13_bytes != v14_bytes,
                        "v4, v5, v9, v10, v11, v12, and v13 fixture containers must have distinct identities");
 
     const auto loaded_v4 = koi::NnueLoader::load_file(v4_first);

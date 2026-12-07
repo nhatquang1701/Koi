@@ -21,7 +21,7 @@
 namespace {
 
 constexpr std::string_view kUsage =
-    "usage: koi-nnue-fixture --arch v4|v5|v9|v10|v11|v12|v13 --output <path>\n";
+    "usage: koi-nnue-fixture --arch v4|v5|v9|v10|v11|v12|v13|v14 --output <path>\n";
 constexpr std::uint32_t kV5HiddenUnits = 1'536;
 constexpr std::uint32_t kV5L1Units = 32;
 
@@ -119,9 +119,9 @@ std::optional<Arguments> parse_arguments(int argc, char** argv, std::string& err
         return std::nullopt;
     }
     if (*arch != "v4" && *arch != "v5" && *arch != "v9" && *arch != "v10" &&
-        *arch != "v11" && *arch != "v12" && *arch != "v13") {
+        *arch != "v11" && *arch != "v12" && *arch != "v13" && *arch != "v14") {
         error = "unsupported architecture '" + std::string(*arch) +
-                "' (expected v4, v5, v9, v10, v11, v12, or v13)";
+                "' (expected v4, v5, v9, v10, v11, v12, v13, or v14)";
         return std::nullopt;
     }
     return Arguments{*arch, std::move(*output)};
@@ -163,8 +163,10 @@ int main(int argc, char** argv) {
         network = koi::test::synthetic_network_v11();
     } else if (arguments->arch == "v12") {
         network = koi::test::synthetic_network_v12();
-    } else {
+    } else if (arguments->arch == "v13") {
         network = koi::test::synthetic_network_v13();
+    } else {
+        network = koi::test::synthetic_network_v14();
     }
     const auto encoded = koi::NnueLoader::serialize(network);
     if (!encoded.has_value()) {

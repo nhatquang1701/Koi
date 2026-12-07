@@ -100,6 +100,7 @@ python tools/docs/prepare_pages.py && mkdocs build --strict
 
 ## Engineering Rules
 
+- **Versioning:** Release numbers follow [Koi Modified Semantic Versioning](docs/VERSIONING.md) (`MAJOR` for generational strength milestones / architecture shifts / breaking changes, `MINOR` for notable verified strength gains or backwards-compatible features, `PATCH` for fixes and maintenance). Do not bump version pins in regular feature/fix PRs.
 - **Handshake stability:** Keep the UCI handshake output byte-identical unless a change intentionally updates it; update `tests/data/uci/handshake.txt`, tests, and documentation together.
 - **Protocol purity:** `stdout` is reserved exclusively for valid protocol output (`UciController` is the sole protocol writer), with exactly one legal `bestmove` emitted per search.
 - **Evaluator contract:** NNUE is the default and required boot evaluator; the clean classical evaluator is selectable via `EvalMode=hce` or `KOI_EVALUATOR=hce`.

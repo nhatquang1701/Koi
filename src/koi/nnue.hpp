@@ -73,12 +73,19 @@ inline constexpr std::uint32_t kKoiNnueHalfkaHmV12FormatVersion = 12;
 // antisymmetrically as `(own_psqt[bucket] - opp_psqt[bucket]) / 32`.
 inline constexpr std::uint32_t kKoiNnueHalfkaHmV13FormatVersion = 13;
 inline constexpr std::int32_t kKoiNnuePsqtQuantScale = 16;
+// Version 14 upgrades the v11 dual-L2 residual architecture from 10 king
+// buckets (`halfka-hm-v2`, 7680 inputs) to 32 horizontally-mirrored king
+// buckets (`halfka-hm32-v1`, 24576 inputs, one bucket per mirrored king
+// square), reusing the exact v11 SCReLU + L1 + dual-activation L2 head.
+inline constexpr std::uint32_t kKoiNnueHalfkaHm32V14FormatVersion = 14;
 inline constexpr std::uint32_t kKoiNnueHalfkaKingBucketV1FeatureCount =
     static_cast<std::uint32_t>(kNnueHalfkaKingBucketV1FeatureCount);
 inline constexpr std::uint32_t kKoiNnueHalfkaThreatV5FeatureCount =
     static_cast<std::uint32_t>(kNnueHalfkaThreatV5FeatureCount);
 inline constexpr std::uint32_t kKoiNnueHalfkaHmV2FeatureCount =
     static_cast<std::uint32_t>(kNnueHalfkaHmV2FeatureCount);
+inline constexpr std::uint32_t kKoiNnueHalfkaHm32V1FeatureCount =
+    static_cast<std::uint32_t>(kNnueHalfkaHm32V1FeatureCount);
 inline constexpr std::uint32_t kKoiNnueOutputBucketCount = 8;
 inline constexpr std::uint32_t kKoiNnueMinimumHiddenUnits = 32;
 inline constexpr std::uint32_t kKoiNnueMaximumHiddenUnits = 8192;
@@ -97,6 +104,8 @@ inline constexpr std::string_view kKoiNnueHalfkaThreatV5FeatureSet =
     kNnueHalfkaThreatV5FeatureSet;
 inline constexpr std::string_view kKoiNnueHalfkaHmV2FeatureSet =
     kNnueHalfkaHmV2FeatureSet;
+inline constexpr std::string_view kKoiNnueHalfkaHm32V1FeatureSet =
+    kNnueHalfkaHm32V1FeatureSet;
 inline constexpr std::uint32_t kKoiNnueFeatureCount =
     static_cast<std::uint32_t>(kNnuePieceSquareV1FeatureCount);
 inline constexpr std::uint32_t kKoiNnuePieceSquareKingPawnV2FeatureCount =
@@ -396,12 +405,16 @@ private:
     std::uint8_t scratch_pieces_ = 0;
     std::uint64_t scratch_key_ = 0;
     bool scratch_valid_ = false;
-    // Finny Table for HalfKA v4/v9 king-bucket refreshes: caches the accumulator
-    // sums and 12 piece bitboards per (perspective, finny_slot).
+    // Finny Table for HalfKA v4/v9+/v14 king-bucket refreshes: caches the
+    // accumulator sums and 12 piece bitboards per (perspective, finny_slot).
+    // Bitboards are allocated on demand in `ensure_incremental_storage()` so
+    // one-shot `NnueEvaluator::evaluate()` calls keep a small stack footprint.
+    using FinnyBitboards = std::array<std::array<std::uint64_t, 7>, 2>;
+    [[nodiscard]] std::size_t finny_slot_for_square(Square king_sq,
+                                                    Color perspective) const noexcept;
     std::array<std::vector<std::int32_t>, kIncrementalPerspectives> finny_values_;
-    std::array<std::array<std::array<std::array<std::uint64_t, 7>, 2>, kNnueFinnyBucketCapacity>,
-               kIncrementalPerspectives>
-        finny_bitboards_{};
+    std::vector<FinnyBitboards> finny_bitboards_;
+    std::size_t finny_slots_ = 0;
     std::array<std::array<std::uint8_t, kNnueFinnyBucketCapacity>, kIncrementalPerspectives>
         finny_valid_{};
     // v5 group B sets, flattened per perspective as slot * capacity entries.
@@ -417,6 +430,7 @@ private:
     bool halfka_hm_v9_ = false;
     bool halfka_hm_v10_ = false;
     bool halfka_hm_psqt_ = false;
+    bool halfka_hm32_ = false;
     bool overflow_safe_known_ = false;
     bool overflow_safe_ = false;
     bool int16_safe_known_ = false;

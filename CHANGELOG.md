@@ -2,7 +2,7 @@
 
 All notable changes to **Koi** are documented in this file.
 
-The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Koi adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Koi follows [Koi Modified Semantic Versioning](docs/VERSIONING.md).
 
 ## [Unreleased]
 
@@ -11,6 +11,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Default branch rename (`koi-engine` → `main`):** Renamed the default repository and documentation deployment branch from `koi-engine` to `main`.
 
 ### Added
+- **Koi Modified Semantic Versioning policy ([`docs/VERSIONING.md`](docs/VERSIONING.md)):** Defined chess-engine-adapted `MAJOR.MINOR.PATCH` rules combining playing-strength milestones, architecture shifts, compatibility guarantees, and independent NNUE container/asset versioning.
+- **NNUE v14 (`halfka-hm32-v1`, 32 horizontally-mirrored king buckets, 24,576 inputs) container, Finny, & tooling support:** Added `v14` (`24576 -> H x 2 -> 8` + dual-L2 residual head) container serialization/validation, on-demand dynamic Finny bitboard storage (64 slots per perspective for `v14`, saving 4.4 KiB stack on one-shot evaluations), full AVX2 / ARM64 NEON / scalar reuse of `v11` SIMD head kernels, `koi nnue` / `eval` / `nnue_info.py` inspection, `koi-nnue-fixture --arch v14`, and `nnue-v14` harness attestation.
 - **NNUE v11 & v12 (`halfka-hm-v2`, dual-activation L2 & wide-head) container, SIMD, & tooling support:** Added `v11` (dual-activation `[h1_sq, h1_c]` `7680->256x2->16->16->8`, promoted `koi-v11-hm10-h256-l16-l216-70m-sf19.nnue` at `+10.43 Elo` in `600`-game `1+0` SPRT over v10) and `v12` container serialization/validation, AVX2 / ARM64 NEON (`SDOT` transposed + register-resident) / scalar kernels, `koi nnue` / `nnue_info.py` inspection, `koi-nnue-fixture --arch v11|v12`, and `nnue-v11`/`nnue-v12` harness attestation across `uci_match.ps1`, `net_match.ps1`, `elo_estimate.py`, `stockfish_match.py`, `validate_release_candidate_games.py`, and `Makefile`.
 - **NNUE v10 residual SCReLU (`halfka-hm-v2`, skip + L1 residual head) container & SIMD support:** Added `v10` container serialization/validation, AVX2 / ARM64 NEON (`SDOT` + fallback) / scalar inference kernels, `NnueWorker` Finny/lazy score-only integration, `koi nnue` / `nnue_info.py` inspection, `koi-nnue-fixture --arch v10`, and `nnue-v10` harness attestation across `uci_match.ps1`, `net_match.ps1`, `elo_estimate.py`, `stockfish_match.py`, and `validate_release_candidate_games.py`.
 - **Official NNUE v9 (`halfka-hm-v2`, 10-bucket horizontal-mirror 256×2 SCReLU)** with 20-slot Finny king-bucket cache, AVX-512 / AVX2 / NEON fused kernels, and multi-stage Bullet training (`+180+ Elo` over v7 `h128`).

@@ -23,5 +23,8 @@ namespace koi::test {
 [[nodiscard]] NnueNetwork synthetic_network_v13(std::uint32_t hidden_units = 64,
                                                 std::uint32_t l1_units = 16,
                                                 std::uint32_t l2_units = 16);
+[[nodiscard]] NnueNetwork synthetic_network_v14(std::uint32_t hidden_units = 64,
+                                                std::uint32_t l1_units = 16,
+                                                std::uint32_t l2_units = 16);
 
 } // namespace koi::test

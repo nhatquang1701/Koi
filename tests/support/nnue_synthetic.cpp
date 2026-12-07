@@ -332,4 +332,20 @@ NnueNetwork synthetic_network_v13(const std::uint32_t hidden_units,
     return network;
 }
 
+NnueNetwork synthetic_network_v14(const std::uint32_t hidden_units,
+                                  const std::uint32_t l1_units,
+                                  const std::uint32_t l2_units) {
+    NnueNetwork network = synthetic_network_v11(hidden_units, l1_units, l2_units);
+    network.manifest.version = kKoiNnueHalfkaHm32V14FormatVersion;
+    network.manifest.feature_set = std::string(kKoiNnueHalfkaHm32V1FeatureSet);
+    network.manifest.layer_sizes[0] = kKoiNnueHalfkaHm32V1FeatureCount;
+    network.feature_weights.resize(
+        static_cast<std::size_t>(kKoiNnueHalfkaHm32V1FeatureCount) * hidden_units);
+    for (std::size_t index = 0; index < network.feature_weights.size(); ++index) {
+        network.feature_weights[index] =
+            static_cast<std::int16_t>(static_cast<int>((index * 37U + 11U) % 31U) - 15);
+    }
+    return network;
+}
+
 } // namespace koi::test
