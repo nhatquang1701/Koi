@@ -1657,22 +1657,27 @@ struct SerialIterationOutcome {
     return 0;
 }
 
-void run_serial_driver(RunnerContext& ctx) {
-    auto context_storage = std::make_unique<SearchContext>(
-        *ctx.evaluator, *ctx.table, ctx.time_manager, ctx.session->stop_requested(),
-        nullptr, ctx.evaluator_mutex, &ctx.legal_moves, true,
-        ctx.options.quiet_history_side_hook, ctx.tablebase_binding, ctx.root_side,
-        ctx.options.contempt_cp);
-    SearchContext& context = *context_storage;
-    context.profile_enabled = static_cast<bool>(ctx.sink.on_profile);
+[[nodiscard]] bool should_begin_driver_iteration(
+    RunnerContext& ctx, SearchContext& context, const int depth,
+    int& maximum_depth, bool& unbounded) noexcept {
+    ctx.apply_ponderhit_conversion(context, maximum_depth, unbounded);
+    if (!unbounded && depth > maximum_depth) {
+        return false;
+    }
+    // Let the deadline trim the last iteration instead of a 2x cost
+    // estimate: a partially searched deeper root can already contain a
+    // better move, which is adopted on interruption below.
+    if (!unbounded && !ctx.time_manager.should_start_next_iteration(
+            std::chrono::milliseconds{1})) {
+        return false;
+    }
+    return true;
+}
 
-    // The loop below records the depth and principal variation being searched
-    // so interim publications can report the in-flight iteration instead of
-    // only the last completed one.
-    int in_flight_depth = 0;
-    PrincipalVariation pv;
-    IterationProfiler profiler(
-        context, ctx.sink, ctx.started, ctx.options.interim_report_interval);
+void configure_serial_context(RunnerContext& ctx, SearchContext& context,
+                              int& in_flight_depth, PrincipalVariation& pv,
+                              IterationProfiler& profiler) {
+    context.profile_enabled = static_cast<bool>(ctx.sink.on_profile);
     if (ctx.options.interim_report_interval.count() > 0) {
         // Interim progress publisher for long iterations. Only this
         // runner-thread context gets the probe; LazySMP helpers and
@@ -1708,6 +1713,25 @@ void run_serial_driver(RunnerContext& ctx) {
         ctx.budget.requested_short_timed_fallback ||
         (ctx.limits.movetime.has_value() &&
          *ctx.limits.movetime < kShortTimedFallbackMinimum && !ctx.root.in_check());
+}
+
+void run_serial_driver(RunnerContext& ctx) {
+    auto context_storage = std::make_unique<SearchContext>(
+        *ctx.evaluator, *ctx.table, ctx.time_manager, ctx.session->stop_requested(),
+        nullptr, ctx.evaluator_mutex, &ctx.legal_moves, true,
+        ctx.options.quiet_history_side_hook, ctx.tablebase_binding, ctx.root_side,
+        ctx.options.contempt_cp);
+    SearchContext& context = *context_storage;
+
+    // The loop below records the depth and principal variation being searched
+    // so interim publications can report the in-flight iteration instead of
+    // only the last completed one.
+    int in_flight_depth = 0;
+    PrincipalVariation pv;
+    IterationProfiler profiler(
+        context, ctx.sink, ctx.started, ctx.options.interim_report_interval);
+    configure_serial_context(ctx, context, in_flight_depth, pv, profiler);
+
     context.ordering.order(ctx.root, ctx.legal_moves, std::nullopt, 0);
     ctx.result.best_move = ctx.legal_moves.front().move;
     bool used_short_fallback = apply_serial_pre_search_fallback(ctx, context);
@@ -1719,18 +1743,8 @@ void run_serial_driver(RunnerContext& ctx) {
     for (int depth = 1;; depth = depth < maximum_depth ? depth + 1 : maximum_depth) {
         in_flight_depth = depth;
         pv.clear();
-        ctx.apply_ponderhit_conversion(context, maximum_depth, unbounded);
-        if (!unbounded && depth > maximum_depth) {
-            break;
-        }
-        // Let the deadline trim the last iteration instead of a 2x cost
-        // estimate: a partially searched deeper root can already contain a
-        // better move, which is adopted on interruption below.
-        if (!unbounded && !ctx.time_manager.should_start_next_iteration(
-                std::chrono::milliseconds{1})) {
-            break;
-        }
-        if (context.interrupted()) {
+        if (!should_begin_driver_iteration(ctx, context, depth, maximum_depth, unbounded) ||
+            context.interrupted()) {
             break;
         }
         if (ctx.lazy_pool) {
@@ -2549,15 +2563,8 @@ void run_parallel_driver(RunnerContext& ctx) {
 
     for (int depth = 1;; depth = depth < maximum_depth ? depth + 1 : maximum_depth) {
         in_flight_depth = depth;
-        ctx.apply_ponderhit_conversion(root_context, maximum_depth, unbounded);
-        if (!unbounded && depth > maximum_depth) {
-            break;
-        }
-        if (!unbounded && !ctx.time_manager.should_start_next_iteration(
-                std::chrono::milliseconds{1})) {
-            break;
-        }
-        if (ctx.session->stop_requested().load(std::memory_order_relaxed) ||
+        if (!should_begin_driver_iteration(ctx, root_context, depth, maximum_depth, unbounded) ||
+            ctx.session->stop_requested().load(std::memory_order_relaxed) ||
             ctx.time_manager.should_stop(root_context.visited_nodes())) {
             break;
         }

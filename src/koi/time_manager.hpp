@@ -71,6 +71,15 @@ private:
     void apply_score_and_aspiration_scaling(std::uint64_t& scale_permille) const noexcept;
     void apply_conversion_and_savings_scaling(std::uint64_t& scale_permille) const noexcept;
     void update_optimum_budget() noexcept;
+    void reset_observations() noexcept;
+    void publish_controls(std::int64_t start_ns, std::int64_t next_budget_ms) noexcept;
+    void configure_movetime_budget(std::uint8_t speed_percent, std::uint32_t move_overhead_ms,
+                                   std::int64_t start_ns) noexcept;
+    void configure_clock_budget(Color side_to_move, const ClockLimit& clock,
+                                std::uint8_t speed_percent, std::uint32_t move_overhead_ms,
+                                std::uint32_t slow_mover_percent,
+                                std::uint32_t observed_overhead_ms, std::int64_t start_ns,
+                                bool preserve_observations) noexcept;
     void initialize(Color side_to_move, std::uint8_t speed_percent, std::uint32_t move_overhead_ms,
                     std::uint32_t slow_mover_percent, bool dynamic_move_overhead,
                     std::uint32_t observed_overhead_ms, std::int64_t start_ns,

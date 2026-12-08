@@ -405,103 +405,71 @@ std::int64_t TimeManager::resolve_start_ns(
     return start_ns;
 }
 
-void TimeManager::initialize(Color side_to_move, std::uint8_t speed_percent,
-                             std::uint32_t move_overhead_ms, std::uint32_t slow_mover_percent,
-                             bool dynamic_move_overhead,
-                             std::uint32_t observed_overhead_ms, std::int64_t start_ns,
-                             const bool preserve_observations) {
-    const auto publish_controls = [this, start_ns](const std::int64_t next_budget_ms) noexcept {
-        // Publish computed limits in release order before flipping unbounded_
-        // off so concurrent SMP helper checks never see a transient -1 budget
-        // or stale start timestamp during ponderhit reconfiguration.
-        if (!limits_.nodes.has_value()) {
-            has_node_limit_.store(false, std::memory_order_release);
-        }
-        node_limit_.store(limits_.nodes.value_or(0), std::memory_order_relaxed);
-        has_node_limit_.store(limits_.nodes.has_value(), std::memory_order_release);
-        hard_deadline_reached_.store(false, std::memory_order_relaxed);
-        started_ns_.store(start_ns, std::memory_order_relaxed);
-        budget_ms_.store(next_budget_ms, std::memory_order_release);
-        unbounded_.store(limits_.infinite || limits_.ponder, std::memory_order_release);
-    };
+void TimeManager::reset_observations() noexcept {
+    previous_score_.reset();
+    average_score_.reset();
+    stable_observations_ = 0;
+    best_move_stability_ = 0;
+    instability_permille_ = 0;
+    mate_stable_observations_ = 0;
+    last_mate_sign_ = 0;
+    last_observed_depth_ = 0;
+    score_drop_cp_ = 0;
+    score_gain_cp_ = 0;
+    best_move_effort_permille_ = 0;
+    branching_permille_ = 1500;
+    last_iteration_elapsed_ = std::chrono::milliseconds::zero();
+    has_effort_sample_ = false;
+    last_aspiration_researched_ = false;
+    hard_position_ = false;
+}
 
-    dynamic_move_overhead_ = dynamic_move_overhead;
-    timing_ = TimeManagementStats{};
-    ponderhit_converted_ = preserve_observations && last_observed_depth_ > 0;
-    if (!preserve_observations) {
-        previous_score_.reset();
-        average_score_.reset();
-        stable_observations_ = 0;
-        best_move_stability_ = 0;
-        instability_permille_ = 0;
-        mate_stable_observations_ = 0;
-        last_mate_sign_ = 0;
-        last_observed_depth_ = 0;
-        score_drop_cp_ = 0;
-        score_gain_cp_ = 0;
-        best_move_effort_permille_ = 0;
-        branching_permille_ = 1500;
-        last_iteration_elapsed_ = std::chrono::milliseconds::zero();
-        has_effort_sample_ = false;
-        last_aspiration_researched_ = false;
-        hard_position_ = false;
+void TimeManager::publish_controls(const std::int64_t start_ns,
+                                   const std::int64_t next_budget_ms) noexcept {
+    // Publish computed limits in release order before flipping unbounded_
+    // off so concurrent SMP helper checks never see a transient -1 budget
+    // or stale start timestamp during ponderhit reconfiguration.
+    if (!limits_.nodes.has_value()) {
+        has_node_limit_.store(false, std::memory_order_release);
     }
-    remaining_clock_ = std::chrono::milliseconds::zero();
-    net_increment_clock_ = std::chrono::milliseconds::zero();
-    clock_mode_ = false;
-    emergency_pacing_ = false;
+    node_limit_.store(limits_.nodes.value_or(0), std::memory_order_relaxed);
+    has_node_limit_.store(limits_.nodes.has_value(), std::memory_order_release);
+    hard_deadline_reached_.store(false, std::memory_order_relaxed);
+    started_ns_.store(start_ns, std::memory_order_relaxed);
+    budget_ms_.store(next_budget_ms, std::memory_order_release);
+    unbounded_.store(limits_.infinite || limits_.ponder, std::memory_order_release);
+}
 
-    timing_.initial_hardness = initial_hardness(root_context_);
-    timing_.observed_hardness = timing_.initial_hardness;
-    if (!preserve_observations || last_observed_depth_ == 0) {
-        hard_position_ = timing_.initial_hardness >= 35;
-    } else if (hard_position_) {
-        timing_.observed_hardness = std::max(timing_.observed_hardness, 100);
-    }
-    timing_.extended_for_hard_position = hard_position_;
-    timing_.horizon = std::max<std::uint32_t>(1, limits_.moves_to_go.value_or(20));
+void TimeManager::configure_movetime_budget(const std::uint8_t speed_percent,
+                                            const std::uint32_t move_overhead_ms,
+                                            const std::int64_t start_ns) noexcept {
+    // Slow Mover tunes how much of a game clock the engine spends per move;
+    // an explicit movetime is a direct request from the GUI, so only Speed
+    // scales it and the final budget never exceeds the request.  Move
+    // Overhead exists to keep a late move from flagging a game clock; a
+    // movetime search has no clock to protect, so subtracting it only
+    // wastes the requested analysis time.  Keep the safety margin (it
+    // covers teardown/transmission), not the GUI overhead.
+    const auto scaled = scale_duration(*limits_.movetime, speed_percent);
+    const auto movetime_budget = std::min(*limits_.movetime, with_safety_margin(scaled));
+    timing_.usable = movetime_budget;
+    timing_.soft_budget = movetime_budget;
+    timing_.optimum_budget = movetime_budget;
+    timing_.hard_budget = movetime_budget;
+    timing_.overhead = std::chrono::milliseconds{
+        static_cast<std::chrono::milliseconds::rep>(move_overhead_ms)};
+    publish_controls(start_ns, movetime_budget.count());
+}
 
-    // Explicit depth and node limits are strict upper bounds, but they must not
-    // disable the clock guard: a GUI may send `go depth N wtime ...` (or mix a
-    // node budget with clocks) and still expect the engine to answer inside the
-    // remaining clock. Only an unbounded search has no deadline. A bare
-    // `go depth N` / `go nodes N` remains untimed because it carries neither a
-    // movetime nor a clock and returns at the clock check below.
-    if (limits_.infinite || limits_.ponder) {
-        publish_controls(-1);
-        return;
-    }
-
-    if (limits_.movetime.has_value()) {
-        // Slow Mover tunes how much of a game clock the engine spends per move;
-        // an explicit movetime is a direct request from the GUI, so only Speed
-        // scales it and the final budget never exceeds the request.  Move
-        // Overhead exists to keep a late move from flagging a game clock; a
-        // movetime search has no clock to protect, so subtracting it only
-        // wastes the requested analysis time.  Keep the safety margin (it
-        // covers teardown/transmission), not the GUI overhead.
-        const auto scaled = scale_duration(*limits_.movetime, speed_percent);
-        const auto movetime_budget = std::min(*limits_.movetime,
-                                              with_safety_margin(scaled));
-        timing_.usable = movetime_budget;
-        timing_.soft_budget = movetime_budget;
-        timing_.optimum_budget = movetime_budget;
-        timing_.hard_budget = movetime_budget;
-        timing_.overhead = std::chrono::milliseconds{
-            static_cast<std::chrono::milliseconds::rep>(move_overhead_ms)};
-        publish_controls(movetime_budget.count());
-        return;
-    }
-
-    const std::optional<ClockLimit>& clock = side_to_move == Color::white ?
-        limits_.white_clock : limits_.black_clock;
-    if (!clock.has_value()) {
-        publish_controls(-1);
-        return;
-    }
-
+void TimeManager::configure_clock_budget(const Color side_to_move, const ClockLimit& clock,
+                                         const std::uint8_t speed_percent,
+                                         const std::uint32_t move_overhead_ms,
+                                         const std::uint32_t slow_mover_percent,
+                                         const std::uint32_t observed_overhead_ms,
+                                         const std::int64_t start_ns,
+                                         const bool preserve_observations) noexcept {
     clock_mode_ = true;
-    const auto remaining = std::max(clock->remaining, std::chrono::milliseconds::zero());
+    const auto remaining = std::max(clock.remaining, std::chrono::milliseconds::zero());
     remaining_clock_ = remaining;
     const auto overhead = compute_effective_overhead(
         remaining, move_overhead_ms, observed_overhead_ms, dynamic_move_overhead_);
@@ -512,11 +480,11 @@ void TimeManager::initialize(Color side_to_move, std::uint8_t speed_percent,
         timing_.usable <= std::chrono::milliseconds{2000};
     timing_.emergency_pacing = emergency_pacing_;
     timing_.horizon = compute_clock_horizon(
-        limits_, side_to_move, *clock, root_context_, remaining, timing_.usable);
+        limits_, side_to_move, clock, root_context_, remaining, timing_.usable);
 
     const auto base_allocation = timing_.usable / timing_.horizon;
     const IncrementCredit inc = compute_increment_credit(
-        *clock, overhead, remaining, timing_.usable, limits_.moves_to_go.has_value());
+        clock, overhead, remaining, timing_.usable, limits_.moves_to_go.has_value());
     net_increment_clock_ = inc.net_increment;
     const auto raw_soft = saturating_add(base_allocation, inc.credit);
     // A single unstable move may only take two base units on normal clocks
@@ -544,7 +512,59 @@ void TimeManager::initialize(Color side_to_move, std::uint8_t speed_percent,
     if (preserve_observations && last_observed_depth_ > 0) {
         update_optimum_budget();
     }
-    publish_controls(timing_.hard_budget.count());
+    publish_controls(start_ns, timing_.hard_budget.count());
+}
+
+void TimeManager::initialize(Color side_to_move, std::uint8_t speed_percent,
+                             std::uint32_t move_overhead_ms, std::uint32_t slow_mover_percent,
+                             bool dynamic_move_overhead,
+                             std::uint32_t observed_overhead_ms, std::int64_t start_ns,
+                             const bool preserve_observations) {
+    dynamic_move_overhead_ = dynamic_move_overhead;
+    timing_ = TimeManagementStats{};
+    ponderhit_converted_ = preserve_observations && last_observed_depth_ > 0;
+    if (!preserve_observations) {
+        reset_observations();
+    }
+    remaining_clock_ = std::chrono::milliseconds::zero();
+    net_increment_clock_ = std::chrono::milliseconds::zero();
+    clock_mode_ = false;
+    emergency_pacing_ = false;
+
+    timing_.initial_hardness = initial_hardness(root_context_);
+    timing_.observed_hardness = timing_.initial_hardness;
+    if (!preserve_observations || last_observed_depth_ == 0) {
+        hard_position_ = timing_.initial_hardness >= 35;
+    } else if (hard_position_) {
+        timing_.observed_hardness = std::max(timing_.observed_hardness, 100);
+    }
+    timing_.extended_for_hard_position = hard_position_;
+    timing_.horizon = std::max<std::uint32_t>(1, limits_.moves_to_go.value_or(20));
+
+    // Explicit depth and node limits are strict upper bounds, but they must not
+    // disable the clock guard: a GUI may send `go depth N wtime ...` (or mix a
+    // node budget with clocks) and still expect the engine to answer inside the
+    // remaining clock. Only an unbounded search has no deadline. A bare
+    // `go depth N` / `go nodes N` remains untimed because it carries neither a
+    // movetime nor a clock and returns at the clock check below.
+    if (limits_.infinite || limits_.ponder) {
+        publish_controls(start_ns, -1);
+        return;
+    }
+    if (limits_.movetime.has_value()) {
+        configure_movetime_budget(speed_percent, move_overhead_ms, start_ns);
+        return;
+    }
+
+    const std::optional<ClockLimit>& clock = side_to_move == Color::white ?
+        limits_.white_clock : limits_.black_clock;
+    if (!clock.has_value()) {
+        publish_controls(start_ns, -1);
+        return;
+    }
+    configure_clock_budget(side_to_move, *clock, speed_percent, move_overhead_ms,
+                           slow_mover_percent, observed_overhead_ms, start_ns,
+                           preserve_observations);
 }
 
 std::chrono::steady_clock::time_point TimeManager::now() const noexcept {
