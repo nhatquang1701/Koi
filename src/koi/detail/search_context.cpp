@@ -2020,35 +2020,6 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                 history_score = history_scores.quiet;
                 continuation_score = history_scores.continuation;
             }
-            // The proven-counter-move probe has a single consumer,
-            // negative_continuation_history, whose own preconditions only pass
-            // when all scalar gates hold; check it lazily only after those
-            // scalar checks succeed so ordinary non-pruned moves avoid the
-            // counter-move table lookup.
-            const bool negative_continuation_allowed = !claimable_draw &&
-                !excluded_search && ply > 0 && !repetition_sensitive &&
-                !pawn_endgame && !parent_frame.in_check &&
-                !frame.tt_pv && best_score > -kMateThreshold;
-            if (SearchPolicy::negative_continuation_history(
-                    depth, next_move_number, continuation_score, pv_node, checked,
-                    metadata.is_capture(), metadata.gives_check,
-                    move.promotion() != Promotion::none, is_tt_move,
-                    is_killer_move, false,
-                    negative_continuation_allowed) &&
-                [&]() noexcept {
-                    const SearchHistoryContext& history = ensure_history();
-                    const Move previous_history_move = history.count > 0 ?
-                        history.continuation_moves[0] : Move::no_move();
-                    return previous_history_move.is_no_move() ||
-                        !ordering.is_proven_counter_move(
-                            moving_side, previous_history_move, move);
-                }()) {
-                selective_pruning = true;
-                ++stats.continuation_history_prunes;
-                ++move_number;
-                frame.move_count = move_number;
-                continue;
-            }
             const LateMoveGate lmr_gate = excluded_search || claimable_draw ?
                 LateMoveGate{} :
                 SearchPolicy::late_move_gate(

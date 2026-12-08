@@ -608,7 +608,6 @@ unless another file is named.
 | `kTranspositionProbCutMargin` | 428 | same |
 | `kReverseFutilityMinimumDepth` / `MaximumDepth` | 1 / 18 | same |
 | `kReverseFutilityBaseMargin` / `DepthMargin` / `ImprovingDiscount` / `WorseningSurcharge` | 70 / 55 / 32 / 24 | same |
-| `kNegativeContinuationHistoryBase` | 4,136 | same |
 | `kNullMoveVerificationMinimumDepth` | 16 | same |
 | `kTablebaseInteriorWinScore` / `LossScore` | ±90,000 | same |
 | `kAspirationWindow` / `kAspirationBaseDelta` | 50 (MultiPV) / 15 (+ min(64, mean_sq / 2500) from depth 4) | same / `detail/search_runner.cpp` |

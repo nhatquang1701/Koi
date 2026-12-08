@@ -199,10 +199,8 @@ void test_prob_cut_policy_owns_depth_beta_and_improving_margins() {
             "static eval below the ProbCut entry floor must reject ProbCut");
 }
 
-void test_quiet_futility_window_and_negative_continuation_boundaries() {
+void test_quiet_futility_window_boundaries() {
     using koi::detail::SearchPolicy;
-    constexpr int kDepth = 4;
-    constexpr int kBase = koi::detail::kNegativeContinuationHistoryBase;
 
     require(SearchPolicy::quiet_futility_window(1, -140, 1, 0),
             "quiet futility window must prune on the exact <= alpha boundary");
@@ -210,31 +208,6 @@ void test_quiet_futility_window_and_negative_continuation_boundaries() {
             "quiet futility window must not prune one centipawn above alpha");
     require(!SearchPolicy::quiet_futility_window(0, -500, 1, 0),
             "move_number 0 must never pass quiet futility window");
-
-    require(SearchPolicy::negative_continuation_history(
-                kDepth, 3, -kBase * kDepth - 1,
-                false, false, false, false, false, false, false, false, true),
-            "deep late quiet move strictly below -base*depth must trigger");
-    require(!SearchPolicy::negative_continuation_history(
-                kDepth, 3, -kBase * kDepth,
-                false, false, false, false, false, false, false, false, true),
-            "exact equality at -base*depth must not trigger");
-    require(!SearchPolicy::negative_continuation_history(
-                kDepth - 1, 3, -kBase * kDepth - 100,
-                false, false, false, false, false, false, false, false, true),
-            "depths below minimum depth must not trigger");
-    require(!SearchPolicy::negative_continuation_history(
-                kDepth, 2, -kBase * kDepth - 100,
-                false, false, false, false, false, false, false, false, true),
-            "early move numbers must not trigger");
-    require(!SearchPolicy::negative_continuation_history(
-                kDepth, 3, -kBase * kDepth - 100,
-                true, false, false, false, false, false, false, false, true),
-            "PV nodes must not trigger negative continuation pruning");
-    require(!SearchPolicy::negative_continuation_history(
-                kDepth, 3, -kBase * kDepth - 100,
-                false, false, false, false, false, false, false, true, true),
-            "proven counter moves must not trigger negative continuation pruning");
 }
 
 void test_quiet_futility_policy_owns_exact_boundary() {
@@ -366,8 +339,8 @@ int main(int argc, char** argv) {
         {"check extension policy", test_check_extension_policy_owns_timing_and_budget_rules},
         {"late move policy", test_late_move_policy_owns_gating_history_and_reduction},
         {"probcut policy", test_prob_cut_policy_owns_depth_beta_and_improving_margins},
-        {"quiet futility window and negative continuation policy",
-         test_quiet_futility_window_and_negative_continuation_boundaries},
+        {"quiet futility window policy",
+         test_quiet_futility_window_boundaries},
         {"quiet futility policy", test_quiet_futility_policy_owns_exact_boundary},
         {"quiescence capture policy", test_quiescence_capture_policy_classifies_see_and_delta_prunes},
         {"ordering table ownership", test_ordering_tables_own_mutation_and_reset},

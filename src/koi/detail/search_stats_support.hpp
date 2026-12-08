@@ -47,7 +47,6 @@ inline void accumulate_stats(SearchStats& total, const SearchStats& partial) noe
     total.lmr_verifications += partial.lmr_verifications;
     total.lmr_king_zone_exclusions += partial.lmr_king_zone_exclusions;
     total.lmr_high_history_exclusions += partial.lmr_high_history_exclusions;
-    total.continuation_history_prunes += partial.continuation_history_prunes;
     total.quiet_futility_prunes += partial.quiet_futility_prunes;
     total.reverse_futility_prunes += partial.reverse_futility_prunes;
     total.razoring_prunes += partial.razoring_prunes;

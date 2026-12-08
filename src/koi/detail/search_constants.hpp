@@ -141,12 +141,8 @@ inline constexpr int kSingularMarginTtPvBonus = 64;
 inline constexpr int kSingularMarginDivisor = 64;
 
 // -----------------------------------------------------------------------------
-// Continuation & correction history bounds
+// Correction history bounds
 // -----------------------------------------------------------------------------
-// Continuation-history pruning threshold on Koi's signed history range.
-inline constexpr int kNegativeContinuationHistoryBase = 4'136;
-inline constexpr int kNegativeContinuationHistoryMinimumDepth = 4;
-inline constexpr int kNegativeContinuationHistoryMinimumMove = 3;
 inline constexpr int kCorrectionUpdateMaxDepth = 8;
 inline constexpr int kCorrectionUpdateMaxBonus = 48;
 
