@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -3169,23 +3170,19 @@ void test_v11_zero_residual_identity_and_mirror_invariance() {
     require(l2_changed_any, "non-zero v11 dual L2 residual head must affect score");
 }
 
-void test_v11_inference_paths_agree() {
-    struct Shape {
-        std::uint32_t hl;
-        std::uint32_t l1;
-        std::uint32_t l2;
-    };
-    for (const Shape s : {
-             Shape{34U, 12U, 12U},
-             Shape{48U, 16U, 16U},
-             Shape{256U, 16U, 16U},
-             Shape{256U, 16U, 24U},
-             Shape{256U, 16U, 32U},
-             Shape{256U, 24U, 24U},
-             Shape{256U, 32U, 16U},
-             Shape{256U, 32U, 32U},
-         }) {
-        koi::NnueNetwork net = koi::test::synthetic_network_v11(s.hl, s.l1, s.l2);
+struct ResidualHeadShape {
+    std::uint32_t hl;
+    std::uint32_t l1;
+    std::uint32_t l2;
+    bool verify_transposed_and_extreme;
+};
+
+void verify_residual_inference_paths(
+    const char* const label,
+    const std::initializer_list<ResidualHeadShape> shapes,
+    koi::NnueNetwork (*make_network)(std::uint32_t, std::uint32_t, std::uint32_t)) {
+    for (const ResidualHeadShape s : shapes) {
+        koi::NnueNetwork net = make_network(s.hl, s.l1, s.l2);
         for (std::size_t idx = 0; idx < net.feature_weights.size(); ++idx) {
             net.feature_weights[idx] =
                 static_cast<std::int16_t>(static_cast<int>((idx * 73U) % 1101U) - 550);
@@ -3238,17 +3235,18 @@ void test_v11_inference_paths_agree() {
                                 x_score_only == expected &&
                                 w_auto.accumulator().values == w_scalar.accumulator().values &&
                                 w_avx2.accumulator().values == w_scalar.accumulator().values,
-                            "v11 scalar/NEON/AVX2 paths must agree bit-identically");
+                            std::string(label) + " scalar/NEON/AVX2 paths must agree bit-identically");
                 }
             };
             run_checks(std::make_shared<const koi::NnueNetwork>(variant));
-            if (s.hl == 256U && bias_offset == 0) {
+            if (s.verify_transposed_and_extreme && bias_offset == 0) {
                 const auto encoded = koi::NnueLoader::serialize(variant);
-                require(encoded.has_value(), "v11 H=256 fixture must serialize");
+                require(encoded.has_value(), std::string(label) + " fixture must serialize");
                 const auto loaded = koi::NnueLoader::load(*encoded);
                 require(loaded.has_value() && !loaded->l1_weights_transposed.empty() &&
                             !loaded->l2_weights_transposed.empty(),
-                        "loaded v11 H=256 fixture must populate transposed L1 and L2 caches");
+                        std::string(label) +
+                            " loaded fixture must populate transposed L1 and L2 caches");
                 run_checks(std::make_shared<const koi::NnueNetwork>(*loaded));
 
                 // Adversarial bias/weight corners exercising exact branchless SIMD
@@ -3292,6 +3290,24 @@ void test_v11_inference_paths_agree() {
             }
         }
     }
+}
+
+void test_v11_inference_paths_agree() {
+    verify_residual_inference_paths(
+        "v11",
+        {
+            ResidualHeadShape{34U, 12U, 12U, false},
+            ResidualHeadShape{48U, 16U, 16U, false},
+            ResidualHeadShape{256U, 16U, 16U, true},
+            ResidualHeadShape{256U, 16U, 24U, true},
+            ResidualHeadShape{256U, 16U, 32U, true},
+            ResidualHeadShape{256U, 24U, 24U, true},
+            ResidualHeadShape{256U, 32U, 16U, true},
+            ResidualHeadShape{256U, 32U, 32U, true},
+            ResidualHeadShape{384U, 16U, 16U, true},
+            ResidualHeadShape{512U, 16U, 16U, true},
+        },
+        &koi::test::synthetic_network_v11);
 }
 
 void test_v11_incremental_and_hm_finny_parity() {
@@ -3470,117 +3486,16 @@ void test_v12_pairwise_identity_and_mirror_invariance() {
 }
 
 void test_v12_inference_paths_agree() {
-    struct Shape {
-        std::uint32_t hl;
-        std::uint32_t l1;
-        std::uint32_t l2;
-    };
-    for (const Shape s : {Shape{34U, 12U, 12U}, Shape{48U, 16U, 16U}, Shape{512U, 16U, 16U}}) {
-        koi::NnueNetwork net = koi::test::synthetic_network_v12(s.hl, s.l1, s.l2);
-        for (std::size_t idx = 0; idx < net.feature_weights.size(); ++idx) {
-            net.feature_weights[idx] =
-                static_cast<std::int16_t>(static_cast<int>((idx * 73U) % 1101U) - 550);
-        }
-        for (std::size_t idx = 0; idx < net.l1_weights.size(); ++idx) {
-            net.l1_weights[idx] = (idx % 7U == 0U) ? static_cast<std::int8_t>(-128) :
-                ((idx % 7U == 1U) ? static_cast<std::int8_t>(127) : net.l1_weights[idx]);
-        }
-        for (std::size_t idx = 0; idx < net.l2_weights.size(); ++idx) {
-            net.l2_weights[idx] = (idx % 5U == 0U) ? static_cast<std::int8_t>(-128) :
-                ((idx % 5U == 1U) ? static_cast<std::int8_t>(127) : net.l2_weights[idx]);
-        }
-        for (const std::int32_t bias_offset : {0, -50'000, 50'000}) {
-            koi::NnueNetwork variant = net;
-            for (std::int32_t& b : variant.hidden_bias) {
-                b += bias_offset;
-            }
-            const auto run_checks = [&](std::shared_ptr<const koi::NnueNetwork> weights) {
-                koi::NnueWorker w_scalar(weights);
-                koi::NnueWorker w_auto(weights);
-                koi::NnueWorker w_avx2(weights);
-                const std::array<std::string_view, 3> fens{{
-                    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-                    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R b KQkq - 0 1",
-                    "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
-                }};
-                for (const std::string_view fen : fens) {
-                    const koi::GameState state = require_state(fen);
-                    const koi::EvaluationFeatures features =
-                        koi::EvaluationFeatureExtractor::extract(state);
-                    const int expected =
-                        reference_v10_score(*weights, features, state.side_to_move());
-                    const int s_stateless = w_scalar.evaluate(
-                        features, state.side_to_move(), koi::NnueInferencePath::scalar);
-                    const int a_stateless = w_auto.evaluate(
-                        features, state.side_to_move(), koi::NnueInferencePath::automatic);
-                    const int x_stateless = w_avx2.evaluate(
-                        features, state.side_to_move(), koi::NnueInferencePath::avx2_compatible);
-                    const int s_state = w_scalar.evaluate(
-                        state, state.side_to_move(), koi::NnueInferencePath::scalar);
-                    const int a_state = w_auto.evaluate(
-                        state, state.side_to_move(), koi::NnueInferencePath::automatic);
-                    const int a_score_only = w_auto.evaluate_score_only(
-                        state, state.side_to_move(), koi::NnueInferencePath::automatic);
-                    const int x_score_only = w_avx2.evaluate_score_only(
-                        state, state.side_to_move(), koi::NnueInferencePath::avx2_compatible);
-                    require(s_stateless == expected && a_stateless == expected &&
-                                x_stateless == expected && s_state == expected &&
-                                a_state == expected && a_score_only == expected &&
-                                x_score_only == expected &&
-                                w_auto.accumulator().values == w_scalar.accumulator().values &&
-                                w_avx2.accumulator().values == w_scalar.accumulator().values,
-                            "v12 scalar/NEON/AVX2 paths must agree bit-identically");
-                }
-            };
-            run_checks(std::make_shared<const koi::NnueNetwork>(variant));
-            if (s.hl == 512U && bias_offset == 0) {
-                const auto encoded = koi::NnueLoader::serialize(variant);
-                require(encoded.has_value(), "v12 H=512 fixture must serialize");
-                const auto loaded = koi::NnueLoader::load(*encoded);
-                require(loaded.has_value() && !loaded->l1_weights_transposed.empty() &&
-                            !loaded->l2_weights_transposed.empty(),
-                        "loaded v12 H=512 fixture must populate transposed L1 and L2 caches");
-                run_checks(std::make_shared<const koi::NnueNetwork>(*loaded));
-
-                koi::NnueNetwork extreme = *loaded;
-                const std::array<std::int32_t, 16> extreme_biases{{
-                    std::numeric_limits<std::int32_t>::min(),
-                    std::numeric_limits<std::int32_t>::max(),
-                    -64'000'001,
-                    64'000'001,
-                    -10'000'000,
-                    10'000'000,
-                    -1,
-                    0,
-                    1,
-                    254,
-                    255,
-                    8128,
-                    8129,
-                    8130,
-                    -8129,
-                    16384,
-                }};
-                for (std::size_t idx = 0; idx < extreme.l1_bias.size(); ++idx) {
-                    extreme.l1_bias[idx] = extreme_biases[idx % extreme_biases.size()];
-                }
-                for (std::size_t idx = 0; idx < extreme.l2_bias.size(); ++idx) {
-                    extreme.l2_bias[idx] = extreme_biases[(idx + 5U) % extreme_biases.size()];
-                }
-                for (std::size_t idx = 0; idx < extreme.res_out_weights.size(); ++idx) {
-                    extreme.res_out_weights[idx] = (idx % 2U == 0U)
-                        ? std::numeric_limits<std::int16_t>::max()
-                        : std::numeric_limits<std::int16_t>::min();
-                }
-                for (std::size_t idx = 0; idx < extreme.res2_out_weights.size(); ++idx) {
-                    extreme.res2_out_weights[idx] = (idx % 2U == 0U)
-                        ? std::numeric_limits<std::int16_t>::min()
-                        : std::numeric_limits<std::int16_t>::max();
-                }
-                run_checks(std::make_shared<const koi::NnueNetwork>(std::move(extreme)));
-            }
-        }
-    }
+    verify_residual_inference_paths(
+        "v12",
+        {
+            ResidualHeadShape{34U, 12U, 12U, false},
+            ResidualHeadShape{48U, 16U, 16U, false},
+            ResidualHeadShape{512U, 16U, 16U, true},
+            ResidualHeadShape{768U, 16U, 16U, true},
+            ResidualHeadShape{1024U, 16U, 16U, true},
+        },
+        &koi::test::synthetic_network_v12);
 }
 
 void test_v12_incremental_and_hm_finny_parity() {

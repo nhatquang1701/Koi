@@ -2368,20 +2368,31 @@ template <std::size_t L2Units>
     return finish_v10_l1_16_dots<1>(network, bucket, dots);
 }
 
-// Specialized v10 inference for H=256, L1=16 using transposed 4-byte-chunk
-// L1 weights (`[bucket][chunk][unit][4]`) and 16 independent int32x4 SDOT
-// accumulators to hide ARM64 SDOT latency with zero stack x_q traffic.
-[[nodiscard]] KOI_V10_NEON_ALWAYS_INLINE int finish_inference_v10_256_l16_neon(
+// Parameterized v10/v11/v12/v13/v14 L1=16 inference using transposed
+// 4-byte-chunk L1 weights (`[bucket][chunk][unit][4]`) and 16 independent
+// int32x4 SDOT accumulators to hide ARM64 SDOT latency with zero stack x_q
+// traffic.  Non-pairwise nets square each hidden unit (`kPerspOut =
+// HiddenUnits`); pairwise v12 nets multiply the two halves of each perspective
+// (`kPerspOut = HiddenUnits / 2`).
+template <std::size_t HiddenUnits, bool IsPairwise>
+[[nodiscard]] KOI_V10_NEON_ALWAYS_INLINE int finish_inference_v10_l16_neon_impl(
     const NnueNetwork& network,
     const std::int16_t* const own_sums,
     const std::int16_t* const opp_sums,
     const std::size_t bucket) noexcept {
+    static_assert(!IsPairwise || (HiddenUnits % 32U) == 0U);
+    constexpr std::size_t kPerspOut = IsPairwise ? (HiddenUnits / 2U) : HiddenUnits;
+    static_assert((kPerspOut % 16U) == 0U && kPerspOut >= 16U && kPerspOut <= 512U);
+    constexpr std::size_t kHeadIn = 2U * kPerspOut;
+    constexpr std::size_t kChunksPerPersp = kPerspOut / 4U;
+    constexpr std::size_t kBucketBytes = 2U * kChunksPerPersp * 64U;
+
     const int16x8_t zero_16 = vdupq_n_s16(0);
     const int16x8_t max_16 = vdupq_n_s16(static_cast<std::int16_t>(network.qa));
-    const std::int8_t* const own_w = network.bottleneck_weights.data() + bucket * 512U;
-    const std::int8_t* const opp_w = own_w + 256U;
+    const std::int8_t* const own_w = network.bottleneck_weights.data() + bucket * kHeadIn;
+    const std::int8_t* const opp_w = own_w + kPerspOut;
     const std::int8_t* const l1_wt =
-        network.l1_weights_transposed.data() + bucket * (128U * 64U);
+        network.l1_weights_transposed.data() + bucket * kBucketBytes;
 
     int32x4_t acc0 = vdupq_n_s32(0);
     int32x4_t acc1 = vdupq_n_s32(0);
@@ -2407,23 +2418,29 @@ template <std::size_t L2Units>
     const auto run_persp = [&](const std::int16_t* const sums,
                                const std::int8_t* const skip_w,
                                const std::int8_t* wt) noexcept {
-        for (std::size_t h = 0; h < 256U; h += 16U, wt += 256U) {
+        for (std::size_t h = 0; h < kPerspOut; h += 16U, wt += 256U) {
             const int16x8_t a0 =
                 vminq_s16(vmaxq_s16(vld1q_s16(sums + h), zero_16), max_16);
             const int16x8_t a1 =
                 vminq_s16(vmaxq_s16(vld1q_s16(sums + h + 8U), zero_16), max_16);
+            int16x8_t b0 = a0;
+            int16x8_t b1 = a1;
+            if constexpr (IsPairwise) {
+                b0 = vminq_s16(vmaxq_s16(vld1q_s16(sums + kPerspOut + h), zero_16), max_16);
+                b1 = vminq_s16(vmaxq_s16(vld1q_s16(sums + kPerspOut + h + 8U), zero_16), max_16);
+            }
             const int8x16_t wb = vld1q_s8(skip_w + h);
             const int16x8_t aw0 = vmulq_s16(a0, vmovl_s8(vget_low_s8(wb)));
             const int16x8_t aw1 = vmulq_s16(a1, vmovl_high_s8(wb));
-            acc0 = vmlal_s16(acc0, vget_low_s16(aw0), vget_low_s16(a0));
-            acc1 = vmlal_high_s16(acc1, aw0, a0);
-            acc2 = vmlal_s16(acc2, vget_low_s16(aw1), vget_low_s16(a1));
-            acc3 = vmlal_high_s16(acc3, aw1, a1);
+            acc0 = vmlal_s16(acc0, vget_low_s16(aw0), vget_low_s16(b0));
+            acc1 = vmlal_high_s16(acc1, aw0, b0);
+            acc2 = vmlal_s16(acc2, vget_low_s16(aw1), vget_low_s16(b1));
+            acc3 = vmlal_high_s16(acc3, aw1, b1);
 
-            const uint16x8_t u0 = vreinterpretq_u16_s16(a0);
-            const uint16x8_t u1 = vreinterpretq_u16_s16(a1);
-            const uint8x8_t q0 = vshrn_n_u16(vmulq_u16(u0, u0), 8);
-            const uint8x8_t q1 = vshrn_n_u16(vmulq_u16(u1, u1), 8);
+            const uint8x8_t q0 = vshrn_n_u16(
+                vmulq_u16(vreinterpretq_u16_s16(a0), vreinterpretq_u16_s16(b0)), 8);
+            const uint8x8_t q1 = vshrn_n_u16(
+                vmulq_u16(vreinterpretq_u16_s16(a1), vreinterpretq_u16_s16(b1)), 8);
             const int8x16_t xq =
                 vreinterpretq_s8_u8(vshrq_n_u8(vcombine_u8(q0, q1), 1));
 
@@ -2449,7 +2466,7 @@ template <std::size_t L2Units>
         }
     };
     run_persp(own_sums, own_w, l1_wt);
-    run_persp(opp_sums, opp_w, l1_wt + 64U * 64U);
+    run_persp(opp_sums, opp_w, l1_wt + kChunksPerPersp * 64U);
 
     const std::int64_t skip_dot =
         static_cast<std::int64_t>(vaddlvq_s32(acc0)) +
@@ -2463,6 +2480,31 @@ template <std::size_t L2Units>
     return scale_v10_output(
         network, bucket, skip_dot,
         finish_v10_l1_16_dots_neon(network, bucket, l1_d0, l1_d1, l1_d2, l1_d3));
+}
+
+[[nodiscard]] KOI_V10_NEON_ALWAYS_INLINE int finish_inference_v10_256_l16_neon(
+    const NnueNetwork& network,
+    const std::int16_t* const own_sums,
+    const std::int16_t* const opp_sums,
+    const std::size_t bucket) noexcept {
+    return finish_inference_v10_l16_neon_impl<256U, false>(
+        network, own_sums, opp_sums, bucket);
+}
+
+// Wider hidden-layer L1=16 variants stay out of line so they never inflate the
+// H=256 fast path's icache footprint.
+template <std::size_t HiddenUnits, bool IsPairwise>
+[[nodiscard]]
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((noinline))
+#endif
+inline int finish_inference_v10_wide_hidden_l16_neon(
+    const NnueNetwork& network,
+    const std::int16_t* const own_sums,
+    const std::int16_t* const opp_sums,
+    const std::size_t bucket) noexcept {
+    return finish_inference_v10_l16_neon_impl<HiddenUnits, IsPairwise>(
+        network, own_sums, opp_sums, bucket);
 }
 
 template <std::size_t L1Units>
@@ -2697,105 +2739,13 @@ inline int finish_inference_v10_256_wide_neon(
         finish_v10_l1_wide_dots_neon<L1Units>(network, bucket, l1_d));
 }
 
-// Specialized v12 pairwise inference for H=512 (256x2 pairwise -> 512 head
-// inputs), L1=16 using transposed 4-byte-chunk L1 weights and 16 independent
-// int32x4 SDOT accumulators with zero stack x_q traffic.
 [[nodiscard]] KOI_V10_NEON_ALWAYS_INLINE int finish_inference_v12_512_l16_neon(
     const NnueNetwork& network,
     const std::int16_t* const own_sums,
     const std::int16_t* const opp_sums,
     const std::size_t bucket) noexcept {
-    const int16x8_t zero_16 = vdupq_n_s16(0);
-    const int16x8_t max_16 = vdupq_n_s16(static_cast<std::int16_t>(network.qa));
-    const std::int8_t* const own_w = network.bottleneck_weights.data() + bucket * 512U;
-    const std::int8_t* const opp_w = own_w + 256U;
-    const std::int8_t* const l1_wt =
-        network.l1_weights_transposed.data() + bucket * (128U * 64U);
-
-    int32x4_t acc0 = vdupq_n_s32(0);
-    int32x4_t acc1 = vdupq_n_s32(0);
-    int32x4_t acc2 = vdupq_n_s32(0);
-    int32x4_t acc3 = vdupq_n_s32(0);
-    int32x4_t a0_l1 = vdupq_n_s32(0);
-    int32x4_t a1_l1 = vdupq_n_s32(0);
-    int32x4_t a2_l1 = vdupq_n_s32(0);
-    int32x4_t a3_l1 = vdupq_n_s32(0);
-    int32x4_t b0_l1 = vdupq_n_s32(0);
-    int32x4_t b1_l1 = vdupq_n_s32(0);
-    int32x4_t b2_l1 = vdupq_n_s32(0);
-    int32x4_t b3_l1 = vdupq_n_s32(0);
-    int32x4_t c0_l1 = vdupq_n_s32(0);
-    int32x4_t c1_l1 = vdupq_n_s32(0);
-    int32x4_t c2_l1 = vdupq_n_s32(0);
-    int32x4_t c3_l1 = vdupq_n_s32(0);
-    int32x4_t d0_l1 = vdupq_n_s32(0);
-    int32x4_t d1_l1 = vdupq_n_s32(0);
-    int32x4_t d2_l1 = vdupq_n_s32(0);
-    int32x4_t d3_l1 = vdupq_n_s32(0);
-
-    const auto run_persp = [&](const std::int16_t* const sums,
-                               const std::int8_t* const skip_w,
-                               const std::int8_t* wt) noexcept {
-        for (std::size_t h = 0; h < 256U; h += 16U, wt += 256U) {
-            const int16x8_t a0 =
-                vminq_s16(vmaxq_s16(vld1q_s16(sums + h), zero_16), max_16);
-            const int16x8_t a1 =
-                vminq_s16(vmaxq_s16(vld1q_s16(sums + h + 8U), zero_16), max_16);
-            const int16x8_t b0 =
-                vminq_s16(vmaxq_s16(vld1q_s16(sums + 256U + h), zero_16), max_16);
-            const int16x8_t b1 =
-                vminq_s16(vmaxq_s16(vld1q_s16(sums + 256U + h + 8U), zero_16), max_16);
-            const int8x16_t wb = vld1q_s8(skip_w + h);
-            const int16x8_t aw0 = vmulq_s16(a0, vmovl_s8(vget_low_s8(wb)));
-            const int16x8_t aw1 = vmulq_s16(a1, vmovl_high_s8(wb));
-            acc0 = vmlal_s16(acc0, vget_low_s16(aw0), vget_low_s16(b0));
-            acc1 = vmlal_high_s16(acc1, aw0, b0);
-            acc2 = vmlal_s16(acc2, vget_low_s16(aw1), vget_low_s16(b1));
-            acc3 = vmlal_high_s16(acc3, aw1, b1);
-
-            const uint8x8_t q0 = vshrn_n_u16(
-                vmulq_u16(vreinterpretq_u16_s16(a0), vreinterpretq_u16_s16(b0)), 8);
-            const uint8x8_t q1 = vshrn_n_u16(
-                vmulq_u16(vreinterpretq_u16_s16(a1), vreinterpretq_u16_s16(b1)), 8);
-            const int8x16_t xq =
-                vreinterpretq_s8_u8(vshrq_n_u8(vcombine_u8(q0, q1), 1));
-
-            a0_l1 = vdotq_laneq_s32(a0_l1, vld1q_s8(wt + 0U), xq, 0);
-            a1_l1 = vdotq_laneq_s32(a1_l1, vld1q_s8(wt + 16U), xq, 0);
-            a2_l1 = vdotq_laneq_s32(a2_l1, vld1q_s8(wt + 32U), xq, 0);
-            a3_l1 = vdotq_laneq_s32(a3_l1, vld1q_s8(wt + 48U), xq, 0);
-
-            b0_l1 = vdotq_laneq_s32(b0_l1, vld1q_s8(wt + 64U), xq, 1);
-            b1_l1 = vdotq_laneq_s32(b1_l1, vld1q_s8(wt + 80U), xq, 1);
-            b2_l1 = vdotq_laneq_s32(b2_l1, vld1q_s8(wt + 96U), xq, 1);
-            b3_l1 = vdotq_laneq_s32(b3_l1, vld1q_s8(wt + 112U), xq, 1);
-
-            c0_l1 = vdotq_laneq_s32(c0_l1, vld1q_s8(wt + 128U), xq, 2);
-            c1_l1 = vdotq_laneq_s32(c1_l1, vld1q_s8(wt + 144U), xq, 2);
-            c2_l1 = vdotq_laneq_s32(c2_l1, vld1q_s8(wt + 160U), xq, 2);
-            c3_l1 = vdotq_laneq_s32(c3_l1, vld1q_s8(wt + 176U), xq, 2);
-
-            d0_l1 = vdotq_laneq_s32(d0_l1, vld1q_s8(wt + 192U), xq, 3);
-            d1_l1 = vdotq_laneq_s32(d1_l1, vld1q_s8(wt + 208U), xq, 3);
-            d2_l1 = vdotq_laneq_s32(d2_l1, vld1q_s8(wt + 224U), xq, 3);
-            d3_l1 = vdotq_laneq_s32(d3_l1, vld1q_s8(wt + 240U), xq, 3);
-        }
-    };
-    run_persp(own_sums, own_w, l1_wt);
-    run_persp(opp_sums, opp_w, l1_wt + 64U * 64U);
-
-    const std::int64_t skip_dot =
-        static_cast<std::int64_t>(vaddlvq_s32(acc0)) +
-        static_cast<std::int64_t>(vaddlvq_s32(acc1)) +
-        static_cast<std::int64_t>(vaddlvq_s32(acc2)) +
-        static_cast<std::int64_t>(vaddlvq_s32(acc3));
-    const int32x4_t l1_d0 = vaddq_s32(vaddq_s32(a0_l1, b0_l1), vaddq_s32(c0_l1, d0_l1));
-    const int32x4_t l1_d1 = vaddq_s32(vaddq_s32(a1_l1, b1_l1), vaddq_s32(c1_l1, d1_l1));
-    const int32x4_t l1_d2 = vaddq_s32(vaddq_s32(a2_l1, b2_l1), vaddq_s32(c2_l1, d2_l1));
-    const int32x4_t l1_d3 = vaddq_s32(vaddq_s32(a3_l1, b3_l1), vaddq_s32(c3_l1, d3_l1));
-    return scale_v10_output(
-        network, bucket, skip_dot,
-        finish_v10_l1_16_dots_neon(network, bucket, l1_d0, l1_d1, l1_d2, l1_d3));
+    return finish_inference_v10_l16_neon_impl<512U, true>(
+        network, own_sums, opp_sums, bucket);
 }
 #endif
 
@@ -2985,24 +2935,44 @@ template <typename SumT, bool WriteAccumulator = true>
 
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
     if constexpr (std::is_same_v<SumT, std::int16_t> && !WriteAccumulator) {
-        if (!is_pairwise && hidden_units == 256U && !network.l1_weights_transposed.empty()) {
-            if (l1_units == 16U) {
-                return finish_inference_v10_256_l16_neon(
-                    network, own_sums.data(), opp_sums.data(), bucket);
-            }
-            if (l1_units == 24U) {
-                return finish_inference_v10_256_wide_neon<24U>(
-                    network, own_sums.data(), opp_sums.data(), bucket);
-            }
-            if (l1_units == 32U) {
-                return finish_inference_v10_256_wide_neon<32U>(
-                    network, own_sums.data(), opp_sums.data(), bucket);
+        if (!is_pairwise && !network.l1_weights_transposed.empty()) {
+            if (hidden_units == 256U) {
+                if (l1_units == 16U) {
+                    return finish_inference_v10_256_l16_neon(
+                        network, own_sums.data(), opp_sums.data(), bucket);
+                }
+                if (l1_units == 24U) {
+                    return finish_inference_v10_256_wide_neon<24U>(
+                        network, own_sums.data(), opp_sums.data(), bucket);
+                }
+                if (l1_units == 32U) {
+                    return finish_inference_v10_256_wide_neon<32U>(
+                        network, own_sums.data(), opp_sums.data(), bucket);
+                }
+            } else if (l1_units == 16U) {
+                if (hidden_units == 384U) {
+                    return finish_inference_v10_wide_hidden_l16_neon<384U, false>(
+                        network, own_sums.data(), opp_sums.data(), bucket);
+                }
+                if (hidden_units == 512U) {
+                    return finish_inference_v10_wide_hidden_l16_neon<512U, false>(
+                        network, own_sums.data(), opp_sums.data(), bucket);
+                }
             }
         }
-        if (is_pairwise && hidden_units == 512U && l1_units == 16U &&
-            !network.l1_weights_transposed.empty()) {
-            return finish_inference_v12_512_l16_neon(
-                network, own_sums.data(), opp_sums.data(), bucket);
+        if (is_pairwise && l1_units == 16U && !network.l1_weights_transposed.empty()) {
+            if (hidden_units == 512U) {
+                return finish_inference_v12_512_l16_neon(
+                    network, own_sums.data(), opp_sums.data(), bucket);
+            }
+            if (hidden_units == 768U) {
+                return finish_inference_v10_wide_hidden_l16_neon<768U, true>(
+                    network, own_sums.data(), opp_sums.data(), bucket);
+            }
+            if (hidden_units == 1024U) {
+                return finish_inference_v10_wide_hidden_l16_neon<1024U, true>(
+                    network, own_sums.data(), opp_sums.data(), bucket);
+            }
         }
     }
 #endif
