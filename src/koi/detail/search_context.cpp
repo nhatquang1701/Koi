@@ -1930,10 +1930,6 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
         // challenge alpha; a negative singular extension is deliberately below
         // the nominal horizon and must not by itself create full-depth data.
         bool best_score_authoritative = false;
-        // Keep lower-bound authority distinct from the nominal-depth/exact
-        // status used for PV promotion. A full-depth cutoff remains useful
-        // even when another sibling was only an inexact scout.
-        bool best_score_lower_bound_authoritative = false;
         bool best_move_cutoff = false;
         bool selective_pruning = false;
         // A reduced child that failed low was not searched at the node's
@@ -2524,10 +2520,6 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             const bool child_score_safe_lower_bound = child_nominal_depth_complete &&
                 allow_selective_lower_bound &&
                 score > alpha;
-            const bool child_lower_bound_authoritative =
-                child_nominal_depth_complete &&
-                allow_selective_lower_bound &&
-                score >= original_beta;
             const bool child_raises_alpha = child_score_safe_lower_bound;
             prior_child_fail_high = child_raises_alpha;
             const bool quiet_history_move = !metadata.is_capture() &&
@@ -2547,7 +2539,6 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                 best_metadata_valid = true;
                 best_history_side = history_side_after_unmake;
                 best_score_authoritative = child_score_nominally_authoritative;
-                best_score_lower_bound_authoritative = child_lower_bound_authoritative;
                 best_score_safe_lower_bound = child_score_safe_lower_bound;
                 pv.prepend(move, child_pv);
             } else {
@@ -2574,9 +2565,6 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                         promoted_equal_authoritative = true;
                     }
                     best_score_authoritative = true;
-                    best_score_lower_bound_authoritative =
-                        best_score_lower_bound_authoritative ||
-                        child_lower_bound_authoritative;
                     best_score_safe_lower_bound = best_score_safe_lower_bound ||
                         child_score_safe_lower_bound;
                 }
@@ -2750,7 +2738,6 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
         if (tt_lower_bound_floor > -kInfinity && best_score < tt_lower_bound_floor) {
             best_score = tt_lower_bound_floor;
             best_score_authoritative = false;
-            best_score_lower_bound_authoritative = false;
             best_score_safe_lower_bound = true;
             inexact_child_search = true;
             path_selective_bound = true;
@@ -2790,14 +2777,12 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                 ++stats.correction_history_updates;
             }
         }
-        // An exact bound requires at least one authoritative child and no
-        // candidate removed by selective pruning. A node that searched no
-        // child must not turn its static fallback into an exact TT answer;
-        // that value is only a heuristic estimate for the current node.
+        // Interior nodes (`ply > 0`) publish their TT bound once at least one
+        // legal child was searched so PV moves, `tt_pv`, and ply-1 cutoffs
+        // populate the table; at the root (`ply == 0`), an exact TT entry
+        // still requires an unpruned, full-depth search.
         const bool safe_to_store = best_metadata_valid &&
-            ((ply > 1 && bound != TranspositionBound::exact) ||
-             (bound == TranspositionBound::lower &&
-              best_score_lower_bound_authoritative) ||
+            (ply > 0 || bound != TranspositionBound::exact ||
              (!selective_pruning && !inexact_child_search &&
               !unresolved_selective_child));
         if (!excluded_search && !claimable_draw && !path_repetition_sensitive && safe_to_store) {
