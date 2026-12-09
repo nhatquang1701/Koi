@@ -275,13 +275,15 @@ struct SearchContext {
                   bool use_transposition_table = true,
                   SearchOptions::QuietHistorySideHook quiet_history_side_hook = {},
                   TablebaseSearchBinding tablebase_binding = {},
-                  Color root_color = Color::white, int contempt_cp = 0)
+                  Color root_color = Color::white, int contempt_cp = 0,
+                  SearchOrderingTables* external_ordering = nullptr)
         : evaluation(evaluator, evaluator_mutex), table_access(table, use_transposition_table),
           budget(time_manager, global_nodes), time_manager(time_manager),
           stop_requested(stop_requested), root_moves(root_moves),
           root_color(root_color), contempt_cp(contempt_cp),
           quiet_history_side_hook(std::move(quiet_history_side_hook)),
           tablebase(std::move(tablebase_binding)),
+          ordering(external_ordering),
           frame_scratch(create_frame_scratch()),
           evaluation_cache(std::make_unique<EvaluationCacheEntry[]>(kEvaluationCacheSize)) {
         refresh_budget_tuning();

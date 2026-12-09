@@ -1118,6 +1118,7 @@ struct RunnerContext {
     const std::shared_ptr<TranspositionTable>& table;
     SearchTableAccess& table_access;
     std::mutex* evaluator_mutex = nullptr;
+    const std::shared_ptr<SearchOrderingPool>& ordering_pool;
     const SearchEventSink& sink;
     std::chrono::steady_clock::time_point started;
     InterimReportState& interim_state;
@@ -1716,11 +1717,15 @@ void configure_serial_context(RunnerContext& ctx, SearchContext& context,
 }
 
 void run_serial_driver(RunnerContext& ctx) {
+    SearchOrderingPool::Lease ordering_lease;
+    if (ctx.ordering_pool != nullptr) {
+        ordering_lease = ctx.ordering_pool->acquire();
+    }
     auto context_storage = std::make_unique<SearchContext>(
         *ctx.evaluator, *ctx.table, ctx.time_manager, ctx.session->stop_requested(),
         nullptr, ctx.evaluator_mutex, &ctx.legal_moves, true,
         ctx.options.quiet_history_side_hook, ctx.tablebase_binding, ctx.root_side,
-        ctx.options.contempt_cp);
+        ctx.options.contempt_cp, ordering_lease.tables.get());
     SearchContext& context = *context_storage;
 
     // The loop below records the depth and principal variation being searched
@@ -2762,12 +2767,14 @@ SearchRunner::SearchRunner(std::shared_ptr<SearchSession> session,
                            std::shared_ptr<const Evaluator> evaluator,
                            std::shared_ptr<TranspositionTable> table,
                            std::shared_ptr<std::mutex> evaluator_mutex,
-                           SearchEventSink sink)
+                           SearchEventSink sink,
+                           std::shared_ptr<SearchOrderingPool> ordering_pool)
     : session_(std::move(session)),
       evaluator_(std::move(evaluator)),
       table_(std::move(table)),
       evaluator_mutex_(std::move(evaluator_mutex)),
-      sink_(std::move(sink)) {}
+      sink_(std::move(sink)),
+      ordering_pool_(std::move(ordering_pool)) {}
 
 void SearchRunner::run() {
     try {
@@ -2888,7 +2895,8 @@ void SearchRunner::run_impl() {
         }
 
         RunnerContext ctx{
-            session_, evaluator_, table_, table_access, evaluator_mutex_ptr, sink_,
+            session_, evaluator_, table_, table_access, evaluator_mutex_ptr,
+            ordering_pool_, sink_,
             started, interim_state, root, root_tt_key, root_side, root_in_check,
             root_is_claimable_draw, root_is_forced_draw, root_static_eval, limits,
             options, timing_context, time_manager, fallback_control,

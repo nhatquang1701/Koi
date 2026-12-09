@@ -5,7 +5,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <utility>
 
 #include "koi/game_state.hpp"
 
@@ -78,6 +80,10 @@ public:
     SearchOrderingTables& operator=(const SearchOrderingTables&) = delete;
 
     void clear() noexcept;
+    // Resets ply-local state (killers and low-ply history) between consecutive
+    // moves of the same game while retaining game-level move ordering and
+    // static-evaluation correction histories until ucinewgame / Clear Hash.
+    void prepare_new_search() noexcept;
 
     [[nodiscard]] bool is_killer(const Move move, const int ply) const noexcept {
         return killer_rank(move, ply) != 0;
@@ -412,6 +418,93 @@ private:
     std::array<std::int16_t, kLowPlyHistoryPlies * kMoveTableSize> low_ply_history_{};
     std::array<std::int16_t, kContinuationHistorySize> continuation_history_{};
     std::unique_ptr<LargeTables> large_;
+};
+
+// Thread-safe per-SearchService lease pool for reusing SearchOrderingTables
+// across consecutive searches in the same game.  reset() bumps an epoch so any
+// in-flight search started before ucinewgame / Clear Hash discards its table
+// on completion instead of repopulating the new game.
+class SearchOrderingPool {
+public:
+    struct Lease {
+        SearchOrderingPool* pool = nullptr;
+        std::unique_ptr<SearchOrderingTables> tables;
+        std::uint64_t epoch = 0;
+
+        Lease() noexcept = default;
+        Lease(SearchOrderingPool* owner,
+              std::unique_ptr<SearchOrderingTables> leased_tables,
+              const std::uint64_t leased_epoch) noexcept
+            : pool(owner), tables(std::move(leased_tables)), epoch(leased_epoch) {}
+        Lease(const Lease&) = delete;
+        Lease& operator=(const Lease&) = delete;
+        Lease(Lease&& other) noexcept
+            : pool(std::exchange(other.pool, nullptr)),
+              tables(std::move(other.tables)),
+              epoch(other.epoch) {}
+        Lease& operator=(Lease&& other) noexcept {
+            if (this != &other) {
+                release();
+                pool = std::exchange(other.pool, nullptr);
+                tables = std::move(other.tables);
+                epoch = other.epoch;
+            }
+            return *this;
+        }
+        ~Lease() noexcept { release(); }
+
+        void release() noexcept {
+            if (pool != nullptr && tables != nullptr) {
+                pool->release(std::move(tables), epoch);
+                pool = nullptr;
+            }
+        }
+    };
+
+    [[nodiscard]] Lease acquire() {
+        std::unique_ptr<SearchOrderingTables> leased;
+        std::uint64_t leased_epoch = 0;
+        {
+            std::lock_guard lock(mutex_);
+            leased_epoch = epoch_;
+            if (cached_ != nullptr) {
+                leased = std::move(cached_);
+            }
+        }
+        if (leased != nullptr) {
+            leased->prepare_new_search();
+        } else {
+            leased = std::make_unique<SearchOrderingTables>();
+        }
+        return Lease(this, std::move(leased), leased_epoch);
+    }
+
+    void reset() noexcept {
+        std::unique_ptr<SearchOrderingTables> discarded;
+        {
+            std::lock_guard lock(mutex_);
+            ++epoch_;
+            discarded = std::move(cached_);
+        }
+    }
+
+private:
+    void release(std::unique_ptr<SearchOrderingTables> tables,
+                 const std::uint64_t leased_epoch) noexcept {
+        std::unique_ptr<SearchOrderingTables> discarded;
+        {
+            std::lock_guard lock(mutex_);
+            if (epoch_ == leased_epoch && cached_ == nullptr) {
+                cached_ = std::move(tables);
+            } else {
+                discarded = std::move(tables);
+            }
+        }
+    }
+
+    std::mutex mutex_;
+    std::unique_ptr<SearchOrderingTables> cached_;
+    std::uint64_t epoch_ = 0;
 };
 
 } // namespace koi::detail

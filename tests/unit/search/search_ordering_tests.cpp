@@ -1374,6 +1374,69 @@ void test_quiet_and_continuation_scores_fast_path_matches_unsealed_reference() {
     }
 }
 
+void test_ordering_pool_persists_histories_and_resets_on_epoch() {
+    using koi::Color;
+    using koi::Move;
+    using koi::MoveMetadata;
+    using koi::PieceType;
+    using koi::Square;
+    using koi::detail::SearchHistoryContext;
+    using koi::detail::SearchOrderingPool;
+    using koi::detail::SearchOrderingTables;
+
+    SearchOrderingPool pool;
+    const Move quiet = require_move("e2e4");
+    MoveMetadata meta{};
+    meta.move = quiet;
+    meta.moving_piece = PieceType::pawn;
+    SearchHistoryContext ctx = zeroed_history_context();
+    ctx.pawn_key = 0x123456789ABCDEF0ULL;
+
+    int learned_quiet = 0;
+    int learned_corr = 0;
+    {
+        auto lease = pool.acquire();
+        require(lease.tables != nullptr, "pool acquire must yield non-null tables");
+        lease.tables->record_quiet_cutoff(Color::white, meta, 6, ctx);
+        lease.tables->update_correction(11U, 22U, 33U, 44U, 55U, 40, 66U, true);
+        require(lease.tables->is_killer(quiet, 0), "killer must be active during the first search");
+        learned_quiet = lease.tables->quiet_history_score(Color::white, meta, ctx);
+        learned_corr = lease.tables->correction_value(11U, 22U, 33U, 44U, 55U, 66U, true);
+        require(learned_corr > 0, "correction history must record positive bonus");
+    }
+
+    // Subsequent search in the same game retains histories and correction
+    // values while clearing ply-specific killers and resetting low-ply history.
+    {
+        auto lease = pool.acquire();
+        require(!lease.tables->is_killer(quiet, 0),
+                "prepare_new_search must clear stale killers between moves");
+        require(lease.tables->correction_value(11U, 22U, 33U, 44U, 55U, 66U, true) == learned_corr,
+                "correction history must persist across consecutive moves");
+        require(lease.tables->quiet_history_score(Color::white, meta, ctx) > -1'000,
+                "quiet history must persist across consecutive moves");
+
+        // Overlapping concurrent acquire gets an isolated fresh table.
+        auto overlap = pool.acquire();
+        require(overlap.tables.get() != lease.tables.get(),
+                "concurrent acquire must return a distinct table");
+        require(overlap.tables->correction_value(11U, 22U, 33U, 44U, 55U, 66U, true) == 0,
+                "concurrent fallback table must start clean");
+
+        // Resetting while a lease is active invalidates the in-flight epoch so
+        // its release cannot pollute the next game.
+        pool.reset();
+    }
+
+    {
+        auto fresh = pool.acquire();
+        require(fresh.tables->correction_value(11U, 22U, 33U, 44U, 55U, 66U, true) == 0,
+                "reset must discard in-flight tables from the prior epoch");
+        require(fresh.tables->quiet_history_score(Color::white, meta, ctx) != learned_quiet,
+                "reset must restore fresh history priors");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1413,6 +1476,8 @@ int main(int argc, char** argv) {
          test_order_tactical_matches_general_ordering_and_reuses_exchange_context},
         {"quiet and continuation history fast path parity",
          test_quiet_and_continuation_scores_fast_path_matches_unsealed_reference},
+        {"ordering pool persists histories and resets on epoch",
+         test_ordering_pool_persists_histories_and_resets_on_epoch},
     };
 
     return koi::test::run_tests(tests, argc, argv);

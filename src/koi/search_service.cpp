@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "koi/detail/search_constants.hpp"
+#include "koi/detail/search_ordering_tables.hpp"
 #include "koi/detail/search_runner.hpp"
 #include "koi/detail/search_session.hpp"
 
@@ -48,7 +49,8 @@ struct SearchService::Impl {
                   std::size_t initial_hash_mb)
         : evaluator(std::move(evaluator)),
           table(std::make_shared<TranspositionTable>(initial_hash_mb, std::move(hash_memory_policy))),
-          evaluator_mutex(std::make_shared<std::mutex>()) {}
+          evaluator_mutex(std::make_shared<std::mutex>()),
+          ordering_pool(std::make_shared<detail::SearchOrderingPool>()) {}
 
     // Guards the evaluator pointer against concurrent start()/set_evaluator()
     // calls.  evaluator_mutex is unrelated: it serializes evaluation work on
@@ -57,6 +59,7 @@ struct SearchService::Impl {
     std::shared_ptr<const Evaluator> evaluator;
     std::shared_ptr<TranspositionTable> table;
     std::shared_ptr<std::mutex> evaluator_mutex;
+    std::shared_ptr<detail::SearchOrderingPool> ordering_pool;
 };
 
 SearchHandle::SearchHandle(std::shared_ptr<detail::SearchSession> state) noexcept
@@ -144,7 +147,8 @@ SearchHandle SearchService::start(GameState root, SearchLimits limits, SearchEve
     auto session = std::make_shared<detail::SearchSession>(
         std::move(root), std::move(limits), options);
     detail::SearchRunner runner(session, std::move(evaluator), impl_->table,
-                                impl_->evaluator_mutex, std::move(sink));
+                                impl_->evaluator_mutex, std::move(sink),
+                                impl_->ordering_pool);
     session->launch([runner = std::move(runner)]() mutable { runner.run(); });
     return SearchHandle(std::move(session));
 }
@@ -175,6 +179,7 @@ std::size_t SearchService::hashfull_permill() const noexcept {
 }
 
 void SearchService::clear_hash() noexcept {
+    impl_->ordering_pool->reset();
     impl_->table->clear();
 }
 

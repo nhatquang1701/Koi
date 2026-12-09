@@ -13,6 +13,7 @@ class TranspositionTable;
 
 namespace detail {
 
+class SearchOrderingPool;
 class SearchSession;
 
 // Owns the per-search flow that used to live inside the SearchService::start
@@ -26,7 +27,8 @@ public:
                  std::shared_ptr<const Evaluator> evaluator,
                  std::shared_ptr<TranspositionTable> table,
                  std::shared_ptr<std::mutex> evaluator_mutex,
-                 SearchEventSink sink);
+                 SearchEventSink sink,
+                 std::shared_ptr<SearchOrderingPool> ordering_pool = {});
 
     void run();
 
@@ -37,6 +39,7 @@ private:
     std::shared_ptr<TranspositionTable> table_;
     std::shared_ptr<std::mutex> evaluator_mutex_;
     SearchEventSink sink_;
+    std::shared_ptr<SearchOrderingPool> ordering_pool_;
 };
 
 } // namespace detail

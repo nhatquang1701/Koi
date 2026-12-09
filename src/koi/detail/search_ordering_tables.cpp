@@ -161,6 +161,11 @@ void SearchOrderingTables::clear() noexcept {
     }
 }
 
+void SearchOrderingTables::prepare_new_search() noexcept {
+    killers_ = {};
+    low_ply_history_.fill(kInitialLowPlyHistory);
+}
+
 int SearchOrderingTables::quiet_history_score(
     const Color side, const Move move, const std::optional<Move> previous_move) const noexcept {
     if (move.is_no_move()) {

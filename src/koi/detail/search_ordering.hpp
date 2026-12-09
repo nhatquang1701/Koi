@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <utility>
@@ -23,6 +24,13 @@ class SearchMovePicker;
 // It does not change the rules or UCI interfaces.
 class SearchMoveOrdering {
 public:
+    explicit SearchMoveOrdering(SearchOrderingTables* external_tables = nullptr)
+        : owned_tables_(external_tables == nullptr ?
+                            std::make_unique<SearchOrderingTables>() : nullptr),
+          tables_(external_tables != nullptr ? *external_tables : *owned_tables_) {}
+    SearchMoveOrdering(const SearchMoveOrdering&) = delete;
+    SearchMoveOrdering& operator=(const SearchMoveOrdering&) = delete;
+
     void clear() noexcept;
     void order(const GameState& state, std::vector<Move>& moves,
                std::optional<Move> tt_move, int ply,
@@ -140,7 +148,8 @@ private:
         std::uint32_t tie_break = 0;
     };
 
-    SearchOrderingTables tables_;
+    std::unique_ptr<SearchOrderingTables> owned_tables_;
+    SearchOrderingTables& tables_;
 };
 
 // SearchMovePicker mirrors Stockfish's staged MovePicker while retaining
