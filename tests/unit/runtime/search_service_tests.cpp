@@ -887,6 +887,68 @@ void test_evaluator_worker_pool_reuses_and_resets_across_moves() {
             "subsequent search on swapped evaluator must reuse its own pooled worker");
 }
 
+void test_evaluator_worker_pool_reuses_and_trims_multi_thread_workers() {
+    auto eval = std::make_shared<HookCountingEvaluator>();
+    SearchService service(eval, {}, 1);
+
+    // MultiPV > 1 uses RootWorkerPool (deterministic barrier across all workers)
+    // plus one root context (3 workers + 1 root context = 4 leases total).
+    SearchLimits mpv_limits;
+    mpv_limits.depth = 2;
+    SearchOptions mpv_options;
+    mpv_options.threads = 3;
+    mpv_options.multi_pv = 2;
+
+    service.start(GameState::startpos(), mpv_limits, {}, mpv_options).wait();
+    require(eval->counters_->workers_created.load(std::memory_order_relaxed) == 4 &&
+                eval->counters_->prepares.load(std::memory_order_relaxed) == 0,
+            "first 3-thread MultiPV search must create 3 pool workers + 1 root context");
+
+    service.start(GameState::startpos(), mpv_limits, {}, mpv_options).wait();
+    require(eval->counters_->workers_created.load(std::memory_order_relaxed) == 4 &&
+                eval->counters_->prepares.load(std::memory_order_relaxed) == 4,
+            "second 3-thread MultiPV search must reuse all 4 pooled workers");
+
+    // Lazy SMP (Threads = 3, MultiPV = 1) reuses cached workers and trims back to 3.
+    SearchLimits smp_limits;
+    smp_limits.depth = 3;
+    SearchOptions smp_options;
+    smp_options.threads = 3;
+    smp_options.multi_pv = 1;
+
+    service.start(GameState::startpos(), smp_limits, {}, smp_options).wait();
+    const int created_after_smp1 = eval->counters_->workers_created.load(std::memory_order_relaxed);
+    const int prepares_after_smp1 = eval->counters_->prepares.load(std::memory_order_relaxed);
+    require(created_after_smp1 == 4 && prepares_after_smp1 >= 5,
+            "Lazy SMP search must reuse workers already pooled from the same game");
+
+    service.start(GameState::startpos(), smp_limits, {}, smp_options).wait();
+    require(eval->counters_->workers_created.load(std::memory_order_relaxed) == 4 &&
+                eval->counters_->prepares.load(std::memory_order_relaxed) > prepares_after_smp1,
+            "consecutive Lazy SMP search must reuse pooled workers without extra allocations");
+
+    // Dropping to Threads = 1 trims the pool to 1 entry; returning to 3-thread
+    // MultiPV (4 contexts) then allocates exactly 3 replacement workers.
+    SearchOptions single_options;
+    single_options.threads = 1;
+    single_options.multi_pv = 1;
+    service.start(GameState::startpos(), mpv_limits, {}, single_options).wait();
+    const int prepares_after_single = eval->counters_->prepares.load(std::memory_order_relaxed);
+    service.start(GameState::startpos(), mpv_limits, {}, mpv_options).wait();
+    require(eval->counters_->workers_created.load(std::memory_order_relaxed) == 7 &&
+                eval->counters_->prepares.load(std::memory_order_relaxed) ==
+                    prepares_after_single + 1,
+            "shrinking to Threads=1 must trim excess idle workers down to 1");
+
+    // clear_hash() drops all pooled multi-thread workers cleanly.
+    service.clear_hash();
+    const int prepares_before_reset = eval->counters_->prepares.load(std::memory_order_relaxed);
+    service.start(GameState::startpos(), mpv_limits, {}, mpv_options).wait();
+    require(eval->counters_->workers_created.load(std::memory_order_relaxed) == 11 &&
+                eval->counters_->prepares.load(std::memory_order_relaxed) == prepares_before_reset,
+            "clear_hash must invalidate all multi-thread pooled workers");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -915,6 +977,8 @@ int main(int argc, char** argv) {
          test_terminal_ponder_infinite_waits_for_stop_after_ponderhit},
         {"search service evaluator worker pool reuse and reset",
          test_evaluator_worker_pool_reuses_and_resets_across_moves},
+        {"search service multi-thread worker pool reuse and trim",
+         test_evaluator_worker_pool_reuses_and_trims_multi_thread_workers},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

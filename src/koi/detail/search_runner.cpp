@@ -2520,13 +2520,23 @@ void run_parallel_driver(RunnerContext& ctx) {
         worker_count, *ctx.evaluator, *ctx.table, ctx.time_manager,
         ctx.session->stop_requested(), global_nodes_ptr, ctx.evaluator_mutex, true,
         ctx.options.quiet_history_side_hook, ctx.tablebase_binding,
-        ctx.root.side_to_move(), ctx.options.contempt_cp);
+        ctx.root.side_to_move(), ctx.options.contempt_cp,
+        ctx.ordering_pool.get(), ctx.eval_worker_pool.get());
     SearchStats total_stats;
+    SearchOrderingPool::Lease root_ordering_lease;
+    if (ctx.ordering_pool != nullptr) {
+        root_ordering_lease = ctx.ordering_pool->acquire();
+    }
+    EvaluatorWorkerPool::Lease root_eval_worker_lease;
+    if (ctx.eval_worker_pool != nullptr) {
+        root_eval_worker_lease = ctx.eval_worker_pool->acquire(*ctx.evaluator);
+    }
     auto root_context_storage = std::make_unique<SearchContext>(
         *ctx.evaluator, *ctx.table, ctx.time_manager, ctx.session->stop_requested(),
         global_nodes_ptr, ctx.evaluator_mutex, nullptr, true,
         ctx.options.quiet_history_side_hook, ctx.tablebase_binding,
-        ctx.root.side_to_move(), ctx.options.contempt_cp);
+        ctx.root.side_to_move(), ctx.options.contempt_cp,
+        root_ordering_lease.tables.get(), root_eval_worker_lease.worker.get());
     SearchContext& root_context = *root_context_storage;
 
     int in_flight_depth = 0;
@@ -2898,7 +2908,7 @@ void SearchRunner::run_impl() {
                 options.threads - 1, root, legal_moves, *evaluator_, *table_,
                 time_manager, session_->stop_requested(), evaluator_mutex_ptr, true,
                 options.quiet_history_side_hook, tablebase_binding, root_side,
-                options.contempt_cp);
+                options.contempt_cp, ordering_pool_.get(), eval_worker_pool_.get());
         }
 
         RunnerContext ctx{
@@ -2925,6 +2935,14 @@ void SearchRunner::run_impl() {
         }
 
         stop_lazy_pool(lazy_pool, result);
+        const std::size_t keep_pooled = std::max<std::size_t>(1, options.threads) +
+            (options.multi_pv > 1 ? 1U : 0U);
+        if (ordering_pool_ != nullptr) {
+            ordering_pool_->trim(keep_pooled);
+        }
+        if (eval_worker_pool_ != nullptr) {
+            eval_worker_pool_->trim(keep_pooled);
+        }
         park_unbounded_search(session_, limits);
         publish_depth_zero_fallback(ctx);
         result.timing = time_manager.diagnostics();

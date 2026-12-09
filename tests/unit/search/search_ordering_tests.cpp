@@ -1435,6 +1435,27 @@ void test_ordering_pool_persists_histories_and_resets_on_epoch() {
         require(fresh.tables->quiet_history_score(Color::white, meta, ctx) != learned_quiet,
                 "reset must restore fresh history priors");
     }
+
+    // Multi-worker pooling retains multiple distinct tables concurrently and
+    // trim() discards excess idle entries when thread count shrinks.
+    {
+        pool.reset();
+        auto lease_a = pool.acquire();
+        auto lease_b = pool.acquire();
+        auto lease_c = pool.acquire();
+        require(lease_a.tables.get() != lease_b.tables.get() &&
+                    lease_b.tables.get() != lease_c.tables.get() &&
+                    lease_a.tables.get() != lease_c.tables.get(),
+                "multi-worker leases must receive distinct ordering tables");
+        lease_a.tables->update_correction(1U, 2U, 3U, 4U, 5U, 32, 6U, true);
+        lease_b.tables->update_correction(7U, 8U, 9U, 10U, 11U, 28, 12U, true);
+        lease_c.tables->update_correction(13U, 14U, 15U, 16U, 17U, 24, 18U, true);
+    }
+    require(pool.cached_count() == 3U,
+            "releasing three concurrent leases must retain all three tables");
+    pool.trim(1U);
+    require(pool.cached_count() == 1U,
+            "trim(1) must discard excess idle ordering tables");
 }
 
 } // namespace

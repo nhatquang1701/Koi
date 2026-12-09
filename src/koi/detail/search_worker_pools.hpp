@@ -47,13 +47,16 @@ public:
                 bool use_transposition_table,
                 SearchOptions::QuietHistorySideHook quiet_history_side_hook,
                 TablebaseSearchBinding tablebase_binding = {},
-                Color root_color = Color::white, int contempt_cp = 0)
+                Color root_color = Color::white, int contempt_cp = 0,
+                SearchOrderingPool* ordering_pool = nullptr,
+                EvaluatorWorkerPool* eval_worker_pool = nullptr)
         : root_(root), root_moves_(std::move(root_moves)), evaluator_(evaluator), table_(table),
           time_manager_(time_manager), stop_requested_(stop_requested),
           evaluator_mutex_(evaluator_mutex), use_transposition_table_(use_transposition_table),
           quiet_history_side_hook_(std::move(quiet_history_side_hook)),
           tablebase_binding_(std::move(tablebase_binding)), root_color_(root_color),
-          contempt_cp_(contempt_cp),
+          contempt_cp_(contempt_cp), ordering_pool_(ordering_pool),
+          eval_worker_pool_(eval_worker_pool),
           helper_stats_(std::max<std::size_t>(1, helper_count)) {
         helpers_.reserve(helper_stats_.size());
         try {
@@ -286,10 +289,20 @@ private:
         // late-starting helper skips shallow plies already finished by the main
         // thread while a helper already ahead keeps its own progress.
         GameState state = root_;
+        // Declare leases before context_storage so SearchContext is destroyed
+        // before pooled tables and evaluator workers return to their pools.
+        SearchOrderingPool::Lease ordering_lease;
+        if (ordering_pool_ != nullptr) {
+            ordering_lease = ordering_pool_->acquire();
+        }
+        EvaluatorWorkerPool::Lease eval_worker_lease;
+        if (eval_worker_pool_ != nullptr) {
+            eval_worker_lease = eval_worker_pool_->acquire(evaluator_);
+        }
         auto context_storage = std::make_unique<SearchContext>(
             evaluator_, table_, time_manager_, stop_requested_, nullptr, evaluator_mutex_,
             &root_moves_, use_transposition_table_, quiet_history_side_hook_, tablebase_binding_,
-            root_color_, contempt_cp_);
+            root_color_, contempt_cp_, ordering_lease.tables.get(), eval_worker_lease.worker.get());
         SearchContext& context = *context_storage;
         const std::uint64_t root_tt_key = detail::search_transposition_key(state);
 
@@ -354,6 +367,8 @@ private:
     TablebaseSearchBinding tablebase_binding_;
     Color root_color_ = Color::white;
     int contempt_cp_ = 0;
+    SearchOrderingPool* ordering_pool_ = nullptr;
+    EvaluatorWorkerPool* eval_worker_pool_ = nullptr;
     std::vector<WorkerThread> helpers_;
     std::vector<SearchStats> helper_stats_;
     std::atomic<int> main_depth_{1};
@@ -379,13 +394,16 @@ public:
                    bool use_transposition_table,
                    SearchOptions::QuietHistorySideHook quiet_history_side_hook = {},
                    TablebaseSearchBinding tablebase_binding = {},
-                   Color root_color = Color::white, int contempt_cp = 0)
+                   Color root_color = Color::white, int contempt_cp = 0,
+                   SearchOrderingPool* ordering_pool = nullptr,
+                   EvaluatorWorkerPool* eval_worker_pool = nullptr)
         : worker_count_(std::max<std::size_t>(1, worker_count)), evaluator_(evaluator), table_(table),
           time_manager_(time_manager), stop_requested_(stop_requested), global_nodes_(global_nodes),
           evaluator_mutex_(evaluator_mutex), use_transposition_table_(use_transposition_table),
           quiet_history_side_hook_(std::move(quiet_history_side_hook)),
           tablebase_binding_(std::move(tablebase_binding)), root_color_(root_color),
-          contempt_cp_(contempt_cp), worker_stats_(worker_count_),
+          contempt_cp_(contempt_cp), ordering_pool_(ordering_pool),
+          eval_worker_pool_(eval_worker_pool), worker_stats_(worker_count_),
           live_visited_(worker_count_) {
         workers_.reserve(worker_count_);
         try {
@@ -841,10 +859,21 @@ private:
     void worker_body(std::size_t worker_index) {
         // Root jobs are authoritative. The striped table keeps concurrent
         // probe/store activity safe without requiring a serial confirmation.
+        // Declare leases before context_storage so SearchContext is destroyed
+        // before pooled tables and evaluator workers return to their pools.
+        SearchOrderingPool::Lease ordering_lease;
+        if (ordering_pool_ != nullptr) {
+            ordering_lease = ordering_pool_->acquire();
+        }
+        EvaluatorWorkerPool::Lease eval_worker_lease;
+        if (eval_worker_pool_ != nullptr) {
+            eval_worker_lease = eval_worker_pool_->acquire(evaluator_);
+        }
         auto context_storage = std::make_unique<SearchContext>(
             evaluator_, table_, time_manager_, stop_requested_, global_nodes_,
             evaluator_mutex_, nullptr, use_transposition_table_, quiet_history_side_hook_,
-            tablebase_binding_, root_color_, contempt_cp_);
+            tablebase_binding_, root_color_, contempt_cp_, ordering_lease.tables.get(),
+            eval_worker_lease.worker.get());
         SearchContext& context = *context_storage;
         std::uint64_t seen_sequence = 0;
         std::uint64_t cumulative_visited = 0;
@@ -926,6 +955,8 @@ private:
     TablebaseSearchBinding tablebase_binding_;
     Color root_color_ = Color::white;
     int contempt_cp_ = 0;
+    SearchOrderingPool* ordering_pool_ = nullptr;
+    EvaluatorWorkerPool* eval_worker_pool_ = nullptr;
     std::vector<WorkerThread> workers_;
     std::vector<SearchStats> worker_stats_;
     // Per-worker visited-node high-water marks, cumulative across jobs. Each

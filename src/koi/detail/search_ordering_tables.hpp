@@ -421,11 +421,14 @@ private:
 };
 
 // Thread-safe per-SearchService lease pool for reusing SearchOrderingTables
-// across consecutive searches in the same game.  reset() bumps an epoch so any
-// in-flight search started before ucinewgame / Clear Hash discards its table
-// on completion instead of repopulating the new game.
+// across consecutive searches in the same game (for the main worker as well as
+// Lazy SMP and root-parallel workers).  reset() bumps an epoch so any in-flight
+// search started before ucinewgame / Clear Hash discards its tables on
+// completion instead of repopulating the new game.
 class SearchOrderingPool {
 public:
+    static constexpr std::size_t kMaxPooled = 64;
+
     struct Lease {
         SearchOrderingPool* pool = nullptr;
         std::unique_ptr<SearchOrderingTables> tables;
@@ -467,8 +470,8 @@ public:
         {
             std::lock_guard lock(mutex_);
             leased_epoch = epoch_;
-            if (cached_ != nullptr) {
-                leased = std::move(cached_);
+            if (cached_count_ > 0) {
+                leased = std::move(cached_[--cached_count_]);
             }
         }
         if (leased != nullptr) {
@@ -480,12 +483,32 @@ public:
     }
 
     void reset() noexcept {
-        std::unique_ptr<SearchOrderingTables> discarded;
+        std::array<std::unique_ptr<SearchOrderingTables>, kMaxPooled> discarded{};
         {
             std::lock_guard lock(mutex_);
             ++epoch_;
-            discarded = std::move(cached_);
+            for (std::size_t i = 0; i < cached_count_; ++i) {
+                discarded[i] = std::move(cached_[i]);
+            }
+            cached_count_ = 0;
         }
+    }
+
+    void trim(const std::size_t max_entries) noexcept {
+        const std::size_t keep = std::min(max_entries, kMaxPooled);
+        std::array<std::unique_ptr<SearchOrderingTables>, kMaxPooled> discarded{};
+        std::size_t discard_count = 0;
+        {
+            std::lock_guard lock(mutex_);
+            while (cached_count_ > keep) {
+                discarded[discard_count++] = std::move(cached_[--cached_count_]);
+            }
+        }
+    }
+
+    [[nodiscard]] std::size_t cached_count() const noexcept {
+        std::lock_guard lock(mutex_);
+        return cached_count_;
     }
 
 private:
@@ -494,16 +517,17 @@ private:
         std::unique_ptr<SearchOrderingTables> discarded;
         {
             std::lock_guard lock(mutex_);
-            if (epoch_ == leased_epoch && cached_ == nullptr) {
-                cached_ = std::move(tables);
+            if (epoch_ == leased_epoch && cached_count_ < kMaxPooled) {
+                cached_[cached_count_++] = std::move(tables);
             } else {
                 discarded = std::move(tables);
             }
         }
     }
 
-    std::mutex mutex_;
-    std::unique_ptr<SearchOrderingTables> cached_;
+    mutable std::mutex mutex_;
+    std::array<std::unique_ptr<SearchOrderingTables>, kMaxPooled> cached_{};
+    std::size_t cached_count_ = 0;
     std::uint64_t epoch_ = 0;
 };
 

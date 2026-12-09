@@ -1,5 +1,8 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -11,11 +14,14 @@ namespace koi::detail {
 
 // Thread-safe per-SearchService lease pool for reusing stateful EvaluatorWorker
 // instances (such as NnueWorker with its allocated arenas and Finny caches)
-// across consecutive moves in a game.  reset() bumps an epoch so any in-flight
-// worker created before set_evaluator() / clear_hash() is discarded instead of
+// across consecutive moves in a game (for the main worker as well as Lazy SMP
+// and root-parallel workers).  reset() bumps an epoch so any in-flight worker
+// created before set_evaluator() / clear_hash() is discarded instead of
 // returned; owner pointer matching additionally prevents cross-evaluator reuse.
 class EvaluatorWorkerPool {
 public:
+    static constexpr std::size_t kMaxPooled = 64;
+
     struct Lease {
         EvaluatorWorkerPool* pool = nullptr;
         std::unique_ptr<EvaluatorWorker> worker;
@@ -59,13 +65,20 @@ public:
 
     [[nodiscard]] Lease acquire(const Evaluator& evaluator) {
         std::unique_ptr<EvaluatorWorker> leased;
+        std::array<std::unique_ptr<EvaluatorWorker>, kMaxPooled> discarded{};
+        std::size_t discard_count = 0;
         std::uint64_t leased_epoch = 0;
         {
             std::lock_guard lock(mutex_);
             leased_epoch = epoch_;
-            if (cached_ != nullptr && cached_owner_ == &evaluator) {
-                leased = std::move(cached_);
-                cached_owner_ = nullptr;
+            while (cached_count_ > 0) {
+                Entry entry = std::move(cached_[--cached_count_]);
+                cached_[cached_count_].owner = nullptr;
+                if (entry.worker != nullptr && entry.owner == &evaluator) {
+                    leased = std::move(entry.worker);
+                    break;
+                }
+                discarded[discard_count++] = std::move(entry.worker);
             }
         }
         if (leased != nullptr) {
@@ -77,34 +90,60 @@ public:
     }
 
     void reset() noexcept {
-        std::unique_ptr<EvaluatorWorker> discarded;
+        std::array<std::unique_ptr<EvaluatorWorker>, kMaxPooled> discarded{};
         {
             std::lock_guard lock(mutex_);
             ++epoch_;
-            discarded = std::move(cached_);
-            cached_owner_ = nullptr;
+            for (std::size_t i = 0; i < cached_count_; ++i) {
+                discarded[i] = std::move(cached_[i].worker);
+                cached_[i].owner = nullptr;
+            }
+            cached_count_ = 0;
         }
     }
 
+    void trim(const std::size_t max_entries) noexcept {
+        const std::size_t keep = std::min(max_entries, kMaxPooled);
+        std::array<std::unique_ptr<EvaluatorWorker>, kMaxPooled> discarded{};
+        std::size_t discard_count = 0;
+        {
+            std::lock_guard lock(mutex_);
+            while (cached_count_ > keep) {
+                --cached_count_;
+                discarded[discard_count++] = std::move(cached_[cached_count_].worker);
+                cached_[cached_count_].owner = nullptr;
+            }
+        }
+    }
+
+    [[nodiscard]] std::size_t cached_count() const noexcept {
+        std::lock_guard lock(mutex_);
+        return cached_count_;
+    }
+
 private:
+    struct Entry {
+        std::unique_ptr<EvaluatorWorker> worker;
+        const Evaluator* owner = nullptr;
+    };
+
     void release(std::unique_ptr<EvaluatorWorker> worker,
                  const Evaluator* owner,
                  const std::uint64_t leased_epoch) noexcept {
         std::unique_ptr<EvaluatorWorker> discarded;
         {
             std::lock_guard lock(mutex_);
-            if (epoch_ == leased_epoch && cached_ == nullptr) {
-                cached_ = std::move(worker);
-                cached_owner_ = owner;
+            if (epoch_ == leased_epoch && cached_count_ < kMaxPooled) {
+                cached_[cached_count_++] = Entry{std::move(worker), owner};
             } else {
                 discarded = std::move(worker);
             }
         }
     }
 
-    std::mutex mutex_;
-    std::unique_ptr<EvaluatorWorker> cached_;
-    const Evaluator* cached_owner_ = nullptr;
+    mutable std::mutex mutex_;
+    std::array<Entry, kMaxPooled> cached_{};
+    std::size_t cached_count_ = 0;
     std::uint64_t epoch_ = 0;
 };
 
