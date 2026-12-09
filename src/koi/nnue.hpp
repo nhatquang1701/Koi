@@ -267,6 +267,9 @@ public:
     void on_make_null_move_with_key(const GameState&, int ply, std::uint64_t parent_key,
                                     std::uint64_t child_key);
     void on_unmake_null_move(int child_ply);
+    // Invalidates per-ply incremental stack slots while keeping allocated
+    // arenas and Finny king-bucket tables warm across consecutive moves.
+    void prepare_new_search() noexcept;
 
     [[nodiscard]] std::size_t incremental_fallback_count() const noexcept {
         return incremental_fallback_count_;

@@ -3,14 +3,16 @@
 namespace koi::detail {
 
 EvaluationContext::EvaluationContext(const Evaluator& evaluator,
-                                     std::mutex* evaluator_mutex)
+                                     std::mutex* evaluator_mutex,
+                                     EvaluatorWorker* external_worker)
     : evaluator_(evaluator), evaluator_mutex_(evaluator_mutex),
-      worker_(evaluator.create_worker()) {}
+      owned_worker_(external_worker == nullptr ? evaluator.create_worker() : nullptr),
+      worker_(external_worker != nullptr ? external_worker : owned_worker_.get()) {}
 
 EvaluationContext::~EvaluationContext() = default;
 
 int EvaluationContext::evaluate(const GameState& state, const Color perspective) {
-    if (worker_) {
+    if (worker_ != nullptr) {
         return worker_->evaluate(state, perspective);
     }
     if (evaluator_mutex_ != nullptr) {
@@ -23,7 +25,7 @@ int EvaluationContext::evaluate(const GameState& state, const Color perspective)
 int EvaluationContext::evaluate_with_key(const GameState& state, const Color perspective,
                                          const Color side_to_move,
                                          const std::uint64_t position_key) {
-    if (worker_) {
+    if (worker_ != nullptr) {
         return worker_->evaluate_with_key(state, perspective, side_to_move, position_key);
     }
     if (evaluator_mutex_ != nullptr) {

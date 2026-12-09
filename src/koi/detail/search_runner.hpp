@@ -13,6 +13,7 @@ class TranspositionTable;
 
 namespace detail {
 
+class EvaluatorWorkerPool;
 class SearchOrderingPool;
 class SearchSession;
 
@@ -28,7 +29,8 @@ public:
                  std::shared_ptr<TranspositionTable> table,
                  std::shared_ptr<std::mutex> evaluator_mutex,
                  SearchEventSink sink,
-                 std::shared_ptr<SearchOrderingPool> ordering_pool = {});
+                 std::shared_ptr<SearchOrderingPool> ordering_pool = {},
+                 std::shared_ptr<EvaluatorWorkerPool> eval_worker_pool = {});
 
     void run();
 
@@ -40,6 +42,7 @@ private:
     std::shared_ptr<std::mutex> evaluator_mutex_;
     SearchEventSink sink_;
     std::shared_ptr<SearchOrderingPool> ordering_pool_;
+    std::shared_ptr<EvaluatorWorkerPool> eval_worker_pool_;
 };
 
 } // namespace detail

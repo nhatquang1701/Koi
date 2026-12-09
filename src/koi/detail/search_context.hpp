@@ -276,8 +276,10 @@ struct SearchContext {
                   SearchOptions::QuietHistorySideHook quiet_history_side_hook = {},
                   TablebaseSearchBinding tablebase_binding = {},
                   Color root_color = Color::white, int contempt_cp = 0,
-                  SearchOrderingTables* external_ordering = nullptr)
-        : evaluation(evaluator, evaluator_mutex), table_access(table, use_transposition_table),
+                  SearchOrderingTables* external_ordering = nullptr,
+                  EvaluatorWorker* external_eval_worker = nullptr)
+        : evaluation(evaluator, evaluator_mutex, external_eval_worker),
+          table_access(table, use_transposition_table),
           budget(time_manager, global_nodes), time_manager(time_manager),
           stop_requested(stop_requested), root_moves(root_moves),
           root_color(root_color), contempt_cp(contempt_cp),

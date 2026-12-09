@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "koi/detail/evaluation_context.hpp"
 #include "koi/detail/search_constants.hpp"
 #include "koi/detail/search_ordering_tables.hpp"
 #include "koi/detail/search_runner.hpp"
@@ -50,7 +51,8 @@ struct SearchService::Impl {
         : evaluator(std::move(evaluator)),
           table(std::make_shared<TranspositionTable>(initial_hash_mb, std::move(hash_memory_policy))),
           evaluator_mutex(std::make_shared<std::mutex>()),
-          ordering_pool(std::make_shared<detail::SearchOrderingPool>()) {}
+          ordering_pool(std::make_shared<detail::SearchOrderingPool>()),
+          eval_worker_pool(std::make_shared<detail::EvaluatorWorkerPool>()) {}
 
     // Guards the evaluator pointer against concurrent start()/set_evaluator()
     // calls.  evaluator_mutex is unrelated: it serializes evaluation work on
@@ -60,6 +62,7 @@ struct SearchService::Impl {
     std::shared_ptr<TranspositionTable> table;
     std::shared_ptr<std::mutex> evaluator_mutex;
     std::shared_ptr<detail::SearchOrderingPool> ordering_pool;
+    std::shared_ptr<detail::EvaluatorWorkerPool> eval_worker_pool;
 };
 
 SearchHandle::SearchHandle(std::shared_ptr<detail::SearchSession> state) noexcept
@@ -148,7 +151,7 @@ SearchHandle SearchService::start(GameState root, SearchLimits limits, SearchEve
         std::move(root), std::move(limits), options);
     detail::SearchRunner runner(session, std::move(evaluator), impl_->table,
                                 impl_->evaluator_mutex, std::move(sink),
-                                impl_->ordering_pool);
+                                impl_->ordering_pool, impl_->eval_worker_pool);
     session->launch([runner = std::move(runner)]() mutable { runner.run(); });
     return SearchHandle(std::move(session));
 }
@@ -157,8 +160,11 @@ void SearchService::set_evaluator(std::shared_ptr<const Evaluator> evaluator) {
     if (!evaluator) {
         throw std::invalid_argument("SearchService requires a non-null evaluator");
     }
-    std::lock_guard lock(impl_->config_mutex);
-    impl_->evaluator = std::move(evaluator);
+    {
+        std::lock_guard lock(impl_->config_mutex);
+        impl_->evaluator = std::move(evaluator);
+    }
+    impl_->eval_worker_pool->reset();
 }
 
 std::shared_ptr<const Evaluator> SearchService::evaluator() const {
@@ -180,6 +186,7 @@ std::size_t SearchService::hashfull_permill() const noexcept {
 
 void SearchService::clear_hash() noexcept {
     impl_->ordering_pool->reset();
+    impl_->eval_worker_pool->reset();
     impl_->table->clear();
 }
 

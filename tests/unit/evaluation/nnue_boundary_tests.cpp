@@ -4060,6 +4060,47 @@ void test_fused_int32_delta_single_clamp_boundary() {
 #endif
 }
 
+void test_nnue_worker_prepare_new_search_finny_reuse_parity() {
+    const std::array<std::string_view, 5> fens{{
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 b kq - 5 4",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        "4rrk1/1pp2pp1/p1np1n1p/4p3/2B1P3/2NP1N1P/PPP2PP1/R2Q1RK1 w - - 0 12",
+    }};
+    for (const bool use_v14 : {false, true}) {
+        koi::NnueNetwork net = use_v14
+            ? koi::test::synthetic_network_v14(64U, 16U, 16U)
+            : koi::test::synthetic_network_v11(64U, 16U, 16U);
+        const auto weights = std::make_shared<const koi::NnueNetwork>(std::move(net));
+        koi::NnueWorker pooled(weights);
+        for (const std::string_view fen : fens) {
+            pooled.prepare_new_search();
+            koi::GameState state = require_state(fen);
+            koi::NnueWorker fresh(weights);
+            const int pooled_root = pooled.evaluate_score_only(state, state.side_to_move());
+            const int fresh_root = fresh.evaluate_score_only(state, state.side_to_move());
+            require(pooled_root == fresh_root,
+                    "pooled NnueWorker root score after prepare_new_search must match fresh worker");
+
+            // Step through several legal moves and verify incremental updates match fresh.
+            const std::vector<koi::MoveMetadata> legal = state.legal_moves_with_metadata();
+            const std::size_t limit = std::min<std::size_t>(legal.size(), 6U);
+            for (std::size_t i = 0; i < limit; ++i) {
+                const std::uint64_t parent_key = state.position_key();
+                require(state.make_search_move(legal[i]), "pooled test move must be legal");
+                pooled.on_make_move(state, legal[i], 0, parent_key);
+                const int pooled_child = pooled.evaluate_score_only(state, state.side_to_move());
+                const int fresh_child = fresh.evaluate_score_only(state, state.side_to_move());
+                require(pooled_child == fresh_child,
+                        "pooled NnueWorker child score after Finny reuse must match fresh worker");
+                pooled.on_unmake_move(1);
+                require(state.unmake_move(), "pooled test move must unmake");
+            }
+        }
+    }
+}
+
 } // namespace
 
 // Test-only seam: serialize a deterministic v4 fixture network and print the
@@ -4466,6 +4507,8 @@ int main(int argc, char** argv) {
          test_v14_incremental_and_hm32_finny_parity},
         {"NNUE fused int32 delta single-clamp boundary",
          test_fused_int32_delta_single_clamp_boundary},
+        {"NNUE worker prepare_new_search Finny reuse parity",
+         test_nnue_worker_prepare_new_search_finny_reuse_parity},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

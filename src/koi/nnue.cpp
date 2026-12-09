@@ -2450,6 +2450,14 @@ void NnueWorker::on_unmake_null_move(const int child_ply) {
     on_unmake_move(child_ply);
 }
 
+void NnueWorker::prepare_new_search() noexcept {
+    slot_valid_.fill(0);
+    slot_computed_[0].fill(0);
+    slot_computed_[1].fill(0);
+    slot_cursor_ = -1;
+    scratch_valid_ = false;
+}
+
 namespace {
 
 class NnueEvaluatorWorker final : public EvaluatorWorker {
@@ -2491,6 +2499,9 @@ public:
     }
     void on_unmake_null_move(const int child_ply) override {
         worker_.on_unmake_null_move(child_ply);
+    }
+    void prepare_new_search() noexcept override {
+        worker_.prepare_new_search();
     }
 
 private:

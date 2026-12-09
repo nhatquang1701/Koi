@@ -67,6 +67,8 @@ private:
 // Records the advisory make/unmake notifications the search forwards to each
 // private evaluation worker so hook wiring can be asserted end to end.
 struct HookCounters {
+    std::atomic<int> workers_created{0};
+    std::atomic<int> prepares{0};
     std::atomic<int> makes{0};
     std::atomic<int> unmakes{0};
     std::atomic<int> null_makes{0};
@@ -80,6 +82,10 @@ public:
 
     int evaluate(const GameState&, Color) override {
         return 0;
+    }
+
+    void prepare_new_search() noexcept override {
+        counters_->prepares.fetch_add(1, std::memory_order_relaxed);
     }
 
     void on_make_move(const GameState&, const koi::MoveMetadata&, int, std::uint64_t) override {
@@ -109,6 +115,7 @@ public:
     }
 
     std::unique_ptr<koi::EvaluatorWorker> create_worker() const override {
+        counters_->workers_created.fetch_add(1, std::memory_order_relaxed);
         return std::make_unique<HookCountingWorker>(counters_);
     }
 
@@ -837,6 +844,49 @@ void test_terminal_ponder_infinite_waits_for_stop_after_ponderhit() {
             "terminal ponder infinite must emit exactly one no-move completion after stop");
 }
 
+void test_evaluator_worker_pool_reuses_and_resets_across_moves() {
+    auto eval_a = std::make_shared<HookCountingEvaluator>();
+    auto eval_b = std::make_shared<HookCountingEvaluator>();
+    SearchService service(eval_a, {}, 1);
+
+    SearchLimits limits;
+    limits.depth = 2;
+    SearchOptions options;
+    options.threads = 1;
+
+    service.start(GameState::startpos(), limits, {}, options).wait();
+    require(eval_a->counters_->workers_created.load(std::memory_order_relaxed) == 1 &&
+                eval_a->counters_->prepares.load(std::memory_order_relaxed) == 0,
+            "first search must create one pooled worker without prepare_new_search");
+
+    // Second search on the same evaluator reuses the cached worker.
+    service.start(GameState::startpos(), limits, {}, options).wait();
+    require(eval_a->counters_->workers_created.load(std::memory_order_relaxed) == 1 &&
+                eval_a->counters_->prepares.load(std::memory_order_relaxed) == 1,
+            "consecutive search must reuse the pooled evaluator worker via prepare_new_search");
+
+    // clear_hash() drops the cached worker so the next game starts fresh.
+    service.clear_hash();
+    service.start(GameState::startpos(), limits, {}, options).wait();
+    require(eval_a->counters_->workers_created.load(std::memory_order_relaxed) == 2 &&
+                eval_a->counters_->prepares.load(std::memory_order_relaxed) == 1,
+            "clear_hash must invalidate the pooled evaluator worker");
+
+    // set_evaluator() must invalidate the cached worker and create one for the new evaluator.
+    service.set_evaluator(eval_b);
+    service.start(GameState::startpos(), limits, {}, options).wait();
+    require(eval_b->counters_->workers_created.load(std::memory_order_relaxed) == 1 &&
+                eval_b->counters_->prepares.load(std::memory_order_relaxed) == 0 &&
+                eval_a->counters_->prepares.load(std::memory_order_relaxed) == 1,
+            "set_evaluator must never reuse a worker belonging to the previous evaluator");
+
+    // Consecutive search on eval_b reuses eval_b's pooled worker.
+    service.start(GameState::startpos(), limits, {}, options).wait();
+    require(eval_b->counters_->workers_created.load(std::memory_order_relaxed) == 1 &&
+                eval_b->counters_->prepares.load(std::memory_order_relaxed) == 1,
+            "subsequent search on swapped evaluator must reuse its own pooled worker");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -863,6 +913,8 @@ int main(int argc, char** argv) {
         {"root worker pool failure propagation", test_root_worker_pool_exception_reports_helper_failure},
         {"terminal ponder infinite waits after ponderhit",
          test_terminal_ponder_infinite_waits_for_stop_after_ponderhit},
+        {"search service evaluator worker pool reuse and reset",
+         test_evaluator_worker_pool_reuses_and_resets_across_moves},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

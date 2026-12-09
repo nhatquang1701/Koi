@@ -40,6 +40,11 @@ public:
         on_make_null_move(state, ply, parent_key);
     }
     virtual void on_unmake_null_move(int /*child_ply*/) {}
+
+    // Called before reusing a pooled worker for a new search so ply-local
+    // stack slots are invalidated while position-independent caches (such as
+    // NNUE Finny king-bucket tables) stay warm across consecutive moves.
+    virtual void prepare_new_search() noexcept {}
 };
 
 class Evaluator {
