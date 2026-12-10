@@ -596,6 +596,9 @@ void SearchMovePicker::prepare_quiescence_candidates() {
 
 void SearchMovePicker::prepare_evasion_candidates() {
     captures_prepared_ = true;
+    if (history_context_ == nullptr && history_init_fn_ != nullptr) {
+        history_context_ = history_init_fn_(history_init_ctx_);
+    }
     const Color side = side_to_move();
     const auto [killer0, killer1] = ordering_.tables_.killers_at_ply(history_context_->ply);
     const Move previous = history_context_->count > 0 ?
@@ -707,6 +710,20 @@ void SearchMovePicker::prepare_main_quiets_deferred() {
 
 void SearchMovePicker::prepare_main_quiets() {
     quiets_prepared_ = true;
+    if (main_quiet_start_ >= moves_.size()) {
+        const std::size_t good_rank = static_cast<std::size_t>(Stage::good_quiets);
+        const std::size_t bad_rank = static_cast<std::size_t>(Stage::bad_quiets);
+        stage_begin_[good_rank] = static_cast<std::uint16_t>(main_captures_end_);
+        stage_end_[good_rank] = static_cast<std::uint16_t>(main_captures_end_);
+        stage_cursor_[good_rank] = stage_begin_[good_rank];
+        stage_begin_[bad_rank] = static_cast<std::uint16_t>(kMaximumLegalMoves);
+        stage_end_[bad_rank] = static_cast<std::uint16_t>(kMaximumLegalMoves);
+        stage_cursor_[bad_rank] = stage_begin_[bad_rank];
+        return;
+    }
+    if (history_context_ == nullptr && history_init_fn_ != nullptr) {
+        history_context_ = history_init_fn_(history_init_ctx_);
+    }
     const Color side = side_to_move();
     const auto quiet_batch = ordering_.tables_.prepare_quiet_history_batch(side, *history_context_);
     if (quiet_batch.all_cont && quiet_batch.low_ply_row == nullptr) {

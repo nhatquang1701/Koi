@@ -28,7 +28,6 @@ class DebugLog;
 } // namespace detail
 
 class SyzygyTablebase;
-struct MoveAnnotationOptions;
 
 namespace uci {
 

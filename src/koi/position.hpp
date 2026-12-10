@@ -100,6 +100,11 @@ public:
     // Combines endpoint/piece legality verification with MoveFacts population
     // so callers validating a single speculative move avoid re-reading board state.
     [[nodiscard]] bool try_legal_move_facts(const Move& move, MoveFacts& facts) const noexcept;
+    // Fast quiet-only legality check for speculative TT moves: rejects
+    // promotions, occupied destinations, and diagonal pawn moves before
+    // running pin/check resolution, returning the moving piece type on success.
+    [[nodiscard]] bool try_legal_quiet_move_piece(const Move& move,
+                                                  PieceType& moving_piece) const noexcept;
     bool make_move(const Move& move) noexcept;
     // Applies a move that came from this position's legal move generator.
     // Callers must not use this for unvalidated external input.

@@ -1458,6 +1458,105 @@ void test_ordering_pool_persists_histories_and_resets_on_epoch() {
             "trim(1) must discard excess idle ordering tables");
 }
 
+void test_picker_lazy_history_and_quiet_move_piece_fast_paths() {
+    koi::detail::SearchMoveOrdering ordering;
+    koi::detail::SearchHistoryContext context = zeroed_history_context();
+    struct LazyCounter {
+        const koi::detail::SearchHistoryContext* context = nullptr;
+        int calls = 0;
+    };
+    constexpr koi::detail::SearchMovePicker::HistoryInitFn count_init =
+        [](void* raw) noexcept -> const koi::detail::SearchHistoryContext* {
+            auto* counter = static_cast<LazyCounter*>(raw);
+            ++counter->calls;
+            return counter->context;
+        };
+
+    // 1. Single quiet check in quiescence skips lazy history initialization.
+    {
+        const koi::GameState rook_state = require_state("4k3/3p1p2/8/8/8/8/8/R3K3 w - - 0 1");
+        koi::MoveMetadataList moves;
+        static_cast<void>(rook_state.legal_tactical_moves_with_metadata(moves, true, false));
+        // Rook a1 has a8+ as the sole quiet check (e1 blocks the e-file).
+        std::size_t quiet_checks = 0;
+        for (const auto& m : moves) {
+            if (!m.is_capture() && m.move.promotion() == koi::Promotion::none && m.gives_check) {
+                ++quiet_checks;
+            }
+        }
+        require(quiet_checks == 1U, "fixture must contain exactly one quiet check");
+        LazyCounter counter{&context, 0};
+        koi::detail::SearchMovePicker picker(
+            ordering, rook_state, moves, std::nullopt, nullptr,
+            koi::detail::SearchMovePicker::Mode::quiescence);
+        picker.set_lazy_history(count_init, &counter);
+        std::vector<koi::Move> emitted;
+        while (const koi::MoveMetadata* m = picker.next_quiescence<false>()) {
+            emitted.push_back(m->move);
+        }
+        require(counter.calls == 0 && emitted.size() == 1U,
+                "single quiet check in unscored quiescence must skip lazy history init");
+    }
+
+    // 2. Single legal evasion and 2-evasion TT-hit skip lazy history initialization.
+    {
+        const koi::GameState forced_one = require_state("k6r/8/8/8/8/8/6P1/7K w - - 0 1");
+        koi::MoveMetadataList moves;
+        forced_one.legal_moves_with_metadata(moves, true, false);
+        require(moves.size() == 1U, "forced evasion fixture must have exactly 1 legal move");
+        LazyCounter counter{&context, 0};
+        koi::detail::SearchMovePicker picker(
+            ordering, forced_one, moves, std::nullopt, nullptr,
+            koi::detail::SearchMovePicker::Mode::evasion);
+        picker.set_lazy_history(count_init, &counter);
+        const koi::MoveMetadata* first = picker.next_evasion<false>();
+        require(first != nullptr && first->move == moves[0].move &&
+                    picker.next_evasion<false>() == nullptr && counter.calls == 0,
+                "single forced evasion must skip lazy history init");
+
+        // Two-evasion TT hit emits both moves without scoring the remaining single evasion.
+        const koi::GameState two_evasions = require_state("k6r/8/8/8/8/8/8/7K w - - 0 1");
+        moves.clear();
+        two_evasions.legal_moves_with_metadata(moves, true, false);
+        require(moves.size() == 2U, "two-evasion fixture must have 2 legal moves");
+        LazyCounter counter2{&context, 0};
+        koi::detail::SearchMovePicker picker2(
+            ordering, two_evasions, moves, moves[1].move, nullptr,
+            koi::detail::SearchMovePicker::Mode::evasion);
+        picker2.set_lazy_history(count_init, &counter2);
+        const koi::MoveMetadata* m0 = picker2.next_evasion<false>();
+        require(m0 != nullptr && m0->move == moves[1].move,
+                "two-evasion TT hit must emit TT move first");
+        const koi::MoveMetadata* m1 = picker2.next_evasion<false>();
+        require(m1 != nullptr && m1->move == moves[0].move &&
+                    picker2.next_evasion<false>() == nullptr && counter2.calls == 0,
+                "two-evasion TT hit must emit remaining move without lazy history init");
+    }
+
+    // 3. Fast quiet-only move legality rejects captures, en passant, promotions, and illegal moves.
+    {
+        const koi::GameState state = require_state(
+            "r3k2r/1P6/8/3pP3/8/8/8/R3K2R w KQkq d6 0 1");
+        koi::PieceType piece = koi::PieceType::none;
+        require(!state.try_legal_quiet_move_piece(*koi::Move::parse_uci("e5d6"), piece),
+                "en passant capture must be rejected by try_legal_quiet_move_piece");
+        require(!state.try_legal_quiet_move_piece(*koi::Move::parse_uci("b7a8q"), piece),
+                "capture promotion must be rejected by try_legal_quiet_move_piece");
+        require(!state.try_legal_quiet_move_piece(*koi::Move::parse_uci("b7b8q"), piece),
+                "quiet promotion must be rejected by try_legal_quiet_move_piece");
+        require(!state.try_legal_quiet_move_piece(*koi::Move::parse_uci("a1a8"), piece),
+                "normal capture must be rejected by try_legal_quiet_move_piece");
+        require(!state.try_legal_quiet_move_piece(*koi::Move::parse_uci("e5e7"), piece),
+                "illegal pawn jump must be rejected by try_legal_quiet_move_piece");
+        require(state.try_legal_quiet_move_piece(*koi::Move::parse_uci("e1g1"), piece) &&
+                    piece == koi::PieceType::king,
+                "legal kingside castling must be accepted as king quiet move");
+        require(state.try_legal_quiet_move_piece(*koi::Move::parse_uci("e5e6"), piece) &&
+                    piece == koi::PieceType::pawn,
+                "legal pawn push must be accepted with moving piece pawn");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1499,6 +1598,8 @@ int main(int argc, char** argv) {
          test_quiet_and_continuation_scores_fast_path_matches_unsealed_reference},
         {"ordering pool persists histories and resets on epoch",
          test_ordering_pool_persists_histories_and_resets_on_epoch},
+        {"picker lazy history and quiet move piece fast paths",
+         test_picker_lazy_history_and_quiet_move_piece_fast_paths},
     };
 
     return koi::test::run_tests(tests, argc, argv);

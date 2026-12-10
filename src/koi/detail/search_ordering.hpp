@@ -184,6 +184,10 @@ public:
     // where the picker mode is statically known at the call site. Keeping the
     // hot stage checks and short incremental pick inline eliminates cross-TU
     // dispatch overhead on every move while keeping cold preparation out of line.
+    // Hot search callers pass ComputeOrderingScore=false because search never
+    // reads `ordering_score` and single-candidate quiet-check/evasion stages do
+    // not need history table lookups just to emit their sole remaining move.
+    template <bool ComputeOrderingScore = true>
     [[nodiscard]] const MoveMetadata* next_quiescence() {
         for (;;) {
             if (stage_ == Stage::good_captures) {
@@ -208,6 +212,16 @@ public:
             if (stage_ == Stage::quiet_checks) {
                 constexpr std::size_t rank = static_cast<std::size_t>(Stage::quiet_checks);
                 if (stage_cursor_[rank] < stage_end_[rank]) {
+                    if constexpr (!ComputeOrderingScore) {
+                        if (!quiet_checks_scored_ &&
+                            stage_end_[rank] - stage_cursor_[rank] == 1U) {
+                            const std::size_t source_index =
+                                candidate_source_index(staged_[stage_cursor_[rank]++]);
+                            emitted_metadata_ = moves_[source_index];
+                            emitted_metadata_.ordering_score = 0;
+                            return &emitted_metadata_;
+                        }
+                    }
                     if (!quiet_checks_scored_) [[unlikely]] {
                         score_quiescence_quiet_checks();
                     }
@@ -232,10 +246,28 @@ public:
         }
     }
 
+    template <bool ComputeOrderingScore = true>
     [[nodiscard]] const MoveMetadata* next_evasion() {
         for (;;) {
             if (stage_ == Stage::evasions) {
                 if (!captures_prepared_) [[unlikely]] {
+                    if constexpr (!ComputeOrderingScore) {
+                        if (moves_.size() == 1U ||
+                            (moves_.size() == 2U && tt_emitted_index_ < 2U)) {
+                            captures_prepared_ = true;
+                            stage_ = Stage::done;
+                            const std::size_t only = moves_.size() == 1U
+                                ? 0U
+                                : (1U - static_cast<std::size_t>(tt_emitted_index_));
+                            if (only != tt_emitted_index_ &&
+                                moves_[only].move != excluded_move_) {
+                                emitted_metadata_ = moves_[only];
+                                emitted_metadata_.ordering_score = 0;
+                                return &emitted_metadata_;
+                            }
+                            return nullptr;
+                        }
+                    }
                     prepare_evasion_candidates();
                 }
                 constexpr std::size_t rank = static_cast<std::size_t>(Stage::evasions);

@@ -439,12 +439,34 @@ void SearchOrderingTables::record_quiet_cutoff(
         return;
     }
 
-    record_quiet_cutoff(side, metadata.move, context.ply, depth,
-                        context.count > 0 ? std::optional<Move>{context.continuation_moves[0]} :
-                                            std::nullopt);
+    auto& killers = killers_[static_cast<std::size_t>(normalized_ply(context.ply))];
+    if (killers[0] != metadata.move) {
+        killers[1] = killers[0];
+        killers[0] = metadata.move;
+    }
+
+    const std::size_t side_index = static_cast<std::size_t>(color_index(side));
     const std::size_t move_idx = move_index(metadata.move);
     const std::size_t scaled_move = move_idx * 17U;
     const int bonus = stat_bonus(depth);
+    update_history(history_[side_index][move_idx], bonus, kMaximumHistoryScore);
+    if (context.count > 0 && !context.continuation_moves[0].is_no_move()) {
+        const int depth_bonus = std::clamp(depth, 1, kMaximumPly);
+        const int counter_bonus = depth_bonus * depth_bonus;
+        const std::size_t previous_index = move_index(context.continuation_moves[0]);
+        Move& counter_move = counter_moves_[side_index][previous_index];
+        std::int16_t& counter_confidence = counter_confidence_[side_index][previous_index];
+        if (counter_move != metadata.move) {
+            counter_move = metadata.move;
+            counter_confidence = 0;
+        }
+        update_history(counter_confidence, counter_bonus, kMaximumHistoryScore);
+        if (const std::size_t pair0 = continuation_slot(context, 0U, scaled_move);
+            pair0 < kContinuationHistorySize) {
+            update_history(continuation_history_[pair0],
+                           std::min(bonus * 2, 2'400), kHistoryTableMaximum);
+        }
+    }
     update_history(piece_to_history_[piece_to_index(metadata.moving_piece, metadata.move.to())],
                    bonus, kHistoryTableMaximum);
     if (context.ply >= 0 && context.ply < static_cast<int>(kLowPlyHistoryPlies)) {
@@ -564,12 +586,21 @@ void SearchOrderingTables::record_quiet_fail(
         metadata.move.promotion() != Promotion::none) {
         return;
     }
-    record_quiet_fail(side, metadata.move, depth,
-                      context.count > 0 ? std::optional<Move>{context.continuation_moves[0]} :
-                                          std::nullopt);
+    const std::size_t side_index = static_cast<std::size_t>(color_index(side));
     const std::size_t move_idx = move_index(metadata.move);
     const std::size_t scaled_move = move_idx * 17U;
     const int malus = -stat_bonus(depth);
+    update_history(history_[side_index][move_idx], malus, kMaximumHistoryScore);
+    if (context.count > 0 && !context.continuation_moves[0].is_no_move()) {
+        const std::size_t previous_index = move_index(context.continuation_moves[0]);
+        if (counter_moves_[side_index][previous_index] == metadata.move) {
+            counter_confidence_[side_index][previous_index] = 0;
+        }
+        if (const std::size_t pair0 = continuation_slot(context, 0U, scaled_move);
+            pair0 < kContinuationHistorySize) {
+            update_history(continuation_history_[pair0], malus, kHistoryTableMaximum);
+        }
+    }
     update_history(piece_to_history_[piece_to_index(metadata.moving_piece, metadata.move.to())],
                    malus, kHistoryTableMaximum);
     if (context.ply >= 0 && context.ply < static_cast<int>(kLowPlyHistoryPlies)) {

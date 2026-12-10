@@ -1713,16 +1713,7 @@ bool GameState::try_legal_search_move_metadata(
 
 bool GameState::try_legal_quiet_move_piece(
     const Move& move, PieceType& moving_piece) const noexcept {
-    if (move.is_no_move() || move.promotion() != Promotion::none) {
-        return false;
-    }
-    Position::MoveFacts facts;
-    if (!impl_->native_position.try_legal_move_facts(move, facts) ||
-        facts.is_capture()) {
-        return false;
-    }
-    moving_piece = facts.from.type;
-    return true;
+    return impl_->native_position.try_legal_quiet_move_piece(move, moving_piece);
 }
 
 bool GameState::fill_native_move_metadata(

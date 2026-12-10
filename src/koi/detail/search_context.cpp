@@ -843,25 +843,19 @@ int SearchContext::quiescence(GameState& state, int alpha, int beta, int ply,
         // and rule-clock identity but not these qsearch-only dimensions, so
         // the worker-local cache below includes them.
 
-        // Pawn history is read only when a quiet move is ranked.  For checked
-        // evasion searches initialize eagerly; for normal qsearch nodes pass
-        // nullptr and let score_quiescence_quiet_checks() materialize the
-        // context lazily only if Stage::quiet_checks is actually reached.
+        // Pawn history is read only when multiple quiet checks or evasions are
+        // ranked.  Pass nullptr and materialize the context lazily only if
+        // prepare_evasion_candidates() or score_quiescence_quiet_checks()
+        // actually runs.
         NoInitArray<SearchHistoryContext, 1> history_storage;
         std::optional<Move> tt_move;
         if (tt_entry.has_value() && !tt_entry->best_move.is_no_move()) {
             tt_move = tt_entry->best_move;
         }
-
-        if (checked) {
-            init_history_context(history_storage[0], ply, previous_move, state.pawn_key());
-        }
 #ifndef NDEBUG
-        else {
-            // Poison the unreachable context in debug builds until lazy
-            // Stage::quiet_checks initialization overwrites it.
-            std::memset(history_storage.data(), 0xAA, sizeof(SearchHistoryContext));
-        }
+        // Poison the unreachable context in debug builds until lazy
+        // initialization overwrites it.
+        std::memset(history_storage.data(), 0xAA, sizeof(SearchHistoryContext));
 #endif
         struct LazyQHistoryCtx {
             SearchContext* self;
@@ -872,26 +866,24 @@ int SearchContext::quiescence(GameState& state, int alpha, int beta, int ply,
         } lazy_history_ctx{this, &state, &history_storage[0], ply, previous_move};
         SearchMovePicker& picker = lease.emplace_picker(
             ordering, state, moves, tt_move,
-            checked ? &history_storage[0] : nullptr,
+            nullptr,
             checked ? SearchMovePicker::Mode::evasion : SearchMovePicker::Mode::quiescence,
             Move::no_move(), nullptr, side_to_move);
-        if (!checked) {
-            picker.set_lazy_history(
-                [](void* raw) noexcept -> const SearchHistoryContext* {
-                    auto* ctx = static_cast<LazyQHistoryCtx*>(raw);
-                    ctx->self->init_history_context(
-                        *ctx->storage, ctx->ply, ctx->previous_move, ctx->state->pawn_key());
-                    return ctx->storage;
-                },
-                &lazy_history_ctx);
-        }
+        picker.set_lazy_history(
+            [](void* raw) noexcept -> const SearchHistoryContext* {
+                auto* ctx = static_cast<LazyQHistoryCtx*>(raw);
+                ctx->self->init_history_context(
+                    *ctx->storage, ctx->ply, ctx->previous_move, ctx->state->pawn_key());
+                return ctx->storage;
+            },
+            &lazy_history_ctx);
         const Square previous_destination = previous_move.has_value() ?
             previous_move->to() : Square::from_index(Square::kInvalid);
         const int futility_base = !checked && best > -kMateThreshold ?
             best + kQuiescenceFutilityMargin : -kInfinity;
         int move_count = 0;
         while (const MoveMetadata* candidate =
-                   checked ? picker.next_evasion() : picker.next_quiescence()) {
+                   checked ? picker.next_evasion<false>() : picker.next_quiescence<false>()) {
             const MoveMetadata& metadata = *candidate;
             // The stop flags are already sampled once per node entry
             // (count_node above), so no per-candidate interrupt check is
@@ -1863,6 +1855,14 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             pre_tt_metadata.ordering_score = kTtMovePriority;
             pre_tt_pending = true;
         }
+        struct LazyMainHistoryCtx {
+            const decltype(ensure_history)* ensure_fn;
+        } lazy_main_history_ctx{&ensure_history};
+        constexpr SearchMovePicker::HistoryInitFn kLazyMainHistoryInit =
+            [](void* raw) noexcept -> const SearchHistoryContext* {
+                auto* ctx = static_cast<LazyMainHistoryCtx*>(raw);
+                return &(*ctx->ensure_fn)();
+            };
         SearchMovePicker* picker = nullptr;
         const auto emplace_picker = [&](std::optional<Move> picker_tt,
                                         const Move picker_excluded) {
@@ -1876,16 +1876,18 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                 picker = &lease.emplace_picker(
                     ordering, state, moves,
                     tactical_only_deferred ? std::nullopt : picker_tt,
-                    &ensure_history(), SearchMovePicker::Mode::main,
+                    nullptr, SearchMovePicker::Mode::main,
                     picker_excluded,
                     tactical_only_deferred ? &moves : nullptr, side_to_move);
+                picker->set_lazy_history(kLazyMainHistoryInit, &lazy_main_history_ctx);
                 return;
             }
             const MoveMetadataList& moves = ensure_moves();
             picker = &lease.emplace_picker(
-                ordering, state, moves, picker_tt, &ensure_history(),
+                ordering, state, moves, picker_tt, nullptr,
                 checked ? SearchMovePicker::Mode::evasion : SearchMovePicker::Mode::main,
                 picker_excluded, nullptr, side_to_move);
+            picker->set_lazy_history(kLazyMainHistoryInit, &lazy_main_history_ctx);
         };
         // Every path past the pre-loop cutoffs enters the move loop and needs
         // this node's scratch slot (at minimum for `child_pv` on move 0).
@@ -1909,7 +1911,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                     picker->skip_quiet_moves();
                 }
             }
-            return checked ? picker->next_evasion() : picker->next_main();
+            return checked ? picker->next_evasion<false>() : picker->next_main();
         };
         // A claimable draw is an implicit zero-valued option for the side to
         // move. Keep it as the initial floor while still searching every

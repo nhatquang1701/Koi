@@ -1984,6 +1984,37 @@ public:
         return is_legal_impl<true>(move, &facts);
     }
 
+    [[nodiscard]] bool try_legal_quiet_move_piece(const Move& move,
+                                                  PieceType& moving_piece) const noexcept {
+        if (move.is_no_move() || move.promotion() != Promotion::none) {
+            return false;
+        }
+        const int from = move.from().index();
+        const int to = move.to().index();
+        if (!valid_square(from) || !valid_square(to) || from == to) {
+            return false;
+        }
+        const Piece moving = state.board[static_cast<std::size_t>(from)];
+        if (moving.empty() || moving.color != state.side) {
+            return false;
+        }
+        // Any occupied target is either an illegal own-piece capture or a
+        // capture that quiet callers reject; short-circuit before running
+        // pin/check legality verification.  Diagonal pawn moves are likewise
+        // either captures/en-passant or illegal.
+        if (!state.board[static_cast<std::size_t>(to)].empty()) {
+            return false;
+        }
+        if (moving.type == PieceType::pawn && file_of(to) != file_of(from)) {
+            return false;
+        }
+        if (!is_legal_after_endpoints(move, from, to, moving, Piece{})) {
+            return false;
+        }
+        moving_piece = moving.type;
+        return true;
+    }
+
     [[nodiscard]] bool is_legal_after_endpoints(const Move& move, const int from, const int to,
                                                 const Piece moving,
                                                 const Piece target) const noexcept {
@@ -3648,6 +3679,11 @@ Position::MoveFacts Position::move_facts(const Move& move) const noexcept {
 
 bool Position::try_legal_move_facts(const Move& move, MoveFacts& facts) const noexcept {
     return impl_->position.try_legal_move_facts(move, facts);
+}
+
+bool Position::try_legal_quiet_move_piece(const Move& move,
+                                          PieceType& moving_piece) const noexcept {
+    return impl_->position.try_legal_quiet_move_piece(move, moving_piece);
 }
 
 bool Position::make_move(const Move& move) noexcept { return impl_->position.make_move(move); }
