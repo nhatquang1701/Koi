@@ -1401,6 +1401,14 @@ bool GameState::has_legal_checking_move() const noexcept {
     }
 }
 
+bool GameState::has_legal_tactical_or_checking_move() const noexcept {
+    try {
+        return impl_->native_position.has_legal_tactical_or_checking_move();
+    } catch (...) {
+        return false;
+    }
+}
+
 PositionConsistencySnapshot GameState::consistency_snapshot() const {
     return detail::build_consistency_snapshot(*this);
 }

@@ -1788,6 +1788,15 @@ public:
         return sink.found_check();
     }
 
+    [[nodiscard]] bool has_legal_tactical_or_checking_move() const noexcept {
+        FirstLegalMoveSink sink;
+        generate_pseudo<PseudoGenMode::tactical_only>(sink);
+        if (sink.found()) {
+            return true;
+        }
+        return has_legal_checking_move();
+    }
+
     std::size_t legal_tactical_moves_into(std::span<Move> output) const {
         return legal_moves_into_impl<PseudoGenMode::tactical_only>(output);
     }
@@ -3664,6 +3673,14 @@ bool Position::has_legal_move() const noexcept {
 bool Position::has_legal_checking_move() const noexcept {
     try {
         return impl_->position.has_legal_checking_move();
+    } catch (...) {
+        return false;
+    }
+}
+
+bool Position::has_legal_tactical_or_checking_move() const noexcept {
+    try {
+        return impl_->position.has_legal_tactical_or_checking_move();
     } catch (...) {
         return false;
     }

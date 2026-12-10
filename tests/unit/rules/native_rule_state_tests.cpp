@@ -640,6 +640,39 @@ void test_bounded_legal_move_count_and_checking_move_probe() {
                     state.has_legal_checking_move() == item.expected &&
                     pos.has_legal_checking_move() == item.expected,
                 "has_legal_checking_move must match exhaustive gives_check scan");
+        const bool expected_tactical = std::any_of(
+            moves.begin(), moves.end(),
+            [](const koi::MoveMetadata& move) {
+                return move.is_capture() || move.gives_check ||
+                    move.move.promotion() != koi::Promotion::none;
+            });
+        require(state.has_legal_tactical_or_checking_move() == expected_tactical &&
+                    pos.has_legal_tactical_or_checking_move() == expected_tactical,
+                "has_legal_tactical_or_checking_move must match exhaustive tactical/check scan");
+    }
+
+    const std::array<std::string_view, 6> extra_tactical_fens{{
+        "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",     // en-passant capture only
+        "7k/P7/8/8/8/8/8/4K3 w - - 0 1",         // quiet promotion only (non-checking)
+        "4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1",     // capture only (non-checking)
+        "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1",        // stalemate (no legal moves)
+        "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1",        // checkmate (in check, no legal moves)
+        "4k3/8/8/8/8/8/4p3/4K3 w - - 0 1",       // in check with legal king capture evasion
+    }};
+    for (const std::string_view fen : extra_tactical_fens) {
+        const GameState state = require_state(fen);
+        const koi::Position pos(state.fen());
+        koi::MoveMetadataList moves;
+        state.legal_moves_with_metadata(moves, true, false, koi::CheckFlagMode::all_moves);
+        const bool expected_tactical = std::any_of(
+            moves.begin(), moves.end(),
+            [](const koi::MoveMetadata& move) {
+                return move.is_capture() || move.gives_check ||
+                    move.move.promotion() != koi::Promotion::none;
+            });
+        require(state.has_legal_tactical_or_checking_move() == expected_tactical &&
+                    pos.has_legal_tactical_or_checking_move() == expected_tactical,
+                "has_legal_tactical_or_checking_move must match exhaustive scan on edge cases");
     }
 }
 

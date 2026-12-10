@@ -1355,24 +1355,24 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
         };
         // The tactic flag is consumed only by pruning gates that run after the
         // transposition probe, and several early-return paths never reach one.
-        // Defer the scan of the move list to the first use and memoize it.
-        // The value depends only on the node-entry `checked` snapshot and on
-        // the legal move list, and `moves` is no longer modified after the
-        // excluded-move compaction above, so every use observes the same
-        // boolean the eager scan produced at node entry.
+        // Defer the query to first use and memoize it.  Before move generation
+        // runs (for example, depth-1 razoring), probe directly for the first
+        // legal capture, promotion, or checking move instead of forcing a full
+        // legal move list so pre-TT and deferred-quiet generation stay intact.
         std::optional<bool> tactical_position_value;
         const auto tactical_position = [&]() -> bool {
             if (!tactical_position_value.has_value()) {
                 if (checked) {
                     tactical_position_value = true;
-                } else {
-                    const MoveMetadataList& current_moves = ensure_moves();
+                } else if (moves_generated) {
                     tactical_position_value = std::any_of(
-                        current_moves.begin(), current_moves.end(),
+                        moves_ptr->begin(), moves_ptr->end(),
                         [](const MoveMetadata& metadata) {
                             return metadata.is_capture() || metadata.gives_check ||
                                 metadata.move.promotion() != Promotion::none;
                         });
+                } else {
+                    tactical_position_value = state.has_legal_tactical_or_checking_move();
                 }
             }
             return *tactical_position_value;

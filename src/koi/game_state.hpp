@@ -351,6 +351,9 @@ public:
     [[nodiscard]] bool has_legal_move() const noexcept;
     // True as soon as one legal checking move is found, without generating the rest.
     [[nodiscard]] bool has_legal_checking_move() const noexcept;
+    // True as soon as one legal capture, promotion, or checking move is found,
+    // without generating quiet non-checking moves.
+    [[nodiscard]] bool has_legal_tactical_or_checking_move() const noexcept;
     [[nodiscard]] PositionConsistencySnapshot consistency_snapshot() const;
     // Cheap search-boundary mirror check. The exhaustive consistency snapshot
     // remains available for tests and incident reports.
