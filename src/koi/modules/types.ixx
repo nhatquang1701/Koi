@@ -29,7 +29,6 @@ struct SearchOptionsContract {
     // 0 means "keep the service configuration"; non-zero resizes the table.
     std::uint32_t hash_mb = 0;
     std::uint32_t threads = 1;
-    std::uint8_t speed_percent = 100;
     std::uint32_t multi_pv = 1;
     bool analyse_mode = false;
     bool show_wdl = false;

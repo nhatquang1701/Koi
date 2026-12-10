@@ -58,9 +58,6 @@ class UciController {
 public:
     enum class ProtocolMode : std::uint8_t {
         uci,
-        usi,
-        ucci,
-        ucicyclone,
         xboard,
     };
 
@@ -81,8 +78,8 @@ public:
     static constexpr std::size_t kDefaultSpeedtestHashMb = 128;
     static constexpr int kDefaultSpeedtestSeconds = 3;
 
-    // Selects the initial wire protocol (`uci`, `usi`, `ucci`, `ucicyclone`, or
-    // `xboard`).  Returns false when `name` is unrecognized.
+    // Selects the initial wire protocol (`uci` or `xboard`). Returns false when
+    // `name` is unrecognized.
     bool set_protocol(std::string_view name);
     void set_initial_hash_mb(std::size_t hash_mb);
     void set_initial_threads(std::size_t threads) noexcept;
@@ -111,8 +108,7 @@ private:
 
     [[nodiscard]] bool dispatch_command(std::string_view name, std::string_view remaining,
                                         std::string_view line);
-    void switch_to_uci_family(ProtocolMode current_protocol, ProtocolMode target,
-                              bool preserve_cyclone);
+    void switch_to_uci(ProtocolMode current_protocol);
     void handle_position(std::string_view args, std::string_view command_text);
     void handle_setoption(std::string_view args);
     void apply_setoption(std::string_view name, std::string_view value);
@@ -274,7 +270,6 @@ private:
     std::uint64_t previous_search_position_key_ = 0;
     std::uint32_t slow_mover_percent_ = 100;
     std::uint32_t contempt_cp_ = 0;
-    bool strength_mode_ = false;
     bool analyse_mode_ = false;
     std::unique_ptr<detail::DebugLog> debug_log_;
     std::size_t multi_pv_ = 1;

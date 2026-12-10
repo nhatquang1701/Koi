@@ -59,7 +59,7 @@ using detail::legal_pv_prefix;
 using detail::next_ascii_token;
 using detail::parse_boolean;
 using detail::parse_random_seed;
-using detail::parse_setoption_for_protocol;
+using detail::parse_setoption;
 using detail::parse_uint64;
 using detail::parse_xboard_centiseconds_ms;
 using detail::parse_xboard_level_time;
@@ -69,14 +69,8 @@ using detail::read_bounded_protocol_line;
 using detail::root_ply;
 using detail::score_to_wdl;
 using detail::split_ascii_tokens;
-using detail::translate_ucci_go_arguments;
-using detail::translate_usi_go_arguments;
 using detail::xboard_terminal_result_line;
 
-// The UCI surface no longer exposes a Speed option; internal time management
-// keeps the neutral 100 % factor so the time-manager semantics and the
-// koi-bench `--speed` API stay unchanged.
-constexpr std::uint8_t kFixedSpeedPercent = 100;
 // Bounded fallback for a bare `go` and for malformed or asymmetric clock
 // commands. A UCI `go` always has to be answered, so a missing usable limit
 // must never leave the engine searching indefinitely.
@@ -150,15 +144,6 @@ std::optional<UciController::ProtocolMode> parse_protocol_mode(std::string_view 
     if (equals_ignore_case(value, "uci")) {
         return UciController::ProtocolMode::uci;
     }
-    if (equals_ignore_case(value, "usi")) {
-        return UciController::ProtocolMode::usi;
-    }
-    if (equals_ignore_case(value, "ucci")) {
-        return UciController::ProtocolMode::ucci;
-    }
-    if (equals_ignore_case(value, "ucicyclone")) {
-        return UciController::ProtocolMode::ucicyclone;
-    }
     if (equals_ignore_case(value, "xboard")) {
         return UciController::ProtocolMode::xboard;
     }
@@ -169,12 +154,6 @@ std::string_view protocol_mode_name(UciController::ProtocolMode mode) noexcept {
     switch (mode) {
     case UciController::ProtocolMode::uci:
         return "uci";
-    case UciController::ProtocolMode::usi:
-        return "usi";
-    case UciController::ProtocolMode::ucci:
-        return "ucci";
-    case UciController::ProtocolMode::ucicyclone:
-        return "ucicyclone";
     case UciController::ProtocolMode::xboard:
         return "xboard";
     }
@@ -189,35 +168,10 @@ void write_no_move_reply(std::ostream& output, const UciController::ProtocolMode
     case UciController::ProtocolMode::xboard:
         output << xboard_terminal_result_line(root) << '\n' << std::flush;
         return;
-    case UciController::ProtocolMode::usi:
-        output << "bestmove resign\n" << std::flush;
-        return;
-    case UciController::ProtocolMode::ucci:
-        output << "nobestmove\n" << std::flush;
-        return;
     case UciController::ProtocolMode::uci:
-    case UciController::ProtocolMode::ucicyclone:
         output << "bestmove 0000\n" << std::flush;
         return;
     }
-}
-
-// Translates USI/UCCI/UCI_Cyclone `go` limit extensions cleanly onto Koi's
-// standard SearchLimits without altering ordinary UCI parsing.
-SearchLimits parse_protocol_go_limits(const UciController::ProtocolMode mode,
-                                      std::string_view arguments,
-                                      const Color side_to_move) {
-    switch (mode) {
-    case UciController::ProtocolMode::ucci:
-    case UciController::ProtocolMode::ucicyclone:
-        return uci::parse_go_limits(translate_ucci_go_arguments(arguments, side_to_move));
-    case UciController::ProtocolMode::usi:
-        return uci::parse_go_limits(translate_usi_go_arguments(arguments));
-    case UciController::ProtocolMode::uci:
-    case UciController::ProtocolMode::xboard:
-        return uci::parse_go_limits(arguments);
-    }
-    return uci::parse_go_limits(arguments);
 }
 
 } // namespace
@@ -743,29 +697,18 @@ bool UciController::handle_xboard_command(const std::string_view name, const std
         handle_xboard_position_command(name, args);
 }
 
-void UciController::switch_to_uci_family(const ProtocolMode current_protocol,
-                                         const ProtocolMode target,
-                                         const bool preserve_cyclone) {
-    const bool mode_changed = preserve_cyclone
-        ? (current_protocol != ProtocolMode::ucci &&
-           current_protocol != ProtocolMode::ucicyclone)
-        : (current_protocol != target);
-    if (mode_changed) {
+void UciController::switch_to_uci(const ProtocolMode current_protocol) {
+    if (current_protocol != ProtocolMode::uci) {
         stop_and_suppress_active_search();
     }
-    ProtocolMode next_mode = target;
     {
         std::lock_guard lock(output_mutex_);
-        if (preserve_cyclone && protocol_mode_ == ProtocolMode::ucicyclone) {
-            next_mode = ProtocolMode::ucicyclone;
-        } else {
-            protocol_mode_ = target;
-        }
+        protocol_mode_ = ProtocolMode::uci;
         xboard_force_ = false;
         xboard_analyze_ = false;
         xboard_pending_move_.reset();
     }
-    write_handshake(next_mode);
+    write_handshake(ProtocolMode::uci);
 }
 
 bool UciController::dispatch_command(const std::string_view name,
@@ -778,11 +721,7 @@ bool UciController::dispatch_command(const std::string_view name,
     }
 
     if (name == "uci") {
-        switch_to_uci_family(current_protocol, ProtocolMode::uci, false);
-    } else if (name == "usi") {
-        switch_to_uci_family(current_protocol, ProtocolMode::usi, false);
-    } else if (name == "ucci") {
-        switch_to_uci_family(current_protocol, ProtocolMode::ucci, true);
+        switch_to_uci(current_protocol);
     } else if (name == "xboard" || current_protocol == ProtocolMode::xboard) {
         bool should_quit = false;
         if (handle_xboard_command(name, remaining, should_quit) && should_quit) {
@@ -790,11 +729,7 @@ bool UciController::dispatch_command(const std::string_view name,
         }
     } else if (name == "isready") {
         write_readyok();
-    } else if (name == "ucinewgame" ||
-               (current_protocol == ProtocolMode::usi && name == "usinewgame") ||
-               ((current_protocol == ProtocolMode::ucci ||
-                 current_protocol == ProtocolMode::ucicyclone) &&
-                name == "uccinewgame")) {
+    } else if (name == "ucinewgame") {
         reset_new_game();
     } else if (name == "position") {
         handle_position(remaining, line);
@@ -865,18 +800,13 @@ bool UciController::dispatch_command(const std::string_view name,
         }
     } else if (name == "stop") {
         stop_active_search();
-    } else if (name == "quit" ||
-               ((current_protocol == ProtocolMode::ucci ||
-                 current_protocol == ProtocolMode::ucicyclone) &&
-                name == "bye")) {
+    } else if (name == "quit") {
         {
             std::lock_guard lock(output_mutex_);
             state_ = ControllerState::ShuttingDown;
         }
         stop_and_suppress_active_search();
         return true;
-    } else if (current_protocol == ProtocolMode::usi && name == "gameover") {
-        stop_and_suppress_active_search();
     }
     return false;
 }
@@ -948,15 +878,9 @@ void UciController::handle_position(const std::string_view args, const std::stri
 
     GameState candidate = GameState::startpos();
     std::size_t next = 0;
-    ProtocolMode current_protocol = ProtocolMode::uci;
-    {
-        std::lock_guard lock(output_mutex_);
-        current_protocol = protocol_mode_;
-    }
     if (tokens[0] == "startpos") {
         next = 1;
-    } else if (tokens[0] == "fen" ||
-               (current_protocol == ProtocolMode::usi && tokens[0] == "sfen")) {
+    } else if (tokens[0] == "fen") {
         if (tokens.size() < 7) {
             write_position_error("invalid FEN");
             return;
@@ -1020,15 +944,7 @@ void UciController::handle_position(const std::string_view args, const std::stri
 
 void UciController::handle_setoption(const std::string_view args) {
     const std::vector<std::string_view> tokens = split_ascii_tokens(args);
-    ProtocolMode current_protocol = ProtocolMode::uci;
-    {
-        std::lock_guard lock(output_mutex_);
-        current_protocol = protocol_mode_;
-    }
-    const bool allow_ucci_short =
-        current_protocol == ProtocolMode::ucci || current_protocol == ProtocolMode::ucicyclone;
-    const std::optional<ParsedOption> parsed =
-        parse_setoption_for_protocol(tokens, allow_ucci_short);
+    const std::optional<ParsedOption> parsed = parse_setoption(tokens);
     if (!parsed.has_value()) {
         return;
     }
@@ -1331,9 +1247,6 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
             contempt_cp_ = static_cast<std::uint32_t>(v);
         });
         break;
-    case UciOptionId::strength_mode:
-        apply_boolean(strength_mode_, [this](bool v) { strength_mode_ = v; });
-        break;
     case UciOptionId::syzygy_path:
         apply_syzygy_path_option(value);
         break;
@@ -1392,13 +1305,7 @@ void UciController::apply_setoption(const std::string_view name, const std::stri
 
 void UciController::handle_go(const std::string_view args) {
     const auto go_received = std::chrono::steady_clock::now();
-    ProtocolMode current_protocol = ProtocolMode::uci;
-    {
-        std::lock_guard lock(output_mutex_);
-        current_protocol = protocol_mode_;
-    }
-    SearchLimits limits =
-        parse_protocol_go_limits(current_protocol, args, position_.side_to_move());
+    SearchLimits limits = uci::parse_go_limits(args);
 
     if (limits.perft.has_value()) {
         // `go perft N` is a debugging command, not a search: answer with the
@@ -1945,7 +1852,7 @@ void UciController::handle_ponderhit() {
                 ponder_ctx.legal_move_count = 1;
             }
             koi::TimeManager converted_timing(
-                converted_for_timing, position_.side_to_move(), kFixedSpeedPercent,
+                converted_for_timing, position_.side_to_move(),
                 move_overhead_ms_, slow_mover_percent_,
                 ponder_ctx, {}, dynamic_overhead_, ponderhit_now,
                 observed_overhead);
@@ -2135,7 +2042,6 @@ SearchOptions UciController::build_search_options(
     options.slow_mover_percent = slow_mover_percent_;
     options.contempt_cp = static_cast<int>(contempt_cp_);
     options.generation = generation;
-    options.strength_mode = strength_mode_;
     options.syzygy = syzygy_;
     options.syzygy_interior_depth = syzygy_interior_depth_;
     options.search_started = search_started;
@@ -2552,24 +2458,9 @@ void UciController::write_handshake(const ProtocolMode mode) {
         }
         output_ << '\n';
     }
-    output_ << "info string build " << KOI_ENGINE_BUILD_COMMIT << '\n';
-    switch (mode) {
-    case ProtocolMode::usi:
-        output_ << "info string USI protocol compatibility mode (standard 8x8 chess only)\n"
-                << "usiok\n";
-        break;
-    case ProtocolMode::ucci:
-    case ProtocolMode::ucicyclone:
-        output_ << "info string UCCI protocol compatibility mode ("
-                << protocol_mode_name(mode) << ", standard 8x8 chess only)\n"
-                << "ucciok\n";
-        break;
-    case ProtocolMode::uci:
-    case ProtocolMode::xboard:
-        output_ << "uciok\n";
-        break;
-    }
-    output_ << std::flush;
+    output_ << "info string build " << KOI_ENGINE_BUILD_COMMIT << '\n'
+            << "uciok\n"
+            << std::flush;
 }
 
 void UciController::write_xboard_features() {

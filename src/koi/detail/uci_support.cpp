@@ -72,19 +72,6 @@ bool parse_milliseconds(const std::string_view value, std::chrono::milliseconds&
     return true;
 }
 
-std::optional<ParsedOption> parse_setoption(const std::span<const std::string_view> tokens) {
-    if (tokens.size() < 2 || tokens[0] != "name") {
-        return std::nullopt;
-    }
-    const auto value = std::find(tokens.begin() + 1, tokens.end(), "value");
-    const std::size_t value_index = static_cast<std::size_t>(value - tokens.begin());
-    if (value == tokens.end() || value_index == 1) {
-        return ParsedOption{join_tokens(tokens, 1, tokens.size()), {}};
-    }
-    return ParsedOption{join_tokens(tokens, 1, value_index),
-                        join_tokens(tokens, value_index + 1, tokens.size())};
-}
-
 std::string debug_square(const Square square) {
     return square.index() < Square::kInvalid ? square.uci() : "-";
 }
@@ -311,15 +298,17 @@ bool equals_ignore_case(const std::string_view left, const std::string_view righ
     return true;
 }
 
-std::optional<ParsedOption> parse_setoption_for_protocol(
-    const std::span<const std::string_view> tokens, const bool allow_ucci_shorthand) {
-    if (std::optional<ParsedOption> standard = parse_setoption(tokens); standard.has_value()) {
-        return standard;
-    }
-    if (!allow_ucci_shorthand || tokens.size() < 2) {
+std::optional<ParsedOption> parse_setoption(const std::span<const std::string_view> tokens) {
+    if (tokens.size() < 2 || tokens[0] != "name") {
         return std::nullopt;
     }
-    return ParsedOption{std::string(tokens[0]), join_tokens(tokens, 1, tokens.size())};
+    const auto value = std::find(tokens.begin() + 1, tokens.end(), "value");
+    const std::size_t value_index = static_cast<std::size_t>(value - tokens.begin());
+    if (value == tokens.end() || value_index == 1) {
+        return ParsedOption{join_tokens(tokens, 1, tokens.size()), {}};
+    }
+    return ParsedOption{join_tokens(tokens, 1, value_index),
+                        join_tokens(tokens, value_index + 1, tokens.size())};
 }
 
 bool parse_uint64(const std::string_view value, std::uint64_t& parsed) noexcept {
@@ -1474,108 +1463,6 @@ std::optional<std::string> flip_position_fen(const std::string_view fen) {
         result += fields[i];
     }
     return result;
-}
-
-std::string translate_ucci_go_arguments(const std::string_view arguments,
-                                        const Color side_to_move) {
-    const std::vector<std::string_view> tokens = split_ascii_tokens(arguments);
-    std::string translated;
-    translated.reserve(arguments.size() + 32U);
-    std::optional<std::int64_t> ucci_time;
-    std::optional<std::int64_t> ucci_opptime;
-    std::optional<std::int64_t> ucci_inc;
-    std::optional<std::int64_t> ucci_oppinc;
-
-    for (std::size_t index = 0; index < tokens.size(); ++index) {
-        const std::string_view token = tokens[index];
-        if (index + 1 < tokens.size()) {
-            std::int64_t val = 0;
-            if (token == "time" && parse_int64_token(tokens[index + 1], val) && val >= 0) {
-                ucci_time = val;
-                ++index;
-                continue;
-            }
-            if (token == "opptime" && parse_int64_token(tokens[index + 1], val) && val >= 0) {
-                ucci_opptime = val;
-                ++index;
-                continue;
-            }
-            if (token == "increment" && parse_int64_token(tokens[index + 1], val) && val >= 0) {
-                ucci_inc = val;
-                ++index;
-                continue;
-            }
-            if (token == "oppincrement" && parse_int64_token(tokens[index + 1], val) && val >= 0) {
-                ucci_oppinc = val;
-                ++index;
-                continue;
-            }
-        }
-        if (!translated.empty()) {
-            translated.push_back(' ');
-        }
-        translated.append(token);
-    }
-
-    if (ucci_time.has_value()) {
-        if (!translated.empty()) {
-            translated.push_back(' ');
-        }
-        const auto append_kv = [&](const std::string_view key, const std::int64_t value) {
-            translated.append(key);
-            append_int(translated, value);
-        };
-        if (side_to_move == Color::white) {
-            append_kv("wtime ", *ucci_time);
-            if (ucci_opptime.has_value()) append_kv(" btime ", *ucci_opptime);
-            if (ucci_inc.has_value()) append_kv(" winc ", *ucci_inc);
-            if (ucci_oppinc.has_value()) append_kv(" binc ", *ucci_oppinc);
-        } else {
-            append_kv("btime ", *ucci_time);
-            if (ucci_opptime.has_value()) append_kv(" wtime ", *ucci_opptime);
-            if (ucci_inc.has_value()) append_kv(" binc ", *ucci_inc);
-            if (ucci_oppinc.has_value()) append_kv(" winc ", *ucci_oppinc);
-        }
-    }
-    return translated;
-}
-
-std::string translate_usi_go_arguments(const std::string_view arguments) {
-    const std::vector<std::string_view> tokens = split_ascii_tokens(arguments);
-    std::string translated;
-    translated.reserve(arguments.size() + 16U);
-    bool has_explicit = false;
-    std::optional<std::int64_t> usi_byoyomi;
-
-    for (std::size_t index = 0; index < tokens.size(); ++index) {
-        const std::string_view token = tokens[index];
-        if (token == "byoyomi" && index + 1 < tokens.size()) {
-            std::int64_t val = 0;
-            if (parse_int64_token(tokens[index + 1], val) && val >= 0) {
-                usi_byoyomi = val;
-                ++index;
-                continue;
-            }
-        }
-        if (token == "depth" || token == "nodes" || token == "movetime" ||
-            token == "wtime" || token == "btime" || token == "infinite" ||
-            token == "ponder" || token == "mate") {
-            has_explicit = true;
-        }
-        if (!translated.empty()) {
-            translated.push_back(' ');
-        }
-        translated.append(token);
-    }
-
-    if (usi_byoyomi.has_value() && !has_explicit) {
-        if (!translated.empty()) {
-            translated.push_back(' ');
-        }
-        translated += "movetime ";
-        append_int(translated, std::max<std::int64_t>(1, *usi_byoyomi));
-    }
-    return translated;
 }
 
 std::optional<std::pair<std::string, std::string>> parse_xboard_option_assignment(

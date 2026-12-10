@@ -55,7 +55,7 @@ void write_help(std::string_view version, std::string_view commit) {
               << "  version, -v, --version                   Print engine version and git commit\n"
               << "  help, -h, --help                         Show this help message\n"
               << "  --engine-json                            Print En Croissant / Pawn Appetit JSON profile\n"
-              << "  --protocol <name>                        Start in protocol mode (uci, usi, ucci, ucicyclone, xboard)\n"
+              << "  --protocol <name>                        Start in protocol mode (uci, xboard)\n"
               << "  --hash <mb>                              Set initial transposition table size in MB (1..4096)\n"
               << "  --threads <n>                            Set initial search thread count (1..cores)\n"
               << "  -c, --cmd <command>                      Execute UCI/protocol command(s) in batch mode and exit (repeatable)\n"
@@ -902,13 +902,12 @@ struct CliArgResult {
             consume_value_flag(arg, index, argc, argv, "--protocol", "", flag_value);
         status != ValueFlagStatus::kNotMatched) {
         if (status == ValueFlagStatus::kMissing) {
-            std::cerr << "koi: missing argument for --protocol (expected uci, usi, "
-                         "ucci, ucicyclone, or xboard).\n";
+            std::cerr << "koi: missing argument for --protocol (expected uci or xboard).\n";
             return {true, 2};
         }
         if (!is_valid_protocol(flag_value)) {
             std::cerr << "koi: unknown protocol '" << flag_value
-                      << "' (supported: uci, usi, ucci, ucicyclone, xboard).\n";
+                      << "' (supported: uci, xboard).\n";
             return {true, 2};
         }
         out.initial_protocol = std::string(flag_value);
@@ -1144,7 +1143,7 @@ std::string build_command_batch_script(const std::vector<std::string>& commands)
         ++token_end;
     }
     const std::string_view last_token = last_line.substr(0, token_end);
-    if (last_token != "quit" && last_token != "bye") {
+    if (last_token != "quit") {
         script += "wait\nquit\n";
     }
     return script;

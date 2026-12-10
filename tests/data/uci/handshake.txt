@@ -18,7 +18,6 @@ option name Move Overhead type spin default 30 min 0 max 5000
 option name Dynamic Overhead type check default false
 option name Slow Mover type spin default 100 min 10 max 1000
 option name Contempt type spin default 0 min 0 max 1000
-option name StrengthMode type check default false
 option name SyzygyPath type string default {empty}
 option name SyzygyProbeDepth type spin default 1 min 1 max 100
 option name SyzygyProbeLimit type spin default 7 min 0 max 7
@@ -26,6 +25,6 @@ option name SyzygyInteriorDepth type spin default 0 min 0 max 100
 option name Syzygy50MoveRule type check default true
 option name EvalFile type string default {empty}
 option name EvalMode type combo default nnue var nnue var hce
-option name Protocol type combo default uci var uci var usi var ucci var ucicyclone var xboard
+option name Protocol type combo default uci var uci var xboard
 info string build {build_commit}
 uciok

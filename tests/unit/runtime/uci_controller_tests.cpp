@@ -722,12 +722,15 @@ void test_legacy_strength_options_are_not_advertised() {
             "the uncalibrated UCI_LimitStrength option must not be advertised");
     require(result.output.find("option name UCI_Elo ") == std::string::npos,
             "the uncalibrated UCI_Elo option must not be advertised");
+    require(result.output.find("option name StrengthMode ") == std::string::npos,
+            "the removed StrengthMode no-op option must not be advertised");
 }
 
 void test_legacy_strength_options_are_quiet_unknown_options() {
     const ControllerResult result = run_controller(
         "setoption name UCI_LimitStrength value true\n"
         "setoption name UCI_Elo value 3190\n"
+        "setoption name StrengthMode value true\n"
         "position startpos\n"
         "go depth 1\n"
         "stop\n"
@@ -912,37 +915,6 @@ void test_public_option_change_emits_exactly_one_bestmove() {
         "stop\nquit\n");
     require(lines_starting_with(output_lines(result.output), "bestmove ").size() == 1,
             "changing public options must stop and join the replaced search once");
-}
-
-void test_task6_strength_mode_is_case_insensitive_and_cancels_active_search() {
-    GatedInputBuffer input(
-        "position startpos\n"
-        "go infinite\n",
-        "setoption name sTrEnGtHmOdE value TrUe\n"
-        "stop\n"
-        "quit\n");
-    std::istream input_stream(&input);
-    ReleaseOnDepthBuffer output_buffer(input, 1);
-    std::ostream output(&output_buffer);
-    std::ostringstream diagnostics;
-    int exit_code = -1;
-    std::thread controller_thread([&] {
-        auto controller_holder = koi::test::make_uci_controller(input_stream, output, diagnostics);
-        UciController& controller = *controller_holder;
-        exit_code = controller.run();
-    });
-    const bool marker_seen = input.wait_for_marker(std::chrono::seconds(5));
-    if (!marker_seen) {
-        input.release();
-    }
-    controller_thread.join();
-
-    const std::vector<std::string> bestmoves =
-        lines_starting_with(output_lines(output_buffer.str()), "bestmove ");
-    require(marker_seen && exit_code == 0 && diagnostics.str().empty(),
-            "StrengthMode must accept mixed-case UCI values while keeping the controller quiet");
-    require(bestmoves.empty(),
-            "changing StrengthMode must cancel and suppress the active search completion");
 }
 
 void test_book_options_emit_one_seeded_marker_and_bestmove_for_normal_play() {
@@ -1859,7 +1831,7 @@ void test_go_limit_parser_uses_a_scaled_bare_go_fallback_and_independent_clocks(
     require(bare.movetime == 250ms, "bare go must use the approved 250 ms movetime fallback");
     require(!bare.depth.has_value(), "bare go must not invent a depth limit");
 
-    const koi::TimeManager normal(bare, koi::Color::white, 100);
+    const koi::TimeManager normal(bare, koi::Color::white);
     require(normal.time_budget().has_value() && *normal.time_budget() <= 250ms,
             "the bare-go fallback must remain a bounded time budget");
 
@@ -2285,7 +2257,7 @@ void test_handshake_option_table_is_unique_and_well_formed() {
             "a handshake-only transcript must stay clean");
     const std::vector<std::string> options =
         lines_starting_with(output_lines(handshake.output), "option name ");
-    require(options.size() == 27, "the handshake must advertise exactly 27 options");
+    require(options.size() == 26, "the handshake must advertise exactly 26 options");
 
     const std::string prefix = "option name ";
     std::vector<std::string> names;
@@ -2635,22 +2607,21 @@ void test_bestmove_reports_the_ponder_move_without_the_option() {
 
 void test_protocol_option_and_handshake_modes() {
     require(koi::UciController::is_valid_protocol("uci") &&
-                koi::UciController::is_valid_protocol("usi") &&
-                koi::UciController::is_valid_protocol("ucci") &&
-                koi::UciController::is_valid_protocol("ucicyclone") &&
                 koi::UciController::is_valid_protocol("XBOARD") &&
+                !koi::UciController::is_valid_protocol("usi") &&
+                !koi::UciController::is_valid_protocol("ucci") &&
+                !koi::UciController::is_valid_protocol("ucicyclone") &&
                 !koi::UciController::is_valid_protocol("shogi"),
-            "protocol validator must accept all five supported presets and reject unknowns");
+            "protocol validator must accept uci/xboard and reject removed or unknown dialects");
 
     const ControllerResult combo = run_controller(
         "uci\n"
         "setoption name Protocol value nonsense\n"
         "setoption name Protocol value usi\n"
-        "usi\n"
         "setoption name Protocol value ucci\n"
-        "ucci\n"
         "setoption name Protocol value ucicyclone\n"
-        "ucci\n"
+        "setoption name Protocol value xboard\n"
+        "uci\n"
         "isready\n"
         "position startpos\n"
         "go depth 1\n"
@@ -2659,49 +2630,14 @@ void test_protocol_option_and_handshake_modes() {
     require(combo.exit_code == 0 && combo.diagnostics.empty(),
             "protocol switches must remain clean");
     require(combo.output.find(
-                "option name Protocol type combo default uci var uci var usi var ucci var ucicyclone var xboard") !=
+                "option name Protocol type combo default uci var uci var xboard") !=
                 std::string::npos,
-            "UCI handshake must advertise all five Protocol combo presets");
-    require(combo.output.find("usiok") != std::string::npos,
-            "USI handshake must emit usiok");
-    require(combo.output.find("ucciok") != std::string::npos,
-            "UCCI handshake must emit ucciok");
-    require(combo.output.find("ucicyclone") != std::string::npos,
-            "UCI_Cyclone handshake must reflect ucicyclone preset");
+            "UCI handshake must advertise only uci and xboard Protocol presets");
+    require(combo.output.find("usiok") == std::string::npos &&
+                combo.output.find("ucciok") == std::string::npos,
+            "removed USI/UCCI handshakes must not be emitted");
     require(combo.output.find("bestmove ") != std::string::npos,
-            "UCCI/UCI_Cyclone mode must emit a legal bestmove");
-}
-
-void test_usi_and_ucci_commands_in_standard_chess() {
-    const ControllerResult usi = run_controller(
-        "usi\n"
-        "isready\n"
-        "usinewgame\n"
-        "position sfen 7k/6Q1/6K1/8/8/8/8/8 b - - 0 1\n"
-        "go byoyomi 50\n"
-        "stop\n"
-        "quit\n");
-    require(usi.exit_code == 0 && usi.diagnostics.empty(),
-            "USI compatibility session must exit cleanly");
-    require(usi.output.find("usiok") != std::string::npos &&
-                usi.output.find("readyok") != std::string::npos &&
-                usi.output.find("bestmove resign") != std::string::npos,
-            "USI terminal position must report bestmove resign");
-
-    const ControllerResult ucci = run_controller(
-        "ucci\n"
-        "setoption OwnBook false\n"
-        "isready\n"
-        "position fen 7k/6Q1/6K1/8/8/8/8/8 b - - 0 1\n"
-        "go time 50\n"
-        "stop\n"
-        "bye\n");
-    require(ucci.exit_code == 0 && ucci.diagnostics.empty(),
-            "UCCI session must support shorthand setoption, go time, nobestmove, and bye");
-    require(ucci.output.find("ucciok") != std::string::npos &&
-                ucci.output.find("readyok") != std::string::npos &&
-                ucci.output.find("nobestmove") != std::string::npos,
-            "UCCI terminal position must emit nobestmove");
+            "UCI mode after protocol option roundtrip must emit a legal bestmove");
 }
 
 void test_xboard_cecp_protocol_gameplay_and_controls() {
@@ -2864,7 +2800,7 @@ void test_xboard_cecp_numeric_bounds_and_playother() {
             "after playother clears analyze mode, opponent move must produce one legal CECP move");
 }
 
-void test_cross_protocol_switch_stops_active_search_and_preserves_cyclone() {
+void test_cross_protocol_switch_stops_active_search() {
     auto verify_switch_suppresses = [](std::string_view prefix, std::string_view suffix,
                                        std::string_view expected_ack) {
         GatedInputBuffer gated{std::string(prefix), std::string(suffix)};
@@ -2886,38 +2822,19 @@ void test_cross_protocol_switch_stops_active_search_and_preserves_cyclone() {
         const std::vector<std::string> lines = output_lines(output.str());
         require(exit_code == 0 && diagnostics.str().empty(),
                 "protocol switch during active search must shut down cleanly");
-        require(output.str().find(expected_ack) != std::string::npos &&
-                    lines_starting_with(lines, "readyok").size() >= 1,
+        require(output.str().find(expected_ack) != std::string::npos,
                 "protocol switch must acknowledge the target protocol and stay responsive");
         require(lines_starting_with(lines, "bestmove ").empty() &&
-                    lines_starting_with(lines, "nobestmove").empty(),
+                    lines_starting_with(lines, "move ").empty(),
                 "switching protocols mid-search must suppress stale move replies");
     };
 
     verify_switch_suppresses(
-        "usi\nisready\nsetoption name OwnBook value false\nposition startpos\ngo infinite\n",
-        "uci\nisready\nquit\n", "uciok");
-    verify_switch_suppresses(
         "uci\nsetoption name OwnBook value false\nposition startpos\ngo infinite\n",
-        "ucci\nsetoption OwnBook false\nisready\nquit\n", "ucciok");
-
-    const ControllerResult cyclone = run_controller(
-        "setoption name Protocol value ucicyclone\n"
-        "ucci\n"
-        "isready\n"
-        "position fen 7k/6Q1/6K1/8/8/8/8/8 b - - 0 1\n"
-        "go depth 1\n"
-        "stop\n"
-        "quit\n");
-    const std::vector<std::string> cyclone_lines = output_lines(cyclone.output);
-    require(cyclone.exit_code == 0 && cyclone.diagnostics.empty(),
-            "ucicyclone ucci flow must stay clean");
-    require(cyclone.output.find("ucicyclone") != std::string::npos &&
-                cyclone.output.find("ucciok") != std::string::npos &&
-                lines_starting_with(cyclone_lines, "bestmove ").size() == 1 &&
-                cyclone.output.find("bestmove 0000") != std::string::npos &&
-                lines_starting_with(cyclone_lines, "nobestmove").empty(),
-            "ucci command under ucicyclone preset must preserve ucicyclone bestmove 0000 semantics");
+        "xboard\nprotover 2\nping 7\nquit\n", "pong 7");
+    verify_switch_suppresses(
+        "xboard\nprotover 2\noption OwnBook=false\nanalyze\n",
+        "uci\nisready\nquit\n", "uciok");
 }
 
 void test_xboard_terminal_and_failure_replies_stay_protocol_clean() {
@@ -3454,16 +3371,13 @@ void test_uci_support_helpers_direct() {
                 join_tokens(split_views, 1, 3) == "Move Overhead" &&
                 join_tokens(split_views, 4, 5) == "45",
             "split_ascii_tokens / join_tokens mismatch");
-    const auto parsed_uci_opt = parse_setoption_for_protocol(split_views, false);
+    const auto parsed_uci_opt = parse_setoption(split_views);
     require(parsed_uci_opt.has_value() && parsed_uci_opt->name == "Move Overhead" &&
                 parsed_uci_opt->value == "45",
-            "parse_setoption_for_protocol standard UCI mismatch");
-    const std::vector<std::string_view> ucci_views = split_ascii_tokens("Hash 256");
-    require(!parse_setoption_for_protocol(ucci_views, false).has_value() &&
-                parse_setoption_for_protocol(ucci_views, true).has_value() &&
-                parse_setoption_for_protocol(ucci_views, true)->name == "Hash" &&
-                parse_setoption_for_protocol(ucci_views, true)->value == "256",
-            "parse_setoption_for_protocol UCCI shorthand mismatch");
+            "parse_setoption standard UCI mismatch");
+    const std::vector<std::string_view> bare_views = split_ascii_tokens("Hash 256");
+    require(!parse_setoption(bare_views).has_value(),
+            "parse_setoption must reject bare non-UCI shorthand");
 
     const std::optional<std::string> flipped =
         flip_position_fen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e3 0 1");
@@ -3614,18 +3528,6 @@ void test_uci_support_helpers_direct() {
                 format_ascii_board(*dead_pos).find("State : draw (insufficient material)\n") !=
                     std::string::npos,
             "format_ascii_board Check/State readout mismatch");
-
-    require(translate_ucci_go_arguments("depth 4 time 1500 opptime 1200 increment 50 oppincrement 25",
-                                        koi::Color::white) ==
-                "depth 4 wtime 1500 btime 1200 winc 50 binc 25",
-            "translate_ucci_go_arguments white mapping mismatch");
-    require(translate_ucci_go_arguments("time 1500 opptime 1200 increment 50 oppincrement 25",
-                                        koi::Color::black) ==
-                "btime 1500 wtime 1200 binc 50 winc 25",
-            "translate_ucci_go_arguments black mapping mismatch");
-    require(translate_usi_go_arguments("byoyomi 500") == "movetime 500" &&
-                translate_usi_go_arguments("depth 6 byoyomi 500") == "depth 6",
-            "translate_usi_go_arguments mapping mismatch");
 
     const auto xb_hash = parse_xboard_option_assignment("Hash=128");
     const auto xb_threads = parse_xboard_option_assignment("  Threads = 4");
@@ -4903,7 +4805,6 @@ int main(int argc, char** argv) {
         {"Task 1 WDL", test_task1_wdl_output_is_optional_and_mate_scores_are_converted},
         {"Task 1 hidden diagnostics", test_task1_hidden_debug_file_is_relative_rotated_and_off_stdio},
         {"public option replacement", test_public_option_change_emits_exactly_one_bestmove},
-        {"Task 6 StrengthMode", test_task6_strength_mode_is_case_insensitive_and_cancels_active_search},
         {"opening-book normal play", test_book_options_emit_one_seeded_marker_and_bestmove_for_normal_play},
         {"opening-book auto detection", test_opening_book_is_auto_detected},
         {"invalid book is not announced", test_invalid_book_is_not_announced_as_detected},
@@ -4963,11 +4864,10 @@ int main(int argc, char** argv) {
         {"ponder move without the option", test_bestmove_reports_the_ponder_move_without_the_option},
         {"network overhead estimator", test_network_overhead_estimator_tracks_gui_latency},
         {"Protocol presets and handshakes", test_protocol_option_and_handshake_modes},
-        {"USI and UCCI compatibility commands", test_usi_and_ucci_commands_in_standard_chess},
         {"XBoard CECP v2 protocol commands", test_xboard_cecp_protocol_gameplay_and_controls},
         {"XBoard numeric bounds and playother", test_xboard_cecp_numeric_bounds_and_playother},
         {"cross-protocol switch lifecycle",
-         test_cross_protocol_switch_stops_active_search_and_preserves_cyclone},
+         test_cross_protocol_switch_stops_active_search},
         {"XBoard terminal and failure replies",
          test_xboard_terminal_and_failure_replies_stay_protocol_clean},
         {"debug log safety", test_debug_log_stays_nonthrowing},

@@ -23,10 +23,6 @@ std::size_t normalized_threads(std::size_t threads) noexcept {
     return std::clamp(threads, std::size_t{1}, maximum_search_threads());
 }
 
-std::uint8_t normalized_speed(std::uint8_t speed_percent) noexcept {
-    return static_cast<std::uint8_t>(std::clamp<std::uint32_t>(speed_percent, 1, 100));
-}
-
 std::size_t normalized_multi_pv(std::size_t multi_pv) noexcept {
     return std::clamp(multi_pv, kMinimumMultiPv, kMaximumMultiPv);
 }
@@ -37,10 +33,6 @@ std::uint32_t normalized_move_overhead(std::uint32_t move_overhead_ms) noexcept 
 
 std::uint32_t normalized_slow_mover(std::uint32_t slow_mover_percent) noexcept {
     return std::clamp(slow_mover_percent, kMinimumSlowMoverPercent, kMaximumSlowMoverPercent);
-}
-
-std::uint32_t normalized_elo(std::uint32_t elo) noexcept {
-    return std::clamp<std::uint32_t>(elo, 1'320, 3'190);
 }
 
 } // namespace detail
@@ -132,14 +124,9 @@ SearchHandle SearchService::start(GameState root, SearchLimits limits, SearchEve
     }
 
     options.threads = detail::normalized_threads(options.threads);
-    options.speed_percent = detail::normalized_speed(options.speed_percent);
     options.multi_pv = detail::normalized_multi_pv(options.multi_pv);
     options.move_overhead_ms = detail::normalized_move_overhead(options.move_overhead_ms);
     options.slow_mover_percent = detail::normalized_slow_mover(options.slow_mover_percent);
-    options.elo = detail::normalized_elo(options.elo);
-    if (options.limit_strength && options.strength_profile_hook) {
-        options.strength_profile_hook(options);
-    }
 
     std::shared_ptr<const Evaluator> evaluator;
     {

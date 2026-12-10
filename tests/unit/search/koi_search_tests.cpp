@@ -355,40 +355,23 @@ void test_time_manager_applies_move_time_and_clock_limits() {
             "infinite search must stop when its explicit node limit is reached");
 }
 
-void test_speed_scales_only_time_based_search_budgets() {
-    koi::SearchLimits move_time;
-    move_time.movetime = 1s;
-    const koi::TimeManager normal(move_time, koi::Color::white, 100);
-    const koi::TimeManager faster(move_time, koi::Color::white, 50);
-    require(normal.time_budget().has_value() && faster.time_budget().has_value(),
-            "speed-controlled movetime searches must have budgets");
-    require(*faster.time_budget() < *normal.time_budget(),
-            "Speed below 100 must reduce a movetime budget");
-
-    koi::SearchLimits clock;
-    clock.white_clock = koi::ClockLimit{10s, 1s};
-    clock.moves_to_go = 20;
-    const koi::TimeManager normal_clock(clock, koi::Color::white, 100);
-    const koi::TimeManager faster_clock(clock, koi::Color::white, 50);
-    require(*faster_clock.time_budget() < *normal_clock.time_budget(),
-            "Speed below 100 must reduce a clock allocation");
-
+void test_non_time_limits_stay_untimed_in_time_manager() {
     koi::SearchLimits very_large;
     very_large.movetime = std::chrono::milliseconds::max();
-    const koi::TimeManager scaled_large(very_large, koi::Color::white, 50);
-    require(scaled_large.time_budget().has_value() &&
-                *scaled_large.time_budget() < std::chrono::milliseconds::max() / 2,
-            "Speed must scale very large time values without overflow");
+    const koi::TimeManager bounded_large(very_large, koi::Color::white);
+    require(bounded_large.time_budget().has_value() &&
+                *bounded_large.time_budget() <= std::chrono::milliseconds::max(),
+            "TimeManager must handle very large movetime values without overflow");
 
     koi::SearchLimits very_large_clock;
     very_large_clock.white_clock = koi::ClockLimit{std::chrono::milliseconds::max(),
                                                     std::chrono::milliseconds::max()};
     very_large_clock.moves_to_go = 2;
-    const koi::TimeManager scaled_large_clock(very_large_clock, koi::Color::white, 50);
-    require(scaled_large_clock.time_budget().has_value() &&
-                *scaled_large_clock.time_budget() > 0ms &&
-                *scaled_large_clock.time_budget() <= scaled_large_clock.diagnostics().usable,
-            "Clock allocation must remain bounded by the usable time before scaling large increments");
+    const koi::TimeManager bounded_large_clock(very_large_clock, koi::Color::white);
+    require(bounded_large_clock.time_budget().has_value() &&
+                *bounded_large_clock.time_budget() > 0ms &&
+                *bounded_large_clock.time_budget() <= bounded_large_clock.diagnostics().usable,
+            "Clock allocation must remain bounded by the usable time for large increments");
 
     koi::SearchLimits depth;
     depth.depth = 4;
@@ -396,24 +379,24 @@ void test_speed_scales_only_time_based_search_budgets() {
     nodes.nodes = 100;
     koi::SearchLimits infinite;
     infinite.infinite = true;
-    require(!koi::TimeManager(depth, koi::Color::white, 1).time_budget().has_value(),
-            "Speed must not add a time budget to depth searches");
-    require(!koi::TimeManager(nodes, koi::Color::white, 1).time_budget().has_value(),
-            "Speed must not add a time budget to node searches");
-    require(!koi::TimeManager(infinite, koi::Color::white, 1).time_budget().has_value(),
-            "Speed must not add a time budget to infinite searches");
+    require(!koi::TimeManager(depth, koi::Color::white).time_budget().has_value(),
+            "depth searches must stay untimed");
+    require(!koi::TimeManager(nodes, koi::Color::white).time_budget().has_value(),
+            "node searches must stay untimed");
+    require(!koi::TimeManager(infinite, koi::Color::white).time_budget().has_value(),
+            "infinite searches must stay untimed");
 }
 
 void test_move_overhead_and_slow_mover_scale_time_in_order() {
     koi::SearchLimits move_time;
     move_time.movetime = 1s;
-    const koi::TimeManager configured(move_time, koi::Color::white, 50, 10, 50);
-    require(configured.time_budget().has_value() && *configured.time_budget() == 475ms,
-            "movetime budgets must apply Speed and the safety margin without subtracting "
+    const koi::TimeManager configured(move_time, koi::Color::white, 10, 50);
+    require(configured.time_budget().has_value() && *configured.time_budget() == 900ms,
+            "movetime budgets must apply the safety margin without subtracting "
             "Move Overhead (a direct request has no game clock to protect)");
 
     // Slow Mover tunes clock allocation, not an explicit movetime request.
-    const koi::TimeManager slow_mover_ignored(move_time, koi::Color::white, 50, 10, 300);
+    const koi::TimeManager slow_mover_ignored(move_time, koi::Color::white, 10, 300);
     require(slow_mover_ignored.time_budget().has_value() &&
                 *slow_mover_ignored.time_budget() == *configured.time_budget(),
             "Slow Mover must not extend or shorten an explicit movetime");
@@ -421,11 +404,11 @@ void test_move_overhead_and_slow_mover_scale_time_in_order() {
     koi::SearchLimits clock;
     clock.white_clock = koi::ClockLimit{10s, 1s};
     clock.moves_to_go = 20;
-    const koi::TimeManager configured_clock(clock, koi::Color::white, 50, 10, 50);
+    const koi::TimeManager configured_clock(clock, koi::Color::white, 10, 50);
     const koi::TimeManagementStats timing = configured_clock.diagnostics();
-    require(configured_clock.time_budget().has_value() && *configured_clock.time_budget() == 523ms &&
-                timing.reserve == 300ms && timing.usable == 9700ms && timing.soft_budget == 308ms,
-            "clock allocations must use reserve, Slow Mover, Speed, and the adaptive hard budget");
+    require(configured_clock.time_budget().has_value() && *configured_clock.time_budget() == 1047ms &&
+                timing.reserve == 300ms && timing.usable == 9700ms && timing.soft_budget == 617ms,
+            "clock allocations must use reserve, Slow Mover, and the adaptive hard budget");
 }
 
 void test_explicit_depth_and_nodes_honor_clock_guard() {
@@ -454,34 +437,29 @@ void test_explicit_depth_and_nodes_honor_clock_guard() {
     depth_only.depth = 3;
     koi::SearchLimits nodes_only;
     nodes_only.nodes = 100;
-    require(!koi::TimeManager(depth_only, koi::Color::white, 1).time_budget().has_value(),
+    require(!koi::TimeManager(depth_only, koi::Color::white).time_budget().has_value(),
             "a bare depth search must stay untimed");
-    require(!koi::TimeManager(nodes_only, koi::Color::white, 1).time_budget().has_value(),
+    require(!koi::TimeManager(nodes_only, koi::Color::white).time_budget().has_value(),
             "a bare node search must stay untimed");
 }
 
-void test_search_options_include_thread_and_speed_controls() {
+void test_search_options_include_thread_and_timing_controls() {
     const koi::SearchOptions defaults;
     require(defaults.threads == 1, "SearchOptions must default to one search thread");
-    require(defaults.speed_percent == 100, "SearchOptions must default to Speed 100");
     require(!defaults.show_wdl && defaults.move_overhead_ms == 30 &&
-                defaults.slow_mover_percent == 100 && !defaults.limit_strength && defaults.elo == 1320 &&
-                !defaults.strength_mode,
-            "SearchOptions must default to the Task 1 compatibility values");
+                defaults.slow_mover_percent == 100 && defaults.contempt_cp == 0,
+            "SearchOptions must default to standard timing and reporting values");
 
     koi::SearchOptions configured;
     configured.threads = 2;
-    configured.speed_percent = 50;
     configured.show_wdl = true;
     configured.move_overhead_ms = 5000;
     configured.slow_mover_percent = 200;
-    configured.limit_strength = true;
-    configured.elo = 1500;
-    configured.strength_mode = true;
-    require(configured.threads == 2 && configured.speed_percent == 50 && configured.show_wdl &&
+    configured.contempt_cp = 25;
+    require(configured.threads == 2 && configured.show_wdl &&
                 configured.move_overhead_ms == 5000 && configured.slow_mover_percent == 200 &&
-                configured.limit_strength && configured.elo == 1500 && configured.strength_mode,
-            "SearchOptions must retain explicit compatibility and strength-mode values");
+                configured.contempt_cp == 25,
+            "SearchOptions must retain explicit threading, timing, and contempt values");
 }
 
 void test_root_filtering_keeps_only_requested_legal_move() {
@@ -2331,7 +2309,7 @@ void test_adaptive_time_manager_uses_tt_stability_and_hardness() {
 
     const koi::RootTimingContext easy{
         true, true, true, true, 8, 0, 20, 0, false};
-    koi::TimeManager manager(limits, koi::Color::white, 100, 10, 100, easy, clock);
+    koi::TimeManager manager(limits, koi::Color::white, 10, 100, easy, clock);
     const koi::TimeManagementStats initial = manager.diagnostics();
     require(initial.reserve == 300ms, "clock timing must reserve three percent at ten seconds");
     require(initial.usable == 9700ms, "clock timing must spend only time outside the reserve");
@@ -2352,7 +2330,7 @@ void test_adaptive_time_manager_uses_tt_stability_and_hardness() {
     *now = origin;
     const koi::RootTimingContext hard{
         false, false, false, false, 0, 4, 38, 20, true};
-    koi::TimeManager hard_manager(limits, koi::Color::white, 100, 10, 100, hard, clock);
+    koi::TimeManager hard_manager(limits, koi::Color::white, 10, 100, hard, clock);
     require(hard_manager.diagnostics().initial_hardness >= 35,
             "a TT miss with check and forcing moves must classify as hard");
     hard_manager.observe_iteration({1, 10, true, true, true, 100});
@@ -2374,7 +2352,7 @@ void test_low_clock_hard_budget_preserves_emergency_pacing() {
 
     const koi::RootTimingContext hard{
         false, false, false, false, 0, 4, 38, 20, true};
-    const koi::TimeManager manager(limits, koi::Color::white, 100, 10, 100, hard);
+    const koi::TimeManager manager(limits, koi::Color::white, 10, 100, hard);
     const koi::TimeManagementStats timing = manager.diagnostics();
 
     require(timing.soft_budget > 0ms && timing.hard_budget > timing.soft_budget,
@@ -2395,7 +2373,7 @@ void test_low_clock_hard_position_can_use_its_hard_window() {
     limits.white_clock = koi::ClockLimit{2s, 0ms};
     const koi::RootTimingContext hard{
         false, false, false, false, 0, 4, 38, 20, true};
-    koi::TimeManager manager(limits, koi::Color::white, 100, 10, 100, hard, clock);
+    koi::TimeManager manager(limits, koi::Color::white, 10, 100, hard, clock);
     manager.observe_iteration({1, 10, true, true, true, 100});
 
     const koi::TimeManagementStats timing = manager.diagnostics();
@@ -5333,10 +5311,10 @@ int main(int argc, char** argv) {
         {"adaptive time manager", test_adaptive_time_manager_uses_tt_stability_and_hardness},
         {"low-clock emergency pacing", test_low_clock_hard_budget_preserves_emergency_pacing},
         {"low-clock hard window", test_low_clock_hard_position_can_use_its_hard_window},
-        {"speed budgets", test_speed_scales_only_time_based_search_budgets},
+        {"non-time search limits stay untimed", test_non_time_limits_stay_untimed_in_time_manager},
         {"compatibility timing controls", test_move_overhead_and_slow_mover_scale_time_in_order},
         {"explicit limits honor clock guard", test_explicit_depth_and_nodes_honor_clock_guard},
-        {"search options", test_search_options_include_thread_and_speed_controls},
+        {"search options", test_search_options_include_thread_and_timing_controls},
         {"root filtering legal move", test_root_filtering_keeps_only_requested_legal_move},
         {"root filtering illegal move", test_root_filtering_ignores_syntactically_valid_illegal_move},
         {"deterministic multipv", test_deterministic_multipv_reports_sorted_distinct_legal_lines},

@@ -359,25 +359,25 @@ void apply_flag_proof_ceiling(
 
 } // namespace
 
-TimeManager::TimeManager(SearchLimits limits, Color side_to_move, std::uint8_t speed_percent,
+TimeManager::TimeManager(SearchLimits limits, Color side_to_move,
                          std::uint32_t move_overhead_ms, std::uint32_t slow_mover_percent,
                          bool dynamic_move_overhead)
-    : TimeManager(std::move(limits), side_to_move, speed_percent, move_overhead_ms,
+    : TimeManager(std::move(limits), side_to_move, move_overhead_ms,
                   slow_mover_percent, {}, {}, dynamic_move_overhead) {}
 
-TimeManager::TimeManager(SearchLimits limits, Color side_to_move, std::uint8_t speed_percent,
+TimeManager::TimeManager(SearchLimits limits, Color side_to_move,
                          std::uint32_t move_overhead_ms, std::uint32_t slow_mover_percent,
                          RootTimingContext root_context,
                          TimePointProvider now, bool dynamic_move_overhead,
                          std::chrono::steady_clock::time_point search_started,
                          std::uint32_t observed_overhead_ms)
     : limits_(std::move(limits)), root_context_(root_context), now_(std::move(now)) {
-    initialize(side_to_move, speed_percent, move_overhead_ms, slow_mover_percent,
+    initialize(side_to_move, move_overhead_ms, slow_mover_percent,
                dynamic_move_overhead, observed_overhead_ms, resolve_start_ns(search_started));
 }
 
 void TimeManager::reconfigure(const SearchLimits& limits, Color side_to_move,
-                              std::uint8_t speed_percent, std::uint32_t move_overhead_ms,
+                              std::uint32_t move_overhead_ms,
                               std::uint32_t slow_mover_percent,
                               const RootTimingContext& root_context,
                               bool dynamic_move_overhead,
@@ -387,7 +387,7 @@ void TimeManager::reconfigure(const SearchLimits& limits, Color side_to_move,
         limits_.ponder && !limits.ponder && !limits.infinite;
     limits_ = limits;
     root_context_ = root_context;
-    initialize(side_to_move, speed_percent, move_overhead_ms, slow_mover_percent,
+    initialize(side_to_move, move_overhead_ms, slow_mover_percent,
                dynamic_move_overhead, observed_overhead_ms, resolve_start_ns(search_started),
                preserve_ponder_observations);
 }
@@ -440,18 +440,16 @@ void TimeManager::publish_controls(const std::int64_t start_ns,
     unbounded_.store(limits_.infinite || limits_.ponder, std::memory_order_release);
 }
 
-void TimeManager::configure_movetime_budget(const std::uint8_t speed_percent,
-                                            const std::uint32_t move_overhead_ms,
+void TimeManager::configure_movetime_budget(const std::uint32_t move_overhead_ms,
                                             const std::int64_t start_ns) noexcept {
     // Slow Mover tunes how much of a game clock the engine spends per move;
-    // an explicit movetime is a direct request from the GUI, so only Speed
-    // scales it and the final budget never exceeds the request.  Move
-    // Overhead exists to keep a late move from flagging a game clock; a
-    // movetime search has no clock to protect, so subtracting it only
-    // wastes the requested analysis time.  Keep the safety margin (it
-    // covers teardown/transmission), not the GUI overhead.
-    const auto scaled = scale_duration(*limits_.movetime, speed_percent);
-    const auto movetime_budget = std::min(*limits_.movetime, with_safety_margin(scaled));
+    // an explicit movetime is a direct request from the GUI, so the final
+    // budget never exceeds the request. Move Overhead exists to keep a late
+    // move from flagging a game clock; a movetime search has no clock to
+    // protect, so subtracting it only wastes the requested analysis time.
+    // Keep the safety margin (it covers teardown/transmission), not the GUI
+    // overhead.
+    const auto movetime_budget = std::min(*limits_.movetime, with_safety_margin(*limits_.movetime));
     timing_.usable = movetime_budget;
     timing_.soft_budget = movetime_budget;
     timing_.optimum_budget = movetime_budget;
@@ -462,7 +460,6 @@ void TimeManager::configure_movetime_budget(const std::uint8_t speed_percent,
 }
 
 void TimeManager::configure_clock_budget(const Color side_to_move, const ClockLimit& clock,
-                                         const std::uint8_t speed_percent,
                                          const std::uint32_t move_overhead_ms,
                                          const std::uint32_t slow_mover_percent,
                                          const std::uint32_t observed_overhead_ms,
@@ -493,10 +490,9 @@ void TimeManager::configure_clock_budget(const Color side_to_move, const ClockLi
     const auto raw_hard = saturating_add(
         scale_fraction(base_allocation, hard_units, 1),
         scale_fraction(inc.credit, 3, 2));
-    const auto scale_budget = [slow_mover_percent, speed_percent, this](
+    const auto scale_budget = [slow_mover_percent, this](
                                   std::chrono::milliseconds duration) {
-        const auto slow = scale_duration(duration, slow_mover_percent);
-        return std::min(timing_.usable, scale_duration(slow, speed_percent));
+        return std::min(timing_.usable, scale_duration(duration, slow_mover_percent));
     };
     timing_.soft_budget = scale_budget(std::min(raw_soft, timing_.usable));
     timing_.hard_budget = scale_budget(std::min(raw_hard, timing_.usable));
@@ -515,7 +511,7 @@ void TimeManager::configure_clock_budget(const Color side_to_move, const ClockLi
     publish_controls(start_ns, timing_.hard_budget.count());
 }
 
-void TimeManager::initialize(Color side_to_move, std::uint8_t speed_percent,
+void TimeManager::initialize(Color side_to_move,
                              std::uint32_t move_overhead_ms, std::uint32_t slow_mover_percent,
                              bool dynamic_move_overhead,
                              std::uint32_t observed_overhead_ms, std::int64_t start_ns,
@@ -552,7 +548,7 @@ void TimeManager::initialize(Color side_to_move, std::uint8_t speed_percent,
         return;
     }
     if (limits_.movetime.has_value()) {
-        configure_movetime_budget(speed_percent, move_overhead_ms, start_ns);
+        configure_movetime_budget(move_overhead_ms, start_ns);
         return;
     }
 
@@ -562,7 +558,7 @@ void TimeManager::initialize(Color side_to_move, std::uint8_t speed_percent,
         publish_controls(start_ns, -1);
         return;
     }
-    configure_clock_budget(side_to_move, *clock, speed_percent, move_overhead_ms,
+    configure_clock_budget(side_to_move, *clock, move_overhead_ms,
                            slow_mover_percent, observed_overhead_ms, start_ns,
                            preserve_observations);
 }

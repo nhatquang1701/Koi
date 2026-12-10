@@ -26,30 +26,21 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "support"))
 from unittest_progress import format_progress_eta  # noqa: E402
 
-PROTOCOLS = ["uci", "usi", "ucci", "ucicyclone", "xboard", "XBOARD"]
+PROTOCOLS = ["uci", "UCI", "xboard", "XBOARD"]
 
 UCI_LIKE_OPS = [
     "uci",
-    "usi",
-    "ucci",
     "isready",
     "ucinewgame",
-    "usinewgame",
-    "uccinewgame",
     "setoption name Protocol value uci",
-    "setoption name Protocol value usi",
-    "setoption name Protocol value ucci",
-    "setoption name Protocol value ucicyclone",
     "setoption name Protocol value xboard",
     "setoption name Protocol value nonsense",
     "setoption name OwnBook value false",
-    "setoption OwnBook false",
     "position startpos",
     "position startpos moves e2e4 e7e5 g1f3 b8c6",
     "position fen 7k/6Q1/6K1/8/8/8/8/8 b - - 0 1",
     "position fen malformed",
     "go depth 1",
-    "go time 10",
     "go nodes 16",
     "go infinite",
     "go ponder depth 1",
@@ -130,9 +121,9 @@ XBOARD_PURE_VALID_PATTERNS = [
 VALID_STDOUT_PATTERNS = [
     re.compile(r"^id (?:name|author) .+$"),
     re.compile(r"^option name .+$"),
-    re.compile(r"^(?:uciok|usiok|ucciok|readyok|nobestmove)$"),
+    re.compile(r"^(?:uciok|readyok)$"),
     re.compile(r"^info .+$"),
-    re.compile(rf"^bestmove (?:{MOVE_RE}|0000|resign)(?: ponder (?:{MOVE_RE}|0000))?$"),
+    re.compile(rf"^bestmove (?:{MOVE_RE}|0000)(?: ponder (?:{MOVE_RE}|0000))?$"),
 ] + XBOARD_PURE_VALID_PATTERNS
 
 
@@ -268,35 +259,6 @@ _PROTOCOL_TAILS: dict[int, list[bytes]] = {
         b"quit",
     ],
     1: [
-        b"usi",
-        b"setoption name OwnBook value false",
-        b"isready",
-        b"position startpos",
-        b"go depth 1",
-        b"stop",
-        b"quit",
-    ],
-    2: [
-        b"ucci",
-        b"setoption OwnBook false",
-        b"isready",
-        b"position startpos",
-        b"go time 25",
-        b"stop",
-        b"bye",
-    ],
-    3: [
-        b"uci",
-        b"setoption name Protocol value ucicyclone",
-        b"ucci",
-        b"setoption name OwnBook value false",
-        b"isready",
-        b"position startpos",
-        b"go depth 1",
-        b"stop",
-        b"quit",
-    ],
-    4: [
         b"new",
         b"option OwnBook=false",
         b"sd 1",
@@ -309,8 +271,8 @@ _PROTOCOL_TAILS: dict[int, list[bytes]] = {
 
 def _build_fuzz_invocation(engine: str, case: int) -> tuple[list[str], dict[str, str], bytes, str, int, bool]:
     rng = random.Random(20261121 + case)
-    end_mode = case % 5
-    pure_xboard = end_mode == 4
+    end_mode = case % 2
+    pure_xboard = end_mode == 1
     start_proto = rng.choice(["xboard", "XBOARD"]) if pure_xboard else PROTOCOLS[(case - 7) % len(PROTOCOLS)]
     argv = [engine]
     flag_style = rng.randrange(3)
@@ -338,7 +300,7 @@ def _build_fuzz_invocation(engine: str, case: int) -> tuple[list[str], dict[str,
         body.append(cmd)
         if not pure_xboard and step % 5 == 4:
             # Ensure cross-protocol switches happen cleanly in between storms.
-            body.append(rng.choice([b"uci", b"usi", b"ucci", b"xboard\nprotover 2"]))
+            body.append(rng.choice([b"uci", b"xboard\nprotover 2"]))
 
     lines_bytes = body + _PROTOCOL_TAILS[end_mode]
     payload = b"".join(line + (b"\r\n" if rng.random() < 0.35 else b"\n") for line in lines_bytes)
@@ -364,7 +326,7 @@ def _validate_fuzz_process_output(
         if out_line and not validator(out_line):
             result["bad_stdout"].append(f"invalid protocol line: {out_line!r}")
 
-    if end_mode == 4:
+    if end_mode == 1:
         if not any(line.startswith("move ") for line in out_lines):
             result["bad_stdout"].append("missing CECP move reply after final XBoard go")
         if "pong 9999" not in out_lines:

@@ -140,10 +140,8 @@ struct PerftSuiteReport {
 [[nodiscard]] bool equals_ignore_case(std::string_view left, std::string_view right) noexcept;
 [[nodiscard]] std::string_view trim_ascii(std::string_view value) noexcept;
 
-// UCCI allows `setoption <option> <value>` without `name`/`value` keywords in
-// addition to standard `setoption name <option> value <value>`.
-[[nodiscard]] std::optional<ParsedOption> parse_setoption_for_protocol(
-    std::span<const std::string_view> tokens, bool allow_ucci_shorthand);
+[[nodiscard]] std::optional<ParsedOption> parse_setoption(
+    std::span<const std::string_view> tokens);
 
 [[nodiscard]] bool parse_uint64(std::string_view value, std::uint64_t& parsed) noexcept;
 [[nodiscard]] bool parse_boolean(std::string_view value, bool& parsed);
@@ -166,9 +164,6 @@ struct PerftSuiteReport {
 [[nodiscard]] SearchLimits parse_go_limits(
     std::string_view arguments,
     std::chrono::milliseconds bare_go_fallback = std::chrono::milliseconds{250});
-[[nodiscard]] std::string translate_ucci_go_arguments(
-    std::string_view arguments, Color side_to_move);
-[[nodiscard]] std::string translate_usi_go_arguments(std::string_view arguments);
 [[nodiscard]] std::uint32_t derive_network_overhead_ms(
     std::int64_t previous_remaining_ms, std::int64_t increment_ms,
     std::int64_t elapsed_ms, std::int64_t current_remaining_ms,

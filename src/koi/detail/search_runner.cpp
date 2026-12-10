@@ -1157,7 +1157,7 @@ struct RunnerContext {
         }
         limits = std::move(conversion->limits);
         time_manager.reconfigure(
-            limits, root.side_to_move(), options.speed_percent,
+            limits, root.side_to_move(),
             options.move_overhead_ms, options.slow_mover_percent,
             timing_context, options.dynamic_move_overhead,
             conversion->received_at,
@@ -2862,7 +2862,7 @@ void SearchRunner::run_impl() {
 
         table_access.new_generation();
         TimeManager time_manager(
-            limits, root_side, options.speed_percent, options.move_overhead_ms,
+            limits, root_side, options.move_overhead_ms,
             options.slow_mover_percent, timing_context, {},
             options.dynamic_move_overhead, options.search_started,
             options.observed_overhead_ms);

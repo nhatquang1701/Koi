@@ -873,7 +873,6 @@ intentionally not advertised, so 27 of the 29 entries are visible. There is no
 | `Dynamic Overhead` | check | false | true/false | Derives overhead from the clock: 2% of remaining, clamped to 10..100 ms |
 | `Slow Mover` | spin | 100 | 10..1000 | Scales clock-derived budgets; not applied to `movetime` |
 | `Contempt` | spin | 0 | 0..1000 cp | Draw avoidance: a draw is worth `-Contempt` to the root side and `+Contempt` to the opponent; 0 keeps neutral draws |
-| `StrengthMode` | check | false | true/false | Accepted but currently neutral; no strength reduction is wired to it |
 | `SyzygyPath` | string | empty | path/list | Directory or path list of `.rtbw`/`.rtbz` files; relative single paths resolve beside the executable; empty disables. When never set, a conventional table directory beside the executable is discovered automatically (see §8.2) |
 | `SyzygyProbeDepth` | spin | 1 | 1..100 | Minimum search depth for the root probe |
 | `SyzygyProbeLimit` | spin | 7 | 0..7 | Maximum pieces probed |
@@ -881,7 +880,7 @@ intentionally not advertised, so 27 of the 29 entries are visible. There is no
 | `Syzygy50MoveRule` | check | true | true/false | Honors the 50-move rule in tablebase WDL results and requires a zero halfmove clock for cutoffs |
 | `EvalFile` | string | empty or `<autodiscovery>` | path | Loads a Koi NNUE network for subsequent searches; empty (or the informational `<autodiscovery>` marker) keeps the boot evaluator; rejected files fall back |
 | `EvalMode` | combo | `nnue` | `nnue`, `hce` | Selects the evaluator for later searches; HCE is the clean hand-crafted evaluator. `nnue` restores the current `EvalFile` or boot evaluator and reports if neither is available. |
-| `Protocol` | combo | `uci` | `uci`, `usi`, `ucci`, `ucicyclone`, `xboard` | Selects the wire protocol dialect (`uci` default, full XBoard/CECP v2 via `xboard` or `protover 2`, plus Standard 8x8 Chess compatibility for `usi`, `ucci`, and `ucicyclone`). Also selectable at launch with `--protocol <name>` or `KOI_PROTOCOL=<name>`. |
+| `Protocol` | combo | `uci` | `uci`, `xboard` | Selects the wire protocol (`uci` default, or XBoard/CECP v2 via `xboard` / `protover 2`). Also selectable at launch with `--protocol <name>` or `KOI_PROTOCOL=<name>`. |
 | `Debug` (hidden) | check | false | true/false | Enables the debug log; changing it stops and joins the active search |
 | `DebugFile` (hidden) | string | `koi-debug.log` | path | Log path; relative paths resolve beside the executable; rotates at 8 MiB with 3 backups |
 
@@ -1228,8 +1227,8 @@ name and version while the tag is the version alone.
   `koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue`).
 - **Node-limited matches cannot promote a network on their own.** Equal-node
   results can hide an evaluation-cost regression; the equal-time gate is required.
-- **No strength limiting.** `UCI_LimitStrength` and `UCI_Elo` are not advertised
-  or implemented; `StrengthMode` is accepted but neutral.
+- **No strength limiting.** `UCI_LimitStrength`, `UCI_Elo`, and the former
+  `StrengthMode` placeholder are not advertised or implemented.
 - **No variants.** Standard chess only; Chess960 and other variants are out of
   scope.
 - **`Threads>1` is nondeterministic.** Lazy SMP shares the TT and time budget; only

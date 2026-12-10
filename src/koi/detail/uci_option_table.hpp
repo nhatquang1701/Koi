@@ -47,7 +47,6 @@ enum class UciOptionId {
     dynamic_overhead,
     slow_mover,
     contempt,
-    strength_mode,
     syzygy_path,
     syzygy_probe_depth,
     syzygy_probe_limit,
@@ -72,7 +71,7 @@ struct UciOptionDescriptor {
     std::string_view combo_values;
 };
 
-inline constexpr std::array<UciOptionDescriptor, 29> kUciOptions{{
+inline constexpr std::array<UciOptionDescriptor, 28> kUciOptions{{
     {"RandomSeed", UciOptionKind::spin, UciOptionId::random_seed, "0", 0,
      kMaximumRandomSeed, false, true, ""},
     {"Hash", UciOptionKind::spin, UciOptionId::hash, "512", kMinimumHashMegabytes,
@@ -101,8 +100,6 @@ inline constexpr std::array<UciOptionDescriptor, 29> kUciOptions{{
      kMaximumSlowMoverPercent, false, true, ""},
     {"Contempt", UciOptionKind::spin, UciOptionId::contempt, "0", 0, kMaximumContemptCp, false,
      true, ""},
-    {"StrengthMode", UciOptionKind::check, UciOptionId::strength_mode, "false", 0, 0, false, true,
-     ""},
     {"SyzygyPath", UciOptionKind::string, UciOptionId::syzygy_path, "", 0, 0, false, true, ""},
     {"SyzygyProbeDepth", UciOptionKind::spin, UciOptionId::syzygy_probe_depth, "1",
      kMinimumSyzygyProbeDepth, kMaximumSyzygyProbeDepth, false, true, ""},
@@ -116,7 +113,7 @@ inline constexpr std::array<UciOptionDescriptor, 29> kUciOptions{{
     {"EvalMode", UciOptionKind::combo, UciOptionId::eval_mode, "nnue", 0, 0, false, true,
      "var nnue var hce"},
     {"Protocol", UciOptionKind::combo, UciOptionId::protocol, "uci", 0, 0, false, true,
-     "var uci var usi var ucci var ucicyclone var xboard"},
+     "var uci var xboard"},
     {"Debug", UciOptionKind::check, UciOptionId::debug, "false", 0, 0, false, false, ""},
     {"DebugFile", UciOptionKind::string, UciOptionId::debug_file, "koi-debug.log", 0, 0, false,
      false, ""},

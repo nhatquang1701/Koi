@@ -57,7 +57,7 @@ koi --book <path> -c "position startpos" -c "go depth 6"
 koi version                                    # or -v, --version
 koi [--threads <n> --hash <mb>] --engine-json
 koi --hash <mb> --threads <n> -c "go depth 6"
-koi --protocol <uci|usi|ucci|ucicyclone|xboard>
+koi --protocol <uci|xboard>
 koi -c "position startpos moves e2e4" -c "go depth 6"   # repeatable --cmd
 koi help          # or -h, --help
 ```
@@ -201,18 +201,16 @@ see e1d1
 SEE e1d1 : +0 cp
 ```
 
-See the [User Guide](USER_GUIDE.md#uci-options-quick-reference) for the complete table of 27 advertised UCI options and the [Engine Specification](ENGINE_SPEC.md#7-uci-surface) for `CompletionGate` and bounded line guarantees.
+See the [User Guide](USER_GUIDE.md#uci-options-quick-reference) for the complete table of 26 advertised UCI options and the [Engine Specification](ENGINE_SPEC.md#7-uci-surface) for `CompletionGate` and bounded line guarantees.
 
 ---
 
 ## Multi-Protocol Modes
 
-Koi targets standard 8×8 chess across five wire dialects, selectable via `--protocol <name>`, `KOI_PROTOCOL=<name>`, or `setoption name Protocol value <name>`:
+Koi targets standard 8×8 chess across two wire protocols, selectable via `--protocol <name>`, `KOI_PROTOCOL=<name>`, or `setoption name Protocol value <name>`:
 
 - `uci` (default) — Universal Chess Interface (`uciok`, `bestmove <uci>`).
 - `xboard` — XBoard / CECP v2 (`feature ... done=1`, `setboard`, `usermove` supporting coordinate and FIDE SAN moves, `ping`/`pong`, `level`/`st`/`sd`, `analyze`/`exit`, `undo`/`remove`).
-- `usi` — USI compatibility dialect on 8×8 boards (`usiok`, `usinewgame`, `byoyomi`, `bestmove resign`).
-- `ucci` / `ucicyclone` — UCCI compatibility dialects on 8×8 boards (`ucciok`, `uccinewgame`, `time`/`opptime`/`increment`, `nobestmove`).
 
 ---
 
@@ -241,4 +239,4 @@ For full measurement, SPRT matching, and packaging documentation, see [Developer
 | `KOI_NNUE_AUTODETECT` | Set to `0` to disable automatic `koi.nnue` discovery beside the executable |
 | `KOI_EVALUATOR` | Set to `hce` (or `classical`) to boot directly with the classical tapered evaluator |
 | `KOI_CPU_VARIANT` | Override x86-64 ISA dispatch selector (`generic`, `avx2`, `avx512`) |
-| `KOI_PROTOCOL` | Initial wire protocol (`uci`, `usi`, `ucci`, `ucicyclone`, `xboard`) |
+| `KOI_PROTOCOL` | Initial wire protocol (`uci`, `xboard`) |

@@ -336,7 +336,6 @@ struct TablebaseProbeResult {
 };
 
 struct SearchOptions {
-    using StrengthProfileHook = std::function<void(SearchOptions&)>;
     // Optional test/diagnostic seam for checking which side is used by quiet history.
     // It is not called unless explicitly configured, may run concurrently on root workers,
     // and exceptions are ignored by the search implementation.
@@ -358,7 +357,6 @@ struct SearchOptions {
     // explicit 512 MB request on a smaller service was silently ignored).
     std::size_t hash_mb = 0;
     std::size_t threads = 1;
-    std::uint8_t speed_percent = 100;
     std::size_t multi_pv = 1;
     bool analyse_mode = false;
     bool show_wdl = false;
@@ -375,23 +373,18 @@ struct SearchOptions {
     // draw when every alternative is worse.  0 keeps the historical neutral
     // draw value used by matches and analysis.
     int contempt_cp = 0;
-    bool limit_strength = false;
-    std::uint32_t elo = 1320;
     std::uint32_t random_seed = 0;
     // Protocol generation copied from UciController::generation_ so a result
     // can be matched back to the request that started the search.  This is
     // request identity, not the transposition table's replacement epoch (see
     // SearchRequestIdentity).
     std::uint64_t generation = 0;
-    // Stable UCI snapshot for the future calibrated strength profile; currently neutral.
-    bool strength_mode = false;
     std::shared_ptr<const SyzygyTablebase> syzygy;
     // Interior (in-tree) WDL probing depth.  0 keeps interior probing off and
     // leaves the root-only behaviour (gated by SyzygyProbeDepth) unchanged.
     // When non-zero, nodes at this remaining depth or deeper may use tablebase
     // WDL cutoffs in addition to the root probe.
     std::uint8_t syzygy_interior_depth = 0;
-    StrengthProfileHook strength_profile_hook;
     QuietHistorySideHook quiet_history_side_hook;
     TablebaseProbeHook tablebase_probe_hook;
     // Test/diagnostic seam for interim UCI progress lines. During a long

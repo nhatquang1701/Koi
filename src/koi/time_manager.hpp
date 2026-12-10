@@ -14,11 +14,11 @@ using TimePointProvider = std::function<std::chrono::steady_clock::time_point()>
 
 class TimeManager {
 public:
-    TimeManager(SearchLimits limits, Color side_to_move, std::uint8_t speed_percent = 100,
+    TimeManager(SearchLimits limits, Color side_to_move,
                 std::uint32_t move_overhead_ms = 30,
                 std::uint32_t slow_mover_percent = 100,
                 bool dynamic_move_overhead = false);
-    TimeManager(SearchLimits limits, Color side_to_move, std::uint8_t speed_percent,
+    TimeManager(SearchLimits limits, Color side_to_move,
                 std::uint32_t move_overhead_ms, std::uint32_t slow_mover_percent,
                 RootTimingContext root_context, TimePointProvider now = {},
                 bool dynamic_move_overhead = false,
@@ -37,7 +37,7 @@ public:
     // Re-arms the manager for a search that keeps running but changes limits
     // mid-flight (UCI ponderhit). The elapsed clock restarts at the moment of
     // the conversion so the new budget is fully available.
-    void reconfigure(const SearchLimits& limits, Color side_to_move, std::uint8_t speed_percent,
+    void reconfigure(const SearchLimits& limits, Color side_to_move,
                      std::uint32_t move_overhead_ms, std::uint32_t slow_mover_percent,
                      const RootTimingContext& root_context,
                      bool dynamic_move_overhead = false,
@@ -73,14 +73,14 @@ private:
     void update_optimum_budget() noexcept;
     void reset_observations() noexcept;
     void publish_controls(std::int64_t start_ns, std::int64_t next_budget_ms) noexcept;
-    void configure_movetime_budget(std::uint8_t speed_percent, std::uint32_t move_overhead_ms,
+    void configure_movetime_budget(std::uint32_t move_overhead_ms,
                                    std::int64_t start_ns) noexcept;
     void configure_clock_budget(Color side_to_move, const ClockLimit& clock,
-                                std::uint8_t speed_percent, std::uint32_t move_overhead_ms,
+                                std::uint32_t move_overhead_ms,
                                 std::uint32_t slow_mover_percent,
                                 std::uint32_t observed_overhead_ms, std::int64_t start_ns,
                                 bool preserve_observations) noexcept;
-    void initialize(Color side_to_move, std::uint8_t speed_percent, std::uint32_t move_overhead_ms,
+    void initialize(Color side_to_move, std::uint32_t move_overhead_ms,
                     std::uint32_t slow_mover_percent, bool dynamic_move_overhead,
                     std::uint32_t observed_overhead_ms, std::int64_t start_ns,
                     bool preserve_observations = false);

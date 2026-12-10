@@ -124,8 +124,7 @@ private:
 };
 
 bool is_valid_protocol_stub(const std::string_view name) noexcept {
-    return name == "uci" || name == "usi" || name == "ucci" || name == "ucicyclone" ||
-           name == "xboard";
+    return name == "uci" || name == "xboard";
 }
 
 std::optional<int> invoke_parse(const std::vector<std::string>& args, koi::cli::CliOptions& out) {
@@ -154,11 +153,6 @@ void test_batch_script_builder() {
         koi::cli::build_command_batch_script({"uci", "  quit  \r\n\n"});
     koi::test::require(explicit_quit == "uci\n  quit  \n",
                        "trailing quit must suppress duplicate wait/quit even with whitespace or CRLF");
-
-    const std::string explicit_bye =
-        koi::cli::build_command_batch_script({"ucci\r\n", "bye   "});
-    koi::test::require(explicit_bye == "ucci\nbye   \n",
-                       "trailing bye must suppress automatic wait/quit");
 
     const std::string multiline =
         koi::cli::build_command_batch_script({"position startpos\r\ngo depth 1\r\n", "   "});

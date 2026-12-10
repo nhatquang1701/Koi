@@ -668,7 +668,7 @@ cases run as ordinary fatal tests.
 
 In addition to standard UCI/XBoard sessions, `koi` supports standard chess-engine CLI options and interactive terminal commands:
 
-- **CLI subcommands & flags:** `koi -c <cmd>` (`--cmd <cmd>`, repeatable batch execution with automatic `wait` + `quit`), `koi bench [depth [hash [threads]]]` (or `--bench`, OpenBench-compatible deterministic benchmark), `koi speedtest [threads [hash [seconds]]]` (or `--speedtest`, timed multi-position NPS throughput benchmark), `koi compiler` (`--compiler`), `koi nnue [path]` (zero-Python container metadata & payload SHA-256 verification), `koi d`/`--display [pos]`, `koi fen [pos]`, `koi epd [pos]`, `koi key [pos]`, `koi moves [--san] [pos]`, `koi history [pos]`, `koi pgn [pos]`, `koi flip [pos]`, `koi book [pos]` (optional `--book <path>`), `koi tb [pos]` (optional `--syzygy <path>`), `koi see <move> [pos]`, `koi eval [pos]` (`--eval [pos]`), `koi options` (`--options`), `koi perft <depth|--suite> [pos]` (`1..10` or 6-position CPW suite) — where `[pos]` accepts `startpos`, a quoted/unquoted 4-or-6-field FEN, or `[startpos|fen] [moves <uci|san>...]` — plus `koi --hash <mb>`, `koi --threads <n>`, `koi --hce` (force HCE without a network), `koi --nnue <path>` (override `KOI_NNUE_PATH`/`KOI_EVALUATOR`), `koi --book <path>`, `koi --syzygy <path>`, `koi version` (`--version` / `-v`), `koi --engine-json`, `koi --protocol <uci|usi|ucci|ucicyclone|xboard>`, and `koi help` (`--help` / `-h`).
+- **CLI subcommands & flags:** `koi -c <cmd>` (`--cmd <cmd>`, repeatable batch execution with automatic `wait` + `quit`), `koi bench [depth [hash [threads]]]` (or `--bench`, OpenBench-compatible deterministic benchmark), `koi speedtest [threads [hash [seconds]]]` (or `--speedtest`, timed multi-position NPS throughput benchmark), `koi compiler` (`--compiler`), `koi nnue [path]` (zero-Python container metadata & payload SHA-256 verification), `koi d`/`--display [pos]`, `koi fen [pos]`, `koi epd [pos]`, `koi key [pos]`, `koi moves [--san] [pos]`, `koi history [pos]`, `koi pgn [pos]`, `koi flip [pos]`, `koi book [pos]` (optional `--book <path>`), `koi tb [pos]` (optional `--syzygy <path>`), `koi see <move> [pos]`, `koi eval [pos]` (`--eval [pos]`), `koi options` (`--options`), `koi perft <depth|--suite> [pos]` (`1..10` or 6-position CPW suite) — where `[pos]` accepts `startpos`, a quoted/unquoted 4-or-6-field FEN, or `[startpos|fen] [moves <uci|san>...]` — plus `koi --hash <mb>`, `koi --threads <n>`, `koi --hce` (force HCE without a network), `koi --nnue <path>` (override `KOI_NNUE_PATH`/`KOI_EVALUATOR`), `koi --book <path>`, `koi --syzygy <path>`, `koi version` (`--version` / `-v`), `koi --engine-json`, `koi --protocol <uci|xboard>`, and `koi help` (`--help` / `-h`).
 - **Interactive commands (inside a UCI session):**
   - `d` — prints an ASCII board diagram of the current position, FEN string, Zobrist hash key, check status, legal move count, and FIDE game state (`ongoing`, `checkmate`, `stalemate`, or draw rule).
   - `fen` — prints the six-field FEN of the current position.
@@ -817,7 +817,7 @@ from the starting position (for example, `bestmove e2e4`).
 
 ### UCI Options Quick Reference
 
-Koi advertises 27 options during the `uci` handshake (plus two unadvertised `Debug` / `DebugFile` diagnostics options):
+Koi advertises 26 options during the `uci` handshake (plus two unadvertised `Debug` / `DebugFile` diagnostics options):
 
 | Option | Type | Default | Range / Values | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
@@ -839,7 +839,6 @@ Koi advertises 27 options during the `uci` handshake (plus two unadvertised `Deb
 | `Dynamic Overhead` | `check` | `false` | `true` / `false` | Learn additional network round-trip latency from clock deltas |
 | `Slow Mover` | `spin` | `100` | `10..1000` % | Time usage percentage multiplier for clocked searches |
 | `Contempt` | `spin` | `0` | `0..1000` cp | Dynamic contempt bonus scaled against symmetric draw scores |
-| `StrengthMode` | `check` | `false` | `true` / `false` | Accepted compatibility flag (neutral at full strength) |
 | `SyzygyPath` | `string` | `""` | Path list | Syzygy tablebase directory/path list (or auto-detected `syzygy/`) |
 | `SyzygyProbeDepth` | `spin` | `1` | `1..100` | Minimum depth for root Syzygy probes |
 | `SyzygyProbeLimit` | `spin` | `7` | `0..7` | Maximum piece count eligible for Syzygy probing |
@@ -847,7 +846,7 @@ Koi advertises 27 options during the `uci` handshake (plus two unadvertised `Deb
 | `Syzygy50MoveRule` | `check` | `true` | `true` / `false` | Respect 50-move draw clock in Syzygy probing |
 | `EvalFile` | `string` | `""` | Path | NNUE network path (`<autodiscovery>` marker when auto-loaded) |
 | `EvalMode` | `combo` | `nnue` | `nnue`, `hce` | Active evaluator backend (NNUE or clean tapered HCE) |
-| `Protocol` | `combo` | `uci` | `uci`, `usi`, `ucci`, `ucicyclone`, `xboard` | Wire protocol dialect (or `--protocol <name>` at launch) |
+| `Protocol` | `combo` | `uci` | `uci`, `xboard` | Wire protocol (`uci` or XBoard/CECP v2; also `--protocol <name>` at launch) |
 
 ### Timing controls
 
@@ -967,7 +966,7 @@ protocol clean. Leave this option disabled for normal release use.
     !!! tip "Showing a separate `VERSION` badge (like Stockfish)"
         Pawn Appétit / En Croissant's local binary scanner only populates `Name` from `id name` and leaves `Version` blank. Run `koi --engine-json` (optionally with `--threads <n> --hash <mb>`, e.g. `koi --threads 4 --hash 256 --engine-json`) to print a ready-to-paste JSON profile (`name: "Koi"`, `version: "<semver>"`, resolved `path`, defaults) for the GUI's **Edit JSON** dialog (or inspect `koi --version`).
 
-   - **Protocols (`uci`, `usi`, `ucci`, `ucicyclone`, `xboard`):** Select `Protocol` in UCI options (or launch with `--protocol <name>`, or send `xboard` / `usi` / `ucci` directly on stdin). All modes target standard 8x8 chess (`xboard` implements CECP v2 `protover 2`, `feature`, `setboard`, `usermove`, `ping/pong`, `level`/`st`/`sd`, `time`/`otim`, `post`/`nopost`, `analyze`/`exit`, `undo`/`remove`; `usi` and `ucci`/`ucicyclone` support their handshake, option, `go`, `bestmove resign`/`nobestmove`, and `bye` conventions on 8x8 boards).
+   - **Protocols (`uci`, `xboard`):** Select `Protocol` in UCI options (or launch with `--protocol <name>`, or send `xboard` directly on stdin). Both modes target standard 8x8 chess (`xboard` implements CECP v2 `protover 2`, `feature`, `setboard`, `usermove`, `ping/pong`, `level`/`st`/`sd`, `time`/`otim`, `post`/`nopost`, `analyze`/`exit`, `undo`/`remove`).
 3. Release archives ship a compact Stockfish-verified CC0 opening book as
    `book.bin` beside `koi.exe` (used automatically unless `OwnBook` is
    explicitly `false`); to use another Polyglot book, replace `book.bin` or set
@@ -1116,7 +1115,7 @@ the options at session start; the portable release defaults are `RandomSeed=0`,
 `Ponder=false`, `OwnBook=false`, `BookFile=book.bin`, `BookDepth=16`,
 `Contempt=0`, `Dynamic Overhead=false`,
 `BookRandom=false`, `BookSafety=true`, `BookSafetyDepth=2`,
-`UCI_ShowWDL=false`, `Move Overhead=30`, `Slow Mover=100`, `StrengthMode=false`,
+`UCI_ShowWDL=false`, `Move Overhead=30`, `Slow Mover=100`,
 `SyzygyPath=""`, `SyzygyProbeDepth=1`, `SyzygyProbeLimit=7`,
 `Syzygy50MoveRule=true`, `SyzygyInteriorDepth=0`, `EvalFile=""`
 (empty keeps the boot-time evaluator), `EvalMode=nnue`, and `Protocol=uci`.

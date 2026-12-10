@@ -68,7 +68,7 @@ TimeManager make_clock_manager(milliseconds remaining, milliseconds increment,
                                std::optional<std::uint32_t> moves_to_go, bool warm) {
     SearchLimits limits = clock_limits(remaining, increment);
     limits.moves_to_go = moves_to_go;
-    return TimeManager(limits, koi::Color::white, 100, kMoveOverheadMs, 100,
+    return TimeManager(limits, koi::Color::white, kMoveOverheadMs, 100,
                        warm ? warm_context() : RootTimingContext{});
 }
 
@@ -201,7 +201,7 @@ void test_low_clock_engages_emergency_pacing() {
 void test_movetime_keeps_its_own_budget() {
     SearchLimits limits;
     limits.movetime = milliseconds{1000};
-    TimeManager manager(limits, koi::Color::white, 100, kMoveOverheadMs, 100);
+    TimeManager manager(limits, koi::Color::white, kMoveOverheadMs, 100);
     const auto budget = manager.time_budget();
     require(budget.has_value(), "a movetime search must allocate a budget");
     require(*budget <= milliseconds{1000} - milliseconds{kMoveOverheadMs},
@@ -216,7 +216,7 @@ void test_movetime_keeps_its_own_budget() {
     SearchLimits short_limits;
     short_limits.movetime = milliseconds{100};
     const auto backdated_start = std::chrono::steady_clock::now() - milliseconds{120};
-    TimeManager backdated(short_limits, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager backdated(short_limits, koi::Color::white, kMoveOverheadMs, 100,
                           koi::RootTimingContext{}, {}, false, backdated_start);
     require(backdated.should_stop(0),
             "pre-search latency reflected in search_started must count toward movetime");
@@ -225,7 +225,7 @@ void test_movetime_keeps_its_own_budget() {
 void test_deadline_is_fixed_at_construction_and_cannot_be_extended() {
     auto current = std::make_shared<Clock::time_point>(Clock::now());
     SearchLimits limits = clock_limits(milliseconds{60000}, milliseconds{0});
-    TimeManager manager(limits, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager manager(limits, koi::Color::white, kMoveOverheadMs, 100,
                         RootTimingContext{}, [current]() { return *current; });
 
     const auto budget = manager.time_budget();
@@ -243,7 +243,7 @@ void test_deadline_is_fixed_at_construction_and_cannot_be_extended() {
     // Hard evidence drives diagnostics and iteration pacing only; it must never
     // buy additional wall-clock time beyond the frozen deadline.
     auto second_clock = std::make_shared<Clock::time_point>(Clock::now());
-    TimeManager second(limits, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager second(limits, koi::Color::white, kMoveOverheadMs, 100,
                        RootTimingContext{}, [second_clock]() { return *second_clock; });
     const auto second_budget = second.time_budget();
     require(second_budget.has_value(), "a clock search must allocate a budget");
@@ -325,7 +325,7 @@ void test_synthetic_games_never_reach_the_flag() {
 void test_dynamic_move_overhead_tracks_the_time_control() {
     const auto overhead_for = [](milliseconds remaining, bool dynamic) {
         SearchLimits limits = clock_limits(remaining, milliseconds{0});
-        TimeManager manager(limits, koi::Color::white, 100, kMoveOverheadMs, 100,
+        TimeManager manager(limits, koi::Color::white, kMoveOverheadMs, 100,
                             RootTimingContext{}, {}, dynamic);
         return manager.diagnostics().overhead;
     };
@@ -341,7 +341,7 @@ void test_dynamic_move_overhead_tracks_the_time_control() {
 void test_soft_budget_stops_a_stable_quiet_position() {
     auto fake_now = std::make_shared<Clock::time_point>(Clock::now());
     const SearchLimits limits = clock_limits(milliseconds{300'000}, milliseconds{0});
-    TimeManager manager(limits, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager manager(limits, koi::Color::white, kMoveOverheadMs, 100,
                         warm_context(), [fake_now] { return *fake_now; });
     require(!manager.should_stop_after_iteration(),
             "a fresh quiet search must not stop before the soft budget");
@@ -360,10 +360,10 @@ void test_soft_budget_stops_a_stable_quiet_position() {
 
 void test_dynamic_optimum_budget_scales_with_effort_and_falling_eval() {
     const SearchLimits limits = clock_limits(milliseconds{300'000}, milliseconds{0});
-    TimeManager calm(limits, koi::Color::white, 100, kMoveOverheadMs, 100, warm_context());
-    TimeManager contested(limits, koi::Color::white, 100, kMoveOverheadMs, 100, warm_context());
-    TimeManager falling(limits, koi::Color::white, 100, kMoveOverheadMs, 100, warm_context());
-    TimeManager rising(limits, koi::Color::white, 100, kMoveOverheadMs, 100, warm_context());
+    TimeManager calm(limits, koi::Color::white, kMoveOverheadMs, 100, warm_context());
+    TimeManager contested(limits, koi::Color::white, kMoveOverheadMs, 100, warm_context());
+    TimeManager falling(limits, koi::Color::white, kMoveOverheadMs, 100, warm_context());
+    TimeManager rising(limits, koi::Color::white, kMoveOverheadMs, 100, warm_context());
 
     for (int depth = 5; depth <= 8; ++depth) {
         SearchIterationObservation calm_obs;
@@ -409,7 +409,7 @@ void test_single_legal_move_paces_fast_in_clock_mode() {
     const SearchLimits limits = clock_limits(milliseconds{60'000}, milliseconds{0});
     RootTimingContext single_reply = warm_context();
     single_reply.legal_move_count = 1;
-    TimeManager manager(limits, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager manager(limits, koi::Color::white, kMoveOverheadMs, 100,
                         single_reply, [fake_now] { return *fake_now; });
     const TimeManagementStats stats = manager.diagnostics();
     require(stats.optimum_budget <= stats.soft_budget / 4,
@@ -423,12 +423,12 @@ void test_single_legal_move_paces_fast_in_clock_mode() {
             "a forced single-reply position must stop once the reduced optimum budget is reached");
 
     TimeManager long_single(clock_limits(milliseconds{600'000}, milliseconds{2'000}),
-                            koi::Color::white, 100, kMoveOverheadMs, 100, single_reply);
+                            koi::Color::white, kMoveOverheadMs, 100, single_reply);
     require(long_single.diagnostics().optimum_budget <= milliseconds{150},
             "single-legal-move optimum budget must cap at 150 ms even on long clocks");
 
     TimeManager long_mate(clock_limits(milliseconds{600'000}, milliseconds{2'000}),
-                          koi::Color::white, 100, kMoveOverheadMs, 100, warm_context());
+                          koi::Color::white, kMoveOverheadMs, 100, warm_context());
     for (int depth = 4; depth <= 5; ++depth) {
         SearchIterationObservation mate_obs;
         mate_obs.depth = depth;
@@ -443,7 +443,7 @@ void test_should_start_next_iteration_avoids_overflow_and_reconfigure_races() {
     auto fake_now = std::make_shared<Clock::time_point>(Clock::now());
     SearchLimits extreme_limits;
     extreme_limits.movetime = milliseconds::max();
-    TimeManager extreme(extreme_limits, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager extreme(extreme_limits, koi::Color::white, kMoveOverheadMs, 100,
                         RootTimingContext{}, [fake_now] { return *fake_now; });
     *fake_now += milliseconds{10};
     require(extreme.should_start_next_iteration(milliseconds{50}),
@@ -453,7 +453,7 @@ void test_should_start_next_iteration_avoids_overflow_and_reconfigure_races() {
 
     SearchLimits initial_movetime;
     initial_movetime.movetime = milliseconds{60'000};
-    TimeManager concurrent(initial_movetime, koi::Color::white, 100, kMoveOverheadMs, 100);
+    TimeManager concurrent(initial_movetime, koi::Color::white, kMoveOverheadMs, 100);
     std::atomic_bool stop_readers{false};
     std::atomic_bool saw_missing_budget{false};
     std::atomic_bool saw_unexpected_stop{false};
@@ -473,7 +473,7 @@ void test_should_start_next_iteration_avoids_overflow_and_reconfigure_races() {
     for (int step = 0; step < 500; ++step) {
         SearchLimits next;
         next.movetime = milliseconds{40'000 + (step % 2) * 10'000};
-        concurrent.reconfigure(next, koi::Color::white, 100, kMoveOverheadMs, 100,
+        concurrent.reconfigure(next, koi::Color::white, kMoveOverheadMs, 100,
                                RootTimingContext{});
     }
     stop_readers.store(true, std::memory_order_release);
@@ -487,7 +487,7 @@ void test_should_start_next_iteration_avoids_overflow_and_reconfigure_races() {
     ponder_limits.ponder = true;
     ponder_limits.white_clock = ClockLimit{milliseconds{60'000}, milliseconds{0}};
     ponder_limits.black_clock = ClockLimit{milliseconds{60'000}, milliseconds{0}};
-    TimeManager ponder_mgr(ponder_limits, koi::Color::white, 100, kMoveOverheadMs, 100);
+    TimeManager ponder_mgr(ponder_limits, koi::Color::white, kMoveOverheadMs, 100);
     stop_readers.store(false, std::memory_order_relaxed);
     saw_unexpected_stop.store(false, std::memory_order_relaxed);
     readers.clear();
@@ -503,7 +503,7 @@ void test_should_start_next_iteration_avoids_overflow_and_reconfigure_races() {
     for (int step = 0; step < 300; ++step) {
         SearchLimits converted = ponder_limits;
         converted.ponder = (step % 2) != 0;
-        ponder_mgr.reconfigure(converted, koi::Color::white, 100, kMoveOverheadMs, 100,
+        ponder_mgr.reconfigure(converted, koi::Color::white, kMoveOverheadMs, 100,
                                RootTimingContext{});
     }
     stop_readers.store(true, std::memory_order_release);
@@ -518,7 +518,7 @@ void test_dynamic_overhead_respects_floors_and_reserve_unbounded() {
     SearchLimits limits = clock_limits(milliseconds{10'000}, milliseconds{1'000});
 
     // Dynamic Overhead must never undercut learned online GUI/network latency.
-    TimeManager with_observed(limits, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager with_observed(limits, koi::Color::white, kMoveOverheadMs, 100,
                               RootTimingContext{}, {}, true, {}, 250);
     const TimeManagementStats observed_stats = with_observed.diagnostics();
     require(observed_stats.overhead == milliseconds{250},
@@ -527,14 +527,14 @@ void test_dynamic_overhead_respects_floors_and_reserve_unbounded() {
             "reserve must cover two observed overheads");
 
     // Explicit Move Overhead above the 30 ms default also forms a floor under dynamic overhead.
-    TimeManager with_explicit_floor(limits, koi::Color::white, 100, 120, 100,
+    TimeManager with_explicit_floor(limits, koi::Color::white, 120, 100,
                                     RootTimingContext{}, {}, true, {}, 0);
     require(with_explicit_floor.diagnostics().overhead == milliseconds{120},
             "dynamic overhead must preserve explicit Move Overhead above default");
 
     // Reserve must not clip 2 * overhead at 750 ms on high-latency links.
     SearchLimits long_clock = clock_limits(milliseconds{60'000}, milliseconds{0});
-    TimeManager high_latency(long_clock, koi::Color::white, 100, 30, 100,
+    TimeManager high_latency(long_clock, koi::Color::white, 30, 100,
                              RootTimingContext{}, {}, true, {}, 900);
     const TimeManagementStats high_stats = high_latency.diagnostics();
     require(high_stats.overhead == milliseconds{900},
@@ -550,7 +550,7 @@ void test_tmbpusok_opening_and_winning_conversion_pacing() {
     opening_ctx.game_phase = 16;
     opening_ctx.fullmove_number = 8;
     TimeManager opening(clock_limits(milliseconds{170'000}, milliseconds{1'000}),
-                        koi::Color::white, 100, 100, 100, opening_ctx, {}, true, {}, 0);
+                        koi::Color::white, 100, 100, opening_ctx, {}, true, {}, 0);
     const TimeManagementStats opening_stats = opening.diagnostics();
     require(opening_stats.horizon == 36,
             "incremental opening must plan over an extended 36-move horizon");
@@ -569,7 +569,7 @@ void test_tmbpusok_opening_and_winning_conversion_pacing() {
     endgame_ctx.game_phase = 8;
     endgame_ctx.fullmove_number = 48;
     TimeManager winning(clock_limits(milliseconds{10'000}, milliseconds{1'000}),
-                        koi::Color::white, 100, 100, 100, endgame_ctx, {}, true, {}, 100);
+                        koi::Color::white, 100, 100, endgame_ctx, {}, true, {}, 100);
     for (int depth = 5; depth <= 9; ++depth) {
         SearchIterationObservation obs;
         obs.depth = depth;
@@ -587,7 +587,7 @@ void test_forced_mate_lookahead_and_instability_signals() {
     SearchLimits limits = clock_limits(milliseconds{120'000}, milliseconds{1'000});
 
     // Forced mate confirmed twice at depth >= 4 exits rapidly.
-    TimeManager mate_mgr(limits, koi::Color::white, 100, 30, 100,
+    TimeManager mate_mgr(limits, koi::Color::white, 30, 100,
                          RootTimingContext{}, [now] { return *now; });
     for (int depth = 4; depth <= 5; ++depth) {
         SearchIterationObservation mate_obs;
@@ -614,8 +614,8 @@ void test_forced_mate_lookahead_and_instability_signals() {
     calm_ctx.previous_search_score = 100;
     RootTimingContext drop_ctx = calm_ctx;
     drop_ctx.previous_search_score = 320;
-    TimeManager calm(limits, koi::Color::white, 100, 30, 100, calm_ctx);
-    TimeManager dropped(limits, koi::Color::white, 100, 30, 100, drop_ctx);
+    TimeManager calm(limits, koi::Color::white, 30, 100, calm_ctx);
+    TimeManager dropped(limits, koi::Color::white, 30, 100, drop_ctx);
     for (int depth = 4; depth <= 6; ++depth) {
         SearchIterationObservation c_obs{depth, 100, false, false, false, 10'000, 6'000, milliseconds{50}};
         SearchIterationObservation d_obs{depth, 100, depth == 5, false, false, 10'000, 6'000, milliseconds{50}};
@@ -627,7 +627,7 @@ void test_forced_mate_lookahead_and_instability_signals() {
 
     // Pre-iteration lookahead declines starting a doomed next iteration.
     auto look_now = std::make_shared<Clock::time_point>(Clock::now());
-    TimeManager look(limits, koi::Color::white, 100, 30, 100, calm_ctx,
+    TimeManager look(limits, koi::Color::white, 30, 100, calm_ctx,
                      [look_now] { return *look_now; });
     const auto soft = look.diagnostics().soft_budget;
     for (int depth = 4; depth <= 6; ++depth) {
@@ -644,9 +644,9 @@ void test_forced_mate_lookahead_and_instability_signals() {
             "pre-iteration lookahead must decline doomed iterations that would overrun optimum_budget");
 
     // Backdated reconfigure preserves elapsed ponderhit time.
-    TimeManager ponder_reconf(limits, koi::Color::white, 100, 30, 100);
+    TimeManager ponder_reconf(limits, koi::Color::white, 30, 100);
     const auto backdated = Clock::now() - milliseconds{50'000};
-    ponder_reconf.reconfigure(limits, koi::Color::white, 100, 30, 100,
+    ponder_reconf.reconfigure(limits, koi::Color::white, 30, 100,
                               RootTimingContext{}, false, backdated, 0);
     require(ponder_reconf.should_stop(0),
             "reconfigure must measure elapsed time from the ponderhit arrival timestamp");
@@ -657,7 +657,7 @@ void test_ponderhit_preserves_ponder_observations_and_mate_collapse() {
     SearchLimits ponder_limits = clock_limits(milliseconds{120'000}, milliseconds{1'000});
     ponder_limits.ponder = true;
 
-    TimeManager mate_ponder(ponder_limits, koi::Color::white, 100, 30, 100,
+    TimeManager mate_ponder(ponder_limits, koi::Color::white, 30, 100,
                             RootTimingContext{}, [fake_now] { return *fake_now; });
     for (int depth = 4; depth <= 5; ++depth) {
         SearchIterationObservation obs;
@@ -667,7 +667,7 @@ void test_ponderhit_preserves_ponder_observations_and_mate_collapse() {
         mate_ponder.observe_iteration(obs);
     }
     SearchLimits converted = clock_limits(milliseconds{120'000}, milliseconds{1'000});
-    mate_ponder.reconfigure(converted, koi::Color::white, 100, 30, 100,
+    mate_ponder.reconfigure(converted, koi::Color::white, 30, 100,
                             RootTimingContext{}, false, {}, 0);
     const TimeManagementStats mate_stats = mate_ponder.diagnostics();
     require(mate_stats.optimum_budget <= mate_stats.soft_budget / 6 ||
@@ -677,7 +677,7 @@ void test_ponderhit_preserves_ponder_observations_and_mate_collapse() {
     require(mate_ponder.should_stop_after_iteration(),
             "ponderhit with confirmed forced mate must stop promptly at optimum_budget");
 
-    TimeManager calm_ponder(ponder_limits, koi::Color::white, 100, 30, 100,
+    TimeManager calm_ponder(ponder_limits, koi::Color::white, 30, 100,
                             warm_context());
     for (int depth = 5; depth <= 8; ++depth) {
         SearchIterationObservation obs;
@@ -687,14 +687,14 @@ void test_ponderhit_preserves_ponder_observations_and_mate_collapse() {
         obs.best_move_nodes = 9'000;
         calm_ponder.observe_iteration(obs);
     }
-    calm_ponder.reconfigure(converted, koi::Color::white, 100, 30, 100,
+    calm_ponder.reconfigure(converted, koi::Color::white, 30, 100,
                             warm_context(), false, {}, 0);
-    TimeManager fresh_clock(converted, koi::Color::white, 100, 30, 100, warm_context());
+    TimeManager fresh_clock(converted, koi::Color::white, 30, 100, warm_context());
     require(calm_ponder.diagnostics().optimum_budget < fresh_clock.diagnostics().optimum_budget,
             "ponderhit must carry forward calm ponder effort/stability to trim optimum_budget");
 
     // Non-ponder reconfigure resets prior search observations cleanly.
-    fresh_clock.reconfigure(converted, koi::Color::white, 100, 30, 100,
+    fresh_clock.reconfigure(converted, koi::Color::white, 30, 100,
                             warm_context(), false, {}, 0);
     require(fresh_clock.diagnostics().optimum_budget == fresh_clock.diagnostics().soft_budget,
             "non-ponder reconfigure must reset search observations cleanly");
@@ -706,7 +706,7 @@ void test_continuous_horizon_and_opponent_clock_asymmetry() {
         ctx.game_phase = phase;
         ctx.fullmove_number = fullmove;
         return TimeManager(clock_limits(milliseconds{180'000}, inc),
-                           koi::Color::white, 100, 30, 100, ctx)
+                           koi::Color::white, 30, 100, ctx)
             .diagnostics()
             .horizon;
     };
@@ -729,8 +729,8 @@ void test_continuous_horizon_and_opponent_clock_asymmetry() {
     SearchLimits behind_sym = clock_limits(milliseconds{15'000}, milliseconds{1'000});
     SearchLimits behind_asym = behind_sym;
     behind_asym.black_clock = ClockLimit{milliseconds{60'000}, milliseconds{1'000}};
-    TimeManager tm_behind_sym(behind_sym, koi::Color::white, 100, 30, 100, asym_ctx);
-    TimeManager tm_behind_asym(behind_asym, koi::Color::white, 100, 30, 100, asym_ctx);
+    TimeManager tm_behind_sym(behind_sym, koi::Color::white, 30, 100, asym_ctx);
+    TimeManager tm_behind_asym(behind_asym, koi::Color::white, 30, 100, asym_ctx);
     require(tm_behind_asym.diagnostics().horizon > tm_behind_sym.diagnostics().horizon &&
                 tm_behind_asym.diagnostics().soft_budget < tm_behind_sym.diagnostics().soft_budget,
             "trailing far behind on clock must expand horizon and conserve soft budget");
@@ -739,8 +739,8 @@ void test_continuous_horizon_and_opponent_clock_asymmetry() {
     SearchLimits ahead_sym = clock_limits(milliseconds{90'000}, milliseconds{1'000});
     SearchLimits ahead_asym = ahead_sym;
     ahead_asym.black_clock = ClockLimit{milliseconds{20'000}, milliseconds{1'000}};
-    TimeManager tm_ahead_sym(ahead_sym, koi::Color::white, 100, 30, 100, asym_ctx);
-    TimeManager tm_ahead_asym(ahead_asym, koi::Color::white, 100, 30, 100, asym_ctx);
+    TimeManager tm_ahead_sym(ahead_sym, koi::Color::white, 30, 100, asym_ctx);
+    TimeManager tm_ahead_asym(ahead_asym, koi::Color::white, 30, 100, asym_ctx);
     require(tm_ahead_asym.diagnostics().horizon < tm_ahead_sym.diagnostics().horizon &&
                 tm_ahead_asym.diagnostics().soft_budget > tm_ahead_sym.diagnostics().soft_budget &&
                 tm_ahead_asym.time_budget().value() <= expected_fraction_ceiling(tm_ahead_asym.diagnostics().usable),
@@ -750,7 +750,7 @@ void test_continuous_horizon_and_opponent_clock_asymmetry() {
 void test_asymmetric_conversion_and_high_effort_recapture_cutoff() {
     const SearchLimits limits = clock_limits(milliseconds{120'000}, milliseconds{1'000});
     const auto make_stable_at = [&](const int score_cp) {
-        TimeManager mgr(limits, koi::Color::white, 100, 30, 100, warm_context());
+        TimeManager mgr(limits, koi::Color::white, 30, 100, warm_context());
         for (int depth = 5; depth <= 8; ++depth) {
             SearchIterationObservation obs;
             obs.depth = depth;
@@ -772,10 +772,10 @@ void test_asymmetric_conversion_and_high_effort_recapture_cutoff() {
             "borderline losing (-550) position must keep full defensive search time");
 
     auto high_now = std::make_shared<Clock::time_point>(Clock::now());
-    TimeManager high_effort(limits, koi::Color::white, 100, 30, 100, warm_context(),
+    TimeManager high_effort(limits, koi::Color::white, 30, 100, warm_context(),
                             [high_now] { return *high_now; });
     auto mod_now = std::make_shared<Clock::time_point>(Clock::now());
-    TimeManager mod_effort(limits, koi::Color::white, 100, 30, 100, warm_context(),
+    TimeManager mod_effort(limits, koi::Color::white, 30, 100, warm_context(),
                            [mod_now] { return *mod_now; });
     for (int depth = 4; depth <= 6; ++depth) {
         SearchIterationObservation high_obs;
@@ -801,9 +801,9 @@ void test_adaptive_branching_factor_lookahead() {
     auto steep_now = std::make_shared<Clock::time_point>(Clock::now());
     auto flat_now = std::make_shared<Clock::time_point>(Clock::now());
     const SearchLimits limits = clock_limits(milliseconds{30'000}, milliseconds{0});
-    TimeManager steep(limits, koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+    TimeManager steep(limits, koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                       [steep_now] { return *steep_now; });
-    TimeManager flat(limits, koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+    TimeManager flat(limits, koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                      [flat_now] { return *flat_now; });
 
     const auto opt = std::max(milliseconds{100}, steep.diagnostics().optimum_budget);
@@ -835,7 +835,7 @@ void test_adaptive_branching_factor_lookahead() {
 void test_high_latency_hard_extension_guard_and_symmetric_effort_stop() {
     auto latency_now = std::make_shared<Clock::time_point>(Clock::now());
     const SearchLimits high_lat_limits = clock_limits(milliseconds{5'000}, milliseconds{0});
-    TimeManager high_latency(high_lat_limits, koi::Color::white, 100, 30, 100,
+    TimeManager high_latency(high_lat_limits, koi::Color::white, 30, 100,
                              RootTimingContext{}, [latency_now] { return *latency_now; },
                              true, {}, 1'200);
     for (int depth = 4; depth <= 5; ++depth) {
@@ -849,9 +849,9 @@ void test_high_latency_hard_extension_guard_and_symmetric_effort_stop() {
     auto effort_now = std::make_shared<Clock::time_point>(Clock::now());
     auto mod_now = std::make_shared<Clock::time_point>(Clock::now());
     const SearchLimits normal_limits = clock_limits(milliseconds{120'000}, milliseconds{1'000});
-    TimeManager high_effort(normal_limits, koi::Color::white, 100, 30, 100, warm_context(),
+    TimeManager high_effort(normal_limits, koi::Color::white, 30, 100, warm_context(),
                             [effort_now] { return *effort_now; });
-    TimeManager mod_effort(normal_limits, koi::Color::white, 100, 30, 100, warm_context(),
+    TimeManager mod_effort(normal_limits, koi::Color::white, 30, 100, warm_context(),
                            [mod_now] { return *mod_now; });
     for (int depth = 4; depth <= 6; ++depth) {
         high_effort.observe_iteration({depth, 30, false, false, false, 10'000, 9'200, milliseconds{40}});
@@ -870,22 +870,22 @@ void test_ponderhit_discount_scramble_cap_and_doomed_hard_ply_guard() {
     ponder_limits.ponder = true;
     const SearchLimits clock = clock_limits(milliseconds{120'000}, milliseconds{1'000});
 
-    TimeManager pondered(ponder_limits, koi::Color::white, 100, 30, 100, warm_context());
-    TimeManager unpondered(clock, koi::Color::white, 100, 30, 100, warm_context());
+    TimeManager pondered(ponder_limits, koi::Color::white, 30, 100, warm_context());
+    TimeManager unpondered(clock, koi::Color::white, 30, 100, warm_context());
     for (int depth = 5; depth <= 8; ++depth) {
         const SearchIterationObservation obs{depth, 25, false, false, false, 10'000, 5'000, milliseconds{40}};
         pondered.observe_iteration(obs);
         unpondered.observe_iteration(obs);
     }
-    pondered.reconfigure(clock, koi::Color::white, 100, 30, 100, warm_context(), false, {}, 0);
+    pondered.reconfigure(clock, koi::Color::white, 30, 100, warm_context(), false, {}, 0);
     require(pondered.diagnostics().optimum_budget < unpondered.diagnostics().optimum_budget,
             "calm deep ponderhit must apply the 20% ponder-time-saved optimum discount");
 
     // Sudden-death scramble (<= 10s+0, no movestogo) caps optimum_budget scaling at 1.35x soft.
     const SearchLimits scramble_limits = clock_limits(milliseconds{8'000}, milliseconds{0});
     const SearchLimits normal_sd_limits = clock_limits(milliseconds{60'000}, milliseconds{0});
-    TimeManager scramble(scramble_limits, koi::Color::white, 100, 30, 100, warm_context());
-    TimeManager normal_sd(normal_sd_limits, koi::Color::white, 100, 30, 100, warm_context());
+    TimeManager scramble(scramble_limits, koi::Color::white, 30, 100, warm_context());
+    TimeManager normal_sd(normal_sd_limits, koi::Color::white, 30, 100, warm_context());
     for (int depth = 4; depth <= 6; ++depth) {
         const int score = depth == 4 ? 120 : -80;
         const SearchIterationObservation obs{depth, score, depth == 5, true, true, 10'000, 2'500, milliseconds{20}};
@@ -904,9 +904,9 @@ void test_ponderhit_discount_scramble_cap_and_doomed_hard_ply_guard() {
     // Doomed hard-ply guard declines starting a ply projected to overrun hard_budget when not crashing (<60 cp drop).
     auto hard_now = std::make_shared<Clock::time_point>(Clock::now());
     auto crash_now = std::make_shared<Clock::time_point>(Clock::now());
-    TimeManager hard_guard(clock, koi::Color::white, 100, 30, 100, warm_context(),
+    TimeManager hard_guard(clock, koi::Color::white, 30, 100, warm_context(),
                            [hard_now] { return *hard_now; });
-    TimeManager crash_guard(clock, koi::Color::white, 100, 30, 100, warm_context(),
+    TimeManager crash_guard(clock, koi::Color::white, 30, 100, warm_context(),
                             [crash_now] { return *crash_now; });
     const auto hard_budget = hard_guard.diagnostics().hard_budget;
     const auto opt_budget = hard_guard.diagnostics().optimum_budget;
@@ -953,16 +953,16 @@ void test_repeating_movestogo_end_of_control_and_sudden_death_ramp() {
     mid_ctx.game_phase = 16;
     mid_ctx.fullmove_number = 25;
     TimeManager sd_6s(clock_limits(milliseconds{6'000}, milliseconds{0}),
-                      koi::Color::white, 100, kMoveOverheadMs, 100, mid_ctx);
+                      koi::Color::white, kMoveOverheadMs, 100, mid_ctx);
     TimeManager sd_20s(clock_limits(milliseconds{20'000}, milliseconds{0}),
-                       koi::Color::white, 100, kMoveOverheadMs, 100, mid_ctx);
+                       koi::Color::white, kMoveOverheadMs, 100, mid_ctx);
     require(sd_6s.diagnostics().horizon > sd_20s.diagnostics().horizon,
             "sudden-death 6s+0 must stretch horizon compared to 20s+0");
 
     TimeManager inc_6s(clock_limits(milliseconds{6'000}, milliseconds{1'000}),
-                       koi::Color::white, 100, kMoveOverheadMs, 100, mid_ctx);
+                       koi::Color::white, kMoveOverheadMs, 100, mid_ctx);
     TimeManager inc_20s(clock_limits(milliseconds{20'000}, milliseconds{1'000}),
-                        koi::Color::white, 100, kMoveOverheadMs, 100, mid_ctx);
+                        koi::Color::white, kMoveOverheadMs, 100, mid_ctx);
     require(inc_6s.diagnostics().horizon == inc_20s.diagnostics().horizon,
             "incremental controls must not apply the sudden-death pre-emergency horizon ramp");
 }
@@ -971,10 +971,10 @@ void test_subsecond_sudden_death_bullet_scramble_protection() {
     auto subsec_now = std::make_shared<Clock::time_point>(Clock::now());
     auto emerg_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager subsec(clock_limits(milliseconds{800}, milliseconds{0}),
-                       koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                       koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                        [subsec_now] { return *subsec_now; });
     TimeManager emerg(clock_limits(milliseconds{2'500}, milliseconds{0}),
-                      koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                      koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                       [emerg_now] { return *emerg_now; });
 
     for (int depth = 4; depth <= 6; ++depth) {
@@ -1008,10 +1008,10 @@ void test_ponderhit_instant_exit_and_repeating_emergency_horizon() {
 
     RootTimingContext single_ctx = warm_context();
     single_ctx.legal_move_count = 1;
-    TimeManager ponder_single(ponder_limits, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager ponder_single(ponder_limits, koi::Color::white, kMoveOverheadMs, 100,
                               single_ctx, [single_now] { return *single_now; });
     ponder_single.observe_iteration({4, 10, false, false, false, 10'000, 10'000, milliseconds{5}});
-    ponder_single.reconfigure(clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    ponder_single.reconfigure(clock, koi::Color::white, kMoveOverheadMs, 100,
                               single_ctx, false, {}, 0);
     require(!ponder_single.should_start_next_iteration(milliseconds{1}) &&
                 ponder_single.should_stop_after_iteration(),
@@ -1019,16 +1019,16 @@ void test_ponderhit_instant_exit_and_repeating_emergency_horizon() {
 
     auto mate_now = std::make_shared<Clock::time_point>(Clock::now());
     auto unpondered_now = std::make_shared<Clock::time_point>(Clock::now());
-    TimeManager ponder_mate(ponder_limits, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager ponder_mate(ponder_limits, koi::Color::white, kMoveOverheadMs, 100,
                             warm_context(), [mate_now] { return *mate_now; });
-    TimeManager unpondered_mate(clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager unpondered_mate(clock, koi::Color::white, kMoveOverheadMs, 100,
                                 warm_context(), [unpondered_now] { return *unpondered_now; });
     for (int depth = 5; depth <= 6; ++depth) {
         const SearchIterationObservation obs{depth, 99'500, false, false, false, 10'000, 9'000, milliseconds{15}};
         ponder_mate.observe_iteration(obs);
         unpondered_mate.observe_iteration(obs);
     }
-    ponder_mate.reconfigure(clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    ponder_mate.reconfigure(clock, koi::Color::white, kMoveOverheadMs, 100,
                             warm_context(), false, {}, 0);
     require(!ponder_mate.should_start_next_iteration(milliseconds{1}) &&
                 ponder_mate.should_stop_after_iteration(),
@@ -1051,9 +1051,9 @@ void test_ponderhit_instant_exit_and_repeating_emergency_horizon() {
 
 void test_overwhelming_win_noise_immunity_and_emergency_bullet_lookahead() {
     const SearchLimits clock = clock_limits(milliseconds{120'000}, milliseconds{1'000});
-    TimeManager won_dip(clock, koi::Color::white, 100, kMoveOverheadMs, 100, warm_context());
-    TimeManager won_blunder(clock, koi::Color::white, 100, kMoveOverheadMs, 100, warm_context());
-    TimeManager equal_dip(clock, koi::Color::white, 100, kMoveOverheadMs, 100, warm_context());
+    TimeManager won_dip(clock, koi::Color::white, kMoveOverheadMs, 100, warm_context());
+    TimeManager won_blunder(clock, koi::Color::white, kMoveOverheadMs, 100, warm_context());
+    TimeManager equal_dip(clock, koi::Color::white, kMoveOverheadMs, 100, warm_context());
     for (int depth = 4; depth <= 6; ++depth) {
         won_dip.observe_iteration(
             {depth, depth == 6 ? 800 : 850, false, false, false, 10'000, 5'000, milliseconds{20}});
@@ -1069,7 +1069,7 @@ void test_overwhelming_win_noise_immunity_and_emergency_bullet_lookahead() {
 
     auto bullet_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager bullet(clock_limits(milliseconds{2'500}, milliseconds{0}),
-                       koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                       koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                        [bullet_now] { return *bullet_now; });
     const std::array<milliseconds, 3> bullet_times{
         milliseconds{6}, milliseconds{12}, milliseconds{18}};
@@ -1087,17 +1087,17 @@ void test_overwhelming_win_noise_immunity_and_emergency_bullet_lookahead() {
 
 void test_high_latency_net_increment_credit_and_symmetric_calm_stop() {
     TimeManager laggy(clock_limits(milliseconds{30'000}, milliseconds{1'000}),
-                      koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                      koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                       {}, true, {}, 800);
     TimeManager clean(clock_limits(milliseconds{30'000}, milliseconds{1'000}),
-                      koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                      koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                       {}, true, {}, 30);
     require(laggy.diagnostics().soft_budget + milliseconds{400} < clean.diagnostics().soft_budget,
             "high network latency (>100ms) must discount net increment credit even above 15 increments");
 
     auto calm_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager calm(clock_limits(milliseconds{120'000}, milliseconds{1'000}),
-                     koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                     koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                      [calm_now] { return *calm_now; });
     for (int depth = 4; depth <= 6; ++depth) {
         calm.observe_iteration(
@@ -1120,23 +1120,23 @@ void test_opponent_flagging_pressure_and_aspiration_calm_symmetry() {
         return limits;
     };
     TimeManager sd_equal(make_asymmetric_limits(milliseconds{30'000}, milliseconds{30'000}, milliseconds{0}),
-                         koi::Color::white, 100, kMoveOverheadMs, 100, warm_context());
+                         koi::Color::white, kMoveOverheadMs, 100, warm_context());
     TimeManager sd_flagging(make_asymmetric_limits(milliseconds{30'000}, milliseconds{4'000}, milliseconds{0}),
-                            koi::Color::white, 100, kMoveOverheadMs, 100, warm_context());
+                            koi::Color::white, kMoveOverheadMs, 100, warm_context());
     require(sd_flagging.diagnostics().horizon > sd_equal.diagnostics().horizon &&
                 sd_flagging.diagnostics().soft_budget < sd_equal.diagnostics().soft_budget,
             "sudden-death opponent <=5s clock must stretch horizon and tighten soft budget");
 
     TimeManager inc_equal(make_asymmetric_limits(milliseconds{30'000}, milliseconds{30'000}, milliseconds{1'000}),
-                          koi::Color::white, 100, kMoveOverheadMs, 100, warm_context());
+                          koi::Color::white, kMoveOverheadMs, 100, warm_context());
     TimeManager inc_low_opp(make_asymmetric_limits(milliseconds{30'000}, milliseconds{4'000}, milliseconds{1'000}),
-                            koi::Color::white, 100, kMoveOverheadMs, 100, warm_context());
+                            koi::Color::white, kMoveOverheadMs, 100, warm_context());
     require(inc_low_opp.diagnostics().soft_budget >= inc_equal.diagnostics().soft_budget,
             "incremental clock advantage must retain conversion time against low opponent clock");
 
     auto asp_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager asp(clock_limits(milliseconds{120'000}, milliseconds{1'000}),
-                    koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                    koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                     [asp_now] { return *asp_now; });
     asp.observe_iteration({4, 30, false, false, false, 10'000, 5'000, milliseconds{20}});
     asp.observe_iteration({5, 30, false, false, false, 10'000, 5'000, milliseconds{20}});
@@ -1151,7 +1151,7 @@ void test_opponent_flagging_pressure_and_aspiration_calm_symmetry() {
 void test_aspiration_research_fallback_guard_and_emergency_depth4_stop() {
     auto now_pt = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager asp_hard(clock_limits(milliseconds{120'000}, milliseconds{1'000}),
-                         koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                         koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                          [now_pt] { return *now_pt; });
     asp_hard.observe_iteration({5, 100, false, false, false, 10'000, 5'000, milliseconds{20}});
     asp_hard.observe_iteration({6, 70, false, false, true, 10'000, 5'000, milliseconds{20}});
@@ -1161,7 +1161,7 @@ void test_aspiration_research_fallback_guard_and_emergency_depth4_stop() {
 
     auto emg_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager emg(clock_limits(milliseconds{2'000}, milliseconds{0}),
-                    koi::Color::white, 100, kMoveOverheadMs, 100, RootTimingContext{},
+                    koi::Color::white, kMoveOverheadMs, 100, RootTimingContext{},
                     [emg_now] { return *emg_now; });
     emg.observe_iteration({3, 0, false, false, false, 10'000, 5'000, milliseconds{5}});
     emg.observe_iteration({4, 0, false, false, false, 10'000, 5'000, milliseconds{5}});
@@ -1176,7 +1176,7 @@ void test_single_move_zero_hardness_and_deep_ponderhit_fast_exit() {
     single_ctx.forcing_move_count = 1;
     single_ctx.in_check = true;
     TimeManager forced_single(clock_limits(milliseconds{60'000}, milliseconds{1'000}),
-                              koi::Color::white, 100, kMoveOverheadMs, 100, single_ctx);
+                              koi::Color::white, kMoveOverheadMs, 100, single_ctx);
     require(forced_single.diagnostics().initial_hardness == 0 &&
                 !forced_single.diagnostics().extended_for_hard_position,
             "single-legal-move root must classify as zero hardness even in check");
@@ -1184,14 +1184,14 @@ void test_single_move_zero_hardness_and_deep_ponderhit_fast_exit() {
     auto now_pt = std::make_shared<Clock::time_point>(Clock::now());
     SearchLimits ponder_limits = clock_limits(milliseconds{120'000}, milliseconds{1'000});
     ponder_limits.ponder = true;
-    TimeManager ponder(ponder_limits, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager ponder(ponder_limits, koi::Color::white, kMoveOverheadMs, 100,
                        warm_context(), [now_pt] { return *now_pt; });
     for (int depth = 6; depth <= 10; ++depth) {
         ponder.observe_iteration(
             {depth, 30, false, false, false, 10'000, 9'500, milliseconds{25}});
     }
     SearchLimits live_limits = clock_limits(milliseconds{120'000}, milliseconds{1'000});
-    ponder.reconfigure(live_limits, koi::Color::white, 100, kMoveOverheadMs, 100,
+    ponder.reconfigure(live_limits, koi::Color::white, kMoveOverheadMs, 100,
                        warm_context(), false, *now_pt, 0);
     const auto opt = ponder.diagnostics().optimum_budget;
     *now_pt += (opt * 15) / 100;
@@ -1207,7 +1207,7 @@ void test_single_move_zero_hardness_and_deep_ponderhit_fast_exit() {
 void test_sudden_death_scramble_calm_depth5_cutoff() {
     auto sd_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager sd(clock_limits(milliseconds{8'000}, milliseconds{0}),
-                   koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                   koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                    [sd_now] { return *sd_now; });
     sd.observe_iteration({4, 20, false, false, false, 10'000, 5'000, milliseconds{10}});
     sd.observe_iteration({5, 20, false, false, false, 10'000, 5'000, milliseconds{15}});
@@ -1223,7 +1223,7 @@ void test_sudden_death_scramble_calm_depth5_cutoff() {
 
     auto inc_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager inc(clock_limits(milliseconds{8'000}, milliseconds{1'000}),
-                    koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                    koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                     [inc_now] { return *inc_now; });
     inc.observe_iteration({4, 20, false, false, false, 10'000, 5'000, milliseconds{10}});
     inc.observe_iteration({5, 20, false, false, false, 10'000, 5'000, milliseconds{15}});
@@ -1237,39 +1237,39 @@ void test_deep_ponderhit_doomed_over_budget_ply_bank() {
     auto now_over = std::make_shared<Clock::time_point>(Clock::now());
     SearchLimits ponder_limits = clock_limits(milliseconds{20'000}, milliseconds{0});
     ponder_limits.ponder = true;
-    TimeManager over(ponder_limits, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager over(ponder_limits, koi::Color::white, kMoveOverheadMs, 100,
                      warm_context(), [now_over] { return *now_over; });
     over.observe_iteration({6, 25, false, false, false, 10'000, 5'000, milliseconds{800}});
     over.observe_iteration({7, 25, false, false, false, 10'000, 5'000, milliseconds{1'600}});
     over.observe_iteration({8, 25, false, false, false, 10'000, 5'000, milliseconds{3'200}});
     over.reconfigure(clock_limits(milliseconds{20'000}, milliseconds{0}),
-                     koi::Color::white, 100, kMoveOverheadMs, 100,
+                     koi::Color::white, kMoveOverheadMs, 100,
                      warm_context(), false, *now_over, 0);
     require(over.should_stop_after_iteration() &&
                 !over.should_start_next_iteration(milliseconds{1}),
             "calm deep ponderhit whose next ply exceeds 2x hard_budget must bank immediately");
 
     auto now_fast = std::make_shared<Clock::time_point>(Clock::now());
-    TimeManager fast(ponder_limits, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager fast(ponder_limits, koi::Color::white, kMoveOverheadMs, 100,
                      warm_context(), [now_fast] { return *now_fast; });
     fast.observe_iteration({6, 25, false, false, false, 10'000, 5'000, milliseconds{25}});
     fast.observe_iteration({7, 25, false, false, false, 10'000, 5'000, milliseconds{50}});
     fast.observe_iteration({8, 25, false, false, false, 10'000, 5'000, milliseconds{100}});
     fast.reconfigure(clock_limits(milliseconds{20'000}, milliseconds{0}),
-                     koi::Color::white, 100, kMoveOverheadMs, 100,
+                     koi::Color::white, kMoveOverheadMs, 100,
                      warm_context(), false, *now_fast, 0);
     require(!fast.should_stop_after_iteration() &&
                 fast.should_start_next_iteration(milliseconds{1}),
             "ponderhit whose next ply fits inside 2x hard_budget must keep searching at elapsed=0");
 
     auto now_drop = std::make_shared<Clock::time_point>(Clock::now());
-    TimeManager drop(ponder_limits, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager drop(ponder_limits, koi::Color::white, kMoveOverheadMs, 100,
                      warm_context(), [now_drop] { return *now_drop; });
     drop.observe_iteration({6, 60, false, false, false, 10'000, 5'000, milliseconds{800}});
     drop.observe_iteration({7, 60, false, false, false, 10'000, 5'000, milliseconds{1'600}});
     drop.observe_iteration({8, 25, false, false, false, 10'000, 5'000, milliseconds{3'200}});
     drop.reconfigure(clock_limits(milliseconds{20'000}, milliseconds{0}),
-                     koi::Color::white, 100, kMoveOverheadMs, 100,
+                     koi::Color::white, kMoveOverheadMs, 100,
                      warm_context(), false, *now_drop, 0);
     require(!drop.should_stop_after_iteration() &&
                 drop.should_start_next_iteration(milliseconds{1}),
@@ -1283,9 +1283,9 @@ void test_defensive_mate_preserves_budget_and_unified_stop_start_symmetry() {
     ponder_limits.ponder = true;
     const SearchLimits live_limits = clock_limits(milliseconds{120'000}, milliseconds{1'000});
 
-    TimeManager getting_mated(ponder_limits, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager getting_mated(ponder_limits, koi::Color::white, kMoveOverheadMs, 100,
                               warm_context(), [neg_now] { return *neg_now; });
-    TimeManager delivering_mate(ponder_limits, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager delivering_mate(ponder_limits, koi::Color::white, kMoveOverheadMs, 100,
                                 warm_context(), [pos_now] { return *pos_now; });
     for (int depth = 5; depth <= 6; ++depth) {
         getting_mated.observe_iteration(
@@ -1293,9 +1293,9 @@ void test_defensive_mate_preserves_budget_and_unified_stop_start_symmetry() {
         delivering_mate.observe_iteration(
             {depth, 99'500, false, false, false, 10'000, 9'000, milliseconds{15}});
     }
-    getting_mated.reconfigure(live_limits, koi::Color::white, 100, kMoveOverheadMs, 100,
+    getting_mated.reconfigure(live_limits, koi::Color::white, kMoveOverheadMs, 100,
                               warm_context(), false, *neg_now, 0);
-    delivering_mate.reconfigure(live_limits, koi::Color::white, 100, kMoveOverheadMs, 100,
+    delivering_mate.reconfigure(live_limits, koi::Color::white, kMoveOverheadMs, 100,
                                 warm_context(), false, *pos_now, 0);
     require(getting_mated.diagnostics().optimum_budget > milliseconds{250} &&
                 !getting_mated.should_stop_after_iteration() &&
@@ -1307,7 +1307,7 @@ void test_defensive_mate_preserves_budget_and_unified_stop_start_symmetry() {
             "delivering mate (+M) must retain fast-exit budget cap and instant ponderhit exit");
 
     auto sym_now = std::make_shared<Clock::time_point>(Clock::now());
-    TimeManager sym(live_limits, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager sym(live_limits, koi::Color::white, kMoveOverheadMs, 100,
                     warm_context(), [sym_now] { return *sym_now; });
     sym.observe_iteration({4, 30, true, false, false, 10'000, 5'000, milliseconds{20}});
     sym.observe_iteration({5, 20, false, false, false, 10'000, 5'000, milliseconds{25}});
@@ -1324,9 +1324,9 @@ void test_dead_drawn_endgame_speedup_banks_clock() {
     RootTimingContext mid_ctx = warm_context();
     mid_ctx.game_phase = 16;
 
-    TimeManager drawn_endgame(clock, koi::Color::white, 100, kMoveOverheadMs, 100, endgame_ctx);
-    TimeManager drawn_middlegame(clock, koi::Color::white, 100, kMoveOverheadMs, 100, mid_ctx);
-    TimeManager imbalanced_endgame(clock, koi::Color::white, 100, kMoveOverheadMs, 100, endgame_ctx);
+    TimeManager drawn_endgame(clock, koi::Color::white, kMoveOverheadMs, 100, endgame_ctx);
+    TimeManager drawn_middlegame(clock, koi::Color::white, kMoveOverheadMs, 100, mid_ctx);
+    TimeManager imbalanced_endgame(clock, koi::Color::white, kMoveOverheadMs, 100, endgame_ctx);
     for (int depth = 6; depth <= 10; ++depth) {
         const SearchIterationObservation drawn_obs{
             depth, 0, false, false, false, 10'000, 5'000, milliseconds{25}};
@@ -1347,9 +1347,9 @@ void test_hard_position_doomed_overrun_ply_guard() {
     const SearchLimits clock = clock_limits(milliseconds{60'000}, milliseconds{1'000});
     auto stable_now = std::make_shared<Clock::time_point>(Clock::now());
     auto dropping_now = std::make_shared<Clock::time_point>(Clock::now());
-    TimeManager stable_hard(clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager stable_hard(clock, koi::Color::white, kMoveOverheadMs, 100,
                             warm_context(), [stable_now] { return *stable_now; });
-    TimeManager dropping_hard(clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager dropping_hard(clock, koi::Color::white, kMoveOverheadMs, 100,
                               warm_context(), [dropping_now] { return *dropping_now; });
 
     const auto hard_budget = stable_hard.diagnostics().hard_budget;
@@ -1379,10 +1379,10 @@ void test_hard_position_doomed_overrun_ply_guard() {
 
 void test_high_latency_usable_clock_engages_emergency_pacing() {
     TimeManager laggy(clock_limits(milliseconds{3'500}, milliseconds{0}),
-                      koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                      koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                       {}, false, {}, 800);
     TimeManager clean(clock_limits(milliseconds{3'500}, milliseconds{0}),
-                      koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                      koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                       {}, false, {}, 30);
     require(laggy.diagnostics().usable <= milliseconds{2'000} &&
                 laggy.diagnostics().emergency_pacing,
@@ -1396,7 +1396,7 @@ void test_high_latency_usable_clock_engages_emergency_pacing() {
 void test_emergency_high_effort_depth5_recapture_cutoff() {
     auto emg_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager emg(clock_limits(milliseconds{2'000}, milliseconds{1'000}),
-                    koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                    koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                     [emg_now] { return *emg_now; });
     emg.observe_iteration({4, 25, false, false, false, 10'000, 9'500, milliseconds{5}});
     emg.observe_iteration({5, 25, false, false, false, 10'000, 9'500, milliseconds{5}});
@@ -1413,7 +1413,7 @@ void test_emergency_high_effort_depth5_recapture_cutoff() {
 
     auto healthy_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager healthy(clock_limits(milliseconds{60'000}, milliseconds{1'000}),
-                        koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                        koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                         [healthy_now] { return *healthy_now; });
     healthy.observe_iteration({4, 25, false, false, false, 10'000, 9'500, milliseconds{10}});
     healthy.observe_iteration({5, 25, false, false, false, 10'000, 9'500, milliseconds{10}});
@@ -1427,7 +1427,7 @@ void test_emergency_high_effort_depth5_recapture_cutoff() {
 void test_emergency_doomed_depth5_ply_guard() {
     auto emg_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager emg(clock_limits(milliseconds{2'000}, milliseconds{0}),
-                    koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                    koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                     [emg_now] { return *emg_now; });
     // Soft budget is tight (~80 ms); complete depth 5 right past optimum_budget
     // with a sample >= 5 ms whose 1.5x predicted depth 6 pushes past hard_budget.
@@ -1443,7 +1443,7 @@ void test_emergency_doomed_depth5_ply_guard() {
 
     auto drop_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager emg_drop(clock_limits(milliseconds{2'000}, milliseconds{0}),
-                         koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                         koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                          [drop_now] { return *drop_now; });
     emg_drop.observe_iteration({4, 100, true, false, false, 10'000, 5'000, milliseconds{60}});
     emg_drop.observe_iteration({5, 30, true, false, false, 10'000, 5'000, milliseconds{120}});
@@ -1455,7 +1455,7 @@ void test_emergency_doomed_depth5_ply_guard() {
 
     auto healthy_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager healthy(clock_limits(milliseconds{60'000}, milliseconds{1'000}),
-                        koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                        koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                         [healthy_now] { return *healthy_now; });
     healthy.observe_iteration({4, 25, true, false, false, 10'000, 5'000, milliseconds{500}});
     healthy.observe_iteration({5, 25, true, false, false, 10'000, 5'000, milliseconds{1'800}});
@@ -1469,9 +1469,9 @@ void test_emergency_hard_position_doomed_overrun_depth5_guard() {
     auto stable_now = std::make_shared<Clock::time_point>(Clock::now());
     auto dropping_now = std::make_shared<Clock::time_point>(Clock::now());
     const SearchLimits emg_clock = clock_limits(milliseconds{2'000}, milliseconds{1'000});
-    TimeManager stable_emg(emg_clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager stable_emg(emg_clock, koi::Color::white, kMoveOverheadMs, 100,
                            warm_context(), [stable_now] { return *stable_now; });
-    TimeManager dropping_emg(emg_clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager dropping_emg(emg_clock, koi::Color::white, kMoveOverheadMs, 100,
                              warm_context(), [dropping_now] { return *dropping_now; });
 
     const auto emg_hard = stable_emg.diagnostics().hard_budget;
@@ -1495,7 +1495,7 @@ void test_emergency_hard_position_doomed_overrun_depth5_guard() {
 
     auto healthy_now = std::make_shared<Clock::time_point>(Clock::now());
     const SearchLimits healthy_clock = clock_limits(milliseconds{60'000}, milliseconds{1'000});
-    TimeManager healthy(healthy_clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager healthy(healthy_clock, koi::Color::white, kMoveOverheadMs, 100,
                         warm_context(), [healthy_now] { return *healthy_now; });
     const auto healthy_hard = healthy.diagnostics().hard_budget;
     healthy.observe_iteration(
@@ -1511,7 +1511,7 @@ void test_emergency_hard_position_doomed_overrun_depth5_guard() {
 void test_emergency_calm_depth5_70pct_cutoff() {
     auto emg_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager emg(clock_limits(milliseconds{2'000}, milliseconds{1'000}),
-                    koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                    koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                     [emg_now] { return *emg_now; });
     emg.observe_iteration({4, 20, false, false, false, 10'000, 5'000, milliseconds{10}});
     emg.observe_iteration({5, 20, false, false, false, 10'000, 5'000, milliseconds{10}});
@@ -1528,7 +1528,7 @@ void test_emergency_calm_depth5_70pct_cutoff() {
 
     auto normal_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager normal_inc(clock_limits(milliseconds{8'000}, milliseconds{1'000}),
-                           koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                           koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                            [normal_now] { return *normal_now; });
     normal_inc.observe_iteration({4, 20, false, false, false, 10'000, 5'000, milliseconds{10}});
     normal_inc.observe_iteration({5, 20, false, false, false, 10'000, 5'000, milliseconds{10}});
@@ -1540,7 +1540,7 @@ void test_emergency_calm_depth5_70pct_cutoff() {
 
     auto asp_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager asp_emg(clock_limits(milliseconds{2'000}, milliseconds{1'000}),
-                        koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                        koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                         [asp_now] { return *asp_now; });
     asp_emg.observe_iteration({4, 20, false, false, false, 10'000, 5'000, milliseconds{10}});
     asp_emg.observe_iteration({5, 50, false, false, true, 10'000, 5'000, milliseconds{10}});
@@ -1553,9 +1553,9 @@ void test_emergency_calm_depth4_pre_iteration_lookahead() {
     auto emg_now = std::make_shared<Clock::time_point>(Clock::now());
     auto early_now = std::make_shared<Clock::time_point>(Clock::now());
     const SearchLimits emg_clock = clock_limits(milliseconds{2'000}, milliseconds{0});
-    TimeManager emg(emg_clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager emg(emg_clock, koi::Color::white, kMoveOverheadMs, 100,
                     warm_context(), [emg_now] { return *emg_now; });
-    TimeManager emg_early(emg_clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager emg_early(emg_clock, koi::Color::white, kMoveOverheadMs, 100,
                           warm_context(), [early_now] { return *early_now; });
     const auto d3 = std::max(milliseconds{5}, (emg.diagnostics().soft_budget * 25) / 100);
     const auto d4 = std::max(milliseconds{10}, (emg.diagnostics().soft_budget * 50) / 100);
@@ -1575,7 +1575,7 @@ void test_emergency_calm_depth4_pre_iteration_lookahead() {
 
     auto healthy_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager healthy(clock_limits(milliseconds{60'000}, milliseconds{1'000}),
-                        koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                        koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                         [healthy_now] { return *healthy_now; });
     const auto healthy_soft = healthy.diagnostics().soft_budget;
     healthy.observe_iteration(
@@ -1592,9 +1592,9 @@ void test_emergency_depth4_branching_factor_updates_lookahead() {
     auto steep_now = std::make_shared<Clock::time_point>(Clock::now());
     auto flat_now = std::make_shared<Clock::time_point>(Clock::now());
     const SearchLimits emg_clock = clock_limits(milliseconds{2'000}, milliseconds{1'000});
-    TimeManager steep(emg_clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager steep(emg_clock, koi::Color::white, kMoveOverheadMs, 100,
                       warm_context(), [steep_now] { return *steep_now; });
-    TimeManager flat(emg_clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager flat(emg_clock, koi::Color::white, kMoveOverheadMs, 100,
                      warm_context(), [flat_now] { return *flat_now; });
 
     const auto d4 = std::max(milliseconds{12}, (steep.diagnostics().soft_budget * 30) / 100);
@@ -1619,7 +1619,7 @@ void test_emergency_depth4_branching_factor_updates_lookahead() {
 
     auto healthy_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager healthy(clock_limits(milliseconds{60'000}, milliseconds{1'000}),
-                        koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                        koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                         [healthy_now] { return *healthy_now; });
     const auto healthy_d4 =
         std::max(milliseconds{30}, (healthy.diagnostics().soft_budget * 30) / 100);
@@ -1634,7 +1634,7 @@ void test_emergency_depth4_branching_factor_updates_lookahead() {
 void test_emergency_depth5_asymmetric_conversion_speedup() {
     auto emg_opt_at = [](const int score_cp) {
         TimeManager tm(clock_limits(milliseconds{2'000}, milliseconds{1'000}),
-                       koi::Color::white, 100, kMoveOverheadMs, 100, warm_context());
+                       koi::Color::white, kMoveOverheadMs, 100, warm_context());
         tm.observe_iteration({4, score_cp, false, false, false, 10'000, 5'000, milliseconds{10}});
         tm.observe_iteration({5, score_cp, false, false, false, 10'000, 5'000, milliseconds{15}});
         require(tm.diagnostics().emergency_pacing,
@@ -1654,7 +1654,7 @@ void test_emergency_depth5_asymmetric_conversion_speedup() {
 
     auto healthy_opt_at = [](const int score_cp) {
         TimeManager tm(clock_limits(milliseconds{60'000}, milliseconds{1'000}),
-                       koi::Color::white, 100, kMoveOverheadMs, 100, warm_context());
+                       koi::Color::white, kMoveOverheadMs, 100, warm_context());
         tm.observe_iteration({4, score_cp, false, false, false, 10'000, 5'000, milliseconds{10}});
         tm.observe_iteration({5, score_cp, false, false, false, 10'000, 5'000, milliseconds{15}});
         require(!tm.diagnostics().emergency_pacing,
@@ -1677,9 +1677,9 @@ void test_emergency_depth6_dead_drawn_endgame_speedup() {
     };
 
     const SearchLimits emg_clock = clock_limits(milliseconds{2'000}, milliseconds{1'000});
-    TimeManager emg_endgame(emg_clock, koi::Color::white, 100, kMoveOverheadMs, 100, endgame_ctx);
-    TimeManager emg_mid(emg_clock, koi::Color::white, 100, kMoveOverheadMs, 100, mid_ctx);
-    TimeManager emg_nondrawn(emg_clock, koi::Color::white, 100, kMoveOverheadMs, 100, endgame_ctx);
+    TimeManager emg_endgame(emg_clock, koi::Color::white, kMoveOverheadMs, 100, endgame_ctx);
+    TimeManager emg_mid(emg_clock, koi::Color::white, kMoveOverheadMs, 100, mid_ctx);
+    TimeManager emg_nondrawn(emg_clock, koi::Color::white, kMoveOverheadMs, 100, endgame_ctx);
     observe_depth6(emg_endgame, 5, 8);
     observe_depth6(emg_mid, 5, 8);
     observe_depth6(emg_nondrawn, 60, 60);
@@ -1690,8 +1690,8 @@ void test_emergency_depth6_dead_drawn_endgame_speedup() {
             "emergency endgame outside |score|<=15 cp must not trigger dead-drawn speedup");
 
     const SearchLimits healthy_clock = clock_limits(milliseconds{60'000}, milliseconds{1'000});
-    TimeManager healthy_endgame(healthy_clock, koi::Color::white, 100, kMoveOverheadMs, 100, endgame_ctx);
-    TimeManager healthy_mid(healthy_clock, koi::Color::white, 100, kMoveOverheadMs, 100, mid_ctx);
+    TimeManager healthy_endgame(healthy_clock, koi::Color::white, kMoveOverheadMs, 100, endgame_ctx);
+    TimeManager healthy_mid(healthy_clock, koi::Color::white, kMoveOverheadMs, 100, mid_ctx);
     observe_depth6(healthy_endgame, 5, 8);
     observe_depth6(healthy_mid, 5, 8);
     require(!healthy_endgame.diagnostics().emergency_pacing &&
@@ -1704,11 +1704,11 @@ void test_emergency_depth6_ponderhit_doomed_ply_bank() {
     SearchLimits emg_ponder = clock_limits(milliseconds{2'000}, milliseconds{0});
     emg_ponder.ponder = true;
     const SearchLimits emg_live = clock_limits(milliseconds{2'000}, milliseconds{0});
-    TimeManager emg_over(emg_ponder, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager emg_over(emg_ponder, koi::Color::white, kMoveOverheadMs, 100,
                          warm_context(), [now_over] { return *now_over; });
     emg_over.observe_iteration({5, 25, false, false, false, 10'000, 5'000, milliseconds{120}});
     emg_over.observe_iteration({6, 25, false, false, false, 10'000, 5'000, milliseconds{240}});
-    emg_over.reconfigure(emg_live, koi::Color::white, 100, kMoveOverheadMs, 100,
+    emg_over.reconfigure(emg_live, koi::Color::white, kMoveOverheadMs, 100,
                          warm_context(), false, *now_over, 0);
     require(emg_over.diagnostics().emergency_pacing &&
                 emg_over.should_stop_after_iteration() &&
@@ -1716,11 +1716,11 @@ void test_emergency_depth6_ponderhit_doomed_ply_bank() {
             "emergency depth-6 ponderhit whose next ply exceeds 2x hard_budget must bank immediately");
 
     auto now_drop = std::make_shared<Clock::time_point>(Clock::now());
-    TimeManager emg_drop(emg_ponder, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager emg_drop(emg_ponder, koi::Color::white, kMoveOverheadMs, 100,
                          warm_context(), [now_drop] { return *now_drop; });
     emg_drop.observe_iteration({5, 60, false, false, false, 10'000, 5'000, milliseconds{120}});
     emg_drop.observe_iteration({6, 25, false, false, false, 10'000, 5'000, milliseconds{240}});
-    emg_drop.reconfigure(emg_live, koi::Color::white, 100, kMoveOverheadMs, 100,
+    emg_drop.reconfigure(emg_live, koi::Color::white, kMoveOverheadMs, 100,
                          warm_context(), false, *now_drop, 0);
     require(!emg_drop.should_stop_after_iteration() &&
                 emg_drop.should_start_next_iteration(milliseconds{1}),
@@ -1729,12 +1729,12 @@ void test_emergency_depth6_ponderhit_doomed_ply_bank() {
     auto now_healthy = std::make_shared<Clock::time_point>(Clock::now());
     SearchLimits healthy_ponder = clock_limits(milliseconds{20'000}, milliseconds{0});
     healthy_ponder.ponder = true;
-    TimeManager healthy(healthy_ponder, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager healthy(healthy_ponder, koi::Color::white, kMoveOverheadMs, 100,
                         warm_context(), [now_healthy] { return *now_healthy; });
     healthy.observe_iteration({5, 25, false, false, false, 10'000, 5'000, milliseconds{800}});
     healthy.observe_iteration({6, 25, false, false, false, 10'000, 5'000, milliseconds{3'200}});
     healthy.reconfigure(clock_limits(milliseconds{20'000}, milliseconds{0}),
-                        koi::Color::white, 100, kMoveOverheadMs, 100,
+                        koi::Color::white, kMoveOverheadMs, 100,
                         warm_context(), false, *now_healthy, 0);
     require(!healthy.diagnostics().emergency_pacing &&
                 !healthy.should_stop_after_iteration() &&
@@ -1748,15 +1748,15 @@ void test_emergency_ponderhit_discount_and_high_effort_fast_exit() {
     emg_ponder.ponder = true;
     const SearchLimits emg_live = clock_limits(milliseconds{2'000}, milliseconds{0});
 
-    TimeManager emg_ponderhit(emg_ponder, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager emg_ponderhit(emg_ponder, koi::Color::white, kMoveOverheadMs, 100,
                               warm_context(), [now_emg_p] { return *now_emg_p; });
-    TimeManager emg_direct(emg_live, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager emg_direct(emg_live, koi::Color::white, kMoveOverheadMs, 100,
                            warm_context());
     for (TimeManager* tm : {&emg_ponderhit, &emg_direct}) {
         tm->observe_iteration({4, 25, false, false, false, 10'000, 5'000, milliseconds{4}});
         tm->observe_iteration({5, 25, false, false, false, 10'000, 5'000, milliseconds{5}});
     }
-    emg_ponderhit.reconfigure(emg_live, koi::Color::white, 100, kMoveOverheadMs, 100,
+    emg_ponderhit.reconfigure(emg_live, koi::Color::white, kMoveOverheadMs, 100,
                               warm_context(), false, *now_emg_p, 0);
     require(emg_ponderhit.diagnostics().emergency_pacing &&
                 emg_ponderhit.diagnostics().optimum_budget < emg_direct.diagnostics().optimum_budget,
@@ -1766,15 +1766,15 @@ void test_emergency_ponderhit_discount_and_high_effort_fast_exit() {
     SearchLimits healthy_ponder = clock_limits(milliseconds{20'000}, milliseconds{0});
     healthy_ponder.ponder = true;
     const SearchLimits healthy_live = clock_limits(milliseconds{20'000}, milliseconds{0});
-    TimeManager healthy_ponderhit(healthy_ponder, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager healthy_ponderhit(healthy_ponder, koi::Color::white, kMoveOverheadMs, 100,
                                   warm_context(), [now_healthy_p] { return *now_healthy_p; });
-    TimeManager healthy_direct(healthy_live, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager healthy_direct(healthy_live, koi::Color::white, kMoveOverheadMs, 100,
                                warm_context());
     for (TimeManager* tm : {&healthy_ponderhit, &healthy_direct}) {
         tm->observe_iteration({4, 25, false, false, false, 10'000, 5'000, milliseconds{10}});
         tm->observe_iteration({5, 25, false, false, false, 10'000, 5'000, milliseconds{20}});
     }
-    healthy_ponderhit.reconfigure(healthy_live, koi::Color::white, 100, kMoveOverheadMs, 100,
+    healthy_ponderhit.reconfigure(healthy_live, koi::Color::white, kMoveOverheadMs, 100,
                                   warm_context(), false, *now_healthy_p, 0);
     require(!healthy_ponderhit.diagnostics().emergency_pacing &&
                 healthy_ponderhit.diagnostics().optimum_budget ==
@@ -1782,11 +1782,11 @@ void test_emergency_ponderhit_discount_and_high_effort_fast_exit() {
             "healthy calm ponderhit at depth 5/stability 2 must retain depth>=6/stability>=3 discount gate");
 
     auto now_fast = std::make_shared<Clock::time_point>(Clock::now());
-    TimeManager emg_fast(emg_ponder, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager emg_fast(emg_ponder, koi::Color::white, kMoveOverheadMs, 100,
                          warm_context(), [now_fast] { return *now_fast; });
     emg_fast.observe_iteration({5, 25, false, false, false, 10'000, 9'500, milliseconds{4}});
     emg_fast.observe_iteration({6, 25, false, false, false, 10'000, 9'500, milliseconds{5}});
-    emg_fast.reconfigure(emg_live, koi::Color::white, 100, kMoveOverheadMs, 100,
+    emg_fast.reconfigure(emg_live, koi::Color::white, kMoveOverheadMs, 100,
                          warm_context(), false, *now_fast, 0);
     require(!emg_fast.should_stop_after_iteration(),
             "fast-sample emergency ponderhit must not trigger doomed bank before 25% elapsed");
@@ -1796,11 +1796,11 @@ void test_emergency_ponderhit_discount_and_high_effort_fast_exit() {
             "emergency high-effort ponderhit at depth 6/stability 2 must exit at 25% target");
 
     auto now_asp = std::make_shared<Clock::time_point>(Clock::now());
-    TimeManager emg_asp(emg_ponder, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager emg_asp(emg_ponder, koi::Color::white, kMoveOverheadMs, 100,
                         warm_context(), [now_asp] { return *now_asp; });
     emg_asp.observe_iteration({5, 25, false, false, false, 10'000, 9'500, milliseconds{4}});
     emg_asp.observe_iteration({6, 25, false, false, true, 10'000, 9'500, milliseconds{5}});
-    emg_asp.reconfigure(emg_live, koi::Color::white, 100, kMoveOverheadMs, 100,
+    emg_asp.reconfigure(emg_live, koi::Color::white, kMoveOverheadMs, 100,
                         warm_context(), false, *now_asp, 0);
     *now_asp += (emg_asp.diagnostics().optimum_budget * 30) / 100;
     require(!emg_asp.should_stop_after_iteration() &&
@@ -1808,11 +1808,11 @@ void test_emergency_ponderhit_discount_and_high_effort_fast_exit() {
             "emergency high-effort ponderhit after aspiration re-search must not exit at 25%");
 
     auto now_healthy_eff = std::make_shared<Clock::time_point>(Clock::now());
-    TimeManager healthy_eff(healthy_ponder, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager healthy_eff(healthy_ponder, koi::Color::white, kMoveOverheadMs, 100,
                             warm_context(), [now_healthy_eff] { return *now_healthy_eff; });
     healthy_eff.observe_iteration({5, 25, false, false, false, 10'000, 9'500, milliseconds{10}});
     healthy_eff.observe_iteration({6, 25, false, false, false, 10'000, 9'500, milliseconds{15}});
-    healthy_eff.reconfigure(healthy_live, koi::Color::white, 100, kMoveOverheadMs, 100,
+    healthy_eff.reconfigure(healthy_live, koi::Color::white, kMoveOverheadMs, 100,
                             warm_context(), false, *now_healthy_eff, 0);
     *now_healthy_eff += (healthy_eff.diagnostics().optimum_budget * 30) / 100;
     require(!healthy_eff.diagnostics().emergency_pacing &&
@@ -1830,10 +1830,10 @@ void test_emergency_single_move_and_winning_mate_fast_exit() {
     emg_ponder.ponder = true;
     const SearchLimits emg_live = clock_limits(milliseconds{2'000}, milliseconds{0});
 
-    TimeManager emg_single_ponder(emg_ponder, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager emg_single_ponder(emg_ponder, koi::Color::white, kMoveOverheadMs, 100,
                                   single_ctx, [now_emg_p] { return *now_emg_p; });
     emg_single_ponder.observe_iteration({2, 10, false, false, false, 200, 200, milliseconds{1}});
-    emg_single_ponder.reconfigure(emg_live, koi::Color::white, 100, kMoveOverheadMs, 100,
+    emg_single_ponder.reconfigure(emg_live, koi::Color::white, kMoveOverheadMs, 100,
                                   single_ctx, false, *now_emg_p, 0);
     require(emg_single_ponder.diagnostics().emergency_pacing &&
                 emg_single_ponder.should_stop_after_iteration() &&
@@ -1841,7 +1841,7 @@ void test_emergency_single_move_and_winning_mate_fast_exit() {
             "emergency single-legal-move ponderhit at depth 2 must exit immediately on ponderhit");
 
     auto now_emg_live = std::make_shared<Clock::time_point>(Clock::now());
-    TimeManager emg_single_live(emg_live, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager emg_single_live(emg_live, koi::Color::white, kMoveOverheadMs, 100,
                                 single_ctx, [now_emg_live] { return *now_emg_live; });
     emg_single_live.observe_iteration({2, 10, false, false, false, 200, 200, milliseconds{1}});
     *now_emg_live += emg_single_live.diagnostics().optimum_budget;
@@ -1853,10 +1853,10 @@ void test_emergency_single_move_and_winning_mate_fast_exit() {
     SearchLimits healthy_ponder = clock_limits(milliseconds{20'000}, milliseconds{0});
     healthy_ponder.ponder = true;
     const SearchLimits healthy_live = clock_limits(milliseconds{20'000}, milliseconds{0});
-    TimeManager healthy_single(healthy_ponder, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager healthy_single(healthy_ponder, koi::Color::white, kMoveOverheadMs, 100,
                                single_ctx, [now_healthy_s] { return *now_healthy_s; });
     healthy_single.observe_iteration({2, 10, false, false, false, 200, 200, milliseconds{1}});
-    healthy_single.reconfigure(healthy_live, koi::Color::white, 100, kMoveOverheadMs, 100,
+    healthy_single.reconfigure(healthy_live, koi::Color::white, kMoveOverheadMs, 100,
                                single_ctx, false, *now_healthy_s, 0);
     *now_healthy_s += healthy_single.diagnostics().optimum_budget;
     require(!healthy_single.diagnostics().emergency_pacing &&
@@ -1869,11 +1869,11 @@ void test_emergency_single_move_and_winning_mate_fast_exit() {
     tight_emg_ponder.ponder = true;
     const SearchLimits tight_emg_live = clock_limits(milliseconds{1'000}, milliseconds{0});
 
-    TimeManager emg_mate(tight_emg_ponder, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager emg_mate(tight_emg_ponder, koi::Color::white, kMoveOverheadMs, 100,
                          warm_context(), [now_mate] { return *now_mate; });
     emg_mate.observe_iteration({3, 99'900, false, false, false, 1'000, 800, milliseconds{2}});
     emg_mate.observe_iteration({4, 99'900, false, false, false, 1'000, 800, milliseconds{3}});
-    emg_mate.reconfigure(tight_emg_live, koi::Color::white, 100, kMoveOverheadMs, 100,
+    emg_mate.reconfigure(tight_emg_live, koi::Color::white, kMoveOverheadMs, 100,
                          warm_context(), false, *now_mate, 0);
     require(emg_mate.diagnostics().emergency_pacing &&
                 emg_mate.diagnostics().optimum_budget < milliseconds{20} &&
@@ -1882,22 +1882,22 @@ void test_emergency_single_move_and_winning_mate_fast_exit() {
             "emergency confirmed winning mate at depth 4 must use 5 ms floor and exit immediately on ponderhit");
 
     auto now_mated = std::make_shared<Clock::time_point>(Clock::now());
-    TimeManager emg_mated(tight_emg_ponder, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager emg_mated(tight_emg_ponder, koi::Color::white, kMoveOverheadMs, 100,
                           warm_context(), [now_mated] { return *now_mated; });
     emg_mated.observe_iteration({3, -99'900, false, false, false, 1'000, 800, milliseconds{2}});
     emg_mated.observe_iteration({4, -99'900, false, false, false, 1'000, 800, milliseconds{3}});
-    emg_mated.reconfigure(tight_emg_live, koi::Color::white, 100, kMoveOverheadMs, 100,
+    emg_mated.reconfigure(tight_emg_live, koi::Color::white, kMoveOverheadMs, 100,
                           warm_context(), false, *now_mated, 0);
     require(!emg_mated.should_stop_after_iteration() &&
                 emg_mated.should_start_next_iteration(milliseconds{1}),
             "emergency getting-mated (-M) ponderhit must retain defensive search budget");
 
     auto now_healthy_m = std::make_shared<Clock::time_point>(Clock::now());
-    TimeManager healthy_mate(healthy_ponder, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager healthy_mate(healthy_ponder, koi::Color::white, kMoveOverheadMs, 100,
                              warm_context(), [now_healthy_m] { return *now_healthy_m; });
     healthy_mate.observe_iteration({3, 99'900, false, false, false, 1'000, 800, milliseconds{2}});
     healthy_mate.observe_iteration({4, 99'900, false, false, false, 1'000, 800, milliseconds{3}});
-    healthy_mate.reconfigure(healthy_live, koi::Color::white, 100, kMoveOverheadMs, 100,
+    healthy_mate.reconfigure(healthy_live, koi::Color::white, kMoveOverheadMs, 100,
                              warm_context(), false, *now_healthy_m, 0);
     require(!healthy_mate.diagnostics().emergency_pacing &&
                 !healthy_mate.should_stop_after_iteration() &&
@@ -1908,7 +1908,7 @@ void test_emergency_single_move_and_winning_mate_fast_exit() {
 void test_high_latency_usable_clock_sudden_death_scramble_and_subsecond() {
     auto now_sub_lat = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager sub_lat(clock_limits(milliseconds{1'400}, milliseconds{0}),
-                        koi::Color::white, 100, kMoveOverheadMs, 100,
+                        koi::Color::white, kMoveOverheadMs, 100,
                         warm_context(), [now_sub_lat] { return *now_sub_lat; },
                         false, *now_sub_lat, 250);
     sub_lat.observe_iteration({4, 50, true, false, true, 10'000, 2'000, milliseconds{5}});
@@ -1924,7 +1924,7 @@ void test_high_latency_usable_clock_sudden_death_scramble_and_subsecond() {
 
     auto now_sub_low = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager sub_low(clock_limits(milliseconds{1'400}, milliseconds{0}),
-                        koi::Color::white, 100, kMoveOverheadMs, 100,
+                        koi::Color::white, kMoveOverheadMs, 100,
                         warm_context(), [now_sub_low] { return *now_sub_low; },
                         false, *now_sub_low, 30);
     sub_low.observe_iteration({4, 50, true, false, true, 10'000, 2'000, milliseconds{5}});
@@ -1936,7 +1936,7 @@ void test_high_latency_usable_clock_sudden_death_scramble_and_subsecond() {
 
     auto now_scr_lat = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager scr_lat(clock_limits(milliseconds{10'500}, milliseconds{0}),
-                        koi::Color::white, 100, kMoveOverheadMs, 100,
+                        koi::Color::white, kMoveOverheadMs, 100,
                         warm_context(), [now_scr_lat] { return *now_scr_lat; },
                         false, *now_scr_lat, 1'000);
     scr_lat.observe_iteration({4, 20, false, false, false, 10'000, 5'000, milliseconds{10}});
@@ -1950,7 +1950,7 @@ void test_high_latency_usable_clock_sudden_death_scramble_and_subsecond() {
 
     auto now_scr_low = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager scr_low(clock_limits(milliseconds{10'500}, milliseconds{0}),
-                        koi::Color::white, 100, kMoveOverheadMs, 100,
+                        koi::Color::white, kMoveOverheadMs, 100,
                         warm_context(), [now_scr_low] { return *now_scr_low; },
                         false, *now_scr_low, 30);
     scr_low.observe_iteration({4, 20, false, false, false, 10'000, 5'000, milliseconds{10}});
@@ -1966,7 +1966,7 @@ void test_high_latency_usable_clock_sudden_death_scramble_and_subsecond() {
 void test_sudden_death_scramble_high_effort_depth5_recapture_cutoff() {
     auto now_high = std::make_shared<Clock::time_point>(Clock::now());
     const SearchLimits scramble_clock = clock_limits(milliseconds{8'000}, milliseconds{0});
-    TimeManager scr_high(scramble_clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager scr_high(scramble_clock, koi::Color::white, kMoveOverheadMs, 100,
                          warm_context(), [now_high] { return *now_high; });
     scr_high.observe_iteration({4, 25, false, false, false, 10'000, 9'500, milliseconds{6}});
     scr_high.observe_iteration({5, 25, false, false, false, 10'000, 9'500, milliseconds{8}});
@@ -1977,7 +1977,7 @@ void test_sudden_death_scramble_high_effort_depth5_recapture_cutoff() {
             "sudden-death scramble high-effort recapture at depth 5 must exit at 60% target");
 
     auto now_mod = std::make_shared<Clock::time_point>(Clock::now());
-    TimeManager scr_mod(scramble_clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager scr_mod(scramble_clock, koi::Color::white, kMoveOverheadMs, 100,
                         warm_context(), [now_mod] { return *now_mod; });
     scr_mod.observe_iteration({4, 25, false, false, false, 10'000, 5'000, milliseconds{6}});
     scr_mod.observe_iteration({5, 25, false, false, false, 10'000, 5'000, milliseconds{8}});
@@ -1988,7 +1988,7 @@ void test_sudden_death_scramble_high_effort_depth5_recapture_cutoff() {
 
     auto now_inc = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager non_scramble(clock_limits(milliseconds{8'000}, milliseconds{1'000}),
-                             koi::Color::white, 100, kMoveOverheadMs, 100,
+                             koi::Color::white, kMoveOverheadMs, 100,
                              warm_context(), [now_inc] { return *now_inc; });
     non_scramble.observe_iteration({4, 25, false, false, false, 10'000, 9'500, milliseconds{6}});
     non_scramble.observe_iteration({5, 25, false, false, false, 10'000, 9'500, milliseconds{8}});
@@ -2005,10 +2005,10 @@ void test_high_latency_pre_emergency_ramp_and_scramble_overrun_guards() {
     mid_ctx.fullmove_number = 25;
 
     TimeManager sd_high_lat(clock_limits(milliseconds{16'000}, milliseconds{0}),
-                            koi::Color::white, 100, kMoveOverheadMs, 100, mid_ctx,
+                            koi::Color::white, kMoveOverheadMs, 100, mid_ctx,
                             [] { return Clock::now(); }, false, Clock::now(), 2'000);
     TimeManager sd_low_lat(clock_limits(milliseconds{16'000}, milliseconds{0}),
-                           koi::Color::white, 100, kMoveOverheadMs, 100, mid_ctx,
+                           koi::Color::white, kMoveOverheadMs, 100, mid_ctx,
                            [] { return Clock::now(); }, false, Clock::now(), 30);
     require(!sd_high_lat.diagnostics().emergency_pacing &&
                 sd_high_lat.diagnostics().usable < milliseconds{14'000} &&
@@ -2016,17 +2016,17 @@ void test_high_latency_pre_emergency_ramp_and_scramble_overrun_guards() {
             "high-latency 16s+0 clock with usable < 14.25s must engage pre-emergency horizon ramp");
 
     TimeManager inc_high_lat(clock_limits(milliseconds{16'000}, milliseconds{1'000}),
-                             koi::Color::white, 100, kMoveOverheadMs, 100, mid_ctx,
+                             koi::Color::white, kMoveOverheadMs, 100, mid_ctx,
                              [] { return Clock::now(); }, false, Clock::now(), 2'000);
     TimeManager inc_low_lat(clock_limits(milliseconds{16'000}, milliseconds{1'000}),
-                            koi::Color::white, 100, kMoveOverheadMs, 100, mid_ctx,
+                            koi::Color::white, kMoveOverheadMs, 100, mid_ctx,
                             [] { return Clock::now(); }, false, Clock::now(), 30);
     require(inc_high_lat.diagnostics().horizon == inc_low_lat.diagnostics().horizon,
             "high-latency incremental clock must not engage sudden-death pre-emergency horizon ramp");
 
     auto scr_doomed_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager scr_doomed(clock_limits(milliseconds{6'000}, milliseconds{0}),
-                           koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                           koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                            [scr_doomed_now] { return *scr_doomed_now; });
     const auto scr_base_hard = scr_doomed.diagnostics().hard_budget;
     scr_doomed.observe_iteration({4, 25, true, false, false, 10'000, 5'000, milliseconds{10}});
@@ -2043,7 +2043,7 @@ void test_high_latency_pre_emergency_ramp_and_scramble_overrun_guards() {
 
     auto inc_doomed_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager inc_doomed(clock_limits(milliseconds{6'000}, milliseconds{1'000}),
-                           koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                           koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                            [inc_doomed_now] { return *inc_doomed_now; });
     inc_doomed.observe_iteration({4, 25, true, false, false, 10'000, 5'000, milliseconds{10}});
     inc_doomed.observe_iteration(
@@ -2057,7 +2057,7 @@ void test_high_latency_pre_emergency_ramp_and_scramble_overrun_guards() {
 
     auto scr_overrun_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager scr_overrun(clock_limits(milliseconds{6'000}, milliseconds{0}),
-                            koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                            koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                             [scr_overrun_now] { return *scr_overrun_now; });
     const auto scr_over_hard = scr_overrun.diagnostics().hard_budget;
     scr_overrun.observe_iteration(
@@ -2076,7 +2076,7 @@ void test_high_latency_pre_emergency_ramp_and_scramble_overrun_guards() {
 
     auto inc_overrun_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager inc_overrun(clock_limits(milliseconds{6'000}, milliseconds{1'000}),
-                            koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                            koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                             [inc_overrun_now] { return *inc_overrun_now; });
     const auto inc_over_hard = inc_overrun.diagnostics().hard_budget;
     inc_overrun.observe_iteration(
@@ -2092,7 +2092,7 @@ void test_high_latency_pre_emergency_ramp_and_scramble_overrun_guards() {
 void test_sudden_death_scramble_conversion_drawn_and_ponderhit_bank() {
     auto scr_conv_opt = [](const int score_cp) {
         TimeManager tm(clock_limits(milliseconds{6'000}, milliseconds{0}),
-                       koi::Color::white, 100, kMoveOverheadMs, 100, warm_context());
+                       koi::Color::white, kMoveOverheadMs, 100, warm_context());
         tm.observe_iteration({5, score_cp, false, false, false, 10'000, 5'000, milliseconds{10}});
         tm.observe_iteration({6, score_cp, false, false, false, 10'000, 5'000, milliseconds{15}});
         require(!tm.diagnostics().emergency_pacing,
@@ -2108,7 +2108,7 @@ void test_sudden_death_scramble_conversion_drawn_and_ponderhit_bank() {
 
     auto inc_conv_opt = [](const int score_cp) {
         TimeManager tm(clock_limits(milliseconds{6'000}, milliseconds{1'000}),
-                       koi::Color::white, 100, kMoveOverheadMs, 100, warm_context());
+                       koi::Color::white, kMoveOverheadMs, 100, warm_context());
         tm.observe_iteration({5, score_cp, false, false, false, 10'000, 5'000, milliseconds{10}});
         tm.observe_iteration({6, score_cp, false, false, false, 10'000, 5'000, milliseconds{15}});
         return tm.diagnostics().optimum_budget;
@@ -2126,18 +2126,18 @@ void test_sudden_death_scramble_conversion_drawn_and_ponderhit_bank() {
         tm.observe_iteration({7, 8, false, false, false, 10'000, 5'000, milliseconds{12}});
     };
     TimeManager scr_endgame(clock_limits(milliseconds{6'000}, milliseconds{0}),
-                            koi::Color::white, 100, kMoveOverheadMs, 100, endgame_ctx);
+                            koi::Color::white, kMoveOverheadMs, 100, endgame_ctx);
     TimeManager scr_mid(clock_limits(milliseconds{6'000}, milliseconds{0}),
-                        koi::Color::white, 100, kMoveOverheadMs, 100, mid_ctx);
+                        koi::Color::white, kMoveOverheadMs, 100, mid_ctx);
     observe_drawn7(scr_endgame);
     observe_drawn7(scr_mid);
     require(scr_endgame.diagnostics().optimum_budget < scr_mid.diagnostics().optimum_budget,
             "sudden-death scramble dead-drawn endgame at depth 7 and stability 3 must apply 22% speedup");
 
     TimeManager inc_endgame(clock_limits(milliseconds{6'000}, milliseconds{1'000}),
-                            koi::Color::white, 100, kMoveOverheadMs, 100, endgame_ctx);
+                            koi::Color::white, kMoveOverheadMs, 100, endgame_ctx);
     TimeManager inc_mid(clock_limits(milliseconds{6'000}, milliseconds{1'000}),
-                        koi::Color::white, 100, kMoveOverheadMs, 100, mid_ctx);
+                        koi::Color::white, kMoveOverheadMs, 100, mid_ctx);
     observe_drawn7(inc_endgame);
     observe_drawn7(inc_mid);
     require(inc_endgame.diagnostics().optimum_budget == inc_mid.diagnostics().optimum_budget,
@@ -2148,8 +2148,8 @@ void test_sudden_death_scramble_conversion_drawn_and_ponderhit_bank() {
     SearchLimits scr_ponder = scr_live;
     scr_ponder.ponder = true;
     const auto scr_ph_hard = TimeManager(
-        scr_live, koi::Color::white, 100, kMoveOverheadMs, 100, warm_context()).diagnostics().hard_budget;
-    TimeManager scr_ph(scr_ponder, koi::Color::white, 100, kMoveOverheadMs, 100,
+        scr_live, koi::Color::white, kMoveOverheadMs, 100, warm_context()).diagnostics().hard_budget;
+    TimeManager scr_ph(scr_ponder, koi::Color::white, kMoveOverheadMs, 100,
                        warm_context(), [scr_ph_now] { return *scr_ph_now; });
     const auto sample1 = std::max(milliseconds{12}, (scr_ph_hard * 45) / 100);
     const auto sample2 = std::max(milliseconds{20}, (scr_ph_hard * 90) / 100);
@@ -2158,7 +2158,7 @@ void test_sudden_death_scramble_conversion_drawn_and_ponderhit_bank() {
     scr_ph.observe_iteration({6, 25, false, false, false, 10'000, 5'000, sample2});
     scr_ph.observe_iteration({7, 25, false, false, false, 10'000, 5'000, sample3});
     scr_ph.reconfigure(scr_live,
-                       koi::Color::white, 100, kMoveOverheadMs, 100,
+                       koi::Color::white, kMoveOverheadMs, 100,
                        warm_context(), false, *scr_ph_now, 0);
     require(!scr_ph.diagnostics().emergency_pacing &&
                 scr_ph.should_stop_after_iteration() &&
@@ -2170,8 +2170,8 @@ void test_sudden_death_scramble_conversion_drawn_and_ponderhit_bank() {
     SearchLimits inc_ponder = inc_live;
     inc_ponder.ponder = true;
     const auto inc_ph_hard = TimeManager(
-        inc_live, koi::Color::white, 100, kMoveOverheadMs, 100, warm_context()).diagnostics().hard_budget;
-    TimeManager inc_ph(inc_ponder, koi::Color::white, 100, kMoveOverheadMs, 100,
+        inc_live, koi::Color::white, kMoveOverheadMs, 100, warm_context()).diagnostics().hard_budget;
+    TimeManager inc_ph(inc_ponder, koi::Color::white, kMoveOverheadMs, 100,
                        warm_context(), [inc_ph_now] { return *inc_ph_now; });
     inc_ph.observe_iteration(
         {5, 25, false, false, false, 10'000, 5'000, std::max(milliseconds{20}, (inc_ph_hard * 45) / 100)});
@@ -2180,7 +2180,7 @@ void test_sudden_death_scramble_conversion_drawn_and_ponderhit_bank() {
     inc_ph.observe_iteration(
         {7, 25, false, false, false, 10'000, 5'000, std::max(milliseconds{40}, (inc_ph_hard * 150) / 100)});
     inc_ph.reconfigure(inc_live,
-                       koi::Color::white, 100, kMoveOverheadMs, 100,
+                       koi::Color::white, kMoveOverheadMs, 100,
                        warm_context(), false, *inc_ph_now, 0);
     require(!inc_ph.diagnostics().emergency_pacing &&
                 inc_ph.should_stop_after_iteration() == false &&
@@ -2192,9 +2192,9 @@ void test_sudden_death_scramble_lookahead_and_ponderhit_discount_exit() {
     auto steep_now = std::make_shared<Clock::time_point>(Clock::now());
     auto flat_now = std::make_shared<Clock::time_point>(Clock::now());
     const SearchLimits scr_clock = clock_limits(milliseconds{6'000}, milliseconds{0});
-    TimeManager steep(scr_clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager steep(scr_clock, koi::Color::white, kMoveOverheadMs, 100,
                       warm_context(), [steep_now] { return *steep_now; });
-    TimeManager flat(scr_clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager flat(scr_clock, koi::Color::white, kMoveOverheadMs, 100,
                      warm_context(), [flat_now] { return *flat_now; });
 
     const auto d4 = std::max(milliseconds{18}, (steep.diagnostics().soft_budget * 30) / 100);
@@ -2216,7 +2216,7 @@ void test_sudden_death_scramble_lookahead_and_ponderhit_discount_exit() {
 
     auto healthy_now = std::make_shared<Clock::time_point>(Clock::now());
     const SearchLimits inc_clock = clock_limits(milliseconds{6'000}, milliseconds{1'000});
-    TimeManager healthy(inc_clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager healthy(inc_clock, koi::Color::white, kMoveOverheadMs, 100,
                         warm_context(), [healthy_now] { return *healthy_now; });
     const auto healthy_d4 =
         std::max(milliseconds{30}, (healthy.diagnostics().soft_budget * 30) / 100);
@@ -2229,15 +2229,15 @@ void test_sudden_death_scramble_lookahead_and_ponderhit_discount_exit() {
     auto now_scr_ph = std::make_shared<Clock::time_point>(Clock::now());
     SearchLimits scr_ponder = scr_clock;
     scr_ponder.ponder = true;
-    TimeManager scr_ponderhit(scr_ponder, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager scr_ponderhit(scr_ponder, koi::Color::white, kMoveOverheadMs, 100,
                               warm_context(), [now_scr_ph] { return *now_scr_ph; });
-    TimeManager scr_direct(scr_clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager scr_direct(scr_clock, koi::Color::white, kMoveOverheadMs, 100,
                            warm_context());
     for (TimeManager* tm : {&scr_ponderhit, &scr_direct}) {
         tm->observe_iteration({4, 25, false, false, false, 10'000, 5'000, milliseconds{6}});
         tm->observe_iteration({5, 25, false, false, false, 10'000, 5'000, milliseconds{10}});
     }
-    scr_ponderhit.reconfigure(scr_clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    scr_ponderhit.reconfigure(scr_clock, koi::Color::white, kMoveOverheadMs, 100,
                               warm_context(), false, *now_scr_ph, 0);
     require(!scr_ponderhit.diagnostics().emergency_pacing &&
                 scr_ponderhit.diagnostics().optimum_budget <
@@ -2247,28 +2247,28 @@ void test_sudden_death_scramble_lookahead_and_ponderhit_discount_exit() {
     auto now_inc_ph = std::make_shared<Clock::time_point>(Clock::now());
     SearchLimits inc_ponder = inc_clock;
     inc_ponder.ponder = true;
-    TimeManager inc_ponderhit(inc_ponder, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager inc_ponderhit(inc_ponder, koi::Color::white, kMoveOverheadMs, 100,
                               warm_context(), [now_inc_ph] { return *now_inc_ph; });
-    TimeManager inc_direct(inc_clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager inc_direct(inc_clock, koi::Color::white, kMoveOverheadMs, 100,
                            warm_context());
     for (TimeManager* tm : {&inc_ponderhit, &inc_direct}) {
         tm->observe_iteration({4, 25, false, false, false, 10'000, 5'000, milliseconds{10}});
         tm->observe_iteration({5, 25, false, false, false, 10'000, 5'000, milliseconds{15}});
     }
-    inc_ponderhit.reconfigure(inc_clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    inc_ponderhit.reconfigure(inc_clock, koi::Color::white, kMoveOverheadMs, 100,
                               warm_context(), false, *now_inc_ph, 0);
     require(inc_ponderhit.diagnostics().optimum_budget ==
                 inc_direct.diagnostics().optimum_budget,
             "incremental 6s+1s depth-5 ponderhit must retain depth>=6/stability>=3 discount gate");
 
     auto scr_effort_now = std::make_shared<Clock::time_point>(Clock::now());
-    TimeManager scr_effort(scr_ponder, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager scr_effort(scr_ponder, koi::Color::white, kMoveOverheadMs, 100,
                            warm_context(), [scr_effort_now] { return *scr_effort_now; });
     for (int d = 6; d <= 8; ++d) {
         scr_effort.observe_iteration(
             {d, 25, false, false, false, 10'000, 9'500, milliseconds{10}});
     }
-    scr_effort.reconfigure(scr_clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    scr_effort.reconfigure(scr_clock, koi::Color::white, kMoveOverheadMs, 100,
                            warm_context(), false, *scr_effort_now, 0);
     *scr_effort_now += (scr_effort.diagnostics().optimum_budget * 27) / 100;
     require(!scr_effort.diagnostics().emergency_pacing &&
@@ -2277,13 +2277,13 @@ void test_sudden_death_scramble_lookahead_and_ponderhit_discount_exit() {
             "sudden-death scramble high-effort depth-8 stability-3 ponderhit must exit past 25% target");
 
     auto inc_effort_now = std::make_shared<Clock::time_point>(Clock::now());
-    TimeManager inc_effort(inc_ponder, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager inc_effort(inc_ponder, koi::Color::white, kMoveOverheadMs, 100,
                            warm_context(), [inc_effort_now] { return *inc_effort_now; });
     for (int d = 6; d <= 8; ++d) {
         inc_effort.observe_iteration(
             {d, 25, false, false, false, 10'000, 9'500, milliseconds{10}});
     }
-    inc_effort.reconfigure(inc_clock, koi::Color::white, 100, kMoveOverheadMs, 100,
+    inc_effort.reconfigure(inc_clock, koi::Color::white, kMoveOverheadMs, 100,
                            warm_context(), false, *inc_effort_now, 0);
     *inc_effort_now += (inc_effort.diagnostics().optimum_budget * 27) / 100;
     require(!inc_effort.should_stop_after_iteration() &&
@@ -2294,7 +2294,7 @@ void test_sudden_death_scramble_lookahead_and_ponderhit_discount_exit() {
 void test_sudden_death_scramble_depth4_fallback_stop() {
     auto scr_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager scr(clock_limits(milliseconds{6'000}, milliseconds{0}),
-                    koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                    koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                     [scr_now] { return *scr_now; });
     scr.observe_iteration({3, 0, true, false, false, 10'000, 5'000, milliseconds{5}});
     scr.observe_iteration({4, 0, false, false, false, 10'000, 5'000, milliseconds{8}});
@@ -2306,7 +2306,7 @@ void test_sudden_death_scramble_depth4_fallback_stop() {
 
     auto scr_asp_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager scr_asp(clock_limits(milliseconds{6'000}, milliseconds{0}),
-                        koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                        koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                         [scr_asp_now] { return *scr_asp_now; });
     scr_asp.observe_iteration({3, 60, true, false, false, 10'000, 5'000, milliseconds{5}});
     scr_asp.observe_iteration({4, 40, false, false, true, 10'000, 5'000, milliseconds{8}});
@@ -2317,7 +2317,7 @@ void test_sudden_death_scramble_depth4_fallback_stop() {
 
     auto inc_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager inc(clock_limits(milliseconds{6'000}, milliseconds{1'000}),
-                    koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                    koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                     [inc_now] { return *inc_now; });
     inc.observe_iteration({3, 0, true, false, false, 10'000, 5'000, milliseconds{5}});
     inc.observe_iteration({4, 0, false, false, false, 10'000, 5'000, milliseconds{8}});
@@ -2331,7 +2331,7 @@ void test_sudden_death_scramble_depth4_fallback_stop() {
 void test_high_latency_zero_net_increment_scramble_and_subsecond() {
     auto scr_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager scr_lag(clock_limits(milliseconds{6'000}, milliseconds{500}),
-                        koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                        koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                         [scr_now] { return *scr_now; }, false, *scr_now, 500);
     scr_lag.observe_iteration({4, 20, false, false, false, 10'000, 5'000, milliseconds{10}});
     scr_lag.observe_iteration({5, 20, false, false, false, 10'000, 5'000, milliseconds{15}});
@@ -2343,7 +2343,7 @@ void test_high_latency_zero_net_increment_scramble_and_subsecond() {
 
     auto scr_net_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager scr_net(clock_limits(milliseconds{6'000}, milliseconds{500}),
-                        koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                        koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                         [scr_net_now] { return *scr_net_now; }, false, *scr_net_now, 30);
     scr_net.observe_iteration({4, 20, false, false, false, 10'000, 5'000, milliseconds{10}});
     scr_net.observe_iteration({5, 20, false, false, false, 10'000, 5'000, milliseconds{15}});
@@ -2355,7 +2355,7 @@ void test_high_latency_zero_net_increment_scramble_and_subsecond() {
 
     auto sub_lag_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager sub_lag(clock_limits(milliseconds{1'400}, milliseconds{150}),
-                        koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                        koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                         [sub_lag_now] { return *sub_lag_now; }, false, *sub_lag_now, 250);
     sub_lag.observe_iteration({4, 50, true, false, true, 10'000, 2'000, milliseconds{5}});
     sub_lag.observe_iteration({5, 50, true, false, true, 10'000, 2'000, milliseconds{8}});
@@ -2369,7 +2369,7 @@ void test_high_latency_zero_net_increment_scramble_and_subsecond() {
 
     auto sub_net_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager sub_net(clock_limits(milliseconds{1'400}, milliseconds{300}),
-                        koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                        koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                         [sub_net_now] { return *sub_net_now; }, false, *sub_net_now, 250);
     sub_net.observe_iteration({4, 50, true, false, true, 10'000, 2'000, milliseconds{5}});
     sub_net.observe_iteration({5, 50, true, false, true, 10'000, 2'000, milliseconds{8}});
@@ -2381,7 +2381,7 @@ void test_high_latency_zero_net_increment_scramble_and_subsecond() {
 void test_scramble_and_emergency_depth4_effort_speedup() {
     auto eval_d4_opt = [](const SearchLimits& limits, const RootTimingContext& ctx,
                           const std::uint64_t best_nodes) {
-        TimeManager tm(limits, koi::Color::white, 100, kMoveOverheadMs, 100, ctx);
+        TimeManager tm(limits, koi::Color::white, kMoveOverheadMs, 100, ctx);
         tm.observe_iteration({3, 25, false, false, false, 10'000, best_nodes, milliseconds{4}});
         tm.observe_iteration({4, 25, false, false, false, 10'000, best_nodes, milliseconds{6}});
         return tm.diagnostics();
@@ -2415,10 +2415,10 @@ void test_repeating_high_latency_net_increment_and_subsecond_multi_move() {
         return limits;
     };
     TimeManager laggy(repeating_limits(milliseconds{20'000}, milliseconds{1'000}, 10U),
-                      koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                      koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                       {}, true, {}, 800);
     TimeManager clean(repeating_limits(milliseconds{20'000}, milliseconds{1'000}, 10U),
-                      koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                      koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                       {}, true, {}, 30);
     require(laggy.diagnostics().soft_budget <=
                 laggy.diagnostics().usable / 10 + milliseconds{200} &&
@@ -2427,7 +2427,7 @@ void test_repeating_high_latency_net_increment_and_subsecond_multi_move() {
 
     auto now_multi = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager mtg5(repeating_limits(milliseconds{800}, milliseconds{0}, 5U),
-                     koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+                     koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                      [now_multi] { return *now_multi; });
     mtg5.observe_iteration({4, 50, true, false, true, 10'000, 2'500, milliseconds{5}});
     mtg5.observe_iteration({5, 50, true, false, true, 10'000, 2'500, milliseconds{5}});
@@ -2447,9 +2447,9 @@ void test_decisive_loss_noise_immunity_preserves_defense_above_minus900() {
     auto now_decided = std::make_shared<Clock::time_point>(Clock::now());
     auto now_defense = std::make_shared<Clock::time_point>(Clock::now());
     const SearchLimits clock = clock_limits(milliseconds{120'000}, milliseconds{1'000});
-    TimeManager decided_drop(clock, koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+    TimeManager decided_drop(clock, koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                              [now_decided] { return *now_decided; });
-    TimeManager defense_drop(clock, koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+    TimeManager defense_drop(clock, koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                              [now_defense] { return *now_defense; });
 
     for (int depth = 4; depth <= 6; ++depth) {
@@ -2463,9 +2463,9 @@ void test_decisive_loss_noise_immunity_preserves_defense_above_minus900() {
 
     auto now_look_decided = std::make_shared<Clock::time_point>(Clock::now());
     auto now_look_defense = std::make_shared<Clock::time_point>(Clock::now());
-    TimeManager look_decided(clock, koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+    TimeManager look_decided(clock, koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                              [now_look_decided] { return *now_look_decided; });
-    TimeManager look_defense(clock, koi::Color::white, 100, kMoveOverheadMs, 100, warm_context(),
+    TimeManager look_defense(clock, koi::Color::white, kMoveOverheadMs, 100, warm_context(),
                              [now_look_defense] { return *now_look_defense; });
     const std::array<int, 3> decided_scores{-950, -1'030, -995};
     const std::array<int, 3> defense_scores{-750, -830, -795};
@@ -2492,7 +2492,7 @@ void test_sudden_death_scramble_single_move_and_winning_mate_exit() {
 
     auto now_scr_single = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager scr_single(clock_limits(milliseconds{6'000}, milliseconds{0}),
-                           koi::Color::white, 100, kMoveOverheadMs, 100, single_ctx,
+                           koi::Color::white, kMoveOverheadMs, 100, single_ctx,
                            [now_scr_single] { return *now_scr_single; });
     scr_single.observe_iteration({3, 0, false, false, false, 1'000, 1'000, milliseconds{2}});
     *now_scr_single += scr_single.diagnostics().optimum_budget;
@@ -2503,7 +2503,7 @@ void test_sudden_death_scramble_single_move_and_winning_mate_exit() {
 
     auto now_inc_single = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager inc_single(clock_limits(milliseconds{6'000}, milliseconds{1'000}),
-                           koi::Color::white, 100, kMoveOverheadMs, 100, single_ctx,
+                           koi::Color::white, kMoveOverheadMs, 100, single_ctx,
                            [now_inc_single] { return *now_inc_single; });
     inc_single.observe_iteration({3, 0, false, false, false, 1'000, 1'000, milliseconds{2}});
     *now_inc_single += inc_single.diagnostics().optimum_budget;
@@ -2513,27 +2513,27 @@ void test_sudden_death_scramble_single_move_and_winning_mate_exit() {
 
     SearchLimits ponder_sd = clock_limits(milliseconds{6'000}, milliseconds{0});
     ponder_sd.ponder = true;
-    TimeManager scr_ponder_single(ponder_sd, koi::Color::white, 100, kMoveOverheadMs, 100,
+    TimeManager scr_ponder_single(ponder_sd, koi::Color::white, kMoveOverheadMs, 100,
                                   single_ctx);
     scr_ponder_single.observe_iteration(
         {3, 0, false, false, false, 1'000, 1'000, milliseconds{2}});
     scr_ponder_single.reconfigure(clock_limits(milliseconds{6'000}, milliseconds{0}),
-                                  koi::Color::white, 100, kMoveOverheadMs, 100, single_ctx);
+                                  koi::Color::white, kMoveOverheadMs, 100, single_ctx);
     require(scr_ponder_single.should_stop_after_iteration() &&
                 !scr_ponder_single.should_start_next_iteration(milliseconds{1}),
             "sudden-death scramble ponderhit with depth-3 single legal move must exit at 0 ms");
 
-    TimeManager scr_mate(ponder_sd, koi::Color::white, 100, kMoveOverheadMs, 100, warm_context());
+    TimeManager scr_mate(ponder_sd, koi::Color::white, kMoveOverheadMs, 100, warm_context());
     scr_mate.observe_iteration({4, 99'500, false, false, false, 10'000, 9'000, milliseconds{5}});
     scr_mate.observe_iteration({5, 99'500, false, false, false, 10'000, 9'000, milliseconds{8}});
     scr_mate.reconfigure(clock_limits(milliseconds{6'000}, milliseconds{0}),
-                         koi::Color::white, 100, kMoveOverheadMs, 100, warm_context());
+                         koi::Color::white, kMoveOverheadMs, 100, warm_context());
     require(scr_mate.should_stop_after_iteration() &&
                 !scr_mate.should_start_next_iteration(milliseconds{1}),
             "sudden-death scramble ponderhit with twice-confirmed depth-5 winning mate must exit at 0 ms");
 
     TimeManager scr_mate_floor(clock_limits(milliseconds{3'200}, milliseconds{0}),
-                               koi::Color::white, 100, kMoveOverheadMs, 100, warm_context());
+                               koi::Color::white, kMoveOverheadMs, 100, warm_context());
     scr_mate_floor.observe_iteration(
         {4, 99'500, false, false, false, 10'000, 9'000, milliseconds{3}});
     scr_mate_floor.observe_iteration(
@@ -2545,11 +2545,11 @@ void test_sudden_death_scramble_single_move_and_winning_mate_exit() {
 
     SearchLimits ponder_inc = clock_limits(milliseconds{6'000}, milliseconds{1'000});
     ponder_inc.ponder = true;
-    TimeManager inc_mate(ponder_inc, koi::Color::white, 100, kMoveOverheadMs, 100, warm_context());
+    TimeManager inc_mate(ponder_inc, koi::Color::white, kMoveOverheadMs, 100, warm_context());
     inc_mate.observe_iteration({4, 99'500, false, false, false, 10'000, 9'000, milliseconds{5}});
     inc_mate.observe_iteration({5, 99'500, false, false, false, 10'000, 9'000, milliseconds{8}});
     inc_mate.reconfigure(clock_limits(milliseconds{6'000}, milliseconds{1'000}),
-                         koi::Color::white, 100, kMoveOverheadMs, 100, warm_context());
+                         koi::Color::white, kMoveOverheadMs, 100, warm_context());
     require(!inc_mate.should_stop_after_iteration() &&
                 inc_mate.should_start_next_iteration(milliseconds{1}),
             "incremental ponderhit with depth-5 winning mate must retain depth>=6 instant-exit gate");

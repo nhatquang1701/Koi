@@ -21,8 +21,6 @@ void test_module_contracts() {
         const koi::module_api::SearchOptionsContract contract{};
         require(contract.hash_mb == native.hash_mb, "module hash_mb default drifted");
         require(contract.threads == native.threads, "module threads default drifted");
-        require(contract.speed_percent == native.speed_percent,
-                "module speed_percent default drifted");
         require(contract.multi_pv == native.multi_pv, "module multi_pv default drifted");
         require(contract.analyse_mode == native.analyse_mode,
                 "module analyse_mode default drifted");
