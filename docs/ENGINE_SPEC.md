@@ -533,9 +533,9 @@ can challenge alpha.
 
 | Property | Value / behaviour |
 | --- | --- |
-| Entry | 24 bytes exactly (`static_assert`): 64-bit key, int score, move, int16 eval (`-32768` = none), int8 depth, uint8 generation, uint8 generation age, bound, occupied, PV flag |
-| Cluster | 4 entries (96 bytes) |
-| Locks | Lockless XOR-verified 24-byte `AtomicSlot` entries (`key_tag = key ^ word1 ^ word2`); a hazard-pointer lease protects storage across non-blocking `try_set_size_mb` resizes with deferred reclamation; a session-scoped pin skips per-probe leases for the serial driver |
+| Entry | Public `TranspositionEntry` value struct is 24 bytes (`static_assert`); physical lockless `AtomicSlot` packs into 16 bytes (`static_assert`): 47-bit mixed key verification tag (with a 4-bit fast-reject slice in word 1), 21-bit signed score, 16-bit move, int16 eval (`-32768` = none), int8 depth, uint8 generation, uint8 clear epoch, 2-bit bound, occupied bit, PV bit |
+| Cluster | 4 entries, 64-byte cache-line aligned (64 bytes per cluster; 65,536 entries per MiB) |
+| Locks | Lockless XOR-verified 16-byte `AtomicSlot` entries (`word0 = (score21 \| tag43) ^ (word1 ^ rotl(word1, 21))`, rejecting 15/16 occupied misses from word 1 before reading word 0); a hazard-pointer lease protects storage across non-blocking `try_set_size_mb` resizes with deferred reclamation; a session-scoped pin skips per-probe leases for the serial driver |
 | Probe | Returns the entry normalized to the current ply for mate scores |
 | Store | Prefers empty slots, then replacement priority based on generation age, depth, bound, and deterministic key tie-break; does not overwrite a deeper entry or an equal-depth exact entry with a non-exact one |
 | Generations | `new_generation()` advances the 8-bit generation once per search (`1..255`); both `Clear Hash` and generation wraparound bump an 8-bit logical `clear_epoch` in O(1) without sweeping memory (sweeping slots only when `clear_epoch` wraps around from 255 to 0) |
@@ -624,7 +624,7 @@ unless another file is named.
 | `PawnHistorySize` | 32 × 1024 | same |
 | `ContinuationHistorySize` | 16 × 1024 | same |
 | `CorrectionEntryLimit` / `TotalLimit` | 192 / 192 | same |
-| TT entry size | 24 bytes | `transposition_table.hpp` |
+| TT physical slot / cluster size | 16 bytes / 64 bytes (4-way aligned; public `TranspositionEntry` 24 bytes) | `transposition_table.{hpp,cpp}` |
 
 ## 6. Time management
 

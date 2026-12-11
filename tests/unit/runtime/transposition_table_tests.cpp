@@ -104,9 +104,9 @@ void test_clear_invalidates_entries_and_resets_hashfull() {
     TranspositionTable table(1);
     const Move move = parse_move("e2e4");
 
-    // Writing far more keys than the one-megabyte table has clusters guarantees
+    // Writing far more keys than the one-megabyte table has slots guarantees
     // every sampled slot holds a current-epoch entry.
-    for (std::uint64_t key = 0; key < 65536; ++key) {
+    for (std::uint64_t key = 0; key < 131072; ++key) {
         table.store(key, 1, 0, TranspositionBound::exact, move);
     }
     require(table.hashfull_permill() == 1000,

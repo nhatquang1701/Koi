@@ -52,59 +52,133 @@ constexpr std::size_t kClusterSize = 4;
 // sampling cost independent of the configured Hash size.
 constexpr std::size_t kHashfullSampleSlots = 1000;
 
-// Lockless 24-byte slot backed by three atomic 64-bit words.  The first word
-// stores `key ^ word1 ^ word2` so a reader detects any torn concurrent write
-// across the three words without taking mutexes on probe or store.
+// Lockless 16-byte slot backed by two atomic 64-bit words.  Four slots form
+// one 64-byte cache-line-aligned cluster (one x86-64 cache line, two clusters
+// per 128-byte Apple Silicon cache line with zero straddling).
+//
+// word1 (stored verbatim):
+//   [0..15]  packed_eval  (int16_t)
+//   [16..23] packed_depth (int8_t)
+//   [24..31] generation   (uint8_t)
+//   [32..39] clear_epoch  (uint8_t)
+//   [40..55] packed_move  (uint16_t; 0xFFFF == Move::no_move())
+//   [56..57] bound        (2 bits: exact=0, lower=1, upper=2)
+//   [58]     occupied     (1 bit)
+//   [59]     pv           (1 bit)
+//   [60..63] tag4         (4-bit key-hash slice checked before reading word0)
+//
+// word0 (stored XORed with `w1 ^ rotl(w1, 21)` so any torn concurrent write
+// across any bit of word1 corrupts tag43):
+//   [0..20]  stored_score (signed 21-bit two's complement, [-1'048'576, +1'048'575])
+//   [21..63] tag43        (upper 43 bits of mixed 64-bit key hash)
 struct AtomicSlot {
-    std::atomic<std::uint64_t> key_tag{0};
+    std::atomic<std::uint64_t> word0{0};
     std::atomic<std::uint64_t> word1{0};
-    std::atomic<std::uint64_t> word2{0};
 };
 
-static_assert(sizeof(AtomicSlot) == sizeof(TranspositionEntry),
-              "AtomicSlot must preserve TranspositionEntry cache footprint");
+static_assert(sizeof(AtomicSlot) == 16,
+              "AtomicSlot must pack cleanly into 16 bytes");
 
-constexpr std::uint64_t kSlotOccupiedEpochMask = 0x00FF00FF00000000ULL;
+struct alignas(64) Cluster {
+    std::array<AtomicSlot, kClusterSize> slots{};
+};
+
+static_assert(sizeof(Cluster) == 64 && alignof(Cluster) == 64,
+              "Four-slot TT cluster must align to one 64-byte cache line");
+
+constexpr std::uint64_t kSlotOccupiedEpochMask =
+    (std::uint64_t{1} << 58U) | (std::uint64_t{0xFFU} << 32U);
+constexpr std::uint64_t kSlotTag4Mask = std::uint64_t{0xFULL} << 60U;
+constexpr std::uint64_t kSlotProbeCheckMask = kSlotOccupiedEpochMask | kSlotTag4Mask;
+constexpr std::uint64_t kWord0ScoreMask = (std::uint64_t{1} << 21U) - 1U;
+constexpr std::uint64_t kWord0Tag43Mask = ~kWord0ScoreMask;
+constexpr int kMinPackedScore = -(1 << 20);
+constexpr int kMaxPackedScore = (1 << 20) - 1;
+constexpr std::uint16_t kPackedNoMove = 0xFFFFU;
+
+[[nodiscard]] constexpr std::uint64_t mix_key_for_tag(std::uint64_t key) noexcept {
+    key = (key ^ (key >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+    key = (key ^ (key >> 27U)) * 0x94D049BB133111EBULL;
+    return key ^ (key >> 31U);
+}
 
 [[nodiscard]] constexpr std::uint64_t expected_slot_occupied_epoch(
     const std::uint8_t epoch) noexcept {
-    return (std::uint64_t{1} << 48U) | (static_cast<std::uint64_t>(epoch) << 32U);
+    return (std::uint64_t{1} << 58U) | (static_cast<std::uint64_t>(epoch) << 32U);
 }
 
-[[nodiscard]] std::uint64_t pack_word1(const int stored_score, const Move best_move) noexcept {
-    const std::uint32_t score_bits =
-        static_cast<std::uint32_t>(static_cast<std::int32_t>(stored_score));
-    const std::uint32_t move_bits = best_move.raw();
-    return static_cast<std::uint64_t>(score_bits) |
-        (static_cast<std::uint64_t>(move_bits) << 32U);
+[[nodiscard]] constexpr std::uint64_t key_tag4_bits(const std::uint64_t key_hash) noexcept {
+    return ((key_hash >> 17U) & 0xFULL) << 60U;
 }
 
-[[nodiscard]] std::uint64_t pack_word2(const std::int16_t packed_eval,
-                                       const std::int8_t packed_depth,
-                                       const std::uint8_t generation,
-                                       const std::uint8_t clear_epoch,
-                                       const TranspositionBound bound,
-                                       const bool pv) noexcept {
+[[nodiscard]] constexpr std::uint64_t key_tag43_bits(const std::uint64_t key_hash) noexcept {
+    return key_hash & kWord0Tag43Mask;
+}
+
+[[nodiscard]] constexpr std::uint64_t key_tag47_value(const std::uint64_t key_hash) noexcept {
+    return key_hash >> 17U;
+}
+
+[[nodiscard]] constexpr std::uint64_t slot_tag47_value(
+    const std::uint64_t w0_plain, const std::uint64_t w1) noexcept {
+    return ((w0_plain & kWord0Tag43Mask) >> 17U) | (w1 >> 60U);
+}
+
+[[nodiscard]] constexpr std::uint64_t xor_mask(const std::uint64_t w1) noexcept {
+    return w1 ^ std::rotl(w1, 21);
+}
+
+[[nodiscard]] constexpr std::uint16_t pack_move(const Move best_move) noexcept {
+    return best_move.is_no_move() ? kPackedNoMove :
+        static_cast<std::uint16_t>(best_move.raw() & 0x7FFFU);
+}
+
+[[nodiscard]] constexpr Move unpack_move(const std::uint16_t bits) noexcept {
+    return bits == kPackedNoMove ? Move::no_move() :
+        Move::from_raw(static_cast<std::uint32_t>(bits));
+}
+
+[[nodiscard]] constexpr std::uint64_t pack_word0(
+    const int stored_score, const std::uint64_t tag43_bits) noexcept {
+    const std::int32_t clamped = static_cast<std::int32_t>(
+        std::clamp(stored_score, kMinPackedScore, kMaxPackedScore));
+    return tag43_bits | (static_cast<std::uint64_t>(static_cast<std::uint32_t>(clamped)) &
+                         kWord0ScoreMask);
+}
+
+[[nodiscard]] constexpr int unpack_score(const std::uint64_t w0_plain) noexcept {
+    const std::uint32_t raw21 = static_cast<std::uint32_t>(w0_plain & kWord0ScoreMask);
+    return static_cast<int>(static_cast<std::int32_t>(raw21 << 11U) >> 11);
+}
+
+[[nodiscard]] constexpr std::uint64_t pack_word1(const std::int16_t packed_eval,
+                                                 const std::int8_t packed_depth,
+                                                 const std::uint8_t generation,
+                                                 const std::uint8_t clear_epoch,
+                                                 const Move best_move,
+                                                 const TranspositionBound bound,
+                                                 const bool pv,
+                                                 const std::uint64_t tag4_bits) noexcept {
     return static_cast<std::uint64_t>(static_cast<std::uint16_t>(packed_eval)) |
         (static_cast<std::uint64_t>(static_cast<std::uint8_t>(packed_depth)) << 16U) |
         (static_cast<std::uint64_t>(generation) << 24U) |
         (static_cast<std::uint64_t>(clear_epoch) << 32U) |
-        (static_cast<std::uint64_t>(static_cast<std::uint8_t>(bound)) << 40U) |
-        (std::uint64_t{1} << 48U) |
-        (static_cast<std::uint64_t>(pv ? 1U : 0U) << 56U);
+        (static_cast<std::uint64_t>(pack_move(best_move)) << 40U) |
+        ((static_cast<std::uint64_t>(static_cast<std::uint8_t>(bound)) & 0x3ULL) << 56U) |
+        (std::uint64_t{1} << 58U) |
+        (static_cast<std::uint64_t>(pv ? 1U : 0U) << 59U) |
+        tag4_bits;
 }
 
-void write_slot(AtomicSlot& slot, const std::uint64_t key, const std::uint64_t w1,
-                const std::uint64_t w2) noexcept {
-    slot.key_tag.store(key ^ w1 ^ w2, std::memory_order_relaxed);
+void write_slot(AtomicSlot& slot, const std::uint64_t w0_plain,
+                const std::uint64_t w1) noexcept {
+    slot.word0.store(w0_plain ^ xor_mask(w1), std::memory_order_relaxed);
     slot.word1.store(w1, std::memory_order_relaxed);
-    slot.word2.store(w2, std::memory_order_relaxed);
 }
 
 void clear_slot(AtomicSlot& slot) noexcept {
-    slot.key_tag.store(0, std::memory_order_relaxed);
+    slot.word0.store(0, std::memory_order_relaxed);
     slot.word1.store(0, std::memory_order_relaxed);
-    slot.word2.store(0, std::memory_order_relaxed);
 }
 
 int score_for_storage(int score, int ply) noexcept {
@@ -234,12 +308,10 @@ std::size_t u64_to_size(std::uint64_t value) noexcept {
 }
 
 [[nodiscard]] std::size_t rounded_size_mb(const std::size_t megabytes) noexcept {
-    const std::size_t requested_entries = std::max<std::size_t>(
-        kClusterSize, megabytes_to_bytes(megabytes) / sizeof(TranspositionEntry));
-    const std::size_t clusters = std::max<std::size_t>(1, requested_entries / kClusterSize);
-    const std::size_t total_entries = clusters * kClusterSize;
+    const std::size_t clusters = std::max<std::size_t>(
+        1, megabytes_to_bytes(megabytes) / sizeof(Cluster));
     return std::max<std::size_t>(
-        1, bytes_to_reported_megabytes(total_entries * sizeof(TranspositionEntry)));
+        1, bytes_to_reported_megabytes(clusters * sizeof(Cluster)));
 }
 
 // Process-wide pool of hazard slots.  A slot index is owned by a thread for
@@ -312,64 +384,66 @@ std::size_t TranspositionTable::register_thread_hazard_slot() noexcept {
 struct TranspositionTable::Storage {
     struct Segment {
         explicit Segment(std::size_t count, const HashAllocationFailureProvider& failure)
-            : entry_count(count) {
-            const std::size_t bytes = count * sizeof(TranspositionEntry);
+            : cluster_count(count) {
+            const std::size_t bytes = count * sizeof(Cluster);
             if (failure && failure(bytes)) {
                 throw std::bad_alloc();
             }
-            entries = std::make_unique<AtomicSlot[]>(count);
+            clusters = std::make_unique<Cluster[]>(count);
         }
 
-        std::unique_ptr<AtomicSlot[]> entries;
-        std::size_t entry_count = 0;
+        std::unique_ptr<Cluster[]> clusters;
+        std::size_t cluster_count = 0;
     };
 
     explicit Storage(std::size_t megabytes, const HashAllocationFailureProvider& failure)
-        : entries_per_segment(round_down_power_of_two(std::max<std::size_t>(
-              kClusterSize,
-              (kSegmentBytes / sizeof(TranspositionEntry)) / kClusterSize * kClusterSize))),
-          entries_per_segment_mask(entries_per_segment - 1),
-          segment_shift(std::countr_zero(entries_per_segment)) {
+        : clusters_per_segment(round_down_power_of_two(
+              std::max<std::size_t>(1, kSegmentBytes / sizeof(Cluster)))),
+          clusters_per_segment_mask(clusters_per_segment - 1),
+          cluster_segment_shift(std::countr_zero(clusters_per_segment)) {
         const std::size_t requested_bytes = megabytes_to_bytes(megabytes);
-        const std::size_t requested_entries = std::max<std::size_t>(
-            kClusterSize, requested_bytes / sizeof(TranspositionEntry));
-        cluster_count = std::max<std::size_t>(1, requested_entries / kClusterSize);
-        const std::size_t total_entries = cluster_count * kClusterSize;
+        cluster_count = std::max<std::size_t>(1, requested_bytes / sizeof(Cluster));
         const std::size_t segment_count =
-            (total_entries + entries_per_segment - 1) / entries_per_segment;
+            (cluster_count + clusters_per_segment - 1) / clusters_per_segment;
         segments.reserve(segment_count);
         segment_ptrs.reserve(segment_count);
-        std::size_t remaining = total_entries;
+        std::size_t remaining = cluster_count;
         for (std::size_t index = 0; index < segment_count; ++index) {
-            const std::size_t count = std::min(remaining, entries_per_segment);
+            const std::size_t count = std::min(remaining, clusters_per_segment);
             auto segment = std::make_unique<Segment>(count, failure);
-            segment_ptrs.push_back(segment->entries.get());
+            segment_ptrs.push_back(segment->clusters.get());
             segments.push_back(std::move(segment));
             remaining -= count;
         }
-        total_slot_count = total_entries;
-        allocated_bytes = total_entries * sizeof(TranspositionEntry);
+        total_slot_count = cluster_count * kClusterSize;
+        allocated_bytes = cluster_count * sizeof(Cluster);
         size_mb = std::max<std::size_t>(1, bytes_to_reported_megabytes(allocated_bytes));
     }
 
     [[nodiscard]] AtomicSlot& at(std::size_t slot) noexcept {
-        return segment_ptrs[slot >> segment_shift][slot & entries_per_segment_mask];
+        const std::size_t cluster = slot / kClusterSize;
+        return segment_ptrs[cluster >> cluster_segment_shift]
+                           [cluster & clusters_per_segment_mask]
+                               .slots[slot & (kClusterSize - 1U)];
     }
 
     [[nodiscard]] const AtomicSlot& at(std::size_t slot) const noexcept {
-        return segment_ptrs[slot >> segment_shift][slot & entries_per_segment_mask];
+        const std::size_t cluster = slot / kClusterSize;
+        return segment_ptrs[cluster >> cluster_segment_shift]
+                           [cluster & clusters_per_segment_mask]
+                               .slots[slot & (kClusterSize - 1U)];
     }
 
-    // Base entry of a cluster.  `entries_per_segment` is a multiple of
-    // `kClusterSize`, so a cluster never straddles a segment and this single
-    // resolution covers all kClusterSize entries; the probe/store hot loops
-    // call it once instead of once per entry through at().
     [[nodiscard]] AtomicSlot* cluster_base(std::size_t cluster) noexcept {
-        return &at(cluster * kClusterSize);
+        return segment_ptrs[cluster >> cluster_segment_shift]
+                           [cluster & clusters_per_segment_mask]
+                               .slots.data();
     }
 
     [[nodiscard]] const AtomicSlot* cluster_base(std::size_t cluster) const noexcept {
-        return &at(cluster * kClusterSize);
+        return segment_ptrs[cluster >> cluster_segment_shift]
+                           [cluster & clusters_per_segment_mask]
+                               .slots.data();
     }
 
     // Logically invalidates every entry in O(1) via `clear_epoch` and resets
@@ -382,8 +456,10 @@ struct TranspositionTable::Storage {
             // for concurrent probes, and any store racing behind the sweep is
             // invalidated on flip.
             for (const auto& segment : segments) {
-                for (std::size_t index = 0; index < segment->entry_count; ++index) {
-                    clear_slot(segment->entries[index]);
+                for (std::size_t cluster = 0; cluster < segment->cluster_count; ++cluster) {
+                    for (AtomicSlot& slot : segment->clusters[cluster].slots) {
+                        clear_slot(slot);
+                    }
                 }
             }
             clear_epoch.store(0, std::memory_order_release);
@@ -395,10 +471,10 @@ struct TranspositionTable::Storage {
     }
 
     std::vector<std::unique_ptr<Segment>> segments;
-    std::vector<AtomicSlot*> segment_ptrs;
-    const std::size_t entries_per_segment;
-    const std::size_t entries_per_segment_mask;
-    const std::size_t segment_shift;
+    std::vector<Cluster*> segment_ptrs;
+    const std::size_t clusters_per_segment;
+    const std::size_t clusters_per_segment_mask;
+    const std::size_t cluster_segment_shift;
     std::size_t allocated_bytes = 0;
     std::size_t total_slot_count = 0;
     std::size_t cluster_count = 0;
@@ -671,8 +747,8 @@ std::size_t TranspositionTable::hashfull_permill() const noexcept {
         // Evenly spaced samples cover the whole allocation; the old
         // stride-and-stop loop never reached the tail of small tables.
         const std::size_t slot = sampled * storage->total_slot_count / sample_slots;
-        const std::uint64_t w2 = storage->at(slot).word2.load(std::memory_order_relaxed);
-        if ((w2 & kSlotOccupiedEpochMask) == expected_occupied_epoch) {
+        const std::uint64_t w1 = storage->at(slot).word1.load(std::memory_order_relaxed);
+        if ((w1 & kSlotOccupiedEpochMask) == expected_occupied_epoch) {
             ++used;
         }
     }
@@ -722,79 +798,83 @@ void TranspositionTable::store_storage(Storage* storage, std::uint64_t key, int 
     const std::uint8_t gen = storage->generation.load(std::memory_order_relaxed);
     const std::uint8_t epoch = storage->clear_epoch.load(std::memory_order_relaxed);
     const std::uint64_t expected_occupied_epoch = expected_slot_occupied_epoch(epoch);
+    const std::uint64_t key_hash = mix_key_for_tag(key);
+    const std::uint64_t tag4_bits = key_tag4_bits(key_hash);
+    const std::uint64_t tag43_bits = key_tag43_bits(key_hash);
+    const std::uint64_t tag47 = key_tag47_value(key_hash);
     const std::size_t cluster = cluster_index(key, storage->cluster_count);
     AtomicSlot* const cluster_entries = storage->cluster_base(cluster);
 
     const std::size_t offset_start = static_cast<std::size_t>(key) & (kClusterSize - 1U);
     std::size_t empty_offset = kClusterSize;
     std::size_t replacement_offset = 0;
-    std::uint64_t replacement_key = 0;
+    std::uint64_t replacement_tag = 0;
     std::int8_t replacement_depth = 0;
     std::uint8_t replacement_generation = 0;
     std::uint32_t replacement_priority = std::numeric_limits<std::uint32_t>::max();
     for (std::size_t step = 0; step < kClusterSize; ++step) {
         const std::size_t offset = (offset_start + step) & (kClusterSize - 1U);
         const AtomicSlot& slot = cluster_entries[offset];
-        const std::uint64_t w2 = slot.word2.load(std::memory_order_relaxed);
-        const bool valid = (w2 & kSlotOccupiedEpochMask) == expected_occupied_epoch;
+        const std::uint64_t w1 = slot.word1.load(std::memory_order_relaxed);
+        const bool valid = (w1 & kSlotOccupiedEpochMask) == expected_occupied_epoch;
         if (!valid) {
             if (empty_offset == kClusterSize) {
                 empty_offset = offset;
             }
             continue;
         }
-        const std::uint64_t tag = slot.key_tag.load(std::memory_order_relaxed);
-        const std::uint64_t w1 = slot.word1.load(std::memory_order_relaxed);
-        const std::uint64_t slot_key = tag ^ w1 ^ w2;
-        if (slot_key == key) {
+        const std::uint64_t w0_plain =
+            slot.word0.load(std::memory_order_relaxed) ^ xor_mask(w1);
+        if ((w1 & kSlotTag4Mask) == tag4_bits && (w0_plain & kWord0Tag43Mask) == tag43_bits) {
             const std::int8_t slot_depth =
-                static_cast<std::int8_t>(static_cast<std::uint8_t>(w2 >> 16U));
+                static_cast<std::int8_t>(static_cast<std::uint8_t>(w1 >> 16U));
             const bool keeps_deeper_entry = slot_depth > depth;
             bool keeps_equal_exact_entry = false;
             if (!keeps_deeper_entry && slot_depth == depth &&
                 bound != TranspositionBound::exact) {
-                const std::uint8_t bound_raw = static_cast<std::uint8_t>(w2 >> 40U);
+                const std::uint8_t bound_raw = static_cast<std::uint8_t>((w1 >> 56U) & 0x3ULL);
                 keeps_equal_exact_entry =
                     bound_raw <= static_cast<std::uint8_t>(TranspositionBound::upper) &&
                     static_cast<TranspositionBound>(bound_raw) == TranspositionBound::exact;
             }
             if (keeps_deeper_entry || keeps_equal_exact_entry) {
-                const std::uint8_t slot_gen = static_cast<std::uint8_t>(w2 >> 24U);
+                const std::uint8_t slot_gen = static_cast<std::uint8_t>(w1 >> 24U);
                 if (slot_gen != gen) {
-                    const std::uint64_t refreshed_w2 =
-                        (w2 & ~(std::uint64_t{0xFFU} << 24U)) |
+                    const std::uint64_t refreshed_w1 =
+                        (w1 & ~(std::uint64_t{0xFFU} << 24U)) |
                         (static_cast<std::uint64_t>(gen) << 24U);
-                    write_slot(cluster_entries[offset], key, w1, refreshed_w2);
+                    write_slot(cluster_entries[offset], w0_plain, refreshed_w1);
                 }
                 return;
             }
-            const std::uint64_t new_w1 = pack_word1(score_for_storage(score, ply), best_move);
-            const std::uint64_t new_w2 = pack_word2(
-                pack_eval(eval), pack_depth(depth), gen, epoch, bound, pv);
-            write_slot(cluster_entries[offset], key, new_w1, new_w2);
+            const std::uint64_t new_w0 = pack_word0(score_for_storage(score, ply), tag43_bits);
+            const std::uint64_t new_w1 = pack_word1(
+                pack_eval(eval), pack_depth(depth), gen, epoch, best_move, bound, pv, tag4_bits);
+            write_slot(cluster_entries[offset], new_w0, new_w1);
             return;
         }
 
         if (empty_offset != kClusterSize) {
             continue;
         }
-        // Prefer stale generations, then shallow entries.  The final key
+        // Prefer stale generations, then shallow entries.  The final tag
         // component makes replacement deterministic when all other signals tie.
-        const std::uint8_t slot_gen = static_cast<std::uint8_t>(w2 >> 24U);
+        const std::uint8_t slot_gen = static_cast<std::uint8_t>(w1 >> 24U);
         const std::int8_t slot_depth =
-            static_cast<std::int8_t>(static_cast<std::uint8_t>(w2 >> 16U));
+            static_cast<std::int8_t>(static_cast<std::uint8_t>(w1 >> 16U));
+        const std::uint64_t slot_tag = slot_tag47_value(w0_plain, w1);
         const std::uint32_t age_rank = (slot_gen == gen) ? 1U : 0U;
         const std::uint32_t depth_rank =
             slot_depth > 0 ? static_cast<std::uint32_t>(slot_depth) : 0U;
         const std::uint32_t priority = (age_rank << 24U) |
             (depth_rank << 8U) |
-            (static_cast<std::uint32_t>(slot_key) & 0xFFU);
+            (static_cast<std::uint32_t>(slot_tag) & 0xFFU);
         if (priority < replacement_priority) {
             replacement_priority = priority;
             replacement_offset = offset;
             replacement_generation = slot_gen;
             replacement_depth = slot_depth;
-            replacement_key = slot_key;
+            replacement_tag = slot_tag;
         }
     }
 
@@ -804,15 +884,15 @@ void TranspositionTable::store_storage(Storage* storage, std::uint64_t key, int 
         const bool older_generation = replacement_generation != gen;
         const bool deeper = depth > replacement_depth;
         const bool deterministic_tie_break =
-            depth == replacement_depth && key < replacement_key;
+            depth == replacement_depth && tag47 < replacement_tag;
         if (!older_generation && !deeper && !deterministic_tie_break) {
             return;
         }
     }
-    const std::uint64_t new_w1 = pack_word1(score_for_storage(score, ply), best_move);
-    const std::uint64_t new_w2 = pack_word2(
-        pack_eval(eval), pack_depth(depth), gen, epoch, bound, pv);
-    write_slot(cluster_entries[target_offset], key, new_w1, new_w2);
+    const std::uint64_t new_w0 = pack_word0(score_for_storage(score, ply), tag43_bits);
+    const std::uint64_t new_w1 = pack_word1(
+        pack_eval(eval), pack_depth(depth), gen, epoch, best_move, bound, pv, tag4_bits);
+    write_slot(cluster_entries[target_offset], new_w0, new_w1);
 }
 
 void TranspositionTable::store_exclusive(Storage* storage, std::uint64_t key, int depth,
@@ -851,7 +931,10 @@ std::optional<TranspositionEntry> TranspositionTable::probe_storage(
     }
 
     const std::uint8_t epoch = storage->clear_epoch.load(std::memory_order_relaxed);
-    const std::uint64_t expected_occupied_epoch = expected_slot_occupied_epoch(epoch);
+    const std::uint64_t key_hash = mix_key_for_tag(key);
+    const std::uint64_t expected_probe = expected_slot_occupied_epoch(epoch) |
+        key_tag4_bits(key_hash);
+    const std::uint64_t expected_tag43 = key_tag43_bits(key_hash);
     const std::size_t cluster = cluster_index(key, storage->cluster_count);
     const AtomicSlot* const cluster_entries = storage->cluster_base(cluster);
 
@@ -859,33 +942,31 @@ std::optional<TranspositionEntry> TranspositionTable::probe_storage(
     for (std::size_t step = 0; step < kClusterSize; ++step) {
         const std::size_t offset = (offset_start + step) & (kClusterSize - 1U);
         const AtomicSlot& slot = cluster_entries[offset];
-        const std::uint64_t w2 = slot.word2.load(std::memory_order_relaxed);
-        if ((w2 & kSlotOccupiedEpochMask) != expected_occupied_epoch) {
+        const std::uint64_t w1 = slot.word1.load(std::memory_order_relaxed);
+        if ((w1 & kSlotProbeCheckMask) != expected_probe) {
             continue;
         }
-        const std::uint64_t tag = slot.key_tag.load(std::memory_order_relaxed);
-        const std::uint64_t w1 = slot.word1.load(std::memory_order_relaxed);
-        if ((tag ^ w1 ^ w2) != key) {
+        const std::uint64_t w0_plain =
+            slot.word0.load(std::memory_order_relaxed) ^ xor_mask(w1);
+        if ((w0_plain & kWord0Tag43Mask) != expected_tag43) {
             continue;
         }
         const std::uint8_t gen = storage->generation.load(std::memory_order_relaxed);
         TranspositionEntry result;
         result.key = key;
-        const int raw_score = static_cast<int>(
-            static_cast<std::int32_t>(static_cast<std::uint32_t>(w1 & 0xFFFFFFFFULL)));
-        result.score = score_for_probe(raw_score, ply);
-        result.best_move = Move::from_raw(static_cast<std::uint32_t>(w1 >> 32U));
-        result.eval = static_cast<std::int16_t>(static_cast<std::uint16_t>(w2 & 0xFFFFULL));
-        result.depth = static_cast<std::int8_t>(static_cast<std::uint8_t>((w2 >> 16U) & 0xFFU));
-        const std::uint8_t slot_gen = static_cast<std::uint8_t>((w2 >> 24U) & 0xFFU);
+        result.score = score_for_probe(unpack_score(w0_plain), ply);
+        result.best_move = unpack_move(static_cast<std::uint16_t>((w1 >> 40U) & 0xFFFFULL));
+        result.eval = static_cast<std::int16_t>(static_cast<std::uint16_t>(w1 & 0xFFFFULL));
+        result.depth = static_cast<std::int8_t>(static_cast<std::uint8_t>((w1 >> 16U) & 0xFFULL));
+        const std::uint8_t slot_gen = static_cast<std::uint8_t>((w1 >> 24U) & 0xFFULL);
         result.generation = slot_gen;
         result.generation_age = static_cast<std::uint8_t>(gen - slot_gen);
-        const std::uint8_t bound_raw = static_cast<std::uint8_t>((w2 >> 40U) & 0xFFU);
+        const std::uint8_t bound_raw = static_cast<std::uint8_t>((w1 >> 56U) & 0x3ULL);
         result.bound = bound_raw <= static_cast<std::uint8_t>(TranspositionBound::upper) ?
             static_cast<TranspositionBound>(bound_raw) :
             TranspositionBound::exact;
         result.occupied = true;
-        result.pv = ((w2 >> 56U) & 0xFFU) != 0U;
+        result.pv = ((w1 >> 59U) & 0x1ULL) != 0U;
         return result;
     }
     return std::nullopt;
@@ -922,8 +1003,7 @@ void TranspositionTable::prefetch_storage(const Storage* storage, std::uint64_t 
         return;
     }
     const std::size_t cluster = cluster_index(key, storage->cluster_count);
-    const std::size_t offset_start = static_cast<std::size_t>(key) & (kClusterSize - 1U);
-    KOI_TT_PREFETCH(storage->cluster_base(cluster) + offset_start);
+    KOI_TT_PREFETCH(storage->cluster_base(cluster));
 }
 
 void TranspositionTable::prefetch(std::uint64_t key) const noexcept {

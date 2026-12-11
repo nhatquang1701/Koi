@@ -52,7 +52,8 @@ struct TranspositionEntry {
     // Unadjusted static evaluation from the side to move's perspective, or
     // kNoEvaluation when the entry was stored without one.  Search reuses it
     // to skip evaluate() on a transposition hit.  Field order and widths keep
-    // the entry at 24 bytes, so a four-entry cluster spans 96 bytes.
+    // this public value struct at 24 bytes; physical table slots pack into
+    // 16 bytes inside 64-byte cache-line-aligned four-entry clusters.
     std::int16_t eval = kNoEvaluation;
     std::int8_t depth = 0;
     // Replacement epoch and probe-time age.  These have nothing to do with
