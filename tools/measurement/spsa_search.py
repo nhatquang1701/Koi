@@ -105,22 +105,16 @@ DEFAULT_PARAMETERS = (
         200, 128, 320, 16,
     ),
     Parameter(
-        "lmr_step_one_depth",
+        "lmr_base_offset_hundredths",
         "src/koi/detail/search_constants.hpp",
-        r"kLmrStepOneDepth = (\d+)",
-        7, 5, 10, 1,
+        r"kLmrBaseOffsetHundredths = (\d+)",
+        50, 10, 120, 10,
     ),
     Parameter(
-        "lmr_step_two_depth",
+        "lmr_base_divisor_hundredths",
         "src/koi/detail/search_constants.hpp",
-        r"kLmrStepTwoDepth = (\d+)",
-        11, 8, 15, 1,
-    ),
-    Parameter(
-        "lmr_step_three_depth",
-        "src/koi/detail/search_constants.hpp",
-        r"kLmrStepThreeDepth = (\d+)",
-        16, 12, 22, 1,
+        r"kLmrBaseDivisorHundredths = (\d+)",
+        235, 160, 320, 15,
     ),
 )
 

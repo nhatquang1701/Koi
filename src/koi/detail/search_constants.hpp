@@ -93,12 +93,9 @@ inline constexpr int kQuietFutilityDepthMargin = 60;
 // -----------------------------------------------------------------------------
 // Late move reductions, late move pruning & hindsight depth adjustment
 // -----------------------------------------------------------------------------
-inline constexpr int kLmrStepOneDepth = 7;
-inline constexpr int kLmrStepOneMove = 7;
-inline constexpr int kLmrStepTwoDepth = 11;
-inline constexpr int kLmrStepTwoMove = 14;
-inline constexpr int kLmrStepThreeDepth = 16;
-inline constexpr int kLmrStepThreeMove = 24;
+// Compile-time logarithmic LMR base table: floor(offset/100 + ln(d)*ln(m)/(divisor/100)).
+inline constexpr int kLmrBaseOffsetHundredths = 50;
+inline constexpr int kLmrBaseDivisorHundredths = 235;
 inline constexpr int kLmrHistoryStepThreshold = 512;
 // History scores are read raw (not zero-centred) on the fixed 16,384 scale.
 inline constexpr int kHighHistoryLmrExclusionThreshold = 4'096;

@@ -116,6 +116,21 @@ void test_late_move_policy_owns_gating_history_and_reduction() {
     require(deep.candidate && deep.reduction == 3 && deep.reduced,
             "deep late moves must receive the configured depth/move reduction");
 
+    for (std::size_t d = 1; d < 64U; ++d) {
+        for (std::size_t m = 1; m < 64U; ++m) {
+            const auto entry = koi::detail::kLmrBaseTable[d][m];
+            require(entry <= 16U, "LMR base table entries must remain within [0, 16]");
+            if (d > 1U) {
+                require(entry >= koi::detail::kLmrBaseTable[d - 1U][m],
+                        "LMR base table must be non-decreasing in depth");
+            }
+            if (m > 1U) {
+                require(entry >= koi::detail::kLmrBaseTable[d][m - 1U],
+                        "LMR base table must be non-decreasing in move number");
+            }
+        }
+    }
+
     const auto high_history_gate = koi::detail::SearchPolicy::late_move_gate(
         8, 4, koi::detail::kHighHistoryLmrExclusionThreshold, 0,
         false, false, false, false, false, false, false);

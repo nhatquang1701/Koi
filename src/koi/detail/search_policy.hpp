@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 
@@ -61,6 +62,43 @@ struct AspirationState {
     int retries = 0;
     bool active = false;
 };
+
+[[nodiscard]] constexpr double lmr_constexpr_ln(double x) noexcept {
+    constexpr double kLn2 = 0.693147180559945309417;
+    int exp2 = 0;
+    while (x > 1.4142135623730951) {
+        x *= 0.5;
+        ++exp2;
+    }
+    while (x < 0.7071067811865475) {
+        x *= 2.0;
+        --exp2;
+    }
+    const double t = (x - 1.0) / (x + 1.0);
+    const double t2 = t * t;
+    double term = t;
+    double sum = t;
+    for (int k = 3; k <= 13; k += 2) {
+        term *= t2;
+        sum += term / static_cast<double>(k);
+    }
+    return 2.0 * sum + static_cast<double>(exp2) * kLn2;
+}
+
+inline constexpr std::array<std::array<std::uint8_t, 64>, 64> kLmrBaseTable = []() constexpr {
+    constexpr double kOffset = static_cast<double>(kLmrBaseOffsetHundredths) / 100.0;
+    constexpr double kDivisor = static_cast<double>(kLmrBaseDivisorHundredths) / 100.0;
+    std::array<std::array<std::uint8_t, 64>, 64> table{};
+    for (std::size_t d = 1; d < 64U; ++d) {
+        const double ld = lmr_constexpr_ln(static_cast<double>(d));
+        for (std::size_t m = 1; m < 64U; ++m) {
+            const double lm = lmr_constexpr_ln(static_cast<double>(m));
+            const int r = static_cast<int>(kOffset + (ld * lm) / kDivisor);
+            table[d][m] = static_cast<std::uint8_t>(std::clamp(r, 0, 16));
+        }
+    }
+    return table;
+}();
 
 // SearchPolicy centralizes scalar pruning, reduction, and extension gates.
 // It has no position access, mutable state, allocation, or statistics side effects.
@@ -140,16 +178,12 @@ public:
             return LateMoveDecision{false, false, 0, false};
         }
 
-        int reduction = capture ? 0 : 1;
-        if (depth >= kLmrStepOneDepth && move_number >= kLmrStepOneMove) {
-            ++reduction;
-        }
-        if (depth >= kLmrStepTwoDepth && move_number >= kLmrStepTwoMove) {
-            ++reduction;
-        }
-        if (depth >= kLmrStepThreeDepth && move_number >= kLmrStepThreeMove) {
-            ++reduction;
-        }
+        const int clamped_depth = std::clamp(depth, 1, 63);
+        const int clamped_move = std::clamp(move_number, 1, 63);
+        const int base = static_cast<int>(
+            kLmrBaseTable[static_cast<std::size_t>(clamped_depth)]
+                         [static_cast<std::size_t>(clamped_move)]);
+        int reduction = capture ? std::max(0, base - 1) : base;
         if (cut_node) {
             ++reduction;
         }

@@ -565,7 +565,7 @@ unless another file is named.
 | Negative singular extension | Disabled (no depth reduction when alternatives are not singular) |
 | Check extension | Checked node, depth < 64, not a short timed root, extension budget remaining: +1 ply, maximum 2 per path |
 | Quiet-forcing extension | A quiet non-checking move with a direct forcing target gets +1 ply (`quiet_move_is_forcing`); root forcing extensions are limited to depth-1/short-fallback diagnostics |
-| LMR | Candidate: move number ≥ 2, depth ≥ 3, not root pawn move, not checked, not giving check, no promotion, not TT, not killer. Base reduction 0 for captures, 1 for quiets, plus depth/move-number bands at (7,7), (11,14), (16,24), plus cut node, minus TT-PV, plus non-improving, minus PV, plus no TT move, plus next-cutoff-count >1/>2 (or plus prior fail-high when ≤ 1), plus history/continuation < -512, minus continuation > 512, plus capture history < -512, minus capture with capture history > 512. Clamped to `[0, full child depth]`; high history ≥ 4,096 (`kHighHistoryLmrExclusionThreshold`) is excluded; root (`ply == 0`) quiets with king-zone pressure or quiet-forcing features are not reduced, while interior (`ply > 0`) quiets rely on check state, history, and node context without per-move attack-map extraction. A reduced fail-high is re-searched at full depth |
+| LMR | Candidate: move number ≥ 2, depth ≥ 3, not root pawn move, not checked, not giving check, no promotion, not TT, not killer. Base reduction from compile-time `kLmrBaseTable[clamp(d,1,63)][clamp(m,1,63)] = clamp(floor(0.50 + ln(d)*ln(m)/2.35), 0, 16)` for quiets (`max(0, base - 1)` for captures), plus cut node, minus TT-PV, plus non-improving, minus PV, plus no TT move, plus next-cutoff-count >1/>2 (or plus prior fail-high when ≤ 1), plus history/continuation < -512, minus continuation > 512, plus capture history < -512, minus capture with capture history > 512. Clamped to `[0, full child depth]`; high history ≥ 4,096 (`kHighHistoryLmrExclusionThreshold`) is excluded; root (`ply == 0`) quiets with king-zone pressure or quiet-forcing features are not reduced, while interior (`ply > 0`) quiets rely on check state, history, and node context without per-move attack-map extraction. A reduced fail-high is re-searched at full depth |
 | Quiet futility | Phase-rich non-PV quiet node, `static_eval + 80 + 60*depth <= alpha` |
 | Child futility | Non-PV, not checked, not tactical, move number > 0, quiet, reduced depth < 12, `static_eval + 96 + 71*lmr_depth <= alpha` |
 | Capture futility | Non-PV, not checked, non-repetition, capture, not TT, `lmr_depth < 8`, `static_eval + 234 + 247*lmr_depth + captured_value + capture_history/32 <= alpha` |
@@ -1238,10 +1238,10 @@ name and version while the tag is the version alone.
   driver, both with exact node accounting.
 - **Interior Syzygy probing is experimental and unvalidated.** It is off by
   default, only decisive WDL results apply, and no tablebase assets are bundled.
-- **LMR is rule-based, not a precomputed reduction table.** Reductions come from
-  the move-number/depth bands and adjustment classes in
-  `SearchPolicy::dynamic_late_move`; any documentation that describes a "LMR
-  table" is inaccurate for this tree.
+- **LMR uses a compile-time logarithmic base table plus rule adjustments.** Base
+  reductions come from `kLmrBaseTable` (`floor(0.50 + ln(d)*ln(m)/2.35)` for
+  quiets, `max(0, base - 1)` for captures) refined by the contextual and history
+  adjustments in `SearchPolicy::dynamic_late_move`.
 - **Platform feature gaps:** macOS arm64 ships no AVX2/AVX-512 siblings, uses
   vectorized NEON fused inference for v4, v9, v10, v11, v12, and v13 and scalar NNUE for legacy
   formats, disables named modules in the documented build, cannot use the
