@@ -2305,7 +2305,6 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                 std::min(depth + 3, kMaximumSearchDepth - 1));
             const int child_depth = reduced ?
                 std::max(0, authoritative_child_depth - reduction) : authoritative_child_depth;
-            const bool child_depth_reduced_by_extension = extension_depth < 0;
             if (reduced) {
                 ++stats.lmr_reductions;
             }
@@ -2355,14 +2354,6 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             // consume it. Pruned candidates never enter negamax/qsearch and
             // therefore must not leak their reduction into the next sibling.
             frame.reduction = reduced ? reduction : 0;
-            if (child_depth_reduced_by_extension) {
-                // A negative singular extension deliberately searches this
-                // move below the node's nominal child depth. It remains a
-                // useful ordering probe, but an exact/upper TT result for the
-                // parent would overstate the depth unless every child was
-                // searched authoritatively.
-                inexact_child_search = true;
-            }
             PrincipalVariation& child_pv = move_loop_slot.child_pv;
             child_pv.clear();
             int score = 0;
@@ -2456,8 +2447,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             if (reduced && !reduced_child_verified) {
                 inexact_child_search = true;
             }
-            const bool child_nominal_depth_complete = !child_depth_reduced_by_extension &&
-                (!reduced || reduced_child_verified);
+            const bool child_nominal_depth_complete = !reduced || reduced_child_verified;
             const bool child_selective_upper = child_nominal_depth_complete &&
                 child_selective_bound && child_lower_bound;
             if (child_selective_bound) {

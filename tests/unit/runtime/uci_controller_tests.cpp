@@ -65,9 +65,13 @@ void test_network_overhead_estimator_tracks_gui_latency() {
     // Keep the largest recent observation.
     require(derive_network_overhead_ms(60'000, 0, 1'000, 58'700, 200) == 300,
             "a larger stall must dominate the estimate");
-    // Clock rounding/noise must not move it, and a negative delta must decay.
-    require(derive_network_overhead_ms(60'000, 0, 1'000, 58'990, 200) == 200,
-            "sub-25 ms clock noise must be ignored");
+    // Clock rounding/noise must not invent overhead from zero, sustained low
+    // latency must decay monotonically (even below 300 ms), and a negative
+    // delta must decay.
+    require(derive_network_overhead_ms(60'000, 0, 1'000, 58'990, 0) == 0,
+            "sub-25 ms clock noise must not invent overhead");
+    require(derive_network_overhead_ms(60'000, 0, 1'000, 58'990, 200) == 177,
+            "sustained sub-25 ms latency must decay a 200 ms spike monotonically");
     require(derive_network_overhead_ms(60'000, 0, 1'000, 59'500, 200) == 175,
             "a negative delta must decay the estimate");
     // Increment is refunded before the latency estimate.
@@ -82,6 +86,22 @@ void test_network_overhead_estimator_tracks_gui_latency() {
             "sustained low latency after a transient lag spike must decay gradually");
     require(derive_network_overhead_ms(60'000, 0, 1'000, 58'990, 1'200) == 1'052,
             "sub-noise-floor positive RTT after a transient lag spike must decay gradually");
+    // A transient <300 ms spike must recover under repeated clean moves instead
+    // of plateauing forever, and the estimator must stay monotone in observed lag.
+    std::uint32_t recovering = 295;
+    for (int move = 0; move < 25; ++move) {
+        recovering = derive_network_overhead_ms(60'000, 0, 1'000, 58'990, recovering);
+    }
+    require(recovering <= 30,
+            "a transient 295 ms spike must recover near the noise floor on clean moves");
+    std::uint32_t prev_out = 0;
+    for (std::int64_t excess : {0, 1, 10, 24, 25, 50, 100, 101, 150, 200, 300}) {
+        const std::uint32_t out =
+            derive_network_overhead_ms(60'000, 0, 1'000, 59'000 - excess, 200);
+        require(out >= prev_out,
+                "derived overhead must be monotonically non-decreasing in observed latency");
+        prev_out = out;
+    }
     // Extreme INT64_MAX clocks must never trigger signed overflow UB.
     constexpr std::int64_t kMaxMs = std::numeric_limits<std::int64_t>::max();
     require(derive_network_overhead_ms(kMaxMs, 1'000, 500, kMaxMs, 0) == 500,

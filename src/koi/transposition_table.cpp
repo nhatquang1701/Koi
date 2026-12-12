@@ -823,52 +823,63 @@ void TranspositionTable::store_storage(Storage* storage, std::uint64_t key, int 
             }
             continue;
         }
-        const std::uint64_t w0_plain =
-            slot.word0.load(std::memory_order_relaxed) ^ xor_mask(w1);
-        if ((w1 & kSlotTag4Mask) == tag4_bits && (w0_plain & kWord0Tag43Mask) == tag43_bits) {
-            const std::int8_t slot_depth =
-                static_cast<std::int8_t>(static_cast<std::uint8_t>(w1 >> 16U));
-            const bool keeps_deeper_entry = slot_depth > depth;
-            bool keeps_equal_exact_entry = false;
-            if (!keeps_deeper_entry && slot_depth == depth &&
-                bound != TranspositionBound::exact) {
-                const std::uint8_t bound_raw = static_cast<std::uint8_t>((w1 >> 56U) & 0x3ULL);
-                keeps_equal_exact_entry =
-                    bound_raw <= static_cast<std::uint8_t>(TranspositionBound::upper) &&
-                    static_cast<TranspositionBound>(bound_raw) == TranspositionBound::exact;
-            }
-            if (keeps_deeper_entry || keeps_equal_exact_entry) {
-                const std::uint8_t slot_gen = static_cast<std::uint8_t>(w1 >> 24U);
-                if (slot_gen != gen) {
-                    const std::uint64_t refreshed_w1 =
-                        (w1 & ~(std::uint64_t{0xFFU} << 24U)) |
-                        (static_cast<std::uint64_t>(gen) << 24U);
-                    write_slot(cluster_entries[offset], w0_plain, refreshed_w1);
+        const bool tag4_match = (w1 & kSlotTag4Mask) == tag4_bits;
+        std::uint64_t w0_plain = 0;
+        bool w0_loaded = false;
+        if (tag4_match) {
+            w0_plain = slot.word0.load(std::memory_order_relaxed) ^ xor_mask(w1);
+            w0_loaded = true;
+            if ((w0_plain & kWord0Tag43Mask) == tag43_bits) {
+                const std::int8_t slot_depth =
+                    static_cast<std::int8_t>(static_cast<std::uint8_t>(w1 >> 16U));
+                const bool keeps_deeper_entry = slot_depth > depth;
+                bool keeps_equal_exact_entry = false;
+                if (!keeps_deeper_entry && slot_depth == depth &&
+                    bound != TranspositionBound::exact) {
+                    const std::uint8_t bound_raw = static_cast<std::uint8_t>((w1 >> 56U) & 0x3ULL);
+                    keeps_equal_exact_entry =
+                        bound_raw <= static_cast<std::uint8_t>(TranspositionBound::upper) &&
+                        static_cast<TranspositionBound>(bound_raw) == TranspositionBound::exact;
                 }
+                if (keeps_deeper_entry || keeps_equal_exact_entry) {
+                    const std::uint8_t slot_gen = static_cast<std::uint8_t>(w1 >> 24U);
+                    if (slot_gen != gen) {
+                        const std::uint64_t refreshed_w1 =
+                            (w1 & ~(std::uint64_t{0xFFU} << 24U)) |
+                            (static_cast<std::uint64_t>(gen) << 24U);
+                        write_slot(cluster_entries[offset], w0_plain, refreshed_w1);
+                    }
+                    return;
+                }
+                const std::uint64_t new_w0 = pack_word0(score_for_storage(score, ply), tag43_bits);
+                const std::uint64_t new_w1 = pack_word1(
+                    pack_eval(eval), pack_depth(depth), gen, epoch, best_move, bound, pv, tag4_bits);
+                write_slot(cluster_entries[offset], new_w0, new_w1);
                 return;
             }
-            const std::uint64_t new_w0 = pack_word0(score_for_storage(score, ply), tag43_bits);
-            const std::uint64_t new_w1 = pack_word1(
-                pack_eval(eval), pack_depth(depth), gen, epoch, best_move, bound, pv, tag4_bits);
-            write_slot(cluster_entries[offset], new_w0, new_w1);
-            return;
         }
 
         if (empty_offset != kClusterSize) {
             continue;
         }
-        // Prefer stale generations, then shallow entries.  The final tag
-        // component makes replacement deterministic when all other signals tie.
+        // Prefer stale generations, then shallow entries.  Only load and decode
+        // word0 when (age_rank, depth_rank) can beat or tie the current victim.
         const std::uint8_t slot_gen = static_cast<std::uint8_t>(w1 >> 24U);
         const std::int8_t slot_depth =
             static_cast<std::int8_t>(static_cast<std::uint8_t>(w1 >> 16U));
-        const std::uint64_t slot_tag = slot_tag47_value(w0_plain, w1);
         const std::uint32_t age_rank = (slot_gen == gen) ? 1U : 0U;
         const std::uint32_t depth_rank =
             slot_depth > 0 ? static_cast<std::uint32_t>(slot_depth) : 0U;
-        const std::uint32_t priority = (age_rank << 24U) |
-            (depth_rank << 8U) |
-            (static_cast<std::uint32_t>(slot_tag) & 0xFFU);
+        const std::uint32_t base_priority = (age_rank << 24U) | (depth_rank << 8U);
+        if (base_priority > (replacement_priority & ~std::uint32_t{0xFFU})) {
+            continue;
+        }
+        if (!w0_loaded) {
+            w0_plain = slot.word0.load(std::memory_order_relaxed) ^ xor_mask(w1);
+        }
+        const std::uint64_t slot_tag = slot_tag47_value(w0_plain, w1);
+        const std::uint32_t priority =
+            base_priority | (static_cast<std::uint32_t>(slot_tag) & 0xFFU);
         if (priority < replacement_priority) {
             replacement_priority = priority;
             replacement_offset = offset;

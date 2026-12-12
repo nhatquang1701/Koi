@@ -246,6 +246,35 @@ void test_book_safety_rejects_an_immediate_hanging_piece() {
             "disabling book safety must preserve the highest-weight legal book move");
 }
 
+void test_book_safety_stand_pat_and_mate_in_one_detection() {
+    koi::test::TempDirectory files;
+    // White's Kg1-h1 allows only Black's harmless pawn capture cxd3 (-100 cp),
+    // after which White's sole tactical move is the losing queen sacrifice Qxf7.
+    // With quiescence stand-pat, BookSafety must accept the quiet move instead
+    // of forcing White to play Qxf7 Rxf7.
+    const GameState quiet_ok = require_state("5r2/1Q3p1k/6p1/8/2p5/3P4/8/6K1 w - - 0 1");
+    // White's a2-a3 leaves f2/g2/h2 intact and hangs back-rank mate-in-1
+    // (Re2-e1#) without losing material on the mating ply; BookSafety must
+    // reject it at both depth 1 and depth 2.
+    const GameState mate_blunder = require_state("6k1/5ppp/8/8/8/8/P3rPPP/6K1 w - - 0 1");
+    const auto book_path = files.path() / "safety_edge.bin";
+    write_book(book_path, {
+        {quiet_ok.polyglot_key(), polyglot_move("g1", "h1"), 100, 0},
+        {mate_blunder.polyglot_key(), polyglot_move("a2", "a3"), 100, 0},
+    });
+
+    OpeningBook book(files.path());
+    book.set_file(book_path);
+    const auto safe_choice = book.choose(quiet_ok, 0, true, 16, 1, false, true, 3);
+    require(safe_choice && safe_choice->move == require_move("g1h1"),
+            "book safety must allow standing pat instead of forcing a losing tactical reply");
+
+    const auto mate_choice_d1 = book.choose(mate_blunder, 0, true, 16, 1, false, true, 1);
+    const auto mate_choice_d2 = book.choose(mate_blunder, 0, true, 16, 1, false, true, 2);
+    require(!mate_choice_d1.has_value() && !mate_choice_d2.has_value(),
+            "book safety must reject a move that allows an immediate checkmate");
+}
+
 #if defined(_WIN32)
 void test_transient_open_failure_is_not_cached() {
     koi::test::TempDirectory files;
@@ -375,6 +404,7 @@ int main(int argc, char** argv) {
         {"book fallback behavior", test_book_falls_back_for_unavailable_or_unusable_inputs},
         {"oversized book fallback", test_book_rejects_oversized_record_aligned_input_without_throwing},
         {"book safety", test_book_safety_rejects_an_immediate_hanging_piece},
+        {"book safety stand-pat and mate-in-1", test_book_safety_stand_pat_and_mate_in_one_detection},
         {"same-timestamp book replacement invalidated", test_same_timestamp_size_change_invalidates_book_cache},
         {"probe_all weight-sorted legal entries", test_probe_all_returns_weight_sorted_legal_entries},
         {"discover_opening_book priority and validation", test_discover_opening_book_priority_and_validation},

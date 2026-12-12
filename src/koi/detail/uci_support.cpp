@@ -1408,21 +1408,14 @@ std::uint32_t derive_network_overhead_ms(const std::int64_t previous_remaining_m
         return previous_estimate_ms - previous_estimate_ms / 8U;
     }
     const std::uint64_t excess = budget - observed;
-    if (excess >= kNoiseFloorMs) {
-        const auto candidate = static_cast<std::uint32_t>(
-            std::min<std::uint64_t>(excess, kMaximumEstimateMs));
-        if (candidate > previous_estimate_ms) {
-            return candidate;
-        }
-        if (candidate <= previous_estimate_ms / 2U) {
-            const std::uint32_t step = (previous_estimate_ms - candidate) / 8U;
-            return previous_estimate_ms - std::max<std::uint32_t>(1U, step);
-        }
-        return previous_estimate_ms;
+    const auto candidate = static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(excess, kMaximumEstimateMs));
+    if (excess >= kNoiseFloorMs && candidate > previous_estimate_ms) {
+        return candidate;
     }
-    if (previous_estimate_ms >= 300U) {
-        const std::uint32_t step =
-            (previous_estimate_ms - static_cast<std::uint32_t>(excess)) / 8U;
+    if (previous_estimate_ms > kNoiseFloorMs &&
+        candidate <= previous_estimate_ms / 2U) {
+        const std::uint32_t step = (previous_estimate_ms - candidate) / 8U;
         return previous_estimate_ms - std::max<std::uint32_t>(1U, step);
     }
     return previous_estimate_ms;

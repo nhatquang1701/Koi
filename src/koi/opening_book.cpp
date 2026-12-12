@@ -160,35 +160,77 @@ int material_score(const GameState& state, const Color perspective) noexcept {
 }
 
 int forcing_material_probe(GameState& state, Color perspective, int depth,
-                           bool maximizing, std::size_t& budget, bool& complete) noexcept {
-    if (depth <= 0 || budget == 0) {
-        complete = complete && budget != 0;
-        return material_score(state, perspective);
+                           bool maximizing, int alpha, int beta,
+                           std::size_t& budget, bool& complete) noexcept {
+    const int stand_pat = material_score(state, perspective);
+    constexpr int kBookSafetyMateScore = 100'000;
+    const bool in_check = state.in_check();
+    if (depth <= 0) {
+        if (in_check && !state.has_legal_move()) {
+            return maximizing ? -kBookSafetyMateScore : kBookSafetyMateScore;
+        }
+        return stand_pat;
+    }
+    if (budget == 0) {
+        complete = false;
+        return stand_pat;
     }
     --budget;
 
-    MoveMetadataList moves;
-    const bool has_legal_move = state.legal_tactical_moves_with_metadata(moves, true);
-    if (!has_legal_move || moves.empty()) {
-        return material_score(state, perspective);
+    int best = maximizing ? std::numeric_limits<int>::min() : std::numeric_limits<int>::max();
+    if (!in_check) {
+        // Quiescence stand-pat: a side not in check can play a quiet move
+        // rather than being forced into a losing capture or check.
+        best = stand_pat;
+        if (maximizing) {
+            if (best >= beta) {
+                return best;
+            }
+            alpha = std::max(alpha, best);
+        } else {
+            if (best <= alpha) {
+                return best;
+            }
+            beta = std::min(beta, best);
+        }
     }
 
-    int best = maximizing ? std::numeric_limits<int>::min() : std::numeric_limits<int>::max();
+    MoveMetadataList moves;
+    const bool has_legal_move = state.legal_tactical_moves_with_metadata(moves, true);
+    if (!has_legal_move) {
+        if (in_check) {
+            return maximizing ? -kBookSafetyMateScore : kBookSafetyMateScore;
+        }
+        return stand_pat;
+    }
+    if (moves.empty()) {
+        return stand_pat;
+    }
+
     for (const MoveMetadata& metadata : moves) {
         GameState child = state;
         if (!child.make_legal_move(metadata)) {
             continue;
         }
         const int score = forcing_material_probe(child, perspective, depth - 1, !maximizing,
-                                                 budget, complete);
-        best = maximizing ? std::max(best, score) : std::min(best, score);
+                                                 alpha, beta, budget, complete);
+        if (maximizing) {
+            best = std::max(best, score);
+            alpha = std::max(alpha, best);
+        } else {
+            best = std::min(best, score);
+            beta = std::min(beta, best);
+        }
+        if (alpha >= beta) {
+            break;
+        }
         if (budget == 0) {
             complete = false;
             break;
         }
     }
     return best == std::numeric_limits<int>::min() || best == std::numeric_limits<int>::max() ?
-        material_score(state, perspective) : best;
+        stand_pat : best;
 }
 
 bool safe_book_move(const GameState& state, const Move& move, std::uint8_t safety_depth) noexcept {
@@ -210,12 +252,13 @@ bool safe_book_move(const GameState& state, const Move& move, std::uint8_t safet
 
     const Color perspective = state.side_to_move();
     const int before = material_score(state, perspective);
+    const int threshold = before - kBookSafetyLossThreshold;
     const int probe_depth = std::min<int>(safety_depth, 3);
     std::size_t budget = kBookSafetyNodeBudget;
     bool complete = true;
     const int worst_forcing_line = forcing_material_probe(
-        after, perspective, probe_depth, false, budget, complete);
-    return complete && worst_forcing_line >= before - kBookSafetyLossThreshold;
+        after, perspective, probe_depth, false, threshold - 1, threshold, budget, complete);
+    return complete && worst_forcing_line >= threshold;
 }
 
 std::vector<BookChoice> collect_book_choices(const GameState& state,

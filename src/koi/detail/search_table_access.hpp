@@ -21,26 +21,26 @@ namespace koi::detail {
 [[nodiscard]] inline std::uint64_t search_transposition_key(
     const std::uint64_t position_key, const int halfmove_clock,
     const bool repetition_history_suppressed) noexcept {
-    const int clock_bucket = halfmove_clock >= 80 ? halfmove_clock : 0;
-    std::uint64_t key = position_key ^
-        (static_cast<std::uint64_t>(clock_bucket) +
-         0x9E3779B97F4A7C15ULL);
+    // Position::position_key() is already generated from full 64-bit SplitMix64
+    // Zobrist tables, and TranspositionTable::mix_key_for_tag() runs SplitMix64
+    // for tag derivation. Keep the common (<80 halfmove, non-null) path
+    // multiply-free while spreading late halfmove buckets across all 64 bits.
+    std::uint64_t key = position_key;
+    if (halfmove_clock >= 80) [[unlikely]] {
+        key ^= static_cast<std::uint64_t>(halfmove_clock) * 0x9E3779B97F4A7C15ULL;
+    }
     // The reversible-history fingerprint deliberately stays out of the key:
     // it is order-sensitive and would defeat transposition reuse across move
     // orders, while the negamax and quiescence cut sites already refuse cuts
     // for checked, claimable-draw, and repetition-sensitive positions.
-    if (repetition_history_suppressed) {
+    if (repetition_history_suppressed) [[unlikely]] {
         // A null branch deliberately suppresses legal repetition and clock
         // draws. Keep its artificial history domain separate even when the
         // board, halfmove clock, and real-history fingerprint collide with a
         // legal position.
         key ^= 0x6A09E667F3BCC909ULL;
     }
-    key ^= key >> 30U;
-    key *= 0xBF58476D1CE4E5B9ULL;
-    key ^= key >> 27U;
-    key *= 0x94D049BB133111EBULL;
-    return key ^ (key >> 31U);
+    return key;
 }
 
 [[nodiscard]] inline std::uint64_t search_transposition_key(
