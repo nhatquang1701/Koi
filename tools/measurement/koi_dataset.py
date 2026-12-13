@@ -203,21 +203,94 @@ def halfka_threat_v5_indices(
     return sorted(merged)[:V5_SPARSE_CAPACITY]
 
 
+_SLIDER_OFFSET = {
+    chess.BISHOP: 768,
+    chess.ROOK: 768 + 384,
+    chess.QUEEN: 768 + 768,
+}
+_STRUCT_H = struct.Struct("<H")
+_STRUCT_4H = struct.Struct("<4H")
+_STRUCT_I = struct.Struct("<i")
+
+
 def encode_record(board: chess.Board) -> tuple[list[int], list[int], list[int], list[int]]:
-    """The four index blocks for one record: A/B for side to move and opponent."""
+    """The four index blocks for one record: A/B for side to move and opponent.
+
+    Computes ``piece_map()`` and ``attacks_mask()`` once per board and projects
+    the piece and threat relations into both perspectives in a single pass.
+    """
     stm = board.turn
     opponent = not stm
-    return (
-        halfka_king_bucket_indices_for(board, stm),
-        threat_pairs_indices(board, stm),
-        halfka_king_bucket_indices_for(board, opponent),
-        threat_pairs_indices(board, opponent),
-    )
+    pieces = board.piece_map()
+
+    stm_kb = king_bucket_for(board, stm)
+    opp_kb = king_bucket_for(board, opponent)
+    stm_a_base = stm_kb * 768
+    opp_a_base = opp_kb * 768
+    stm_xor = 56 if stm == chess.BLACK else 0
+    opp_xor = 56 if opponent == chess.BLACK else 0
+
+    a_stm: list[int] = []
+    a_opp: list[int] = []
+    for sq, piece in pieces.items():
+        pt = piece.piece_type
+        if piece.color == stm:
+            a_stm.append(stm_a_base + (pt - 1) * 64 + (sq ^ stm_xor))
+            a_opp.append(opp_a_base + (pt + 5) * 64 + (sq ^ opp_xor))
+        else:
+            a_stm.append(stm_a_base + (pt + 5) * 64 + (sq ^ stm_xor))
+            a_opp.append(opp_a_base + (pt - 1) * 64 + (sq ^ opp_xor))
+    a_stm.sort()
+    a_opp.sort()
+
+    occ_w = board.occupied_co[chess.WHITE]
+    occ_b = board.occupied_co[chess.BLACK]
+    if not occ_w or not occ_b:
+        return a_stm, [], a_opp, []
+
+    stm_b_base = INPUT_UNITS + stm_kb * THREAT_BUCKET_UNITS
+    opp_b_base = INPUT_UNITS + opp_kb * THREAT_BUCKET_UNITS
+    b_stm_set: set[int] = set()
+    b_opp_set: set[int] = set()
+    slider_off = _SLIDER_OFFSET
+    for sq, piece in pieces.items():
+        victims = board.attacks_mask(sq) & (occ_b if piece.color == chess.WHITE else occ_w)
+        if not victims:
+            continue
+        pt = piece.piece_type
+        att_stm = sq ^ stm_xor
+        att_opp = sq ^ opp_xor
+        if pt == chess.PAWN:
+            non_slider_base = 0
+            s_base = -1
+        elif pt == chess.KNIGHT:
+            non_slider_base = 384
+            s_base = -1
+        elif pt == chess.KING:
+            non_slider_base = 1920
+            s_base = -1
+        else:
+            non_slider_base = -1
+            s_base = slider_off[pt]
+        while victims:
+            lsb = victims & -victims
+            v_sq = lsb.bit_length() - 1
+            victims ^= lsb
+            v_type = pieces[v_sq].piece_type - 1
+            if s_base < 0:
+                v_off = non_slider_base + v_type * 64
+                b_stm_set.add(stm_b_base + v_off + (v_sq ^ stm_xor))
+                b_opp_set.add(opp_b_base + v_off + (v_sq ^ opp_xor))
+            else:
+                b_stm_set.add(stm_b_base + s_base + att_stm * 6 + v_type)
+                b_opp_set.add(opp_b_base + s_base + att_opp * 6 + v_type)
+
+    return a_stm, sorted(b_stm_set), a_opp, sorted(b_opp_set)
 
 
 def output_bucket(board: chess.Board) -> int:
     """Piece-count output bucket 0..7 (0 also covers more than 32 pieces)."""
-    pieces = len(board.piece_map())
+    pieces = board.occupied.bit_count()
     if pieces > 32:
         return 0
     return min(7, (32 - pieces) // 4)
@@ -364,35 +437,34 @@ class DatasetEncoder:
     def add(self, groups: tuple[list[int], list[int], list[int], list[int]], cp: int) -> None:
         if self.version == V1_VERSION:
             block = groups[0]
-            if len(block) > SPARSE_CAPACITY:
+            n = len(block)
+            if n > SPARSE_CAPACITY:
                 raise DatasetError(
-                    f"group A record has {len(block)} active features; "
+                    f"group A record has {n} active features; "
                     f"capacity is {SPARSE_CAPACITY}"
                 )
-            record = struct.pack("<H", len(block))
-            record += struct.pack(f"<{len(block)}H", *block)
-            record += struct.pack("<i", cp)
+            record = struct.pack(f"<H{n}Hi", n, *block, cp)
             self._pending.append(record)
             self.records += 1
             self.data_bytes += len(record)
             if len(self._pending) >= FLUSH_RECORDS:
                 self._flush()
             return
-        counts = [len(block) for block in groups]
-        if counts[0] > SPARSE_CAPACITY or counts[2] > SPARSE_CAPACITY:
+        c0, c1, c2, c3 = len(groups[0]), len(groups[1]), len(groups[2]), len(groups[3])
+        if c0 > SPARSE_CAPACITY or c2 > SPARSE_CAPACITY:
             raise DatasetError(
-                f"group A record has {max(counts[0], counts[2])} active features; "
+                f"group A record has {max(c0, c2)} active features; "
                 f"capacity is {SPARSE_CAPACITY}"
             )
-        if counts[1] > THREAT_SPARSE_CAPACITY or counts[3] > THREAT_SPARSE_CAPACITY:
+        if c1 > THREAT_SPARSE_CAPACITY or c3 > THREAT_SPARSE_CAPACITY:
             raise DatasetError(
-                f"group B record has {max(counts[1], counts[3])} active features; "
+                f"group B record has {max(c1, c3)} active features; "
                 f"capacity is {THREAT_SPARSE_CAPACITY}"
             )
-        record = struct.pack("<4H", *counts)
-        for block in groups:
-            record += struct.pack(f"<{len(block)}H", *block)
-        record += struct.pack("<i", cp)
+        total = c0 + c1 + c2 + c3
+        record = struct.pack(
+            f"<4H{total}Hi", c0, c1, c2, c3, *groups[0], *groups[1], *groups[2], *groups[3], cp
+        )
         self._pending.append(record)
         self.records += 1
         self.data_bytes += len(record)

@@ -30,6 +30,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import os
 import pathlib
 import struct
 import sys
@@ -252,28 +253,42 @@ def quantize_output(params: dict, output_shift: int) -> dict:
     }
 
 
-def hidden_activations(feature_params: dict, validation: dict,
-                       hidden: int) -> tuple[np.ndarray, np.ndarray]:
-    rows = len(validation["scores"])
-    own = np.empty((rows, hidden), dtype=np.int64)
-    opp = np.empty((rows, hidden), dtype=np.int64)
-    bias = feature_params["hidden_bias"]
-    weights = feature_params["feature_weights"]
+def _sparse_sum_rows(weights: np.ndarray, bias: np.ndarray, rows_list: list[np.ndarray],
+                     hidden: int) -> np.ndarray:
+    rows = len(rows_list)
+    if rows == 0:
+        return np.empty((0, hidden), dtype=np.int64)
+    w_i64 = np.asarray(weights, dtype=np.int64)
+    b_i64 = np.asarray(bias, dtype=np.int64).reshape(1, hidden)
+    out = np.broadcast_to(b_i64, (rows, hidden)).copy()
     int32_min = np.iinfo(np.int32).min
     int32_max = np.iinfo(np.int32).max
-    for row in range(rows):
-        own_sums = bias.copy()
-        for index in validation["own"][row]:
-            own_sums += weights[int(index)]
-        opp_sums = bias.copy()
-        for index in validation["opp"][row]:
-            opp_sums += weights[int(index)]
-        np.clip(own_sums, int32_min, int32_max, out=own_sums)
-        np.clip(opp_sums, int32_min, int32_max, out=opp_sums)
-        np.clip(own_sums, 0, 127, out=own_sums)
-        np.clip(opp_sums, 0, 127, out=opp_sums)
-        own[row] = own_sums
-        opp[row] = opp_sums
+    chunk_rows = max(64, (4 * 1024 * 1024) // max(1, hidden * 64))
+    for start in range(0, rows, chunk_rows):
+        end = min(rows, start + chunk_rows)
+        sub = rows_list[start:end]
+        lengths = np.fromiter((len(r) for r in sub), dtype=np.int64, count=end - start)
+        non_empty = np.flatnonzero(lengths > 0)
+        if non_empty.size == 0:
+            continue
+        ne_lengths = lengths[non_empty]
+        cum = np.empty(ne_lengths.size, dtype=np.int64)
+        cum[0] = 0
+        if ne_lengths.size > 1:
+            np.cumsum(ne_lengths[:-1], out=cum[1:])
+        flat_idx = np.concatenate([np.asarray(sub[int(i)], dtype=np.int64) for i in non_empty])
+        out[start + non_empty] += np.add.reduceat(w_i64[flat_idx], cum, axis=0)
+    np.clip(out, int32_min, int32_max, out=out)
+    np.clip(out, 0, 127, out=out)
+    return out
+
+
+def hidden_activations(feature_params: dict, validation: dict,
+                       hidden: int) -> tuple[np.ndarray, np.ndarray]:
+    bias = feature_params["hidden_bias"]
+    weights = feature_params["feature_weights"]
+    own = _sparse_sum_rows(weights, bias, validation["own"], hidden)
+    opp = _sparse_sum_rows(weights, bias, validation["opp"], hidden)
     return own, opp
 
 
@@ -406,6 +421,17 @@ def select_v5_quantization(
 ) -> tuple[float, dict]:
     has_validation = validation["scores"].size > 0
     target = validation["scores"].astype(np.int64) if has_validation else None
+    val_buckets = validation["buckets"] if has_validation else None
+    # Precompute output-shift quantizations once (independent of hidden/L1 shifts).
+    output_candidates = []
+    for output_shift in output_shifts:
+        output_params = quantize_output(params, output_shift)
+        w2_saturation = float(
+            np.mean(np.abs(output_params["output_weights"]) >= W2_LIMIT)
+        )
+        out_w_b = output_params["output_weights"][val_buckets] if has_validation else None
+        out_b_b = output_params["output_bias"][val_buckets] if has_validation else None
+        output_candidates.append((output_shift, output_params, w2_saturation, out_w_b, out_b_b))
 
     best: tuple | None = None
     best_params: dict = {}
@@ -413,26 +439,23 @@ def select_v5_quantization(
     saturated_params: dict = {}
     for hidden_shift in hidden_shifts:
         feature_params = quantize_feature(params, hidden_shift)
-        own = opp = None
+        pairs = None
         if has_validation:
             own, opp = hidden_activations(feature_params, validation, hidden)
+            pairs = own * opp
         for l1_shift in l1_shifts:
             l1_params = quantize_l1(params, l1_shift)
-            for output_shift in output_shifts:
-                output_params = quantize_output(params, output_shift)
-                w2_saturation = float(
-                    np.mean(np.abs(output_params["output_weights"]) >= W2_LIMIT)
-                )
-                if has_validation:
-                    scores = integer_scores(
-                        own,
-                        opp,
-                        l1_params,
-                        output_params,
-                        validation["buckets"],
-                        l1_shift,
-                        output_shift,
-                    )
+            l1_act = None
+            if has_validation and pairs is not None:
+                l1_act = pairs @ l1_params["l1_weights"].T + l1_params["l1_bias"]
+                if l1_shift > 0:
+                    l1_act >>= l1_shift
+                np.clip(l1_act, 0, 127, out=l1_act)
+            for output_shift, output_params, w2_saturation, out_w_b, out_b_b in output_candidates:
+                if has_validation and l1_act is not None:
+                    scores = (l1_act * out_w_b).sum(axis=1) + out_b_b
+                    if output_shift > 0:
+                        scores >>= output_shift
                     mae = float(np.mean(np.abs(scores - target)))
                 else:
                     mae = float("inf")
@@ -530,9 +553,18 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--hidden-shifts values must be in 0..15")
     if any(shift < 0 or shift > 30 for shift in args.l1_shifts):
         parser.error("--l1-shifts values must be in 0..30")
-    if args.output_shifts and any(shift < 0 or shift > 30 for shift in args.output_shifts):
-        parser.error("--output-shifts values must be in 0..30")
+    if args.output_shifts and any(shift < 0 or shift > 20 for shift in args.output_shifts):
+        parser.error("--output-shifts values must be in 0..20")
     try:
+        if args.net_out.exists() and not args.net_out.is_file():
+            raise ExportError(f"--net-out is not a regular file: {args.net_out}")
+        if args.meta_out is not None:
+            if args.meta_out.exists() and not args.meta_out.is_file():
+                raise ExportError(f"--meta-out is not a regular file: {args.meta_out}")
+            if os.path.normcase(str(args.net_out.resolve(strict=False))) == os.path.normcase(
+                str(args.meta_out.resolve(strict=False))
+            ):
+                raise ExportError("--net-out and --meta-out must differ")
         raw_path = latest_checkpoint(args.checkpoint)
         raw_size = raw_path.stat().st_size
         hidden = args.hidden if args.hidden else infer_hidden_units(raw_size, args.l1_units)

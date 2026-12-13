@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -200,12 +201,31 @@ def float_activations(
     samples: np.ndarray,
     hidden_units: int,
 ) -> np.ndarray:
-    hidden = np.tile(weights["hidden_bias"], (samples.size, 1))
-    for position, sample in enumerate(samples):
-        begin = offsets[sample]
-        end = offsets[sample + 1]
-        if end > begin:
-            hidden[position, :] += weights["feature_weights"][indices[begin:end], :].sum(axis=0)
+    count = int(samples.size)
+    if count == 0:
+        return np.empty((0, hidden_units), dtype=np.float64)
+    fw = np.asarray(weights["feature_weights"], dtype=np.float64)
+    bias = np.asarray(weights["hidden_bias"], dtype=np.float64).reshape(1, hidden_units)
+    hidden = np.broadcast_to(bias, (count, hidden_units)).copy()
+    chunk_rows = max(64, (8 * 1024 * 1024) // max(1, hidden_units * 32))
+    for start in range(0, count, chunk_rows):
+        end_pos = min(count, start + chunk_rows)
+        chunk_samples = samples[start:end_pos]
+        begins = offsets[chunk_samples]
+        ends = offsets[chunk_samples + 1]
+        lengths = ends - begins
+        non_empty = np.flatnonzero(lengths > 0)
+        if non_empty.size == 0:
+            continue
+        ne_begins = begins[non_empty]
+        ne_lengths = lengths[non_empty]
+        total_active = int(ne_lengths.sum())
+        cum = np.empty(ne_lengths.size, dtype=np.int64)
+        cum[0] = 0
+        if ne_lengths.size > 1:
+            np.cumsum(ne_lengths[:-1], out=cum[1:])
+        gather_pos = np.arange(total_active, dtype=np.int64) + np.repeat(ne_begins - cum, ne_lengths)
+        hidden[start + non_empty] += np.add.reduceat(fw[indices[gather_pos]], cum, axis=0)
     np.clip(hidden, 0.0, 1.0, out=hidden)
     return hidden
 
@@ -268,15 +288,38 @@ def select_v4_quantization(
 
     best = None
     row_ids = np.arange(scores.size)
+    half = hidden // 2
     for hidden_shift in hidden_shifts:
-        params = quantize_candidate(weights, hidden_shift, output_shifts[0])
-        hidden_values = train_nnue_koi.hidden_activations(params, indices, offsets, row_ids, hidden)
+        scale = float(1 << hidden_shift)
+        feature_q = np.clip(
+            np.rint(weights["feature_weights"] * scale),
+            -train_nnue_koi.W1_LIMIT,
+            train_nnue_koi.W1_LIMIT,
+        ).astype(np.int64)
+        hidden_bias_q = np.rint(weights["hidden_bias"] * scale).astype(np.int64)
+        base_params = {"feature_weights": feature_q, "hidden_bias": hidden_bias_q}
+        hidden_values = train_nnue_koi.hidden_activations(base_params, indices, offsets, row_ids, hidden)
+        pairs = hidden_values[:, :half] * hidden_values[:, half:]
+        inv_scale_sq = 1.0 / (scale * scale)
         for output_shift in output_shifts:
-            candidate = quantize_candidate(weights, hidden_shift, output_shift)
-            predicted = train_nnue_koi.integer_scores(candidate, hidden_values, buckets, hidden)
+            output_scale = train_nnue_koi.TARGET_SCALE * float(1 << output_shift)
+            out_w_q = np.clip(
+                np.rint(weights["output_weights"] * output_scale * inv_scale_sq),
+                -train_nnue_koi.W2_LIMIT,
+                train_nnue_koi.W2_LIMIT,
+            ).astype(np.int64)
+            out_b_q = np.rint(weights["output_bias"] * output_scale).astype(np.int64)
+            predicted = (out_b_q[buckets] + (pairs * out_w_q[buckets]).sum(axis=1)) >> output_shift
             mae = float(np.mean(np.abs(predicted - scores)))
             log(f"quantization v4 s1={hidden_shift} k3={output_shift} val_mae_cp {mae:.1f}")
             if best is None or mae < best[0]:
+                candidate = {
+                    "feature_weights": feature_q,
+                    "hidden_bias": hidden_bias_q,
+                    "output_weights": out_w_q,
+                    "output_bias": out_b_q,
+                    "output_shift": output_shift,
+                }
                 best = (mae, hidden_shift, output_shift, candidate)
     assert best is not None
     mae, hidden_shift, output_shift, params = best
@@ -338,9 +381,17 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--tune-samples must be >= 0")
     if any(shift < 0 or shift > 15 for shift in args.hidden_shifts):
         parser.error("--hidden-shifts values must be in 0..15")
-    if any(shift < 0 or shift > 30 for shift in args.output_shifts):
-        parser.error("--output-shifts values must be in 0..30")
+    if any(shift < 0 or shift > train_nnue_koi.MAX_SHIFT for shift in args.output_shifts):
+        parser.error(f"--output-shifts values must be in 0..{train_nnue_koi.MAX_SHIFT}")
     try:
+        if args.net_out.exists() and not args.net_out.is_file():
+            raise ExportError(f"unable to write export output: --net-out is not a regular file: {args.net_out}")
+        if args.meta_out.exists() and not args.meta_out.is_file():
+            raise ExportError(f"unable to write export output: --meta-out is not a regular file: {args.meta_out}")
+        if os.path.normcase(str(args.net_out.resolve(strict=False))) == os.path.normcase(
+            str(args.meta_out.resolve(strict=False))
+        ):
+            raise ExportError("unable to write export output: --net-out and --meta-out must differ")
         checkpoint = latest_checkpoint(args.checkpoint)
         raw_path = checkpoint if checkpoint.is_file() else checkpoint / "raw.bin"
         checkpoint_dir = checkpoint.parent if checkpoint.is_file() else checkpoint
