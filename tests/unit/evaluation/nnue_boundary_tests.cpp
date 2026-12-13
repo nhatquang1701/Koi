@@ -4377,6 +4377,194 @@ void test_nnue_manifest_version_layout_and_formatting_contracts() {
             "v8 threat formatting must include L1 and output bucket counts");
 }
 
+void test_loader_derived_safety_caches_and_hidden_bias_16() {
+    // 1. Standard int16-safe networks populate derived_safety_known,
+    //    overflow_safe, int16_accumulator_safe, and narrowed hidden_bias_16 at load time.
+    const std::vector<koi::NnueNetwork> safe_nets{
+        koi::test::synthetic_network_v4(),
+        koi::test::synthetic_network_v9(64U),
+        koi::test::synthetic_network_v11(64U, 16U, 16U),
+        koi::test::synthetic_network_v12(64U, 16U, 16U),
+        koi::test::synthetic_network_v13(64U, 16U, 16U),
+        koi::test::synthetic_network_v14(64U, 16U, 16U),
+    };
+    for (const koi::NnueNetwork& net : safe_nets) {
+        const auto bytes = koi::NnueLoader::serialize(net);
+        require(bytes.has_value(), "int16-safe fixture must serialize");
+        const auto loaded = koi::NnueLoader::load(*bytes);
+        require(loaded.has_value(), "int16-safe fixture must load");
+        require(loaded->derived_safety_known && loaded->overflow_safe &&
+                    loaded->int16_accumulator_safe,
+                "loaded int16-safe net must populate derived safety flags");
+        require(loaded->hidden_bias_16.size() == loaded->hidden_bias.size(),
+                "loaded int16-safe net must populate hidden_bias_16");
+        for (std::size_t i = 0; i < loaded->hidden_bias.size(); ++i) {
+            require(loaded->hidden_bias_16[i] == static_cast<std::int16_t>(loaded->hidden_bias[i]),
+                    "hidden_bias_16 must match hidden_bias exactly");
+        }
+    }
+
+    // 2. Wide weights disable int16_accumulator_safe while staying overflow_safe.
+    koi::NnueNetwork wide_net = koi::test::synthetic_network_v14(64U, 16U, 16U);
+    for (std::size_t i = 0; i < wide_net.feature_weights.size(); ++i) {
+        wide_net.feature_weights[i] = static_cast<std::int16_t>((i % 2U == 0U) ? 1400 : -1350);
+    }
+    {
+        const auto bytes = koi::NnueLoader::serialize(wide_net);
+        require(bytes.has_value(), "wide-weight net must serialize");
+        const auto loaded = koi::NnueLoader::load(*bytes);
+        require(loaded.has_value(), "wide-weight net must load");
+        require(loaded->derived_safety_known && loaded->overflow_safe &&
+                    !loaded->int16_accumulator_safe && loaded->hidden_bias_16.empty(),
+                "wide-weight net must clear int16_accumulator_safe and hidden_bias_16");
+    }
+
+    // 3. Extreme hidden_bias disables both overflow_safe and int16_accumulator_safe
+    //    while preserving exact automatic vs scalar evaluation parity.
+    koi::NnueNetwork extreme_bias = koi::test::synthetic_network_v11(64U, 16U, 16U);
+    extreme_bias.hidden_bias[0] = 1'500'000'000;
+    extreme_bias.hidden_bias[1] = -1'500'000'000;
+    {
+        const auto bytes = koi::NnueLoader::serialize(extreme_bias);
+        require(bytes.has_value(), "extreme-bias net must serialize");
+        const auto loaded = koi::NnueLoader::load(*bytes);
+        require(loaded.has_value(), "extreme-bias net must load");
+        require(loaded->derived_safety_known && !loaded->overflow_safe &&
+                    !loaded->int16_accumulator_safe && loaded->hidden_bias_16.empty(),
+                "extreme-bias net must mark overflow_safe=false and int16_accumulator_safe=false");
+        const auto weights = std::make_shared<const koi::NnueNetwork>(*loaded);
+        koi::NnueWorker w_auto(weights);
+        koi::NnueWorker w_scalar(weights);
+        const koi::GameState state = require_state(
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
+        require(w_auto.evaluate(state, state.side_to_move(), koi::NnueInferencePath::automatic) ==
+                    w_scalar.evaluate(state, state.side_to_move(), koi::NnueInferencePath::scalar),
+                "extreme-bias net must match between automatic and scalar paths");
+        require(w_auto.evaluate_score_only(state, state.side_to_move(), koi::NnueInferencePath::automatic) ==
+                    w_scalar.evaluate_score_only(state, state.side_to_move(), koi::NnueInferencePath::scalar),
+                "extreme-bias net score-only must match between automatic and scalar paths");
+    }
+
+    // 4. Threat (v5) networks never set int16_accumulator_safe.
+    {
+        const auto bytes = koi::NnueLoader::serialize(koi::test::synthetic_network_v5());
+        require(bytes.has_value(), "v5 net must serialize");
+        const auto loaded = koi::NnueLoader::load(*bytes);
+        require(loaded.has_value(), "v5 net must load");
+        require(loaded->derived_safety_known && loaded->overflow_safe &&
+                    !loaded->int16_accumulator_safe && loaded->hidden_bias_16.empty(),
+                "v5 threat net must never enable int16_accumulator_safe");
+    }
+}
+
+void test_wide_residual_and_pairwise_l1_l2_simd_parity() {
+    // Exercise every wide hidden / L1 / L2 / pairwise / PSQT combination
+    // (including transposed L1/L2 SDOT tables populated via NnueLoader::load).
+    const std::array<std::string_view, 4> fens{{
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 b - - 0 1",
+        "r1bqk2r/pp2bppp/2n1pn2/2pp4/3P4/2NBPN2/PPP2PPP/R1BQ1RK1 b kq - 2 7",
+    }};
+
+    auto check_net = [&](const koi::NnueNetwork& raw_net, const char* label) {
+        const auto bytes = koi::NnueLoader::serialize(raw_net);
+        require(bytes.has_value(), label);
+        const auto loaded = koi::NnueLoader::load(*bytes);
+        require(loaded.has_value(), label);
+        require(!loaded->l1_weights_transposed.empty(), label);
+        if (koi::detail::uses_halfka_hm_v11_l2(loaded->manifest)) {
+            require(!loaded->l2_weights_transposed.empty(), label);
+        }
+        const auto weights = std::make_shared<const koi::NnueNetwork>(*loaded);
+        koi::NnueWorker w_auto(weights);
+        koi::NnueWorker w_scalar(weights);
+        for (const std::string_view fen : fens) {
+            const koi::GameState state = require_state(fen);
+            const koi::Color stm = state.side_to_move();
+            const koi::EvaluationFeatures features =
+                koi::EvaluationFeatureExtractor::extract(state);
+            const int ref = w_scalar.evaluate(features, stm, koi::NnueInferencePath::scalar);
+            const int auto_feat = w_auto.evaluate(features, stm, koi::NnueInferencePath::automatic);
+            const int auto_state = w_auto.evaluate(state, stm, koi::NnueInferencePath::automatic);
+            const int auto_fast = w_auto.evaluate_score_only(state, stm, koi::NnueInferencePath::automatic);
+            const int scalar_fast = w_scalar.evaluate_score_only(state, stm, koi::NnueInferencePath::scalar);
+            require(auto_feat == ref && auto_state == ref &&
+                        auto_fast == ref && scalar_fast == ref,
+                    label);
+        }
+    };
+
+    check_net(koi::test::synthetic_network_v11(256U, 24U, 16U), "v11 H=256 L1=24 L2=16 parity");
+    check_net(koi::test::synthetic_network_v11(256U, 32U, 24U), "v11 H=256 L1=32 L2=24 parity");
+    check_net(koi::test::synthetic_network_v11(384U, 16U, 32U), "v11 H=384 L1=16 L2=32 parity");
+    check_net(koi::test::synthetic_network_v11(384U, 24U, 24U), "v11 H=384 L1=24 L2=24 parity");
+    check_net(koi::test::synthetic_network_v11(512U, 32U, 32U), "v11 H=512 L1=32 L2=32 parity");
+    check_net(koi::test::synthetic_network_v12(256U, 16U, 16U), "v12 H=256 L1=16 L2=16 parity");
+    check_net(koi::test::synthetic_network_v12(256U, 24U, 24U), "v12 H=256 L1=24 L2=24 parity");
+    check_net(koi::test::synthetic_network_v12(512U, 16U, 32U), "v12 H=512 L1=16 L2=32 parity");
+    check_net(koi::test::synthetic_network_v12(512U, 24U, 16U), "v12 H=512 L1=24 L2=16 parity");
+    check_net(koi::test::synthetic_network_v12(512U, 32U, 32U), "v12 H=512 L1=32 L2=32 parity");
+    check_net(koi::test::synthetic_network_v13(256U, 24U, 32U), "v13 H=256 L1=24 L2=32 parity");
+    check_net(koi::test::synthetic_network_v14(256U, 24U, 24U), "v14 H=256 L1=24 L2=24 parity");
+    check_net(koi::test::synthetic_network_v14(256U, 32U, 32U), "v14 H=256 L1=32 L2=32 parity");
+
+    // Incremental + Finny + special-move parity on wide v14 (int16-safe and int32-fallback)
+    // and wide pairwise v12 across castling, en passant, promotion, and null moves.
+    const std::array<std::pair<std::string_view, std::string_view>, 4> special_steps{{
+        {"r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", "e1g1"},
+        {"r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", "e1c1"},
+        {"rnbqkbnr/pppp1ppp/8/3Pp3/8/8/PPP1PPPP/RNBQKBNR w KQkq e6 0 2", "d5e6"},
+        {"4k3/P7/8/8/8/8/8/4K3 w - - 0 1", "a7a8q"},
+    }};
+
+    koi::NnueNetwork v14_wide_i32 = koi::test::synthetic_network_v14(256U, 24U, 32U);
+    for (std::size_t i = 0; i < v14_wide_i32.feature_weights.size(); ++i) {
+        v14_wide_i32.feature_weights[i] =
+            static_cast<std::int16_t>((i % 2U == 0U) ? 1400 : -1350);
+    }
+    const std::vector<koi::NnueNetwork> inc_nets{
+        koi::test::synthetic_network_v14(256U, 24U, 24U),
+        koi::test::synthetic_network_v12(512U, 32U, 32U),
+        std::move(v14_wide_i32),
+    };
+    for (const koi::NnueNetwork& raw : inc_nets) {
+        const auto bytes = koi::NnueLoader::serialize(raw);
+        require(bytes.has_value(), "incremental wide net must serialize");
+        const auto loaded = koi::NnueLoader::load(*bytes);
+        require(loaded.has_value(), "incremental wide net must load");
+        const auto weights = std::make_shared<const koi::NnueNetwork>(*loaded);
+        koi::NnueWorker inc(weights);
+        koi::NnueWorker ref(weights);
+        for (const auto& [fen, uci] : special_steps) {
+            inc.prepare_new_search();
+            koi::GameState state = require_state(fen);
+            const int root_ref = ref.evaluate(
+                koi::EvaluationFeatureExtractor::extract(state),
+                state.side_to_move(), koi::NnueInferencePath::scalar);
+            require(inc.evaluate_score_only(state, state.side_to_move()) == root_ref,
+                    "wide net root incremental score must match scalar reference");
+
+            const koi::Move move =
+                koi::test::require_value(koi::Move::parse_uci(uci), "move must parse");
+            const koi::MoveMetadata meta =
+                koi::test::require_value(state.describe_move(move), "move metadata");
+            const std::uint64_t parent_key = state.position_key();
+            require(state.make_move(move), "move must apply");
+            inc.on_make_move(state, meta, 0, parent_key);
+            const int child_ref = ref.evaluate(
+                koi::EvaluationFeatureExtractor::extract(state),
+                state.side_to_move(), koi::NnueInferencePath::scalar);
+            require(inc.evaluate_score_only(state, state.side_to_move()) == child_ref,
+                    "wide net incremental special move must match scalar reference");
+            require(state.unmake_move(), "move must unmake");
+            inc.on_unmake_move(1);
+            require(inc.evaluate_score_only(state, state.side_to_move()) == root_ref,
+                    "wide net unmake must restore exact root score");
+        }
+    }
+}
+
 } // namespace
 
 // Test-only seam: serialize a deterministic v4 fixture network and print the
@@ -4683,7 +4871,14 @@ void test_constexpr_nnue_kernel_helpers() {
         koi::detail::compute_cross_pair_products(own_act, opp_act, pairs);
         koi::detail::compute_activation_diff(own_act, opp_act, diff);
         return pairs[0] == 0 && pairs[1] == 200 && pairs[2] == 2048 && pairs[3] == 12700 &&
-            diff[0] == -5 && diff[1] == -10 && diff[2] == 32 && diff[3] == 27;
+            diff[0] == -5 && diff[1] == -10 && diff[2] == 32 && diff[3] == 27 &&
+            koi::detail::activate_qa255_qb64_scalar(-5) == 0 &&
+            koi::detail::activate_qa255_qb64_scalar(0) == 0 &&
+            koi::detail::activate_qa255_qb64_scalar(31) == 0 &&
+            koi::detail::activate_qa255_qb64_scalar(32) == 1 &&
+            koi::detail::activate_qa255_qb64_scalar(8128) == 254 &&
+            koi::detail::activate_qa255_qb64_scalar(8129) == 255 &&
+            koi::detail::activate_qa255_qb64_scalar(100000) == 255;
     };
 
     static_assert(verify());
@@ -4836,6 +5031,10 @@ int main(int argc, char** argv) {
          test_v11_v13_v14_concurrent_workers_are_bit_identical},
         {"NNUE manifest version, layout, and v8 formatting contracts",
          test_nnue_manifest_version_layout_and_formatting_contracts},
+        {"NNUE loader derived safety caches and hidden_bias_16",
+         test_loader_derived_safety_caches_and_hidden_bias_16},
+        {"NNUE wide residual and pairwise L1/L2 SIMD parity",
+         test_wide_residual_and_pairwise_l1_l2_simd_parity},
         {"NNUE constexpr kernel helpers",
          test_constexpr_nnue_kernel_helpers},
     };

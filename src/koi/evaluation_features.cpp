@@ -129,6 +129,20 @@ struct PawnFileState {
     return result;
 }
 
+// Insertion sort for tiny sparse feature arrays (<= 32 elements on legal
+// boards): avoids std::sort partition/recursion overhead in hot encoding loops.
+constexpr void sort_small_u16(const std::span<std::uint16_t> values) noexcept {
+    for (std::size_t i = 1; i < values.size(); ++i) {
+        const std::uint16_t key = values[i];
+        std::size_t j = i;
+        while (j > 0 && values[j - 1U] > key) {
+            values[j] = values[j - 1U];
+            --j;
+        }
+        values[j] = key;
+    }
+}
+
 // Collects the active halfka-king-bucket-v1 indices for one position under an
 // explicit real-color perspective into a strictly increasing list capped at
 // the sparse capacity.  When `dense` is non-null the same indices are also
@@ -157,7 +171,7 @@ struct PawnFileState {
             output[count++] = static_cast<std::uint16_t>(index);
         }
     }
-    std::ranges::sort(output.first(count));
+    sort_small_u16(output.first(count));
     return count;
 }
 
@@ -327,18 +341,23 @@ static_assert([]() constexpr -> bool {
     const EvaluationFeatures& features, const Color perspective,
     const std::size_t finny_slot) noexcept {
     NnueSparseFeaturesV4 sparse;
+    const std::size_t bucket = finny_slot >> 1U;
+    const std::size_t base = bucket * kNnuePieceSquareV1FeatureCount;
+    const std::size_t sq_xor = (perspective == Color::white ? 0U : 56U) ^
+        ((finny_slot & 1U) != 0U ? 7U : 0U);
     for (std::size_t square = 0; square < features.position.board.size(); ++square) {
         const Piece piece = features.position.board[square];
         if (piece.empty()) {
             continue;
         }
         if (sparse.count < sparse.indices.size()) {
-            sparse.indices[sparse.count++] = EvaluationFeatureExtractor::halfka_hm_v2_feature_index(
-                finny_slot, perspective, piece,
-                Square::from_index(static_cast<std::uint8_t>(square)));
+            const std::size_t type = static_cast<std::size_t>(piece.type);
+            const std::size_t plane = piece.color == perspective ? (type - 1U) : (type + 5U);
+            sparse.indices[sparse.count++] =
+                static_cast<std::uint16_t>(base + plane * 64U + (square ^ sq_xor));
         }
     }
-    std::ranges::sort(std::span{sparse.indices}.first(sparse.count));
+    sort_small_u16(std::span{sparse.indices}.first(sparse.count));
     return sparse;
 }
 
@@ -465,22 +484,18 @@ NnueSparseFeaturesThreatV1 EvaluationFeatureExtractor::encode_sparse_threat_v1(
 NnueSparseFeaturesV5 EvaluationFeatureExtractor::encode_sparse_v5(
     const EvaluationFeatures& features, const Color perspective) noexcept {
     NnueSparseFeaturesV5 sparse;
+    // Group A (< 9216) and Group B (>= 9216) are each already strictly
+    // increasing and strictly disjoint, so concatenating them in order yields
+    // the exact sorted deduplicated v5 list without re-sorting.
     const NnueSparseFeaturesV4 group_a = encode_sparse_v4(features, perspective);
     const NnueSparseFeaturesThreatV1 group_b =
         encode_sparse_threat_v1(features, perspective);
-    std::size_t count = 0;
-    for (std::size_t i = 0; i < group_a.count && count < sparse.indices.size(); ++i) {
-        sparse.indices[count++] = group_a.indices[i];
-    }
-    for (std::size_t i = 0; i < group_b.count && count < sparse.indices.size(); ++i) {
-        sparse.indices[count++] = group_b.indices[i];
-    }
-    const auto used = std::span{sparse.indices}.first(count);
-    std::ranges::sort(used);
-    const auto unique_end = std::ranges::unique(used).begin();
-    sparse.count = std::min<std::size_t>(
-        static_cast<std::size_t>(unique_end - used.begin()),
-        sparse.indices.size());
+    const std::size_t count_a = std::min(group_a.count, sparse.indices.size());
+    std::copy_n(group_a.indices.data(), count_a, sparse.indices.data());
+    const std::size_t remaining = sparse.indices.size() - count_a;
+    const std::size_t count_b = std::min(group_b.count, remaining);
+    std::copy_n(group_b.indices.data(), count_b, sparse.indices.data() + count_a);
+    sparse.count = count_a + count_b;
     return sparse;
 }
 

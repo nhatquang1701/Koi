@@ -567,6 +567,55 @@ void test_v4_bucket_coverage_and_stm_default_sparse_overloads() {
     }
 }
 
+void test_v5_disjoint_sorted_groups_and_dense_full_board_sorting() {
+    // Verify that encode_sparse_v5 emits strictly increasing indices consisting
+    // of the exact disjoint concatenation of v4 HalfKA (< 9216) and threat-v1
+    // (>= 9216), and that sort_small_u16 handles full 32-piece boards cleanly.
+    const std::array<std::string_view, 5> fens{{
+        kStartpos,
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 b kq - 5 4",
+        "r2q1rk1/ppp2ppp/2np1n2/2b1p1B1/2B1P1b1/2NP1N2/PPP2PPP/R2Q1RK1 w - - 6 8",
+        "4k3/P1p1p1p1/1P1P1P1P/rnbq1bnr/RNBQ1BNR/1p1p1p1p/p1P1P1P1/4K3 b - - 0 1",
+    }};
+    for (const std::string_view fen : fens) {
+        const EvaluationFeatures features = features_from(fen);
+        for (const Color perspective : {Color::white, Color::black}) {
+            const auto v4 = sparse_indices(
+                EvaluationFeatureExtractor::encode_sparse_v4(features, perspective));
+            const auto threat = sparse_indices(
+                EvaluationFeatureExtractor::encode_sparse_threat_v1(features, perspective));
+            const auto v5 = sparse_indices(
+                EvaluationFeatureExtractor::encode_sparse_v5(features, perspective));
+            const auto v9 = sparse_indices(
+                EvaluationFeatureExtractor::encode_sparse_v9(features, perspective));
+            const auto v14 = sparse_indices(
+                EvaluationFeatureExtractor::encode_sparse_v14(features, perspective));
+
+            require(std::ranges::adjacent_find(v4, std::greater_equal<>{}) == v4.end(),
+                    "v4 sparse indices must be strictly increasing");
+            require(std::ranges::adjacent_find(v5, std::greater_equal<>{}) == v5.end(),
+                    "v5 sparse indices must be strictly increasing without duplicates");
+            require(std::ranges::adjacent_find(v9, std::greater_equal<>{}) == v9.end(),
+                    "v9 sparse indices must be strictly increasing");
+            require(std::ranges::adjacent_find(v14, std::greater_equal<>{}) == v14.end(),
+                    "v14 sparse indices must be strictly increasing");
+
+            require(v5.size() == v4.size() + threat.size(),
+                    "v5 count must equal v4 plus threat count");
+            for (std::size_t i = 0; i < v4.size(); ++i) {
+                require(v5[i] == v4[i] && v5[i] < koi::kNnueHalfkaKingBucketV1FeatureCount,
+                        "v5 prefix must match v4 below kNnueHalfkaKingBucketV1FeatureCount");
+            }
+            for (std::size_t i = 0; i < threat.size(); ++i) {
+                require(v5[v4.size() + i] == threat[i] &&
+                            v5[v4.size() + i] >= koi::kNnueHalfkaKingBucketV1FeatureCount,
+                        "v5 suffix must match threat-v1 at or above kNnueHalfkaKingBucketV1FeatureCount");
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -590,6 +639,8 @@ int main(int argc, char** argv) {
          test_halfka_hm_v2_and_hm32_v1_buckets_finny_slots_and_symmetry},
         {"evaluation features v4 bucket coverage and STM overloads",
          test_v4_bucket_coverage_and_stm_default_sparse_overloads},
+        {"evaluation features v5 disjoint sorted groups and full-board sorting",
+         test_v5_disjoint_sorted_groups_and_dense_full_board_sorting},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

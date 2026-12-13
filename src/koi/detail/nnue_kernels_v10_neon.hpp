@@ -121,25 +121,33 @@ template <std::size_t L2Units>
     const std::int8_t* wt =
         network.l2_weights_transposed.data() + bucket * l2_chunks * kChunkBytes;
 
+    // Dual independent accumulator banks (even vs odd 4-byte chunks) halve the
+    // SDOT dependency chain length across Apple Silicon M4 execution pipes.
     const int32x4_t zero = vdupq_n_s32(0);
-    int32x4_t d[kVecs];
+    int32x4_t a[kVecs];
+    int32x4_t b[kVecs];
     for (std::size_t g = 0; g < kVecs; ++g) {
-        d[g] = zero;
+        a[g] = zero;
+        b[g] = zero;
     }
     for (std::size_t v = 0; v < num_in_vecs; ++v, wt += 4U * kChunkBytes) {
         const int8x16_t in_v = in_vecs[v];
         for (std::size_t g = 0; g < kVecs; ++g) {
-            d[g] = vdotq_laneq_s32(d[g], vld1q_s8(wt + 0U * kChunkBytes + g * 16U), in_v, 0);
+            a[g] = vdotq_laneq_s32(a[g], vld1q_s8(wt + 0U * kChunkBytes + g * 16U), in_v, 0);
         }
         for (std::size_t g = 0; g < kVecs; ++g) {
-            d[g] = vdotq_laneq_s32(d[g], vld1q_s8(wt + 1U * kChunkBytes + g * 16U), in_v, 1);
+            b[g] = vdotq_laneq_s32(b[g], vld1q_s8(wt + 1U * kChunkBytes + g * 16U), in_v, 1);
         }
         for (std::size_t g = 0; g < kVecs; ++g) {
-            d[g] = vdotq_laneq_s32(d[g], vld1q_s8(wt + 2U * kChunkBytes + g * 16U), in_v, 2);
+            a[g] = vdotq_laneq_s32(a[g], vld1q_s8(wt + 2U * kChunkBytes + g * 16U), in_v, 2);
         }
         for (std::size_t g = 0; g < kVecs; ++g) {
-            d[g] = vdotq_laneq_s32(d[g], vld1q_s8(wt + 3U * kChunkBytes + g * 16U), in_v, 3);
+            b[g] = vdotq_laneq_s32(b[g], vld1q_s8(wt + 3U * kChunkBytes + g * 16U), in_v, 3);
         }
+    }
+    int32x4_t d[kVecs];
+    for (std::size_t g = 0; g < kVecs; ++g) {
+        d[g] = vaddq_s32(a[g], b[g]);
     }
     const std::int32_t* const l2_b = network.l2_bias.data() + bucket * L2Units;
     const std::int16_t* const res2_w = network.res2_out_weights.data() + bucket * L2Units;
@@ -178,78 +186,22 @@ template <std::size_t L2Units>
             c01, c23, csq01, csq23);
         if (uses_halfka_hm_v11_l2(network.manifest)) {
             const std::size_t l2_units = halfka_v11_l2_units(network.manifest);
-            if (l2_units == 16U && !network.l2_weights_transposed.empty()) {
+            if ((l2_units == 16U || l2_units == 24U || l2_units == 32U) &&
+                !network.l2_weights_transposed.empty()) {
                 // Dual activation inputs: in0 = (c*c) >> 9, in1 = (c*255) >> 9 == sat_sub(c, 1) >> 1.
                 const int8x16_t in0 = vreinterpretq_s8_u8(vshrq_n_u8(
                     vcombine_u8(vshrn_n_u16(csq01, 8), vshrn_n_u16(csq23, 8)), 1));
                 const uint8x16_t c_u8 = vcombine_u8(vmovn_u16(c01), vmovn_u16(c23));
                 const int8x16_t in1 = vreinterpretq_s8_u8(
                     vshrq_n_u8(vqsubq_u8(c_u8, vdupq_n_u8(1)), 1));
-
-                const std::int8_t* const wt =
-                    network.l2_weights_transposed.data() + bucket * (8U * 64U);
-                const int32x4_t zero = vdupq_n_s32(0);
-                int32x4_t a0 = vdotq_laneq_s32(zero, vld1q_s8(wt + 0U), in0, 0);
-                int32x4_t a1 = vdotq_laneq_s32(zero, vld1q_s8(wt + 16U), in0, 0);
-                int32x4_t a2 = vdotq_laneq_s32(zero, vld1q_s8(wt + 32U), in0, 0);
-                int32x4_t a3 = vdotq_laneq_s32(zero, vld1q_s8(wt + 48U), in0, 0);
-
-                int32x4_t b0 = vdotq_laneq_s32(zero, vld1q_s8(wt + 256U), in1, 0);
-                int32x4_t b1 = vdotq_laneq_s32(zero, vld1q_s8(wt + 272U), in1, 0);
-                int32x4_t b2 = vdotq_laneq_s32(zero, vld1q_s8(wt + 288U), in1, 0);
-                int32x4_t b3 = vdotq_laneq_s32(zero, vld1q_s8(wt + 304U), in1, 0);
-
-                a0 = vdotq_laneq_s32(a0, vld1q_s8(wt + 64U), in0, 1);
-                a1 = vdotq_laneq_s32(a1, vld1q_s8(wt + 80U), in0, 1);
-                a2 = vdotq_laneq_s32(a2, vld1q_s8(wt + 96U), in0, 1);
-                a3 = vdotq_laneq_s32(a3, vld1q_s8(wt + 112U), in0, 1);
-
-                b0 = vdotq_laneq_s32(b0, vld1q_s8(wt + 320U), in1, 1);
-                b1 = vdotq_laneq_s32(b1, vld1q_s8(wt + 336U), in1, 1);
-                b2 = vdotq_laneq_s32(b2, vld1q_s8(wt + 352U), in1, 1);
-                b3 = vdotq_laneq_s32(b3, vld1q_s8(wt + 368U), in1, 1);
-
-                a0 = vdotq_laneq_s32(a0, vld1q_s8(wt + 128U), in0, 2);
-                a1 = vdotq_laneq_s32(a1, vld1q_s8(wt + 144U), in0, 2);
-                a2 = vdotq_laneq_s32(a2, vld1q_s8(wt + 160U), in0, 2);
-                a3 = vdotq_laneq_s32(a3, vld1q_s8(wt + 176U), in0, 2);
-
-                b0 = vdotq_laneq_s32(b0, vld1q_s8(wt + 384U), in1, 2);
-                b1 = vdotq_laneq_s32(b1, vld1q_s8(wt + 400U), in1, 2);
-                b2 = vdotq_laneq_s32(b2, vld1q_s8(wt + 416U), in1, 2);
-                b3 = vdotq_laneq_s32(b3, vld1q_s8(wt + 432U), in1, 2);
-
-                a0 = vdotq_laneq_s32(a0, vld1q_s8(wt + 192U), in0, 3);
-                a1 = vdotq_laneq_s32(a1, vld1q_s8(wt + 208U), in0, 3);
-                a2 = vdotq_laneq_s32(a2, vld1q_s8(wt + 224U), in0, 3);
-                a3 = vdotq_laneq_s32(a3, vld1q_s8(wt + 240U), in0, 3);
-
-                b0 = vdotq_laneq_s32(b0, vld1q_s8(wt + 448U), in1, 3);
-                b1 = vdotq_laneq_s32(b1, vld1q_s8(wt + 464U), in1, 3);
-                b2 = vdotq_laneq_s32(b2, vld1q_s8(wt + 480U), in1, 3);
-                b3 = vdotq_laneq_s32(b3, vld1q_s8(wt + 496U), in1, 3);
-
-                uint16x8_t c2_01{};
-                uint16x8_t c2_23{};
-                uint16x8_t c2sq_01{};
-                uint16x8_t c2sq_23{};
-                res_dot += activate_16_qa255_qb64_neon(
-                    vaddq_s32(a0, b0), vaddq_s32(a1, b1), vaddq_s32(a2, b2), vaddq_s32(a3, b3),
-                    network.l2_bias.data() + bucket * 16U,
-                    network.res2_out_weights.data() + bucket * 16U,
-                    c2_01, c2_23, c2sq_01, c2sq_23);
-                return res_dot;
-            }
-            if ((l2_units == 24U || l2_units == 32U) && !network.l2_weights_transposed.empty()) {
-                const int8x16_t in0 = vreinterpretq_s8_u8(vshrq_n_u8(
-                    vcombine_u8(vshrn_n_u16(csq01, 8), vshrn_n_u16(csq23, 8)), 1));
-                const uint8x16_t c_u8 = vcombine_u8(vmovn_u16(c01), vmovn_u16(c23));
-                const int8x16_t in1 = vreinterpretq_s8_u8(
-                    vshrq_n_u8(vqsubq_u8(c_u8, vdupq_n_u8(1)), 1));
                 const int8x16_t in_vecs[2] = {in0, in1};
-                res_dot += l2_units == 24U
-                    ? finish_v11_dual_l2_transposed_neon<24U>(network, bucket, in_vecs, 2U)
-                    : finish_v11_dual_l2_transposed_neon<32U>(network, bucket, in_vecs, 2U);
+                if (l2_units == 16U) {
+                    res_dot += finish_v11_dual_l2_transposed_neon<16U>(network, bucket, in_vecs, 2U);
+                } else if (l2_units == 24U) {
+                    res_dot += finish_v11_dual_l2_transposed_neon<24U>(network, bucket, in_vecs, 2U);
+                } else {
+                    res_dot += finish_v11_dual_l2_transposed_neon<32U>(network, bucket, in_vecs, 2U);
+                }
                 return res_dot;
             }
             alignas(16) std::int32_t c_vals[16];
@@ -426,9 +378,9 @@ template <std::size_t L1Units>
             d[0], d[1], d[2], d[3], l1_b, res_w, c01, c23, csq01, csq23);
 
         uint16x8_t c45{};
-        uint16x8_t c67{};
+        [[maybe_unused]] uint16x8_t c67{};
         uint16x8_t csq45{};
-        uint16x8_t csq67{};
+        [[maybe_unused]] uint16x8_t csq67{};
         if constexpr (L1Units == 24U) {
             res_dot += activate_8_qa255_qb64_neon(
                 d[4], d[5], l1_b + 16U, res_w + 16U, c45, csq45);
@@ -509,135 +461,167 @@ template <std::size_t L1Units>
     return finish_v10_l1_dots<L1Units, 1>(network, bucket, dots);
 }
 
-// Specialized fused v10/v11 inference for H=256 with wide L1 (24 or 32) using
-// transposed 4-byte-chunk L1 weights and register-resident SDOT accumulators
-// with zero x_q stack traffic. Kept out of line with a plain two-perspective
-// loop (no capturing lambda) so Clang keeps all NEON accumulators in registers
-// and never inflates the H=256 L1=16 fast path's icache footprint.
-template <std::size_t L1Units>
+// Parameterized fused v10/v11/v12/v13/v14 inference for wide L1 (24 or 32)
+// across both non-pairwise (`H=256/384/512`) and pairwise v12 (`H=256/512/768/1024`)
+// networks using transposed 4-byte-chunk L1 weights and dual-bank register-resident
+// SDOT accumulators (halving critical-path SDOT latency on Apple Silicon M4).
+template <std::size_t HiddenUnits, std::size_t L1Units, bool IsPairwise>
 [[nodiscard]]
 #if defined(__clang__) || defined(__GNUC__)
 __attribute__((noinline))
 #endif
-inline int finish_inference_v10_256_wide_neon(
+inline int finish_inference_v10_wide_l1_neon(
     const NnueNetwork& network,
     const std::int16_t* const own_sums,
     const std::int16_t* const opp_sums,
     const std::size_t bucket) noexcept {
     static_assert(L1Units == 24U || L1Units == 32U);
+    static_assert(!IsPairwise || (HiddenUnits % 32U) == 0U);
+    constexpr std::size_t kPerspOut = IsPairwise ? (HiddenUnits / 2U) : HiddenUnits;
+    static_assert((kPerspOut % 16U) == 0U && kPerspOut >= 16U && kPerspOut <= 512U);
+    constexpr std::size_t kHeadIn = 2U * kPerspOut;
+    constexpr std::size_t kChunksPerPersp = kPerspOut / 4U;
     constexpr std::size_t kL1Vecs = L1Units / 4U;
     constexpr std::size_t kChunkBytes = L1Units * 4U;
 
     const int16x8_t zero_16 = vdupq_n_s16(0);
     const int16x8_t max_16 = vdupq_n_s16(static_cast<std::int16_t>(network.qa));
-    const std::int8_t* const own_w = network.bottleneck_weights.data() + bucket * 512U;
+    const std::int8_t* const own_w = network.bottleneck_weights.data() + bucket * kHeadIn;
     const std::int8_t* const l1_wt_base =
-        network.l1_weights_transposed.data() + bucket * (128U * kChunkBytes);
+        network.l1_weights_transposed.data() + bucket * (2U * kChunksPerPersp * kChunkBytes);
 
     const int32x4_t zero = vdupq_n_s32(0);
     int32x4_t acc0 = zero;
     int32x4_t acc1 = zero;
-    int32x4_t d0 = zero;
-    int32x4_t d1 = zero;
-    int32x4_t d2 = zero;
-    int32x4_t d3 = zero;
-    int32x4_t d4 = zero;
-    int32x4_t d5 = zero;
-    int32x4_t d6 = zero;
-    int32x4_t d7 = zero;
+    int32x4_t acc2 = zero;
+    int32x4_t acc3 = zero;
+    int32x4_t ea0 = zero;
+    int32x4_t ea1 = zero;
+    int32x4_t ea2 = zero;
+    int32x4_t ea3 = zero;
+    int32x4_t ea4 = zero;
+    int32x4_t ea5 = zero;
+    [[maybe_unused]] int32x4_t ea6 = zero;
+    [[maybe_unused]] int32x4_t ea7 = zero;
+    int32x4_t eb0 = zero;
+    int32x4_t eb1 = zero;
+    int32x4_t eb2 = zero;
+    int32x4_t eb3 = zero;
+    int32x4_t eb4 = zero;
+    int32x4_t eb5 = zero;
+    [[maybe_unused]] int32x4_t eb6 = zero;
+    [[maybe_unused]] int32x4_t eb7 = zero;
 
     const std::int16_t* const persp_sums[2] = {own_sums, opp_sums};
     for (std::size_t persp = 0; persp < 2U; ++persp) {
         const std::int16_t* const sums = persp_sums[persp];
-        const std::int8_t* const skip_w = own_w + persp * 256U;
-        const std::int8_t* wt = l1_wt_base + persp * (64U * kChunkBytes);
-        for (std::size_t h = 0; h < 256U; h += 16U, wt += 4U * kChunkBytes) {
+        const std::int8_t* const skip_w = own_w + persp * kPerspOut;
+        const std::int8_t* wt = l1_wt_base + persp * (kChunksPerPersp * kChunkBytes);
+        for (std::size_t h = 0; h < kPerspOut; h += 16U, wt += 4U * kChunkBytes) {
             const int16x8_t a0 =
                 vminq_s16(vmaxq_s16(vld1q_s16(sums + h), zero_16), max_16);
             const int16x8_t a1 =
                 vminq_s16(vmaxq_s16(vld1q_s16(sums + h + 8U), zero_16), max_16);
+            int16x8_t b0 = a0;
+            int16x8_t b1 = a1;
+            if constexpr (IsPairwise) {
+                b0 = vminq_s16(vmaxq_s16(vld1q_s16(sums + kPerspOut + h), zero_16), max_16);
+                b1 = vminq_s16(vmaxq_s16(vld1q_s16(sums + kPerspOut + h + 8U), zero_16), max_16);
+            }
             const int8x16_t wb = vld1q_s8(skip_w + h);
             const int16x8_t aw0 = vmulq_s16(a0, vmovl_s8(vget_low_s8(wb)));
             const int16x8_t aw1 = vmulq_s16(a1, vmovl_high_s8(wb));
-            acc0 = vmlal_s16(acc0, vget_low_s16(aw0), vget_low_s16(a0));
-            acc1 = vmlal_high_s16(acc1, aw0, a0);
-            acc0 = vmlal_s16(acc0, vget_low_s16(aw1), vget_low_s16(a1));
-            acc1 = vmlal_high_s16(acc1, aw1, a1);
+            acc0 = vmlal_s16(acc0, vget_low_s16(aw0), vget_low_s16(b0));
+            acc1 = vmlal_high_s16(acc1, aw0, b0);
+            acc2 = vmlal_s16(acc2, vget_low_s16(aw1), vget_low_s16(b1));
+            acc3 = vmlal_high_s16(acc3, aw1, b1);
 
-            const uint16x8_t u0 = vreinterpretq_u16_s16(a0);
-            const uint16x8_t u1 = vreinterpretq_u16_s16(a1);
-            const uint8x8_t q0 = vshrn_n_u16(vmulq_u16(u0, u0), 8);
-            const uint8x8_t q1 = vshrn_n_u16(vmulq_u16(u1, u1), 8);
+            const uint8x8_t q0 = vshrn_n_u16(
+                vmulq_u16(vreinterpretq_u16_s16(a0), vreinterpretq_u16_s16(b0)), 8);
+            const uint8x8_t q1 = vshrn_n_u16(
+                vmulq_u16(vreinterpretq_u16_s16(a1), vreinterpretq_u16_s16(b1)), 8);
             const int8x16_t xq =
                 vreinterpretq_s8_u8(vshrq_n_u8(vcombine_u8(q0, q1), 1));
 
             const std::int8_t* const w0 = wt;
-            d0 = vdotq_laneq_s32(d0, vld1q_s8(w0 + 0U), xq, 0);
-            d1 = vdotq_laneq_s32(d1, vld1q_s8(w0 + 16U), xq, 0);
-            d2 = vdotq_laneq_s32(d2, vld1q_s8(w0 + 32U), xq, 0);
-            d3 = vdotq_laneq_s32(d3, vld1q_s8(w0 + 48U), xq, 0);
-            d4 = vdotq_laneq_s32(d4, vld1q_s8(w0 + 64U), xq, 0);
-            d5 = vdotq_laneq_s32(d5, vld1q_s8(w0 + 80U), xq, 0);
+            ea0 = vdotq_laneq_s32(ea0, vld1q_s8(w0 + 0U), xq, 0);
+            ea1 = vdotq_laneq_s32(ea1, vld1q_s8(w0 + 16U), xq, 0);
+            ea2 = vdotq_laneq_s32(ea2, vld1q_s8(w0 + 32U), xq, 0);
+            ea3 = vdotq_laneq_s32(ea3, vld1q_s8(w0 + 48U), xq, 0);
+            ea4 = vdotq_laneq_s32(ea4, vld1q_s8(w0 + 64U), xq, 0);
+            ea5 = vdotq_laneq_s32(ea5, vld1q_s8(w0 + 80U), xq, 0);
             if constexpr (L1Units == 32U) {
-                d6 = vdotq_laneq_s32(d6, vld1q_s8(w0 + 96U), xq, 0);
-                d7 = vdotq_laneq_s32(d7, vld1q_s8(w0 + 112U), xq, 0);
+                ea6 = vdotq_laneq_s32(ea6, vld1q_s8(w0 + 96U), xq, 0);
+                ea7 = vdotq_laneq_s32(ea7, vld1q_s8(w0 + 112U), xq, 0);
             }
 
             const std::int8_t* const w1 = wt + kChunkBytes;
-            d0 = vdotq_laneq_s32(d0, vld1q_s8(w1 + 0U), xq, 1);
-            d1 = vdotq_laneq_s32(d1, vld1q_s8(w1 + 16U), xq, 1);
-            d2 = vdotq_laneq_s32(d2, vld1q_s8(w1 + 32U), xq, 1);
-            d3 = vdotq_laneq_s32(d3, vld1q_s8(w1 + 48U), xq, 1);
-            d4 = vdotq_laneq_s32(d4, vld1q_s8(w1 + 64U), xq, 1);
-            d5 = vdotq_laneq_s32(d5, vld1q_s8(w1 + 80U), xq, 1);
+            eb0 = vdotq_laneq_s32(eb0, vld1q_s8(w1 + 0U), xq, 1);
+            eb1 = vdotq_laneq_s32(eb1, vld1q_s8(w1 + 16U), xq, 1);
+            eb2 = vdotq_laneq_s32(eb2, vld1q_s8(w1 + 32U), xq, 1);
+            eb3 = vdotq_laneq_s32(eb3, vld1q_s8(w1 + 48U), xq, 1);
+            eb4 = vdotq_laneq_s32(eb4, vld1q_s8(w1 + 64U), xq, 1);
+            eb5 = vdotq_laneq_s32(eb5, vld1q_s8(w1 + 80U), xq, 1);
             if constexpr (L1Units == 32U) {
-                d6 = vdotq_laneq_s32(d6, vld1q_s8(w1 + 96U), xq, 1);
-                d7 = vdotq_laneq_s32(d7, vld1q_s8(w1 + 112U), xq, 1);
+                eb6 = vdotq_laneq_s32(eb6, vld1q_s8(w1 + 96U), xq, 1);
+                eb7 = vdotq_laneq_s32(eb7, vld1q_s8(w1 + 112U), xq, 1);
             }
 
             const std::int8_t* const w2 = wt + 2U * kChunkBytes;
-            d0 = vdotq_laneq_s32(d0, vld1q_s8(w2 + 0U), xq, 2);
-            d1 = vdotq_laneq_s32(d1, vld1q_s8(w2 + 16U), xq, 2);
-            d2 = vdotq_laneq_s32(d2, vld1q_s8(w2 + 32U), xq, 2);
-            d3 = vdotq_laneq_s32(d3, vld1q_s8(w2 + 48U), xq, 2);
-            d4 = vdotq_laneq_s32(d4, vld1q_s8(w2 + 64U), xq, 2);
-            d5 = vdotq_laneq_s32(d5, vld1q_s8(w2 + 80U), xq, 2);
+            ea0 = vdotq_laneq_s32(ea0, vld1q_s8(w2 + 0U), xq, 2);
+            ea1 = vdotq_laneq_s32(ea1, vld1q_s8(w2 + 16U), xq, 2);
+            ea2 = vdotq_laneq_s32(ea2, vld1q_s8(w2 + 32U), xq, 2);
+            ea3 = vdotq_laneq_s32(ea3, vld1q_s8(w2 + 48U), xq, 2);
+            ea4 = vdotq_laneq_s32(ea4, vld1q_s8(w2 + 64U), xq, 2);
+            ea5 = vdotq_laneq_s32(ea5, vld1q_s8(w2 + 80U), xq, 2);
             if constexpr (L1Units == 32U) {
-                d6 = vdotq_laneq_s32(d6, vld1q_s8(w2 + 96U), xq, 2);
-                d7 = vdotq_laneq_s32(d7, vld1q_s8(w2 + 112U), xq, 2);
+                ea6 = vdotq_laneq_s32(ea6, vld1q_s8(w2 + 96U), xq, 2);
+                ea7 = vdotq_laneq_s32(ea7, vld1q_s8(w2 + 112U), xq, 2);
             }
 
             const std::int8_t* const w3 = wt + 3U * kChunkBytes;
-            d0 = vdotq_laneq_s32(d0, vld1q_s8(w3 + 0U), xq, 3);
-            d1 = vdotq_laneq_s32(d1, vld1q_s8(w3 + 16U), xq, 3);
-            d2 = vdotq_laneq_s32(d2, vld1q_s8(w3 + 32U), xq, 3);
-            d3 = vdotq_laneq_s32(d3, vld1q_s8(w3 + 48U), xq, 3);
-            d4 = vdotq_laneq_s32(d4, vld1q_s8(w3 + 64U), xq, 3);
-            d5 = vdotq_laneq_s32(d5, vld1q_s8(w3 + 80U), xq, 3);
+            eb0 = vdotq_laneq_s32(eb0, vld1q_s8(w3 + 0U), xq, 3);
+            eb1 = vdotq_laneq_s32(eb1, vld1q_s8(w3 + 16U), xq, 3);
+            eb2 = vdotq_laneq_s32(eb2, vld1q_s8(w3 + 32U), xq, 3);
+            eb3 = vdotq_laneq_s32(eb3, vld1q_s8(w3 + 48U), xq, 3);
+            eb4 = vdotq_laneq_s32(eb4, vld1q_s8(w3 + 64U), xq, 3);
+            eb5 = vdotq_laneq_s32(eb5, vld1q_s8(w3 + 80U), xq, 3);
             if constexpr (L1Units == 32U) {
-                d6 = vdotq_laneq_s32(d6, vld1q_s8(w3 + 96U), xq, 3);
-                d7 = vdotq_laneq_s32(d7, vld1q_s8(w3 + 112U), xq, 3);
+                eb6 = vdotq_laneq_s32(eb6, vld1q_s8(w3 + 96U), xq, 3);
+                eb7 = vdotq_laneq_s32(eb7, vld1q_s8(w3 + 112U), xq, 3);
             }
         }
     }
 
     const std::int64_t skip_dot =
         static_cast<std::int64_t>(vaddlvq_s32(acc0)) +
-        static_cast<std::int64_t>(vaddlvq_s32(acc1));
+        static_cast<std::int64_t>(vaddlvq_s32(acc1)) +
+        static_cast<std::int64_t>(vaddlvq_s32(acc2)) +
+        static_cast<std::int64_t>(vaddlvq_s32(acc3));
     int32x4_t l1_d[kL1Vecs];
-    l1_d[0] = d0;
-    l1_d[1] = d1;
-    l1_d[2] = d2;
-    l1_d[3] = d3;
-    l1_d[4] = d4;
-    l1_d[5] = d5;
+    l1_d[0] = vaddq_s32(ea0, eb0);
+    l1_d[1] = vaddq_s32(ea1, eb1);
+    l1_d[2] = vaddq_s32(ea2, eb2);
+    l1_d[3] = vaddq_s32(ea3, eb3);
+    l1_d[4] = vaddq_s32(ea4, eb4);
+    l1_d[5] = vaddq_s32(ea5, eb5);
     if constexpr (L1Units == 32U) {
-        l1_d[6] = d6;
-        l1_d[7] = d7;
+        l1_d[6] = vaddq_s32(ea6, eb6);
+        l1_d[7] = vaddq_s32(ea7, eb7);
     }
     return scale_v10_output(
         network, bucket, skip_dot,
         finish_v10_l1_wide_dots_neon<L1Units>(network, bucket, l1_d));
+}
+
+template <std::size_t L1Units>
+[[nodiscard]] KOI_V10_NEON_ALWAYS_INLINE int finish_inference_v10_256_wide_neon(
+    const NnueNetwork& network,
+    const std::int16_t* const own_sums,
+    const std::int16_t* const opp_sums,
+    const std::size_t bucket) noexcept {
+    return finish_inference_v10_wide_l1_neon<256U, L1Units, false>(
+        network, own_sums, opp_sums, bucket);
 }
 
 [[nodiscard]] KOI_V10_NEON_ALWAYS_INLINE int finish_inference_v12_512_l16_neon(
@@ -836,43 +820,102 @@ template <typename SumT, bool WriteAccumulator = true>
 
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
     if constexpr (std::is_same_v<SumT, std::int16_t> && !WriteAccumulator) {
-        if (!is_pairwise && !network.l1_weights_transposed.empty()) {
-            if (hidden_units == 256U) {
-                if (l1_units == 16U) {
-                    return finish_inference_v10_256_l16_neon(
-                        network, own_sums.data(), opp_sums.data(), bucket);
+        if (!network.l1_weights_transposed.empty()) {
+            if (!is_pairwise) {
+                if (hidden_units == 256U) {
+                    if (l1_units == 16U) {
+                        return finish_inference_v10_256_l16_neon(
+                            network, own_sums.data(), opp_sums.data(), bucket);
+                    }
+                    if (l1_units == 24U) {
+                        return finish_inference_v10_256_wide_neon<24U>(
+                            network, own_sums.data(), opp_sums.data(), bucket);
+                    }
+                    if (l1_units == 32U) {
+                        return finish_inference_v10_256_wide_neon<32U>(
+                            network, own_sums.data(), opp_sums.data(), bucket);
+                    }
+                } else if (hidden_units == 384U) {
+                    if (l1_units == 16U) {
+                        return finish_inference_v10_wide_hidden_l16_neon<384U, false>(
+                            network, own_sums.data(), opp_sums.data(), bucket);
+                    }
+                    if (l1_units == 24U) {
+                        return finish_inference_v10_wide_l1_neon<384U, 24U, false>(
+                            network, own_sums.data(), opp_sums.data(), bucket);
+                    }
+                    if (l1_units == 32U) {
+                        return finish_inference_v10_wide_l1_neon<384U, 32U, false>(
+                            network, own_sums.data(), opp_sums.data(), bucket);
+                    }
+                } else if (hidden_units == 512U) {
+                    if (l1_units == 16U) {
+                        return finish_inference_v10_wide_hidden_l16_neon<512U, false>(
+                            network, own_sums.data(), opp_sums.data(), bucket);
+                    }
+                    if (l1_units == 24U) {
+                        return finish_inference_v10_wide_l1_neon<512U, 24U, false>(
+                            network, own_sums.data(), opp_sums.data(), bucket);
+                    }
+                    if (l1_units == 32U) {
+                        return finish_inference_v10_wide_l1_neon<512U, 32U, false>(
+                            network, own_sums.data(), opp_sums.data(), bucket);
+                    }
                 }
-                if (l1_units == 24U) {
-                    return finish_inference_v10_256_wide_neon<24U>(
-                        network, own_sums.data(), opp_sums.data(), bucket);
-                }
-                if (l1_units == 32U) {
-                    return finish_inference_v10_256_wide_neon<32U>(
-                        network, own_sums.data(), opp_sums.data(), bucket);
-                }
-            } else if (l1_units == 16U) {
-                if (hidden_units == 384U) {
-                    return finish_inference_v10_wide_hidden_l16_neon<384U, false>(
-                        network, own_sums.data(), opp_sums.data(), bucket);
-                }
+            } else {
                 if (hidden_units == 512U) {
-                    return finish_inference_v10_wide_hidden_l16_neon<512U, false>(
-                        network, own_sums.data(), opp_sums.data(), bucket);
+                    if (l1_units == 16U) {
+                        return finish_inference_v12_512_l16_neon(
+                            network, own_sums.data(), opp_sums.data(), bucket);
+                    }
+                    if (l1_units == 24U) {
+                        return finish_inference_v10_wide_l1_neon<512U, 24U, true>(
+                            network, own_sums.data(), opp_sums.data(), bucket);
+                    }
+                    if (l1_units == 32U) {
+                        return finish_inference_v10_wide_l1_neon<512U, 32U, true>(
+                            network, own_sums.data(), opp_sums.data(), bucket);
+                    }
+                } else if (hidden_units == 256U) {
+                    if (l1_units == 16U) {
+                        return finish_inference_v10_wide_hidden_l16_neon<256U, true>(
+                            network, own_sums.data(), opp_sums.data(), bucket);
+                    }
+                    if (l1_units == 24U) {
+                        return finish_inference_v10_wide_l1_neon<256U, 24U, true>(
+                            network, own_sums.data(), opp_sums.data(), bucket);
+                    }
+                    if (l1_units == 32U) {
+                        return finish_inference_v10_wide_l1_neon<256U, 32U, true>(
+                            network, own_sums.data(), opp_sums.data(), bucket);
+                    }
+                } else if (hidden_units == 768U) {
+                    if (l1_units == 16U) {
+                        return finish_inference_v10_wide_hidden_l16_neon<768U, true>(
+                            network, own_sums.data(), opp_sums.data(), bucket);
+                    }
+                    if (l1_units == 24U) {
+                        return finish_inference_v10_wide_l1_neon<768U, 24U, true>(
+                            network, own_sums.data(), opp_sums.data(), bucket);
+                    }
+                    if (l1_units == 32U) {
+                        return finish_inference_v10_wide_l1_neon<768U, 32U, true>(
+                            network, own_sums.data(), opp_sums.data(), bucket);
+                    }
+                } else if (hidden_units == 1024U) {
+                    if (l1_units == 16U) {
+                        return finish_inference_v10_wide_hidden_l16_neon<1024U, true>(
+                            network, own_sums.data(), opp_sums.data(), bucket);
+                    }
+                    if (l1_units == 24U) {
+                        return finish_inference_v10_wide_l1_neon<1024U, 24U, true>(
+                            network, own_sums.data(), opp_sums.data(), bucket);
+                    }
+                    if (l1_units == 32U) {
+                        return finish_inference_v10_wide_l1_neon<1024U, 32U, true>(
+                            network, own_sums.data(), opp_sums.data(), bucket);
+                    }
                 }
-            }
-        }
-        if (is_pairwise && l1_units == 16U && !network.l1_weights_transposed.empty()) {
-            if (hidden_units == 512U) {
-                return finish_inference_v12_512_l16_neon(
-                    network, own_sums.data(), opp_sums.data(), bucket);
-            }
-            if (hidden_units == 768U) {
-                return finish_inference_v10_wide_hidden_l16_neon<768U, true>(
-                    network, own_sums.data(), opp_sums.data(), bucket);
-            }
-            if (hidden_units == 1024U) {
-                return finish_inference_v10_wide_hidden_l16_neon<1024U, true>(
-                    network, own_sums.data(), opp_sums.data(), bucket);
             }
         }
     }
@@ -943,10 +986,11 @@ template <typename SumT, bool WriteAccumulator = true>
     const bool fast_qa255_qb64 = network.qa == 255U && network.qb == 64U;
     const auto finish_l1_unit = [&](const std::size_t row_idx,
                                     const std::int64_t l1_acc) noexcept {
-        const std::int64_t pos = l1_acc > 0 ? l1_acc : 0;
         const std::int64_t c = fast_qa255_qb64
-            ? std::min<std::int64_t>((pos * 8) / 255, 255)
-            : std::min<std::int64_t>((pos * 512) / denom_l1, static_cast<std::int64_t>(qa_i32));
+            ? activate_qa255_qb64_scalar(l1_acc)
+            : (l1_acc > 0 ? std::min<std::int64_t>((l1_acc * 512) / denom_l1,
+                                                   static_cast<std::int64_t>(qa_i32))
+                          : 0);
         c_vals[row_idx] = static_cast<std::int32_t>(c);
         res_dot += c * c * static_cast<std::int64_t>(res_w_bucket[row_idx]);
     };
@@ -1001,10 +1045,20 @@ template <typename SumT, bool WriteAccumulator = true>
             s3 = vpadalq_s16(s3, vmull_s8(vx_hi, vget_high_s8(w3)));
         }
 #endif
+#if defined(__aarch64__)
+        const int32x4_t sums4 = vpaddq_s32(vpaddq_s32(s0, s1), vpaddq_s32(s2, s3));
+        alignas(16) std::int32_t lane_dots[4];
+        vst1q_s32(lane_dots, sums4);
+        std::int64_t d0 = static_cast<std::int64_t>(l1_b_bucket[u + 0U]) + lane_dots[0];
+        std::int64_t d1 = static_cast<std::int64_t>(l1_b_bucket[u + 1U]) + lane_dots[1];
+        std::int64_t d2 = static_cast<std::int64_t>(l1_b_bucket[u + 2U]) + lane_dots[2];
+        std::int64_t d3 = static_cast<std::int64_t>(l1_b_bucket[u + 3U]) + lane_dots[3];
+#else
         std::int64_t d0 = static_cast<std::int64_t>(l1_b_bucket[u + 0U]) + sum_lanes_64(s0);
         std::int64_t d1 = static_cast<std::int64_t>(l1_b_bucket[u + 1U]) + sum_lanes_64(s1);
         std::int64_t d2 = static_cast<std::int64_t>(l1_b_bucket[u + 2U]) + sum_lanes_64(s2);
         std::int64_t d3 = static_cast<std::int64_t>(l1_b_bucket[u + 3U]) + sum_lanes_64(s3);
+#endif
         for (; k < head_in; ++k) {
             const std::int64_t xk = x_q[k];
             d0 += xk * r0[k];

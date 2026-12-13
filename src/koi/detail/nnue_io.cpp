@@ -395,12 +395,9 @@ void transpose_sdot_4byte_chunks(
         std::int8_t* const dst_b = transposed.data() + b * chunks * rows * 4U;
         for (std::size_t c = 0; c < chunks; ++c) {
             std::int8_t* const dst_c = dst_b + c * rows * 4U;
+            const std::size_t col_offset = c * 4U;
             for (std::size_t u = 0; u < rows; ++u) {
-                const std::int8_t* const src_u = src_b + u * cols + c * 4U;
-                dst_c[u * 4U + 0U] = src_u[0U];
-                dst_c[u * 4U + 1U] = src_u[1U];
-                dst_c[u * 4U + 2U] = src_u[2U];
-                dst_c[u * 4U + 3U] = src_u[3U];
+                std::memcpy(dst_c + u * 4U, src_b + u * cols + col_offset, 4U);
             }
         }
     }
@@ -530,6 +527,59 @@ struct ParsedContainerHeader {
     return true;
 }
 
+// Populates load-time overflow/int16 proofs and the narrowed int16 hidden bias
+// copy in a single pass so evaluator/worker creation never rescans weights.
+void populate_derived_network_caches(NnueNetwork& network) {
+    bool overflow_safe = true;
+    std::int64_t min_bias = std::numeric_limits<std::int64_t>::max();
+    std::int64_t max_bias = std::numeric_limits<std::int64_t>::min();
+    for (const std::int32_t bias : network.hidden_bias) {
+        if (bias < -1'000'000'000 || bias > 1'000'000'000) {
+            overflow_safe = false;
+        }
+        if (bias < min_bias) {
+            min_bias = bias;
+        }
+        if (bias > max_bias) {
+            max_bias = bias;
+        }
+    }
+
+    bool int16_safe = false;
+    if (!detail::uses_halfka_threat_features(network.manifest) &&
+        !network.hidden_bias.empty() && !network.feature_weights.empty()) {
+        std::int16_t min_w = std::numeric_limits<std::int16_t>::max();
+        std::int16_t max_w = std::numeric_limits<std::int16_t>::min();
+        for (const std::int16_t w : network.feature_weights) {
+            if (w < min_w) {
+                min_w = w;
+            }
+            if (w > max_w) {
+                max_w = w;
+            }
+        }
+        constexpr std::int64_t kMaxActivePlusDeltaTerms = 34;
+        const std::int64_t min_delta_w = std::min<std::int16_t>(0, min_w);
+        const std::int64_t max_delta_w = std::max<std::int16_t>(0, max_w);
+        int16_safe = min_bias + kMaxActivePlusDeltaTerms * min_delta_w >=
+                std::numeric_limits<std::int16_t>::min() &&
+            max_bias + kMaxActivePlusDeltaTerms * max_delta_w <=
+                std::numeric_limits<std::int16_t>::max();
+    }
+
+    network.derived_safety_known = true;
+    network.overflow_safe = overflow_safe;
+    network.int16_accumulator_safe = int16_safe;
+    if (int16_safe) {
+        network.hidden_bias_16.resize(network.hidden_bias.size());
+        for (std::size_t i = 0; i < network.hidden_bias.size(); ++i) {
+            network.hidden_bias_16[i] = static_cast<std::int16_t>(network.hidden_bias[i]);
+        }
+    } else {
+        network.hidden_bias_16.clear();
+    }
+}
+
 } // namespace
 
 std::expected<NnueNetwork, NnueError> NnueLoader::load(
@@ -594,6 +644,7 @@ std::expected<NnueNetwork, NnueError> NnueLoader::load(
     if (payload_offset != payload.size()) {
         return std::unexpected(invalid_file_size_error());
     }
+    populate_derived_network_caches(network);
     return network;
 }
 

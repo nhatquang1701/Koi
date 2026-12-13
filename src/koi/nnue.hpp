@@ -5,7 +5,9 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <limits>
 #include <memory>
+#include <new>
 #include <optional>
 #include <span>
 #include <string>
@@ -212,6 +214,14 @@ struct NnueNetwork {
     // (`[bucket][chunk][unit][4]` when `(2 * l1_units) % 4 == 0`).
     // Not serialized; populated automatically by `NnueLoader::load()`.
     std::vector<std::int8_t> l2_weights_transposed;
+    // Derived load-time caches populated by `NnueLoader::load()`: narrowed int16
+    // hidden bias copy (when `int16_accumulator_safe` is proven) and precomputed
+    // int16/int32 overflow-safety flags so evaluator/worker construction never
+    // rescans the weight matrix. Not serialized; zero-initialized otherwise.
+    std::vector<std::int16_t> hidden_bias_16;
+    bool derived_safety_known = false;
+    bool int16_accumulator_safe = false;
+    bool overflow_safe = false;
 
 };
 
@@ -347,14 +357,47 @@ private:
     void apply_threat_deltas(const EvaluationFeatures&, Color perspective,
                              std::size_t slot);
 
-    std::shared_ptr<const NnueNetwork> weights_;
-    // Manifest and tensor validation is immutable per worker: the network is
-    // shared read-only, so evaluate()/make/unmake must not re-validate it on
-    // every call (the checks used to run per evaluation and per incremental
-    // hook).  Computed once in the constructor.
-    bool network_usable_ = false;
-    bool supports_incremental_ = false;
-    NnueAccumulator accumulator_;
+    enum class EvalKind : std::uint8_t {
+        none,
+        v4_single,
+        v4_dual,
+        hm_v9,
+        hm_v10_residual,
+        hm_v13_psqt,
+        threat_v5,
+    };
+
+    template <typename T, std::size_t Alignment>
+    struct AlignedAllocator {
+        using value_type = T;
+        static_assert(Alignment >= alignof(T) && (Alignment & (Alignment - 1U)) == 0U);
+        constexpr AlignedAllocator() noexcept = default;
+        template <typename U>
+        constexpr AlignedAllocator(const AlignedAllocator<U, Alignment>&) noexcept {}
+        template <typename U>
+        struct rebind {
+            using other = AlignedAllocator<U, Alignment>;
+        };
+        [[nodiscard]] T* allocate(const std::size_t n) const {
+            if (n > std::numeric_limits<std::size_t>::max() / sizeof(T)) {
+                throw std::bad_alloc();
+            }
+            return static_cast<T*>(
+                ::operator new(n * sizeof(T), std::align_val_t{Alignment}));
+        }
+        void deallocate(T* const p, const std::size_t) const noexcept {
+            ::operator delete(p, std::align_val_t{Alignment});
+        }
+        template <typename U>
+        [[nodiscard]] constexpr bool operator==(
+            const AlignedAllocator<U, Alignment>&) const noexcept {
+            return true;
+        }
+    };
+
+    // 128-byte alignment matches Apple Silicon M4 cache lines and is a multiple
+    // of x86-64 64-byte cache lines, avoiding split-line loads across slots.
+    static constexpr std::size_t kArenaAlignment = 128U;
 
     struct PendingMoveV4 {
         Move move;
@@ -387,27 +430,55 @@ private:
             bucket * kKoiNnueOutputBucketCount;
     }
 
+    // Hot search-path metadata grouped together at the front of the worker.
+    std::shared_ptr<const NnueNetwork> weights_;
     std::size_t hidden_units_ = 0;
-    std::array<std::vector<std::int32_t>, kIncrementalPerspectives> slot_values_;
-    std::vector<std::int16_t> int16_arena_;
+    std::vector<std::int16_t, AlignedAllocator<std::int16_t, kArenaAlignment>> int16_arena_;
     std::size_t int16_slot_stride_ = 0;
     std::size_t int16_scratch_offset_ = 0;
     std::size_t int16_finny_offset_ = 0;
     std::size_t int16_finny_stride_ = 0;
-    std::array<std::array<std::uint8_t, kIncrementalSlotCount>, kIncrementalPerspectives> slot_buckets_{};
-    std::array<std::array<std::uint8_t, kIncrementalSlotCount>, kIncrementalPerspectives> slot_computed_{};
-    std::array<PendingMoveV4, kIncrementalSlotCount> slot_pending_move_{};
+    int slot_cursor_ = -1;
+    EvalKind eval_kind_ = EvalKind::none;
+    bool network_usable_ = false;
+    bool supports_incremental_ = false;
+    bool storage_ready_ = false;
+    bool int16_safe_ = false;
+    bool int16_safe_known_ = false;
+    bool overflow_safe_ = false;
+    bool overflow_safe_known_ = false;
+    bool threat_features_ = false;
+    bool dual_v4_ = false;
+    bool halfka_hm_v9_ = false;
+    bool halfka_hm_v10_ = false;
+    bool halfka_hm_psqt_ = false;
+    bool halfka_hm32_ = false;
+    bool scratch_valid_ = false;
+    std::uint8_t scratch_pieces_ = 0;
+    std::array<std::uint8_t, kIncrementalPerspectives> scratch_buckets_{};
+    std::uint64_t scratch_key_ = 0;
+    std::size_t finny_slots_ = 0;
+    std::size_t incremental_fallback_count_ = 0;
+    // Contiguous 128-byte aligned arena for v13 incremental PSQT sums
+    // (`slot[2][132][8] + scratch[2][8] + finny[2][20][8]`); empty for v2-v12.
+    std::vector<std::int32_t, AlignedAllocator<std::int32_t, kArenaAlignment>> psqt_arena_;
+    std::size_t psqt_slot_stride_ = 0;
+    std::size_t psqt_scratch_offset_ = 0;
+    std::size_t psqt_finny_offset_ = 0;
+    std::size_t psqt_finny_stride_ = 0;
+    // Per-ply incremental metadata arrays.
     std::array<std::uint64_t, kIncrementalSlotCount> slot_keys_{};
     std::array<std::uint8_t, kIncrementalSlotCount> slot_valid_{};
     // Piece count per slot (capped at 32).  Cached so an incremental
     // evaluation can pick the output bucket without rescanning the board.
     std::array<std::uint8_t, kIncrementalSlotCount> slot_pieces_{};
-    int slot_cursor_ = -1;
+    std::array<std::array<std::uint8_t, kIncrementalSlotCount>, kIncrementalPerspectives> slot_buckets_{};
+    std::array<std::array<std::uint8_t, kIncrementalSlotCount>, kIncrementalPerspectives> slot_computed_{};
+    std::array<PendingMoveV4, kIncrementalSlotCount> slot_pending_move_{};
+    // Cold/fallback storage for int32 accumulators, public accumulator view, and v5 threats.
+    NnueAccumulator accumulator_;
+    std::array<std::vector<std::int32_t>, kIncrementalPerspectives> slot_values_;
     std::array<std::vector<std::int32_t>, kIncrementalPerspectives> scratch_values_;
-    std::array<std::uint8_t, kIncrementalPerspectives> scratch_buckets_{};
-    std::uint8_t scratch_pieces_ = 0;
-    std::uint64_t scratch_key_ = 0;
-    bool scratch_valid_ = false;
     // Finny Table for HalfKA v4/v9+/v14 king-bucket refreshes: caches the
     // accumulator sums and 12 piece bitboards per (perspective, finny_slot).
     // Bitboards are allocated on demand in `ensure_incremental_storage()` so
@@ -417,7 +488,6 @@ private:
                                                     Color perspective) const noexcept;
     std::array<std::vector<std::int32_t>, kIncrementalPerspectives> finny_values_;
     std::vector<FinnyBitboards> finny_bitboards_;
-    std::size_t finny_slots_ = 0;
     std::array<std::array<std::uint8_t, kNnueFinnyBucketCapacity>, kIncrementalPerspectives>
         finny_valid_{};
     // v5 group B sets, flattened per perspective as slot * capacity entries.
@@ -426,27 +496,6 @@ private:
     std::array<std::vector<std::uint8_t>, kIncrementalPerspectives> slot_threat_counts_;
     std::array<std::vector<std::uint16_t>, kIncrementalPerspectives> scratch_threats_;
     std::array<std::uint8_t, kIncrementalPerspectives> scratch_threat_counts_{};
-    // v4/v9 halfka networks do not carry threat features; allocating or copying
-    // the per-slot threat buffers on the make path is pure overhead there.
-    bool threat_features_ = false;
-    bool dual_v4_ = false;
-    bool halfka_hm_v9_ = false;
-    bool halfka_hm_v10_ = false;
-    bool halfka_hm_psqt_ = false;
-    bool halfka_hm32_ = false;
-    bool overflow_safe_known_ = false;
-    bool overflow_safe_ = false;
-    bool int16_safe_known_ = false;
-    bool int16_safe_ = false;
-    bool storage_ready_ = false;
-    std::size_t incremental_fallback_count_ = 0;
-    // Contiguous L1-resident arena for v13 incremental PSQT sums
-    // (`slot[2][132][8] + scratch[2][8] + finny[2][20][8]`); empty for v2-v12.
-    std::vector<std::int32_t> psqt_arena_;
-    std::size_t psqt_slot_stride_ = 0;
-    std::size_t psqt_scratch_offset_ = 0;
-    std::size_t psqt_finny_offset_ = 0;
-    std::size_t psqt_finny_stride_ = 0;
 };
 
 class NnueEvaluator final : public Evaluator {

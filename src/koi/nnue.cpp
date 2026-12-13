@@ -63,11 +63,41 @@ using detail::finish_inference_v5_avx2;
 #endif
 
 #if KOI_NNUE_COMPILED_NEON
+using detail::accumulate_hidden_sparse_neon;
+using detail::apply_delta_neon_safe;
+using detail::apply_fused_sub1_add1_neon_safe;
+using detail::apply_fused_sub2_add1_neon_safe;
+using detail::apply_fused_sub2_add2_neon_safe;
 using detail::finish_inference_v4_dual_neon;
 using detail::finish_inference_v4_dual_neon_t;
 using detail::finish_inference_v4_neon;
 using detail::finish_inference_v4_neon_t;
 #endif
+
+[[nodiscard]] constexpr Square en_passant_captured_square(const Square to,
+                                                          const Color mover) noexcept {
+    return mover == Color::white
+        ? Square::from_index(static_cast<std::uint8_t>(to.index() - 8U))
+        : Square::from_index(static_cast<std::uint8_t>(to.index() + 8U));
+}
+
+struct CastlingRookSquares {
+    Square from;
+    Square to;
+};
+
+[[nodiscard]] constexpr CastlingRookSquares castling_rook_squares(const Square king_to,
+                                                                  const Color mover) noexcept {
+    const bool king_side = mover == Color::white ? (king_to.index() == 6U)
+                                                 : (king_to.index() == 62U);
+    const std::uint8_t rook_from = mover == Color::white
+        ? (king_side ? 7U : 0U)
+        : (king_side ? 63U : 56U);
+    const std::uint8_t rook_to = mover == Color::white
+        ? (king_side ? 5U : 3U)
+        : (king_side ? 61U : 59U);
+    return {Square::from_index(rook_from), Square::from_index(rook_to)};
+}
 
 void apply_finny_diffs_s16(
     const std::int16_t* base,
@@ -96,25 +126,48 @@ NnueWorker::NnueWorker(std::shared_ptr<const NnueNetwork> weights,
                        const bool overflow_safe_known,
                        const bool precomputed_overflow_safe)
     : weights_(std::move(weights)),
-      overflow_safe_known_(overflow_safe_known),
-      overflow_safe_(precomputed_overflow_safe),
+      int16_safe_(precomputed_int16_safe),
       int16_safe_known_(int16_safe_known),
-      int16_safe_(precomputed_int16_safe) {
+      overflow_safe_(precomputed_overflow_safe),
+      overflow_safe_known_(overflow_safe_known) {
     network_usable_ = prevalidated_usable ?
         static_cast<bool>(weights_) :
         (weights_ && detail::nnue_network_is_usable(*weights_));
     if (network_usable_) {
+        if (!int16_safe_known_ && weights_->derived_safety_known) {
+            int16_safe_ = weights_->int16_accumulator_safe;
+            int16_safe_known_ = true;
+        }
+        if (!overflow_safe_known_ && weights_->derived_safety_known) {
+            overflow_safe_ = weights_->overflow_safe;
+            overflow_safe_known_ = true;
+        }
         const bool threat = uses_halfka_threat_features(weights_->manifest);
         const bool halfka_v4 = is_halfka_king_bucket_v1(weights_->manifest);
         const bool dual_v4 = is_halfka_dual_v4(weights_->manifest);
         const bool hm_v9 = is_halfka_hm_v9(weights_->manifest);
         const bool hm_v10 = uses_halfka_hm_residual(weights_->manifest);
+        const bool hm_psqt = uses_halfka_hm_psqt(weights_->manifest);
         supports_incremental_ = halfka_v4 || hm_v9 || hm_v10 || threat;
         threat_features_ = threat;
         dual_v4_ = dual_v4;
         halfka_hm_v9_ = hm_v9;
         halfka_hm_v10_ = hm_v10;
+        halfka_hm_psqt_ = hm_psqt;
         halfka_hm32_ = is_halfka_hm32_v14(weights_->manifest);
+        if (threat) {
+            eval_kind_ = EvalKind::threat_v5;
+        } else if (hm_v10) {
+            eval_kind_ = hm_psqt ? EvalKind::hm_v13_psqt : EvalKind::hm_v10_residual;
+        } else if (hm_v9) {
+            eval_kind_ = EvalKind::hm_v9;
+        } else if (dual_v4) {
+            eval_kind_ = EvalKind::v4_dual;
+        } else if (halfka_v4) {
+            eval_kind_ = EvalKind::v4_single;
+        } else {
+            eval_kind_ = EvalKind::none;
+        }
     }
 }
 
@@ -334,6 +387,12 @@ KOI_NNUE_NOINLINE int NnueWorker::evaluate_state_fallback_impl(
                                                   scratch_values_[index]);
                 } else
 #endif
+#if KOI_NNUE_COMPILED_NEON
+                if (use_simd) {
+                    accumulate_hidden_sparse_neon(*weights_, active,
+                                                  scratch_values_[index]);
+                } else
+#endif
                 {
                     accumulate_hidden_sparse_scalar(*weights_, active,
                                                     scratch_values_[index]);
@@ -361,7 +420,21 @@ KOI_NNUE_NOINLINE int NnueWorker::evaluate_state_fallback_impl(
     }
     const std::size_t bucket = output_bucket_for_pieces(pieces);
     int score = 0;
-    if (threat) {
+    switch (eval_kind_) {
+    case EvalKind::hm_v10_residual:
+        score = dispatch_finish_inference_v10_t<std::int32_t, WriteAccumulator>(
+            *weights_, mover_sums, opponent_sums, bucket, accumulator_, use_avx2, use_simd);
+        break;
+    case EvalKind::hm_v13_psqt:
+        score = dispatch_finish_inference_v10_t<std::int32_t, WriteAccumulator>(
+            *weights_, mover_sums, opponent_sums, bucket, accumulator_, use_avx2, use_simd);
+        score = apply_psqt_score(score, mover_psqt, opponent_psqt, bucket);
+        break;
+    case EvalKind::hm_v9:
+        score = dispatch_finish_inference_v9_t<std::int32_t, WriteAccumulator>(
+            *weights_, mover_sums, opponent_sums, bucket, accumulator_, use_avx2, use_simd);
+        break;
+    case EvalKind::threat_v5:
 #if KOI_NNUE_COMPILED_AVX2
         if (use_avx2) {
             score = finish_inference_v5_avx2(*weights_, mover_sums, opponent_sums,
@@ -372,16 +445,8 @@ KOI_NNUE_NOINLINE int NnueWorker::evaluate_state_fallback_impl(
             score = finish_inference_v5_scalar(*weights_, mover_sums, opponent_sums,
                                                bucket, accumulator_);
         }
-    } else if (halfka_hm_v10_) {
-        score = dispatch_finish_inference_v10_t<std::int32_t, WriteAccumulator>(
-            *weights_, mover_sums, opponent_sums, bucket, accumulator_, use_avx2, use_simd);
-        if (halfka_hm_psqt_) {
-            score = apply_psqt_score(score, mover_psqt, opponent_psqt, bucket);
-        }
-    } else if (halfka_hm_v9_) {
-        score = dispatch_finish_inference_v9_t<std::int32_t, WriteAccumulator>(
-            *weights_, mover_sums, opponent_sums, bucket, accumulator_, use_avx2, use_simd);
-    } else if (dual_v4_) {
+        break;
+    case EvalKind::v4_dual:
 #if KOI_NNUE_COMPILED_AVX2
         if (use_avx2) {
             score = finish_inference_v4_dual_avx2_t<std::int32_t, WriteAccumulator>(
@@ -398,7 +463,9 @@ KOI_NNUE_NOINLINE int NnueWorker::evaluate_state_fallback_impl(
             score = finish_inference_v4_dual_scalar_t<std::int32_t, WriteAccumulator>(
                 *weights_, mover_sums, opponent_sums, bucket, accumulator_);
         }
-    } else {
+        break;
+    case EvalKind::v4_single:
+    case EvalKind::none:
 #if KOI_NNUE_COMPILED_AVX2
         if (use_avx2) {
             score = finish_inference_v4_avx2_t<std::int32_t, WriteAccumulator>(
@@ -415,6 +482,7 @@ KOI_NNUE_NOINLINE int NnueWorker::evaluate_state_fallback_impl(
             score = finish_inference_v4_scalar_t<std::int32_t, WriteAccumulator>(
                 *weights_, mover_sums, bucket, accumulator_);
         }
+        break;
     }
     return perspective == mover ? score : -score;
 }
@@ -508,16 +576,21 @@ int NnueWorker::evaluate_state_impl(const GameState& state, const Color perspect
     }
     const std::size_t bucket = output_bucket_for_pieces(pieces);
     int score = 0;
-    if (halfka_hm_v10_) {
+    switch (eval_kind_) {
+    case EvalKind::hm_v10_residual:
         score = dispatch_finish_inference_v10_t<std::int16_t, WriteAccumulator>(
             *weights_, mover_sums_16, opponent_sums_16, bucket, accumulator_, use_avx2, use_simd);
-        if (halfka_hm_psqt_) {
-            score = apply_psqt_score(score, mover_psqt, opponent_psqt, bucket);
-        }
-    } else if (halfka_hm_v9_) {
+        break;
+    case EvalKind::hm_v13_psqt:
+        score = dispatch_finish_inference_v10_t<std::int16_t, WriteAccumulator>(
+            *weights_, mover_sums_16, opponent_sums_16, bucket, accumulator_, use_avx2, use_simd);
+        score = apply_psqt_score(score, mover_psqt, opponent_psqt, bucket);
+        break;
+    case EvalKind::hm_v9:
         score = dispatch_finish_inference_v9_t<std::int16_t, WriteAccumulator>(
             *weights_, mover_sums_16, opponent_sums_16, bucket, accumulator_, use_avx2, use_simd);
-    } else if (dual_v4_) {
+        break;
+    case EvalKind::v4_dual:
 #if KOI_NNUE_COMPILED_AVX2
         if (use_avx2) {
             score = finish_inference_v4_dual_avx2_t<std::int16_t, WriteAccumulator>(
@@ -534,7 +607,10 @@ int NnueWorker::evaluate_state_impl(const GameState& state, const Color perspect
             score = finish_inference_v4_dual_scalar_t<std::int16_t, WriteAccumulator>(
                 *weights_, mover_sums_16, opponent_sums_16, bucket, accumulator_);
         }
-    } else {
+        break;
+    case EvalKind::v4_single:
+    case EvalKind::threat_v5:
+    case EvalKind::none:
 #if KOI_NNUE_COMPILED_AVX2
         if (use_avx2) {
             score = finish_inference_v4_avx2_t<std::int16_t, WriteAccumulator>(
@@ -551,6 +627,7 @@ int NnueWorker::evaluate_state_impl(const GameState& state, const Color perspect
             score = finish_inference_v4_scalar_t<std::int16_t, WriteAccumulator>(
                 *weights_, mover_sums_16, bucket, accumulator_);
         }
+        break;
     }
     return perspective == mover ? score : -score;
 }
@@ -701,9 +778,15 @@ void NnueWorker::refresh_slot_perspective(const EvaluationFeatures& features,
             accumulate_hidden_sparse_avx2(*weights_, active, sums);
         } else
 #endif
+#if KOI_NNUE_COMPILED_NEON
+        {
+            accumulate_hidden_sparse_neon(*weights_, active, sums);
+        }
+#else
         {
             accumulate_hidden_sparse_scalar(*weights_, active, sums);
         }
+#endif
         store_threat_list(index, slot,
                           EvaluationFeatureExtractor::encode_sparse_threat_v1(
                               features, perspective));
@@ -717,9 +800,15 @@ void NnueWorker::refresh_slot_perspective(const EvaluationFeatures& features,
             accumulate_hidden_sparse_avx2(*weights_, active, sums);
         } else
 #endif
+#if KOI_NNUE_COMPILED_NEON
+        {
+            accumulate_hidden_sparse_neon(*weights_, active, sums);
+        }
+#else
         {
             accumulate_hidden_sparse_scalar(*weights_, active, sums);
         }
+#endif
     }
     slot_buckets_[index][slot] = static_cast<std::uint8_t>(
         EvaluationFeatureExtractor::halfka_king_bucket_for(features, perspective));
@@ -777,9 +866,15 @@ void NnueWorker::refresh_finny_bucket_v4_impl(
                 accumulate_hidden_sparse_avx2(*weights_, active, cached_span);
             } else
 #endif
+#if KOI_NNUE_COMPILED_NEON
+            {
+                accumulate_hidden_sparse_neon(*weights_, active, cached_span);
+            }
+#else
             {
                 accumulate_hidden_sparse_scalar(*weights_, active, cached_span);
             }
+#endif
         }
         finny_bitboards_[index * finny_slots_ + bucket] = current_bbs;
         finny_valid_[index][bucket] = 1;
@@ -805,14 +900,15 @@ void NnueWorker::refresh_finny_bucket_v4_impl(
         for (std::size_t pt = 1U; pt <= 6U; ++pt) {
             const std::uint64_t old_bb = cached_bbs[c][pt];
             const std::uint64_t new_bb = current_bbs[c][pt];
-            if (old_bb == new_bb) {
+            const std::uint64_t diff_bb = old_bb ^ new_bb;
+            if (diff_bb == 0U) {
                 continue;
             }
             cached_bbs[c][pt] = new_bb;
             const std::size_t plane = plane_group * 6U + (pt - 1U);
             const std::size_t plane_base = base + plane * 64U;
-            std::uint64_t rem_bb = old_bb & ~new_bb;
-            std::uint64_t add_bb = new_bb & ~old_bb;
+            std::uint64_t rem_bb = diff_bb & old_bb;
+            std::uint64_t add_bb = diff_bb & new_bb;
             while (rem_bb != 0 && removed_count < removed.size()) {
                 const std::size_t sq = static_cast<std::size_t>(std::countr_zero(rem_bb));
                 rem_bb &= rem_bb - 1U;
@@ -875,9 +971,13 @@ void NnueWorker::refresh_finny_bucket_v4_impl(
             }
 #endif
             if (overflow_safe_) {
+#if KOI_NNUE_COMPILED_NEON
+                apply_delta_neon_safe(cached_sums, w, count, -1);
+#else
                 for (std::size_t hidden = 0; hidden < count; ++hidden) {
                     cached_sums[hidden] -= w[hidden];
                 }
+#endif
             } else {
                 for (std::size_t hidden = 0; hidden < count; ++hidden) {
                     const std::int64_t updated =
@@ -898,9 +998,13 @@ void NnueWorker::refresh_finny_bucket_v4_impl(
             }
 #endif
             if (overflow_safe_) {
+#if KOI_NNUE_COMPILED_NEON
+                apply_delta_neon_safe(cached_sums, w, count, 1);
+#else
                 for (std::size_t hidden = 0; hidden < count; ++hidden) {
                     cached_sums[hidden] += w[hidden];
                 }
+#endif
             } else {
                 for (std::size_t hidden = 0; hidden < count; ++hidden) {
                     const std::int64_t updated =
@@ -960,6 +1064,12 @@ void NnueWorker::apply_feature_delta(const std::size_t perspective,
         return;
     }
 #endif
+#if KOI_NNUE_COMPILED_NEON
+    if (overflow_safe_) {
+        apply_delta_neon_safe(values, weights, hidden_units_, sign);
+        return;
+    }
+#endif
     for (std::size_t hidden = 0; hidden < hidden_units_; ++hidden) {
         const std::int64_t updated = static_cast<std::int64_t>(values[hidden]) +
             static_cast<std::int64_t>(sign) * static_cast<std::int64_t>(weights[hidden]);
@@ -988,10 +1098,14 @@ void NnueWorker::apply_fused_perspective_deltas(
         }
 #endif
         if (overflow_safe_) {
+#if KOI_NNUE_COMPILED_NEON
+            apply_fused_sub1_add1_neon_safe(parent_values, target_values, w_sub0, w_add0, count);
+#else
             for (std::size_t hidden = 0; hidden < count; ++hidden) {
                 target_values[hidden] =
                     parent_values[hidden] - w_sub0[hidden] + w_add0[hidden];
             }
+#endif
             return;
         }
         apply_fused_sub1_add1_scalar(parent_values, target_values, w_sub0, w_add0, count);
@@ -1012,10 +1126,15 @@ void NnueWorker::apply_fused_perspective_deltas(
         }
 #endif
         if (overflow_safe_) {
+#if KOI_NNUE_COMPILED_NEON
+            apply_fused_sub2_add1_neon_safe(
+                parent_values, target_values, w_sub0, w_sub1, w_add0, count);
+#else
             for (std::size_t hidden = 0; hidden < count; ++hidden) {
                 target_values[hidden] =
                     parent_values[hidden] - w_sub0[hidden] - w_sub1[hidden] + w_add0[hidden];
             }
+#endif
             return;
         }
         apply_fused_sub2_add1_scalar(parent_values, target_values, w_sub0, w_sub1, w_add0, count);
@@ -1038,11 +1157,16 @@ void NnueWorker::apply_fused_perspective_deltas(
         }
 #endif
         if (overflow_safe_) {
+#if KOI_NNUE_COMPILED_NEON
+            apply_fused_sub2_add2_neon_safe(
+                parent_values, target_values, w_sub0, w_sub1, w_add0, w_add1, count);
+#else
             for (std::size_t hidden = 0; hidden < count; ++hidden) {
                 target_values[hidden] =
                     parent_values[hidden] - w_sub0[hidden] + w_add0[hidden] -
                     w_sub1[hidden] + w_add1[hidden];
             }
+#endif
             return;
         }
         apply_fused_sub2_add2_scalar(parent_values, target_values, w_sub0, w_sub1,
@@ -1405,6 +1529,53 @@ KOI_DELTA_ALWAYS_INLINE void apply_fused_s16_sub2_add2(
         base + static_cast<std::size_t>(add1) * count;
     std::size_t hidden = 0;
 #if KOI_NNUE_COMPILED_NEON
+    if (count == 256U) {
+        for (std::size_t h = 0; h < 256U; h += 32U) {
+            const int16x8_t p0 = vld1q_s16(parent_values + h);
+            const int16x8_t p1 = vld1q_s16(parent_values + h + 8U);
+            const int16x8_t p2 = vld1q_s16(parent_values + h + 16U);
+            const int16x8_t p3 = vld1q_s16(parent_values + h + 24U);
+            const int16x8_t d0 = vaddq_s16(
+                vsubq_s16(vld1q_s16(w_add0 + h), vld1q_s16(w_sub0 + h)),
+                vsubq_s16(vld1q_s16(w_add1 + h), vld1q_s16(w_sub1 + h)));
+            const int16x8_t d1 = vaddq_s16(
+                vsubq_s16(vld1q_s16(w_add0 + h + 8U), vld1q_s16(w_sub0 + h + 8U)),
+                vsubq_s16(vld1q_s16(w_add1 + h + 8U), vld1q_s16(w_sub1 + h + 8U)));
+            const int16x8_t d2 = vaddq_s16(
+                vsubq_s16(vld1q_s16(w_add0 + h + 16U), vld1q_s16(w_sub0 + h + 16U)),
+                vsubq_s16(vld1q_s16(w_add1 + h + 16U), vld1q_s16(w_sub1 + h + 16U)));
+            const int16x8_t d3 = vaddq_s16(
+                vsubq_s16(vld1q_s16(w_add0 + h + 24U), vld1q_s16(w_sub0 + h + 24U)),
+                vsubq_s16(vld1q_s16(w_add1 + h + 24U), vld1q_s16(w_sub1 + h + 24U)));
+            vst1q_s16(target_values + h, vaddq_s16(p0, d0));
+            vst1q_s16(target_values + h + 8U, vaddq_s16(p1, d1));
+            vst1q_s16(target_values + h + 16U, vaddq_s16(p2, d2));
+            vst1q_s16(target_values + h + 24U, vaddq_s16(p3, d3));
+        }
+        return;
+    }
+    for (; hidden + 32U <= count; hidden += 32U) {
+        const int16x8_t p0 = vld1q_s16(parent_values + hidden);
+        const int16x8_t p1 = vld1q_s16(parent_values + hidden + 8U);
+        const int16x8_t p2 = vld1q_s16(parent_values + hidden + 16U);
+        const int16x8_t p3 = vld1q_s16(parent_values + hidden + 24U);
+        const int16x8_t d0 = vaddq_s16(
+            vsubq_s16(vld1q_s16(w_add0 + hidden), vld1q_s16(w_sub0 + hidden)),
+            vsubq_s16(vld1q_s16(w_add1 + hidden), vld1q_s16(w_sub1 + hidden)));
+        const int16x8_t d1 = vaddq_s16(
+            vsubq_s16(vld1q_s16(w_add0 + hidden + 8U), vld1q_s16(w_sub0 + hidden + 8U)),
+            vsubq_s16(vld1q_s16(w_add1 + hidden + 8U), vld1q_s16(w_sub1 + hidden + 8U)));
+        const int16x8_t d2 = vaddq_s16(
+            vsubq_s16(vld1q_s16(w_add0 + hidden + 16U), vld1q_s16(w_sub0 + hidden + 16U)),
+            vsubq_s16(vld1q_s16(w_add1 + hidden + 16U), vld1q_s16(w_sub1 + hidden + 16U)));
+        const int16x8_t d3 = vaddq_s16(
+            vsubq_s16(vld1q_s16(w_add0 + hidden + 24U), vld1q_s16(w_sub0 + hidden + 24U)),
+            vsubq_s16(vld1q_s16(w_add1 + hidden + 24U), vld1q_s16(w_sub1 + hidden + 24U)));
+        vst1q_s16(target_values + hidden, vaddq_s16(p0, d0));
+        vst1q_s16(target_values + hidden + 8U, vaddq_s16(p1, d1));
+        vst1q_s16(target_values + hidden + 16U, vaddq_s16(p2, d2));
+        vst1q_s16(target_values + hidden + 24U, vaddq_s16(p3, d3));
+    }
     for (; hidden + 16U <= count; hidden += 16U) {
         const int16x8_t p0 = vld1q_s16(parent_values + hidden);
         const int16x8_t p1 = vld1q_s16(parent_values + hidden + 8U);
@@ -1462,9 +1633,104 @@ void apply_finny_diffs_s16(
         std::copy_n(cached_sums, count, target_sums);
         return;
     }
-    constexpr std::size_t kMaxPrecomputedRows = 64U;
     const std::size_t rem_n = removed.size();
     const std::size_t add_n = added.size();
+#if KOI_NNUE_COMPILED_NEON
+    // Single-pass dual-store fast paths for the most common 1- or 2-piece Finny diffs.
+    if (rem_n == 1U && add_n == 1U) {
+        const std::int16_t* KOI_DELTA_RESTRICT const w_sub0 =
+            base + static_cast<std::size_t>(removed[0]) * count;
+        const std::int16_t* KOI_DELTA_RESTRICT const w_add0 =
+            base + static_cast<std::size_t>(added[0]) * count;
+        std::size_t h = 0;
+        for (; h + 32U <= count; h += 32U) {
+            const int16x8_t r0 = vaddq_s16(
+                vsubq_s16(vld1q_s16(cached_sums + h), vld1q_s16(w_sub0 + h)),
+                vld1q_s16(w_add0 + h));
+            const int16x8_t r1 = vaddq_s16(
+                vsubq_s16(vld1q_s16(cached_sums + h + 8U), vld1q_s16(w_sub0 + h + 8U)),
+                vld1q_s16(w_add0 + h + 8U));
+            const int16x8_t r2 = vaddq_s16(
+                vsubq_s16(vld1q_s16(cached_sums + h + 16U), vld1q_s16(w_sub0 + h + 16U)),
+                vld1q_s16(w_add0 + h + 16U));
+            const int16x8_t r3 = vaddq_s16(
+                vsubq_s16(vld1q_s16(cached_sums + h + 24U), vld1q_s16(w_sub0 + h + 24U)),
+                vld1q_s16(w_add0 + h + 24U));
+            vst1q_s16(cached_sums + h, r0);
+            vst1q_s16(cached_sums + h + 8U, r1);
+            vst1q_s16(cached_sums + h + 16U, r2);
+            vst1q_s16(cached_sums + h + 24U, r3);
+            vst1q_s16(target_sums + h, r0);
+            vst1q_s16(target_sums + h + 8U, r1);
+            vst1q_s16(target_sums + h + 16U, r2);
+            vst1q_s16(target_sums + h + 24U, r3);
+        }
+        for (; h + 8U <= count; h += 8U) {
+            const int16x8_t r0 = vaddq_s16(
+                vsubq_s16(vld1q_s16(cached_sums + h), vld1q_s16(w_sub0 + h)),
+                vld1q_s16(w_add0 + h));
+            vst1q_s16(cached_sums + h, r0);
+            vst1q_s16(target_sums + h, r0);
+        }
+        for (; h < count; ++h) {
+            const auto v = static_cast<std::int16_t>(cached_sums[h] - w_sub0[h] + w_add0[h]);
+            cached_sums[h] = v;
+            target_sums[h] = v;
+        }
+        return;
+    }
+    if (rem_n == 2U && add_n == 1U) {
+        const std::int16_t* KOI_DELTA_RESTRICT const w_sub0 =
+            base + static_cast<std::size_t>(removed[0]) * count;
+        const std::int16_t* KOI_DELTA_RESTRICT const w_sub1 =
+            base + static_cast<std::size_t>(removed[1]) * count;
+        const std::int16_t* KOI_DELTA_RESTRICT const w_add0 =
+            base + static_cast<std::size_t>(added[0]) * count;
+        std::size_t h = 0;
+        for (; h + 32U <= count; h += 32U) {
+            const int16x8_t r0 = vaddq_s16(
+                vsubq_s16(vsubq_s16(vld1q_s16(cached_sums + h), vld1q_s16(w_sub0 + h)),
+                          vld1q_s16(w_sub1 + h)),
+                vld1q_s16(w_add0 + h));
+            const int16x8_t r1 = vaddq_s16(
+                vsubq_s16(vsubq_s16(vld1q_s16(cached_sums + h + 8U), vld1q_s16(w_sub0 + h + 8U)),
+                          vld1q_s16(w_sub1 + h + 8U)),
+                vld1q_s16(w_add0 + h + 8U));
+            const int16x8_t r2 = vaddq_s16(
+                vsubq_s16(vsubq_s16(vld1q_s16(cached_sums + h + 16U), vld1q_s16(w_sub0 + h + 16U)),
+                          vld1q_s16(w_sub1 + h + 16U)),
+                vld1q_s16(w_add0 + h + 16U));
+            const int16x8_t r3 = vaddq_s16(
+                vsubq_s16(vsubq_s16(vld1q_s16(cached_sums + h + 24U), vld1q_s16(w_sub0 + h + 24U)),
+                          vld1q_s16(w_sub1 + h + 24U)),
+                vld1q_s16(w_add0 + h + 24U));
+            vst1q_s16(cached_sums + h, r0);
+            vst1q_s16(cached_sums + h + 8U, r1);
+            vst1q_s16(cached_sums + h + 16U, r2);
+            vst1q_s16(cached_sums + h + 24U, r3);
+            vst1q_s16(target_sums + h, r0);
+            vst1q_s16(target_sums + h + 8U, r1);
+            vst1q_s16(target_sums + h + 16U, r2);
+            vst1q_s16(target_sums + h + 24U, r3);
+        }
+        for (; h + 8U <= count; h += 8U) {
+            const int16x8_t r0 = vaddq_s16(
+                vsubq_s16(vsubq_s16(vld1q_s16(cached_sums + h), vld1q_s16(w_sub0 + h)),
+                          vld1q_s16(w_sub1 + h)),
+                vld1q_s16(w_add0 + h));
+            vst1q_s16(cached_sums + h, r0);
+            vst1q_s16(target_sums + h, r0);
+        }
+        for (; h < count; ++h) {
+            const auto v = static_cast<std::int16_t>(
+                cached_sums[h] - w_sub0[h] - w_sub1[h] + w_add0[h]);
+            cached_sums[h] = v;
+            target_sums[h] = v;
+        }
+        return;
+    }
+#endif
+    constexpr std::size_t kMaxPrecomputedRows = 64U;
     if (rem_n > kMaxPrecomputedRows || add_n > kMaxPrecomputedRows) [[unlikely]] {
         for (std::size_t hidden = 0; hidden < count; ++hidden) {
             int acc = cached_sums[hidden];
@@ -1873,6 +2139,32 @@ void apply_psqt_diffs(
     const std::span<const std::uint16_t> removed,
     const std::span<const std::uint16_t> added) noexcept {
     static_assert(kKoiNnueOutputBucketCount == 8U);
+#if KOI_NNUE_COMPILED_NEON
+    int32x4_t lo = vld1q_s32(cached_psqt);
+    int32x4_t hi = vld1q_s32(cached_psqt + 4U);
+    for (const std::uint16_t feat : removed) {
+        const int16x8_t w = vld1q_s16(base + static_cast<std::size_t>(feat) * 8U);
+        lo = vsubw_s16(lo, vget_low_s16(w));
+#if defined(__aarch64__)
+        hi = vsubw_high_s16(hi, w);
+#else
+        hi = vsubw_s16(hi, vget_high_s16(w));
+#endif
+    }
+    for (const std::uint16_t feat : added) {
+        const int16x8_t w = vld1q_s16(base + static_cast<std::size_t>(feat) * 8U);
+        lo = vaddw_s16(lo, vget_low_s16(w));
+#if defined(__aarch64__)
+        hi = vaddw_high_s16(hi, w);
+#else
+        hi = vaddw_s16(hi, vget_high_s16(w));
+#endif
+    }
+    vst1q_s32(cached_psqt, lo);
+    vst1q_s32(cached_psqt + 4U, hi);
+    vst1q_s32(target_psqt, lo);
+    vst1q_s32(target_psqt + 4U, hi);
+#else
     for (const std::uint16_t feat : removed) {
         const std::int16_t* const row = base + static_cast<std::size_t>(feat) * 8U;
         for (std::size_t b = 0; b < 8U; ++b) {
@@ -1886,6 +2178,7 @@ void apply_psqt_diffs(
         }
     }
     std::copy_n(cached_psqt, 8U, target_psqt);
+#endif
 }
 
 #undef KOI_DELTA_ALWAYS_INLINE
@@ -1979,12 +2272,9 @@ void NnueWorker::apply_move_deltas(
             EvaluationFeatureExtractor::halfka_king_bucket_feature_index(
                 bucket, real, Piece{moving, mover}, from);
         if (metadata.captured_piece != PieceType::none) {
-            Square captured = to;
-            if (kind == MoveKind::en_passant) {
-                captured = mover == Color::white ?
-                    Square::from_index(static_cast<std::uint8_t>(to.index() - 8U)) :
-                    Square::from_index(static_cast<std::uint8_t>(to.index() + 8U));
-            }
+            const Square captured = kind == MoveKind::en_passant
+                ? en_passant_captured_square(to, mover)
+                : to;
             removed[removed_count++] =
                 EvaluationFeatureExtractor::halfka_king_bucket_feature_index(
                     bucket, real, Piece{metadata.captured_piece, opposite(mover)},
@@ -1996,20 +2286,13 @@ void NnueWorker::apply_move_deltas(
             EvaluationFeatureExtractor::halfka_king_bucket_feature_index(
                 bucket, real, Piece{placed, mover}, to);
         if (kind == MoveKind::castling) {
-            const bool king_side = mover == Color::white ? to.index() == 6U :
-                                                           to.index() == 62U;
-            const std::uint8_t rook_from = mover == Color::white ?
-                (king_side ? 7U : 0U) : (king_side ? 63U : 56U);
-            const std::uint8_t rook_to = mover == Color::white ?
-                (king_side ? 5U : 3U) : (king_side ? 61U : 59U);
+            const CastlingRookSquares rook = castling_rook_squares(to, mover);
             removed[removed_count++] =
                 EvaluationFeatureExtractor::halfka_king_bucket_feature_index(
-                    bucket, real, Piece{PieceType::rook, mover},
-                    Square::from_index(rook_from));
+                    bucket, real, Piece{PieceType::rook, mover}, rook.from);
             added[added_count++] =
                 EvaluationFeatureExtractor::halfka_king_bucket_feature_index(
-                    bucket, real, Piece{PieceType::rook, mover},
-                    Square::from_index(rook_to));
+                    bucket, real, Piece{PieceType::rook, mover}, rook.to);
         }
         apply_fused_perspective_deltas(
             parent_values[index],
@@ -2205,12 +2488,9 @@ void NnueWorker::materialize_slot_perspective_v4_impl(const GameState& state,
             const std::uint16_t add0 = feature_idx(Piece{placed, pm.mover}, to);
             if constexpr (std::is_same_v<SumT, std::int16_t>) {
                 if (pm.captured_piece != PieceType::none) {
-                    Square captured = to;
-                    if (pm.kind == MoveKind::en_passant) [[unlikely]] {
-                        captured = pm.mover == Color::white ?
-                            Square::from_index(static_cast<std::uint8_t>(to.index() - 8U)) :
-                            Square::from_index(static_cast<std::uint8_t>(to.index() + 8U));
-                    }
+                    const Square captured = pm.kind == MoveKind::en_passant
+                        ? en_passant_captured_square(to, pm.mover)
+                        : to;
                     const std::uint16_t sub1 = feature_idx(
                         Piece{pm.captured_piece, opposite(pm.mover)}, captured);
                     apply_fused_s16_sub2_add1(
@@ -2221,16 +2501,11 @@ void NnueWorker::materialize_slot_perspective_v4_impl(const GameState& state,
                         src_psqt = dst_psqt;
                     }
                 } else if (pm.kind == MoveKind::castling) [[unlikely]] {
-                    const bool king_side = pm.mover == Color::white ? to.index() == 6U :
-                                                                      to.index() == 62U;
-                    const std::uint8_t rook_from = pm.mover == Color::white ?
-                        (king_side ? 7U : 0U) : (king_side ? 63U : 56U);
-                    const std::uint8_t rook_to = pm.mover == Color::white ?
-                        (king_side ? 5U : 3U) : (king_side ? 61U : 59U);
+                    const CastlingRookSquares rook = castling_rook_squares(to, pm.mover);
                     const std::uint16_t sub1 = feature_idx(
-                        Piece{PieceType::rook, pm.mover}, Square::from_index(rook_from));
+                        Piece{PieceType::rook, pm.mover}, rook.from);
                     const std::uint16_t add1 = feature_idx(
-                        Piece{PieceType::rook, pm.mover}, Square::from_index(rook_to));
+                        Piece{PieceType::rook, pm.mover}, rook.to);
                     apply_fused_s16_sub2_add2(
                         weight_base, count, src_ptr, target_ptr, sub0, sub1, add0, add1);
                     if (update_psqt) {
@@ -2253,26 +2528,18 @@ void NnueWorker::materialize_slot_perspective_v4_impl(const GameState& state,
                 std::size_t removed_count = 1U;
                 std::size_t added_count = 1U;
                 if (pm.captured_piece != PieceType::none) {
-                    Square captured = to;
-                    if (pm.kind == MoveKind::en_passant) {
-                        captured = pm.mover == Color::white ?
-                            Square::from_index(static_cast<std::uint8_t>(to.index() - 8U)) :
-                            Square::from_index(static_cast<std::uint8_t>(to.index() + 8U));
-                    }
+                    const Square captured = pm.kind == MoveKind::en_passant
+                        ? en_passant_captured_square(to, pm.mover)
+                        : to;
                     removed[removed_count++] = feature_idx(
                         Piece{pm.captured_piece, opposite(pm.mover)}, captured);
                 }
                 if (pm.kind == MoveKind::castling) {
-                    const bool king_side = pm.mover == Color::white ? to.index() == 6U :
-                                                                      to.index() == 62U;
-                    const std::uint8_t rook_from = pm.mover == Color::white ?
-                        (king_side ? 7U : 0U) : (king_side ? 63U : 56U);
-                    const std::uint8_t rook_to = pm.mover == Color::white ?
-                        (king_side ? 5U : 3U) : (king_side ? 61U : 59U);
+                    const CastlingRookSquares rook = castling_rook_squares(to, pm.mover);
                     removed[removed_count++] = feature_idx(
-                        Piece{PieceType::rook, pm.mover}, Square::from_index(rook_from));
+                        Piece{PieceType::rook, pm.mover}, rook.from);
                     added[added_count++] = feature_idx(
-                        Piece{PieceType::rook, pm.mover}, Square::from_index(rook_to));
+                        Piece{PieceType::rook, pm.mover}, rook.to);
                 }
                 apply_fused_perspective_deltas(
                     src_ptr, target_ptr,
@@ -2315,31 +2582,31 @@ void NnueWorker::on_make_move(const GameState& child, const MoveMetadata& metada
 void NnueWorker::on_make_move_with_key(const GameState& child, const MoveMetadata& metadata,
                                        const int ply, const std::uint64_t parent_key,
                                        const PositionKeyAndSide child_ks) {
-    if (!supports_incremental()) {
+    if (!supports_incremental()) [[unlikely]] {
         return;
     }
     if (!storage_ready_) [[unlikely]] {
         ensure_incremental_storage();
     }
     const int child_slot = ply + 1;
-    if (ply < 0 || static_cast<std::size_t>(child_slot) >= kIncrementalSlotCount) {
+    if (ply < 0 || static_cast<std::size_t>(child_slot) >= kIncrementalSlotCount) [[unlikely]] {
         slot_cursor_ = -1;
         scratch_valid_ = false;
         ++incremental_fallback_count_;
         return;
     }
     const std::size_t child_idx = static_cast<std::size_t>(child_slot);
-    if (!threat_features_) {
+    if (!threat_features_) [[likely]] {
         const std::size_t from_slot = static_cast<std::size_t>(ply);
         if (!(!scratch_valid_ && slot_cursor_ == ply &&
-              slot_valid_[from_slot] != 0 && slot_keys_[from_slot] == parent_key)) {
-            if (!prepare_lazy_parent_slot_v4(ply, child_idx, parent_key)) {
+              slot_valid_[from_slot] != 0 && slot_keys_[from_slot] == parent_key)) [[unlikely]] {
+            if (!prepare_lazy_parent_slot_v4(ply, child_idx, parent_key)) [[unlikely]] {
                 return;
             }
         }
         const Color mover = opposite(child_ks.side_to_move);
         const PieceType moving = metadata.moving_piece;
-        if (moving == PieceType::king) {
+        if (moving == PieceType::king) [[unlikely]] {
             const std::size_t mover_idx = mover == Color::white ? 0U : 1U;
             slot_buckets_[mover_idx][child_idx] =
                 static_cast<std::uint8_t>(finny_slot_for_square(metadata.move.to(), mover));
@@ -2359,7 +2626,8 @@ void NnueWorker::on_make_move_with_key(const GameState& child, const MoveMetadat
         slot_computed_[0][child_idx] = 0;
         slot_computed_[1][child_idx] = 0;
         slot_pieces_[child_idx] = static_cast<std::uint8_t>(
-            slot_pieces_[from_slot] - (metadata.captured_piece != PieceType::none ? 1U : 0U));
+            slot_pieces_[from_slot] -
+            static_cast<std::uint8_t>(metadata.captured_piece != PieceType::none));
         slot_keys_[child_idx] = child_ks.position_key;
         slot_valid_[child_idx] = 1;
         slot_cursor_ = child_slot;
@@ -2376,7 +2644,7 @@ void NnueWorker::on_make_move_with_key(const GameState& child, const MoveMetadat
 }
 
 void NnueWorker::on_unmake_move(const int child_ply) {
-    if (!supports_incremental()) {
+    if (!supports_incremental()) [[unlikely]] {
         return;
     }
     const int parent = child_ply - 1;
@@ -2525,9 +2793,14 @@ bool compute_overflow_safe(const NnueNetwork& network) noexcept {
 NnueEvaluator::NnueEvaluator(std::shared_ptr<const NnueNetwork> weights)
     : weights_(std::move(weights)),
       network_usable_(weights_ && network_is_usable(*weights_)),
-      int16_accumulator_safe_(network_usable_ ?
-          compute_int16_accumulator_safe(*weights_) : false),
-      overflow_safe_(network_usable_ ? compute_overflow_safe(*weights_) : false) {}
+      int16_accumulator_safe_(network_usable_
+          ? (weights_->derived_safety_known ? weights_->int16_accumulator_safe
+                                            : compute_int16_accumulator_safe(*weights_))
+          : false),
+      overflow_safe_(network_usable_
+          ? (weights_->derived_safety_known ? weights_->overflow_safe
+                                            : compute_overflow_safe(*weights_))
+          : false) {}
 
 int NnueEvaluator::evaluate(const GameState& state, const Color perspective) const {
     // The factory only constructs this evaluator for a loaded, usable network;

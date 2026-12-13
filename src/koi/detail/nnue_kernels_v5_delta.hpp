@@ -56,6 +56,12 @@ template <typename SumT, bool WriteAccumulator = true>
         accumulate_hidden_sparse_avx2(network, opp_active, opp_sums);
     } else
 #endif
+#if KOI_NNUE_COMPILED_NEON
+    if (use_simd) {
+        accumulate_hidden_sparse_neon(network, own_active, own_sums);
+        accumulate_hidden_sparse_neon(network, opp_active, opp_sums);
+    } else
+#endif
     {
         accumulate_hidden_sparse_scalar(network, own_active, own_sums);
         accumulate_hidden_sparse_scalar(network, opp_active, opp_sums);
@@ -684,6 +690,141 @@ inline void apply_fused_sub2_add2_avx2(const std::int32_t* parent, std::int32_t*
         apply_fused_sub2_add2_scalar(parent + index, target + index, w_sub0 + index,
                                      w_sub1 + index, w_add0 + index, w_add1 + index,
                                      count - index);
+    }
+}
+#endif
+
+#if KOI_NNUE_COMPILED_NEON
+// Overflow-safe ARM64/ARMv7 NEON int32 delta kernels for the int32 fallback
+// and v5/v6 threat accumulator paths. Callers guarantee `overflow_safe` holds.
+inline void apply_delta_neon_safe(std::int32_t* const values,
+                                  const std::int16_t* const weights,
+                                  const std::size_t count,
+                                  const int sign) noexcept {
+    std::size_t i = 0;
+    if (sign >= 0) {
+        for (; i + 8U <= count; i += 8U) {
+            const int16x8_t w = vld1q_s16(weights + i);
+            const int32x4_t lo = vaddw_s16(vld1q_s32(values + i), vget_low_s16(w));
+#if defined(__aarch64__)
+            const int32x4_t hi = vaddw_high_s16(vld1q_s32(values + i + 4U), w);
+#else
+            const int32x4_t hi = vaddw_s16(vld1q_s32(values + i + 4U), vget_high_s16(w));
+#endif
+            vst1q_s32(values + i, lo);
+            vst1q_s32(values + i + 4U, hi);
+        }
+        for (; i < count; ++i) {
+            values[i] += weights[i];
+        }
+    } else {
+        for (; i + 8U <= count; i += 8U) {
+            const int16x8_t w = vld1q_s16(weights + i);
+            const int32x4_t lo = vsubw_s16(vld1q_s32(values + i), vget_low_s16(w));
+#if defined(__aarch64__)
+            const int32x4_t hi = vsubw_high_s16(vld1q_s32(values + i + 4U), w);
+#else
+            const int32x4_t hi = vsubw_s16(vld1q_s32(values + i + 4U), vget_high_s16(w));
+#endif
+            vst1q_s32(values + i, lo);
+            vst1q_s32(values + i + 4U, hi);
+        }
+        for (; i < count; ++i) {
+            values[i] -= weights[i];
+        }
+    }
+}
+
+inline void apply_fused_sub1_add1_neon_safe(const std::int32_t* const parent,
+                                            std::int32_t* const target,
+                                            const std::int16_t* const w_sub0,
+                                            const std::int16_t* const w_add0,
+                                            const std::size_t count) noexcept {
+    std::size_t i = 0;
+    for (; i + 8U <= count; i += 8U) {
+        const int16x8_t s0 = vld1q_s16(w_sub0 + i);
+        const int16x8_t a0 = vld1q_s16(w_add0 + i);
+        int32x4_t lo = vsubw_s16(vld1q_s32(parent + i), vget_low_s16(s0));
+        lo = vaddw_s16(lo, vget_low_s16(a0));
+#if defined(__aarch64__)
+        int32x4_t hi = vsubw_high_s16(vld1q_s32(parent + i + 4U), s0);
+        hi = vaddw_high_s16(hi, a0);
+#else
+        int32x4_t hi = vsubw_s16(vld1q_s32(parent + i + 4U), vget_high_s16(s0));
+        hi = vaddw_s16(hi, vget_high_s16(a0));
+#endif
+        vst1q_s32(target + i, lo);
+        vst1q_s32(target + i + 4U, hi);
+    }
+    for (; i < count; ++i) {
+        target[i] = parent[i] - w_sub0[i] + w_add0[i];
+    }
+}
+
+inline void apply_fused_sub2_add1_neon_safe(const std::int32_t* const parent,
+                                            std::int32_t* const target,
+                                            const std::int16_t* const w_sub0,
+                                            const std::int16_t* const w_sub1,
+                                            const std::int16_t* const w_add0,
+                                            const std::size_t count) noexcept {
+    std::size_t i = 0;
+    for (; i + 8U <= count; i += 8U) {
+        const int16x8_t s0 = vld1q_s16(w_sub0 + i);
+        const int16x8_t s1 = vld1q_s16(w_sub1 + i);
+        const int16x8_t a0 = vld1q_s16(w_add0 + i);
+        int32x4_t lo = vsubw_s16(vld1q_s32(parent + i), vget_low_s16(s0));
+        lo = vsubw_s16(lo, vget_low_s16(s1));
+        lo = vaddw_s16(lo, vget_low_s16(a0));
+#if defined(__aarch64__)
+        int32x4_t hi = vsubw_high_s16(vld1q_s32(parent + i + 4U), s0);
+        hi = vsubw_high_s16(hi, s1);
+        hi = vaddw_high_s16(hi, a0);
+#else
+        int32x4_t hi = vsubw_s16(vld1q_s32(parent + i + 4U), vget_high_s16(s0));
+        hi = vsubw_s16(hi, vget_high_s16(s1));
+        hi = vaddw_s16(hi, vget_high_s16(a0));
+#endif
+        vst1q_s32(target + i, lo);
+        vst1q_s32(target + i + 4U, hi);
+    }
+    for (; i < count; ++i) {
+        target[i] = parent[i] - w_sub0[i] - w_sub1[i] + w_add0[i];
+    }
+}
+
+inline void apply_fused_sub2_add2_neon_safe(const std::int32_t* const parent,
+                                            std::int32_t* const target,
+                                            const std::int16_t* const w_sub0,
+                                            const std::int16_t* const w_sub1,
+                                            const std::int16_t* const w_add0,
+                                            const std::int16_t* const w_add1,
+                                            const std::size_t count) noexcept {
+    std::size_t i = 0;
+    for (; i + 8U <= count; i += 8U) {
+        const int16x8_t s0 = vld1q_s16(w_sub0 + i);
+        const int16x8_t s1 = vld1q_s16(w_sub1 + i);
+        const int16x8_t a0 = vld1q_s16(w_add0 + i);
+        const int16x8_t a1 = vld1q_s16(w_add1 + i);
+        int32x4_t lo = vsubw_s16(vld1q_s32(parent + i), vget_low_s16(s0));
+        lo = vsubw_s16(lo, vget_low_s16(s1));
+        lo = vaddw_s16(lo, vget_low_s16(a0));
+        lo = vaddw_s16(lo, vget_low_s16(a1));
+#if defined(__aarch64__)
+        int32x4_t hi = vsubw_high_s16(vld1q_s32(parent + i + 4U), s0);
+        hi = vsubw_high_s16(hi, s1);
+        hi = vaddw_high_s16(hi, a0);
+        hi = vaddw_high_s16(hi, a1);
+#else
+        int32x4_t hi = vsubw_s16(vld1q_s32(parent + i + 4U), vget_high_s16(s0));
+        hi = vsubw_s16(hi, vget_high_s16(s1));
+        hi = vaddw_s16(hi, vget_high_s16(a0));
+        hi = vaddw_s16(hi, vget_high_s16(a1));
+#endif
+        vst1q_s32(target + i, lo);
+        vst1q_s32(target + i + 4U, hi);
+    }
+    for (; i < count; ++i) {
+        target[i] = parent[i] - w_sub0[i] + w_add0[i] - w_sub1[i] + w_add1[i];
     }
 }
 #endif

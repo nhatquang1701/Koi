@@ -673,14 +673,15 @@ template <typename SumT, bool WriteAccumulator = true>
 #else
     (void)use_avx2;
 #endif
-    accumulate_hidden_sparse_scalar(network, active, hidden_sums);
 #if KOI_NNUE_COMPILED_NEON
     if (use_simd) {
+        accumulate_hidden_sparse_neon(network, active, hidden_sums);
         return finish_inference_v4_neon(network, hidden_sums, bucket, accumulator);
     }
 #else
     (void)use_simd;
 #endif
+    accumulate_hidden_sparse_scalar(network, active, hidden_sums);
     return finish_inference_v4_scalar(network, hidden_sums, bucket, accumulator);
 }
 
@@ -710,15 +711,17 @@ template <typename SumT, bool WriteAccumulator = true>
 #else
     (void)use_avx2;
 #endif
-    accumulate_hidden_sparse_scalar(network, own_active, own_sums);
-    accumulate_hidden_sparse_scalar(network, opp_active, opp_sums);
 #if KOI_NNUE_COMPILED_NEON
     if (use_simd) {
+        accumulate_hidden_sparse_neon(network, own_active, own_sums);
+        accumulate_hidden_sparse_neon(network, opp_active, opp_sums);
         return finish_inference_v4_dual_neon(network, own_sums, opp_sums, bucket, accumulator);
     }
 #else
     (void)use_simd;
 #endif
+    accumulate_hidden_sparse_scalar(network, own_active, own_sums);
+    accumulate_hidden_sparse_scalar(network, opp_active, opp_sums);
     return finish_inference_v4_dual_scalar(network, own_sums, opp_sums, bucket, accumulator);
 }
 
@@ -1112,6 +1115,12 @@ template <typename SumT, bool WriteAccumulator = true>
     if (use_avx2) {
         accumulate_hidden_sparse_avx2(network, own_active, own_sums);
         accumulate_hidden_sparse_avx2(network, opp_active, opp_sums);
+    } else
+#endif
+#if KOI_NNUE_COMPILED_NEON
+    if (use_simd) {
+        accumulate_hidden_sparse_neon(network, own_active, own_sums);
+        accumulate_hidden_sparse_neon(network, opp_active, opp_sums);
     } else
 #endif
     {

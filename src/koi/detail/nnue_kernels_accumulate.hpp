@@ -155,13 +155,16 @@ inline void accumulate_hidden_sparse_16(const NnueNetwork& network,
                                  std::span<std::int16_t> sums) noexcept {
     const std::size_t hidden_units = network.manifest.layer_sizes[1];
     const std::int32_t* const bias = network.hidden_bias.data();
+    const std::int16_t* const bias16 =
+        network.hidden_bias_16.size() == hidden_units ? network.hidden_bias_16.data() : nullptr;
     const std::int16_t* const w_base = network.feature_weights.data();
     std::int16_t* const dst = sums.data();
     constexpr std::size_t kMaxPrecomputedRows = 64U;
     const std::size_t active_n = active.size();
     if (active_n > kMaxPrecomputedRows) [[unlikely]] {
         for (std::size_t hidden = 0; hidden < hidden_units; ++hidden) {
-            std::int16_t acc = static_cast<std::int16_t>(bias[hidden]);
+            std::int16_t acc = bias16 != nullptr ? bias16[hidden]
+                                                 : static_cast<std::int16_t>(bias[hidden]);
             for (const std::uint16_t feature : active) {
                 acc = static_cast<std::int16_t>(
                     acc + w_base[static_cast<std::size_t>(feature) * hidden_units + hidden]);
@@ -176,55 +179,31 @@ inline void accumulate_hidden_sparse_16(const NnueNetwork& network,
     }
     std::size_t hidden = 0;
 #if KOI_NNUE_COMPILED_NEON
+    const auto load_bias16_neon = [bias, bias16](const std::size_t off) noexcept -> int16x8_t {
+        if (bias16 != nullptr) [[likely]] {
+            return vld1q_s16(bias16 + off);
+        }
+        return vcombine_s16(
+            vmovn_s32(vld1q_s32(bias + off)),
+            vmovn_s32(vld1q_s32(bias + off + 4U)));
+    };
     for (; hidden + 128U <= hidden_units; hidden += 128U) {
-        int16x8_t s0 = vcombine_s16(
-            vmovn_s32(vld1q_s32(bias + hidden)),
-            vmovn_s32(vld1q_s32(bias + hidden + 4U)));
-        int16x8_t s1 = vcombine_s16(
-            vmovn_s32(vld1q_s32(bias + hidden + 8U)),
-            vmovn_s32(vld1q_s32(bias + hidden + 12U)));
-        int16x8_t s2 = vcombine_s16(
-            vmovn_s32(vld1q_s32(bias + hidden + 16U)),
-            vmovn_s32(vld1q_s32(bias + hidden + 20U)));
-        int16x8_t s3 = vcombine_s16(
-            vmovn_s32(vld1q_s32(bias + hidden + 24U)),
-            vmovn_s32(vld1q_s32(bias + hidden + 28U)));
-        int16x8_t s4 = vcombine_s16(
-            vmovn_s32(vld1q_s32(bias + hidden + 32U)),
-            vmovn_s32(vld1q_s32(bias + hidden + 36U)));
-        int16x8_t s5 = vcombine_s16(
-            vmovn_s32(vld1q_s32(bias + hidden + 40U)),
-            vmovn_s32(vld1q_s32(bias + hidden + 44U)));
-        int16x8_t s6 = vcombine_s16(
-            vmovn_s32(vld1q_s32(bias + hidden + 48U)),
-            vmovn_s32(vld1q_s32(bias + hidden + 52U)));
-        int16x8_t s7 = vcombine_s16(
-            vmovn_s32(vld1q_s32(bias + hidden + 56U)),
-            vmovn_s32(vld1q_s32(bias + hidden + 60U)));
-        int16x8_t s8 = vcombine_s16(
-            vmovn_s32(vld1q_s32(bias + hidden + 64U)),
-            vmovn_s32(vld1q_s32(bias + hidden + 68U)));
-        int16x8_t s9 = vcombine_s16(
-            vmovn_s32(vld1q_s32(bias + hidden + 72U)),
-            vmovn_s32(vld1q_s32(bias + hidden + 76U)));
-        int16x8_t s10 = vcombine_s16(
-            vmovn_s32(vld1q_s32(bias + hidden + 80U)),
-            vmovn_s32(vld1q_s32(bias + hidden + 84U)));
-        int16x8_t s11 = vcombine_s16(
-            vmovn_s32(vld1q_s32(bias + hidden + 88U)),
-            vmovn_s32(vld1q_s32(bias + hidden + 92U)));
-        int16x8_t s12 = vcombine_s16(
-            vmovn_s32(vld1q_s32(bias + hidden + 96U)),
-            vmovn_s32(vld1q_s32(bias + hidden + 100U)));
-        int16x8_t s13 = vcombine_s16(
-            vmovn_s32(vld1q_s32(bias + hidden + 104U)),
-            vmovn_s32(vld1q_s32(bias + hidden + 108U)));
-        int16x8_t s14 = vcombine_s16(
-            vmovn_s32(vld1q_s32(bias + hidden + 112U)),
-            vmovn_s32(vld1q_s32(bias + hidden + 116U)));
-        int16x8_t s15 = vcombine_s16(
-            vmovn_s32(vld1q_s32(bias + hidden + 120U)),
-            vmovn_s32(vld1q_s32(bias + hidden + 124U)));
+        int16x8_t s0 = load_bias16_neon(hidden);
+        int16x8_t s1 = load_bias16_neon(hidden + 8U);
+        int16x8_t s2 = load_bias16_neon(hidden + 16U);
+        int16x8_t s3 = load_bias16_neon(hidden + 24U);
+        int16x8_t s4 = load_bias16_neon(hidden + 32U);
+        int16x8_t s5 = load_bias16_neon(hidden + 40U);
+        int16x8_t s6 = load_bias16_neon(hidden + 48U);
+        int16x8_t s7 = load_bias16_neon(hidden + 56U);
+        int16x8_t s8 = load_bias16_neon(hidden + 64U);
+        int16x8_t s9 = load_bias16_neon(hidden + 72U);
+        int16x8_t s10 = load_bias16_neon(hidden + 80U);
+        int16x8_t s11 = load_bias16_neon(hidden + 88U);
+        int16x8_t s12 = load_bias16_neon(hidden + 96U);
+        int16x8_t s13 = load_bias16_neon(hidden + 104U);
+        int16x8_t s14 = load_bias16_neon(hidden + 112U);
+        int16x8_t s15 = load_bias16_neon(hidden + 120U);
         for (std::size_t i = 0; i < active_n; ++i) {
             const std::int16_t* const fw = feat_rows[i] + hidden;
             s0 = vaddq_s16(s0, vld1q_s16(fw));
@@ -262,18 +241,10 @@ inline void accumulate_hidden_sparse_16(const NnueNetwork& network,
         vst1q_s16(dst + hidden + 120U, s15);
     }
     for (; hidden + 32U <= hidden_units; hidden += 32U) {
-        int16x8_t s0 = vcombine_s16(
-            vmovn_s32(vld1q_s32(bias + hidden)),
-            vmovn_s32(vld1q_s32(bias + hidden + 4U)));
-        int16x8_t s1 = vcombine_s16(
-            vmovn_s32(vld1q_s32(bias + hidden + 8U)),
-            vmovn_s32(vld1q_s32(bias + hidden + 12U)));
-        int16x8_t s2 = vcombine_s16(
-            vmovn_s32(vld1q_s32(bias + hidden + 16U)),
-            vmovn_s32(vld1q_s32(bias + hidden + 20U)));
-        int16x8_t s3 = vcombine_s16(
-            vmovn_s32(vld1q_s32(bias + hidden + 24U)),
-            vmovn_s32(vld1q_s32(bias + hidden + 28U)));
+        int16x8_t s0 = load_bias16_neon(hidden);
+        int16x8_t s1 = load_bias16_neon(hidden + 8U);
+        int16x8_t s2 = load_bias16_neon(hidden + 16U);
+        int16x8_t s3 = load_bias16_neon(hidden + 24U);
         for (std::size_t i = 0; i < active_n; ++i) {
             const std::int16_t* const fw = feat_rows[i] + hidden;
             s0 = vaddq_s16(s0, vld1q_s16(fw));
@@ -287,9 +258,7 @@ inline void accumulate_hidden_sparse_16(const NnueNetwork& network,
         vst1q_s16(dst + hidden + 24U, s3);
     }
     for (; hidden + 8U <= hidden_units; hidden += 8U) {
-        int16x8_t s0 = vcombine_s16(
-            vmovn_s32(vld1q_s32(bias + hidden)),
-            vmovn_s32(vld1q_s32(bias + hidden + 4U)));
+        int16x8_t s0 = load_bias16_neon(hidden);
         for (std::size_t i = 0; i < active_n; ++i) {
             s0 = vaddq_s16(s0, vld1q_s16(feat_rows[i] + hidden));
         }
@@ -357,13 +326,102 @@ inline void accumulate_hidden_sparse_16(const NnueNetwork& network,
     }
 #endif
     for (; hidden < hidden_units; ++hidden) {
-        std::int16_t acc = static_cast<std::int16_t>(bias[hidden]);
+        std::int16_t acc = bias16 != nullptr ? bias16[hidden]
+                                             : static_cast<std::int16_t>(bias[hidden]);
         for (std::size_t i = 0; i < active_n; ++i) {
             acc = static_cast<std::int16_t>(acc + feat_rows[i][hidden]);
         }
         dst[hidden] = acc;
     }
 }
+
+#if KOI_NNUE_COMPILED_NEON
+inline void accumulate_hidden_sparse_neon(const NnueNetwork& network,
+                                   std::span<const std::uint16_t> active,
+                                   std::span<std::int32_t> sums) noexcept {
+    const std::size_t hidden_units = network.manifest.layer_sizes[1];
+    if ((hidden_units & 7U) != 0U) {
+        accumulate_hidden_sparse_scalar(network, active, sums);
+        return;
+    }
+    const std::int64_t minimum_delta = static_cast<std::int64_t>(active.size()) *
+        std::numeric_limits<std::int16_t>::min();
+    const std::int64_t maximum_delta = static_cast<std::int64_t>(active.size()) *
+        std::numeric_limits<std::int16_t>::max();
+    if (!(network.derived_safety_known && network.overflow_safe && active.size() <= 160U)) {
+        for (const std::int32_t bias : network.hidden_bias) {
+            if (static_cast<std::int64_t>(bias) + minimum_delta <
+                    std::numeric_limits<std::int32_t>::min() ||
+                static_cast<std::int64_t>(bias) + maximum_delta >
+                    std::numeric_limits<std::int32_t>::max()) {
+                accumulate_hidden_sparse_scalar(network, active, sums);
+                return;
+            }
+        }
+    }
+    const std::int32_t* const bias = network.hidden_bias.data();
+    const std::int16_t* const w_base = network.feature_weights.data();
+    std::int32_t* const dst = sums.data();
+    std::size_t hidden = 0;
+    for (; hidden + 32U <= hidden_units; hidden += 32U) {
+        int32x4_t s0 = vld1q_s32(bias + hidden);
+        int32x4_t s1 = vld1q_s32(bias + hidden + 4U);
+        int32x4_t s2 = vld1q_s32(bias + hidden + 8U);
+        int32x4_t s3 = vld1q_s32(bias + hidden + 12U);
+        int32x4_t s4 = vld1q_s32(bias + hidden + 16U);
+        int32x4_t s5 = vld1q_s32(bias + hidden + 20U);
+        int32x4_t s6 = vld1q_s32(bias + hidden + 24U);
+        int32x4_t s7 = vld1q_s32(bias + hidden + 28U);
+        for (const std::uint16_t feature : active) {
+            const std::int16_t* const fw =
+                w_base + static_cast<std::size_t>(feature) * hidden_units + hidden;
+            const int16x8_t w0 = vld1q_s16(fw);
+            const int16x8_t w1 = vld1q_s16(fw + 8U);
+            const int16x8_t w2 = vld1q_s16(fw + 16U);
+            const int16x8_t w3 = vld1q_s16(fw + 24U);
+            s0 = vaddw_s16(s0, vget_low_s16(w0));
+            s2 = vaddw_s16(s2, vget_low_s16(w1));
+            s4 = vaddw_s16(s4, vget_low_s16(w2));
+            s6 = vaddw_s16(s6, vget_low_s16(w3));
+#if defined(__aarch64__)
+            s1 = vaddw_high_s16(s1, w0);
+            s3 = vaddw_high_s16(s3, w1);
+            s5 = vaddw_high_s16(s5, w2);
+            s7 = vaddw_high_s16(s7, w3);
+#else
+            s1 = vaddw_s16(s1, vget_high_s16(w0));
+            s3 = vaddw_s16(s3, vget_high_s16(w1));
+            s5 = vaddw_s16(s5, vget_high_s16(w2));
+            s7 = vaddw_s16(s7, vget_high_s16(w3));
+#endif
+        }
+        vst1q_s32(dst + hidden, s0);
+        vst1q_s32(dst + hidden + 4U, s1);
+        vst1q_s32(dst + hidden + 8U, s2);
+        vst1q_s32(dst + hidden + 12U, s3);
+        vst1q_s32(dst + hidden + 16U, s4);
+        vst1q_s32(dst + hidden + 20U, s5);
+        vst1q_s32(dst + hidden + 24U, s6);
+        vst1q_s32(dst + hidden + 28U, s7);
+    }
+    for (; hidden + 8U <= hidden_units; hidden += 8U) {
+        int32x4_t lo = vld1q_s32(bias + hidden);
+        int32x4_t hi = vld1q_s32(bias + hidden + 4U);
+        for (const std::uint16_t feature : active) {
+            const int16x8_t w = vld1q_s16(
+                w_base + static_cast<std::size_t>(feature) * hidden_units + hidden);
+            lo = vaddw_s16(lo, vget_low_s16(w));
+#if defined(__aarch64__)
+            hi = vaddw_high_s16(hi, w);
+#else
+            hi = vaddw_s16(hi, vget_high_s16(w));
+#endif
+        }
+        vst1q_s32(dst + hidden, lo);
+        vst1q_s32(dst + hidden + 4U, hi);
+    }
+}
+#endif
 
 #if KOI_NNUE_COMPILED_AVX2
 inline void accumulate_hidden_sparse_avx2(const NnueNetwork& network,

@@ -32,14 +32,33 @@ inline void accumulate_psqt_sparse(const NnueNetwork& network,
                                    const std::span<const std::uint16_t> active,
                                    std::int32_t* const dst) noexcept {
     static_assert(kKoiNnueOutputBucketCount == 8U);
+    const std::int16_t* const psqt = network.psqt_weights.data();
+    const std::size_t total = network.psqt_weights.size();
+#if KOI_NNUE_COMPILED_NEON
+    int32x4_t lo = vdupq_n_s32(0);
+    int32x4_t hi = vdupq_n_s32(0);
+    for (const std::uint16_t feature : active) {
+        const std::size_t offset = static_cast<std::size_t>(feature) * kKoiNnueOutputBucketCount;
+        if (offset + kKoiNnueOutputBucketCount > total) [[unlikely]] {
+            continue;
+        }
+        const int16x8_t w = vld1q_s16(psqt + offset);
+        lo = vaddw_s16(lo, vget_low_s16(w));
+#if defined(__aarch64__)
+        hi = vaddw_high_s16(hi, w);
+#else
+        hi = vaddw_s16(hi, vget_high_s16(w));
+#endif
+    }
+    vst1q_s32(dst, lo);
+    vst1q_s32(dst + 4U, hi);
+#else
     for (std::size_t b = 0; b < kKoiNnueOutputBucketCount; ++b) {
         dst[b] = 0;
     }
-    const std::int16_t* const psqt = network.psqt_weights.data();
-    const std::size_t total = network.psqt_weights.size();
     for (const std::uint16_t feature : active) {
         const std::size_t offset = static_cast<std::size_t>(feature) * kKoiNnueOutputBucketCount;
-        if (offset + kKoiNnueOutputBucketCount > total) {
+        if (offset + kKoiNnueOutputBucketCount > total) [[unlikely]] {
             continue;
         }
         const std::int16_t* const row = psqt + offset;
@@ -47,7 +66,31 @@ inline void accumulate_psqt_sparse(const NnueNetwork& network,
             dst[b] += static_cast<std::int32_t>(row[b]);
         }
     }
+#endif
 }
+
+// Exact division-free `min((pos * 8) / 255, 255)` for non-negative `pos`
+// (used when QA=255, QB=64). Clamping `pos` to 8129 keeps `x = pos * 8 + 1 <= 65033`.
+[[nodiscard]] constexpr std::int64_t activate_qa255_qb64_scalar(const std::int64_t pos) noexcept {
+    if (pos <= 0) {
+        return 0;
+    }
+    const std::uint32_t clamped =
+        static_cast<std::uint32_t>(pos < 8129 ? pos : 8129);
+    const std::uint32_t x = (clamped << 3U) + 1U;
+    return static_cast<std::int64_t>((x + (x >> 8U)) >> 8U);
+}
+
+static_assert([]() constexpr -> bool {
+    for (std::int64_t p = 0; p <= 8200; ++p) {
+        const std::int64_t exact = std::min<std::int64_t>((p * 8) / 255, 255);
+        if (activate_qa255_qb64_scalar(p) != exact) {
+            return false;
+        }
+    }
+    return activate_qa255_qb64_scalar(-1) == 0 &&
+           activate_qa255_qb64_scalar(1'000'000) == 255;
+}(), "division-free QA=255/QB=64 activation must match integer division exactly");
 
 [[nodiscard]] constexpr int apply_psqt_score(const int nn_score,
                                              const std::int32_t* const own_psqt,
@@ -116,7 +159,7 @@ static_assert([]() constexpr {
         }
         if (acc > 0) {
             const std::int64_t c2 = fast_qa255_qb64
-                ? std::min<std::int64_t>((acc * 8) / 255, 255)
+                ? activate_qa255_qb64_scalar(acc)
                 : std::min<std::int64_t>((acc * 512) / denom_l2, qa);
             res2_dot += c2 * c2 * static_cast<std::int64_t>(res2_w_bucket[v]);
         }
@@ -172,10 +215,9 @@ static_assert([]() constexpr {
             vst1q_s32(d, sums);
             for (std::size_t j = 0; j < 4U; ++j) {
                 const std::int64_t acc = static_cast<std::int64_t>(l2_b_bucket[v + j]) + d[j];
-                const std::int64_t pos = acc > 0 ? acc : 0;
                 const std::int64_t c2 = fast_qa255_qb64
-                    ? std::min<std::int64_t>((pos * 8) / 255, 255)
-                    : std::min<std::int64_t>((pos * 512) / denom_l2, qa);
+                    ? activate_qa255_qb64_scalar(acc)
+                    : (acc > 0 ? std::min<std::int64_t>((acc * 512) / denom_l2, qa) : 0);
                 res2_dot += c2 * c2 * static_cast<std::int64_t>(res2_w_bucket[v + j]);
             }
         }
@@ -187,7 +229,7 @@ static_assert([]() constexpr {
             }
             if (acc > 0) {
                 const std::int64_t c2 = fast_qa255_qb64
-                    ? std::min<std::int64_t>((acc * 8) / 255, 255)
+                    ? activate_qa255_qb64_scalar(acc)
                     : std::min<std::int64_t>((acc * 512) / denom_l2, qa);
                 res2_dot += c2 * c2 * static_cast<std::int64_t>(res2_w_bucket[v]);
             }
@@ -376,8 +418,7 @@ template <std::size_t L1Units, int SimdMode = 0>
     if (network.qa == 255U && network.qb == 64U) {
         for (std::size_t u = 0; u < L1Units; ++u) {
             const std::int64_t acc = static_cast<std::int64_t>(l1_b[u]) + dots[u];
-            const std::int64_t pos = acc > 0 ? acc : 0;
-            const std::int64_t c = std::min<std::int64_t>((pos * 8) / 255, 255);
+            const std::int64_t c = activate_qa255_qb64_scalar(acc);
             c_vals[u] = static_cast<std::int32_t>(c);
             res_dot += c * c * static_cast<std::int64_t>(res_w[u]);
         }
