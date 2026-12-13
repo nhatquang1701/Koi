@@ -5013,6 +5013,74 @@ void test_combo_option_validation_and_dynamic_overhead_toggle() {
     }
 }
 
+void test_direct_cli_controller_methods() {
+    // 1. set_protocol, set_initial_hash_mb, set_initial_threads clamping & options reflection.
+    {
+        std::istringstream input;
+        std::ostringstream output;
+        std::ostringstream diagnostics;
+        auto controller = koi::test::make_uci_controller(input, output, diagnostics);
+        require(controller->set_protocol("xboard"), "set_protocol('xboard') must succeed");
+        require(!controller->set_protocol("not-a-protocol"),
+                "set_protocol must reject unknown protocol names");
+        controller->set_initial_hash_mb(0);
+        controller->set_initial_threads(0);
+        require(controller->run_options() == 0 && diagnostics.str().empty(),
+                "run_options after clamped initial settings must exit cleanly");
+        const std::string clamped_text = output.str();
+        require(clamped_text.find("Protocol        : xboard") != std::string::npos &&
+                    clamped_text.find("Hash            : 1 MB") != std::string::npos &&
+                    clamped_text.find("Threads         : 1") != std::string::npos,
+                "clamped initial hash/threads and xboard protocol must reflect in options; got:\n" +
+                    clamped_text);
+
+        output.str("");
+        require(controller->set_protocol("UCI"), "set_protocol('UCI') must be case-insensitive");
+        controller->set_initial_hash_mb(32);
+        controller->set_initial_threads(1);
+        require(controller->run_options() == 0 && diagnostics.str().empty(),
+                "run_options after explicit UCI/Hash/Threads must exit cleanly");
+        const std::string explicit_text = output.str();
+        require(explicit_text.find("Protocol        : uci") != std::string::npos &&
+                    explicit_text.find("Hash            : 32 MB") != std::string::npos &&
+                    explicit_text.find("Threads         : 1") != std::string::npos,
+                "explicit protocol and hash settings must reflect in options; got:\n" +
+                    explicit_text);
+    }
+
+    // 2. Direct run_bench with zero arguments clamps cleanly and emits summary.
+    {
+        std::istringstream input;
+        std::ostringstream output;
+        std::ostringstream diagnostics;
+        auto controller = koi::test::make_uci_controller(input, output, diagnostics);
+        require(controller->run_bench(0, 0, 0) == 0 && diagnostics.str().empty(),
+                "direct run_bench with zero args must clamp cleanly and return 0");
+        const std::string printed = output.str();
+        require(printed.find("Total time (ms) :") != std::string::npos &&
+                    printed.find("Nodes searched  :") != std::string::npos &&
+                    printed.find("Nodes/second    :") != std::string::npos,
+                "direct run_bench must emit standard bench summary; got:\n" + printed);
+    }
+
+    // 3. Direct run_speedtest with zero arguments clamps cleanly (1s across 4 positions).
+    {
+        std::istringstream input;
+        std::ostringstream output;
+        std::ostringstream diagnostics;
+        auto controller = koi::test::make_uci_controller(input, output, diagnostics);
+        require(controller->run_speedtest(0, 0, 0) == 0 && diagnostics.str().empty(),
+                "direct run_speedtest with zero args must clamp cleanly and return 0");
+        const std::string printed = output.str();
+        require(printed.find("Threads         : 1\n") != std::string::npos &&
+                    printed.find("Hash (MB)       : 1\n") != std::string::npos &&
+                    printed.find("Total time (ms) :") != std::string::npos &&
+                    printed.find("Nodes searched  :") != std::string::npos &&
+                    printed.find("Nodes/second    :") != std::string::npos,
+                "direct run_speedtest must emit clamped speedtest summary; got:\n" + printed);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -5121,6 +5189,8 @@ int main(int argc, char** argv) {
          test_ponderhit_terminal_infinite_and_fast_completion_preserve_controller_state},
         {"Combo option validation and Dynamic Overhead toggle",
          test_combo_option_validation_and_dynamic_overhead_toggle},
+        {"Direct UciController CLI entrypoint methods",
+         test_direct_cli_controller_methods},
     };
 
     return koi::test::run_tests(tests, argc, argv);
