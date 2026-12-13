@@ -63,6 +63,7 @@ class EloOpeningCorpusTests(unittest.TestCase):
         self.assertEqual(len(set(move_sequences)), len(move_sequences))
 
         replay = replay_path()
+        seen_fens: dict[str, str] = {}
         for name, moves in records:
             try:
                 completed = subprocess.run(
@@ -82,6 +83,18 @@ class EloOpeningCorpusTests(unittest.TestCase):
                 if " " in line
             )
             self.assertEqual(fields.get("legal"), "1", f"{name}: {completed.stdout}")
+            self.assertEqual(fields.get("result"), "*", f"{name}: opening must be undecided")
+            self.assertEqual(
+                fields.get("termination"), "ongoing", f"{name}: opening must be ongoing"
+            )
+            fen = fields.get("fen", "")
+            self.assertTrue(fen, f"{name}: koi-replay must report resulting FEN")
+            self.assertNotIn(
+                fen,
+                seen_fens,
+                f"{name} transposes into the same opening FEN as {seen_fens.get(fen)}",
+            )
+            seen_fens[fen] = name
 
 
 if __name__ == "__main__":

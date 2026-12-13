@@ -90,6 +90,54 @@ class ReleaseStrengthOpeningsTest(unittest.TestCase):
             self.assertEqual(missing_curated.returncode, 2, missing_curated.stdout)
             self.assertIn("sample_release_openings: error:", missing_curated.stderr)
 
+    def test_cli_writes_deterministic_formatted_output_and_rejects_malformed_curated_files(self):
+        script = ROOT / "tools" / "stability" / "sample_release_openings.py"
+        curated = ROOT / "tests" / "data" / "openings" / "openings-curated-32.txt"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            out_a = tmp_path / "nested" / "sample-a.txt"
+            out_b = tmp_path / "nested" / "sample-b.txt"
+            for out_file in (out_a, out_b):
+                res = subprocess.run(
+                    [
+                        sys.executable,
+                        str(script),
+                        "--curated",
+                        str(curated),
+                        "--sample-count",
+                        "12",
+                        "--seed",
+                        "99",
+                        "--output",
+                        str(out_file),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=15,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn("wrote 12 sampled openings", res.stdout)
+            text_a = out_a.read_text(encoding="utf-8")
+            self.assertEqual(text_a, out_b.read_text(encoding="utf-8"))
+            lines = text_a.splitlines()
+            self.assertTrue(lines[0].startswith("# ") and "seed=99; sample_count=12" in lines[0])
+            self.assertEqual(len(lines), 13)
+
+            bad_cases = [
+                ("no_sep.txt", "missing-separator e2e4\n", "one separator"),
+                ("dup.txt", "same | e2e4\nsame | d2d4\n", "missing or duplicate name"),
+                ("illegal.txt", "bad | e2e5\n", "illegal move"),
+                ("terminal.txt", "fools | f2f3 e7e5 g2g4 d8h4\n", "no legal continuation"),
+                ("empty.txt", "# comment only\n\n", "no entries"),
+            ]
+            for filename, content, expected_msg in bad_cases:
+                bad_file = tmp_path / filename
+                bad_file.write_text(content, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, expected_msg):
+                    sample_openings(bad_file, sample_count=2, seed=1)
+
 
 if __name__ == "__main__":
     unittest.main()
