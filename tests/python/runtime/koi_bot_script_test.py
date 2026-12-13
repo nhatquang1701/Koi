@@ -34,15 +34,28 @@ class KoiBotScriptTests(unittest.TestCase):
             'MATCHMAKING_TIMEOUT="${KOI_BOT_MATCHMAKING_TIMEOUT:-2}"',
             'MATCHMAKING_RATING_DIFF="${KOI_BOT_RATING_DIFF:-200}"',
             'MATCHMAKING_RATING_PREF="${KOI_BOT_RATING_PREFERENCE:-none}"',
+            "max_increment: 180",
+            "max_base: 10800",
+            "bullet_requires_increment: false",
+            "    - bullet",
+            "    - blitz",
+            "    - rapid",
+            "    - classical",
             "allow_matchmaking: $MATCHMAKING",
             "challenge_timeout: $MATCHMAKING_TIMEOUT",
             "opponent_rating_difference: $MATCHMAKING_RATING_DIFF",
             'rating_preference: "$MATCHMAKING_RATING_PREF"',
             'challenge_filter: "fine"',
+            "  overrides:",
+            "    bullet:",
+            "    rapid:",
+            "    classical:",
             'REPO="nhatquang1701/Koi"',
         )
         for snippet in expected_snippets:
             self.assertIn(snippet, text, f"Missing expected koi-bot.sh snippet: {snippet}")
+        self.assertNotIn("- correspondence", text)
+        self.assertNotIn("challenge_days:", text)
         self.assertNotIn("Koi-engine", text)
 
     @unittest.skipUnless(os.name == "posix", "POSIX bash execution checks run on Linux and macOS")
@@ -126,6 +139,12 @@ class KoiBotScriptTests(unittest.TestCase):
             self.assertIn("opponent_rating_difference: 200", cfg)
             self.assertIn('rating_preference: "none"', cfg)
             self.assertIn('challenge_filter: "fine"', cfg)
+            self.assertIn("max_base: 10800", cfg)
+            self.assertIn("max_increment: 180", cfg)
+            self.assertIn("  overrides:", cfg)
+            self.assertIn("    classical:", cfg)
+            self.assertNotIn("- correspondence", cfg)
+            self.assertNotIn("challenge_days:", cfg)
 
             # Verify env overrides apply cleanly.
             env["KOI_BOT_RATING_DIFF"] = "150"

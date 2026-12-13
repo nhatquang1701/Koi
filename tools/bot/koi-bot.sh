@@ -208,14 +208,16 @@ challenge:
   preference: "none"
   accept_bot: true
   only_bot: false
-  max_increment: 20
+  max_increment: 180
   min_increment: 0
-  max_base: 1800
+  max_base: 10800
   min_base: 0
+  bullet_requires_increment: false
   variants:
     - standard
   time_controls:
-    # All standard Lichess time controls (1+0, 1+1, 3+2, 5+0, 10+0, ...).
+    # All standard real-time Lichess pools (excluding variants and correspondence;
+    # Lichess does not allow bots to play ultraBullet).
     - bullet
     - blitz
     - rapid
@@ -233,19 +235,42 @@ matchmaking:
   allow_during_games: false
   challenge_variant: "random"
   challenge_timeout: $MATCHMAKING_TIMEOUT
+  # Default matchmaking pool (blitz); overrides below cover bullet, rapid, and classical.
   challenge_initial_time:
-    - 60
     - 180
     - 300
   challenge_increment:
     - 0
-    - 1
     - 2
+    - 3
   opponent_rating_difference: $MATCHMAKING_RATING_DIFF
   rating_preference: "$MATCHMAKING_RATING_PREF"
   challenge_mode: "rated"
   challenge_filter: "fine"
   include_challenge_block_list: false
+  overrides:
+    bullet:
+      challenge_initial_time:
+        - 60
+        - 120
+      challenge_increment:
+        - 0
+        - 1
+    rapid:
+      challenge_initial_time:
+        - 600
+        - 900
+      challenge_increment:
+        - 0
+        - 5
+        - 10
+    classical:
+      challenge_initial_time:
+        - 1800
+      challenge_increment:
+        - 0
+        - 15
+        - 20
 YAML
     chmod 600 "$CONFIG"
 }
