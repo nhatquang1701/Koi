@@ -974,7 +974,7 @@ void GameState::finalize_metadata(MoveMetadataList& moves, const std::uint64_t k
                                   const bool include_validation_token) const noexcept {
     std::optional<detail::ExchangeContext> exchange_context;
     if (include_see) {
-        const bool has_capture = std::any_of(moves.begin(), moves.end(),
+        const bool has_capture = std::ranges::any_of(moves,
             [](const MoveMetadata& metadata) { return metadata.is_capture(); });
         if (has_capture) {
             exchange_context = detail::exchange_context_from(impl_->native_position);

@@ -82,8 +82,8 @@ constexpr std::size_t kMaximumEmergencyRootEvasionReplies = 6;
     if (!is_quiet_non_checking_move(candidate)) {
         return false;
     }
-    return std::any_of(opponent_moves.begin(), opponent_moves.end(),
-                       [&candidate](const MoveMetadata& opponent_move) {
+    return std::ranges::any_of(opponent_moves,
+                               [&candidate](const MoveMetadata& opponent_move) {
                            if (!opponent_move.is_capture() || !opponent_move.see_computed ||
                                opponent_move.see_score < 0) {
                                return false;
@@ -331,8 +331,8 @@ bool hanging_major_piece_check(const GameState& after_check,
     }
     MoveMetadataList evasions;
     after_check.legal_moves_with_metadata(evasions, false, false);
-    return std::any_of(evasions.begin(), evasions.end(),
-                       [&checking_move](const MoveMetadata& evasion) {
+    return std::ranges::any_of(evasions,
+                               [&checking_move](const MoveMetadata& evasion) {
                            return evasion.is_capture() &&
                                evasion.move.to() == checking_move.move.to();
                        });
@@ -723,8 +723,8 @@ int overdue_check_reply_fallback_score(
 
     // Examine captures and king moves before quiet interpositions so the
     // bounded continuation sees critical queen escapes or recaptures first.
-    std::stable_sort(evasions.begin(), evasions.end(),
-                     [](const MoveMetadata& left, const MoveMetadata& right) {
+    std::ranges::stable_sort(evasions,
+                             [](const MoveMetadata& left, const MoveMetadata& right) {
                          return overdue_evasion_priority(left) <
                              overdue_evasion_priority(right);
                      });
@@ -1684,8 +1684,8 @@ bool short_quiet_needs_fallback(
         return false;
     }
 
-    return std::any_of(legal_moves.begin(), legal_moves.end(),
-                       [candidate, &root](const MoveMetadata& move) {
+    return std::ranges::any_of(legal_moves,
+                               [candidate, &root](const MoveMetadata& move) {
                            return move.move != *candidate &&
                                (is_safe_material_capture(move) ||
                                 (move.is_capture() &&

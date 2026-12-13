@@ -37,7 +37,7 @@ std::string format_legal_moves_impl(const GameState& position, const bool san) {
             moves.push_back(raw_moves[index].uci());
         }
     }
-    std::sort(moves.begin(), moves.end());
+    std::ranges::sort(moves);
     std::string buffer;
     buffer.reserve(32U + moves.size() * 6U);
     buffer += "Legal moves (";

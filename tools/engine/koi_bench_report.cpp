@@ -221,7 +221,7 @@ const BenchmarkRun& median_run(const std::vector<BenchmarkRun>& runs) {
     for (std::size_t index = 0; index < runs.size(); ++index) {
         order[index] = index;
     }
-    std::sort(order.begin(), order.end(), [&runs](std::size_t left, std::size_t right) {
+    std::ranges::sort(order, [&runs](std::size_t left, std::size_t right) {
         return runs[left].wall_time < runs[right].wall_time;
     });
     return runs[order[order.size() / 2]];
@@ -232,7 +232,7 @@ DepthSample median_sample(const std::vector<DepthSample>& samples) {
     for (std::size_t index = 0; index < samples.size(); ++index) {
         order[index] = index;
     }
-    std::sort(order.begin(), order.end(), [&samples](std::size_t left, std::size_t right) {
+    std::ranges::sort(order, [&samples](std::size_t left, std::size_t right) {
         return samples[left].elapsed_ms < samples[right].elapsed_ms;
     });
     return samples[order[order.size() / 2]];

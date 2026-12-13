@@ -444,7 +444,7 @@ Wdl score_to_wdl(const SearchInfo& info) noexcept {
 
 std::uint64_t legal_move_digest(const std::span<const Move> legal_moves) {
     const auto sort_and_hash = [](std::span<Move> sorted) noexcept -> std::uint64_t {
-        std::sort(sorted.begin(), sorted.end(), [](const Move& left, const Move& right) noexcept {
+        std::ranges::sort(sorted, [](const Move& left, const Move& right) noexcept {
             std::array<char, 5> left_buf{};
             std::array<char, 5> right_buf{};
             return left.format_uci(left_buf) < right.format_uci(right_buf);

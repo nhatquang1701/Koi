@@ -197,7 +197,7 @@ struct FenFieldSpan {
             moves.push_back(chess::uci::moveToUci(move));
         }
     }
-    std::sort(moves.begin(), moves.end());
+    std::ranges::sort(moves);
     return moves;
 }
 

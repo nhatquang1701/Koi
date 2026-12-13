@@ -12,8 +12,8 @@ std::vector<std::size_t> RootCoordinator::rank(const std::vector<RootLine>& line
             ranked.push_back(index);
         }
     }
-    std::sort(ranked.begin(), ranked.end(), [&lines](const std::size_t left,
-                                                      const std::size_t right) {
+    std::ranges::sort(ranked, [&lines](const std::size_t left,
+                                       const std::size_t right) {
         if (lines[left].score != lines[right].score) {
             return lines[left].score > lines[right].score;
         }

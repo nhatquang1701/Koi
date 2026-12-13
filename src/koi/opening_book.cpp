@@ -493,7 +493,7 @@ std::vector<BookChoice> OpeningBook::probe_all(const GameState& state) const {
         return {};
     }
     std::vector<BookChoice> choices = collect_book_choices(state, entries->second);
-    std::sort(choices.begin(), choices.end(), [](const BookChoice& left, const BookChoice& right) {
+    std::ranges::sort(choices, [](const BookChoice& left, const BookChoice& right) {
         if (left.weight != right.weight) {
             return left.weight > right.weight;
         }

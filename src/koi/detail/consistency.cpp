@@ -20,7 +20,7 @@ std::vector<std::string> sorted_native_move_strings(const Position& position) {
     for (std::size_t index = 0; index < move_count; ++index) {
         moves.emplace_back(raw_moves[index].format_uci(uci_buffer));
     }
-    std::sort(moves.begin(), moves.end());
+    std::ranges::sort(moves);
     return moves;
 }
 

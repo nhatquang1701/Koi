@@ -637,9 +637,7 @@ BenchmarkRun run_position(const BenchPosition& benchmark, const BenchmarkConfig&
             *existing = completed;
         }
     }
-    std::sort(samples.begin(), samples.end(), [](const DepthSample& left, const DepthSample& right) {
-        return left.depth < right.depth;
-    });
+    std::ranges::sort(samples, {}, &DepthSample::depth);
     return {*result, wall_time, std::move(pv), std::move(samples),
             std::move(iteration_profiles)};
 }

@@ -1065,16 +1065,15 @@ struct ParallelRootProvenance {
 [[nodiscard]] ParallelRootProvenance evaluate_parallel_root_provenance(
     const std::vector<RootLine>& lines,
     const std::vector<std::size_t>& ranked_indices) noexcept {
-    const bool complete_root_coverage = std::all_of(
-        lines.begin(), lines.end(),
-        [](const RootLine& line) { return line.searched; });
+    const bool complete_root_coverage = std::ranges::all_of(
+        lines, [](const RootLine& line) { return line.searched; });
     const bool has_exact_incumbent =
         !ranked_indices.empty() && lines[ranked_indices.front()].exact;
     const int exact_incumbent_score =
         has_exact_incumbent ? lines[ranked_indices.front()].score : -kInfinity;
     const bool root_lines_have_safe_provenance = complete_root_coverage &&
-        std::all_of(lines.begin(), lines.end(),
-                    [has_exact_incumbent, exact_incumbent_score](const RootLine& line) {
+        std::ranges::all_of(lines,
+                            [has_exact_incumbent, exact_incumbent_score](const RootLine& line) {
             return line.exact || line.safe_upper_bound ||
                 (has_exact_incumbent && line.selective_bound &&
                  line.selective_upper_bound && line.score <= exact_incumbent_score);
@@ -1622,7 +1621,7 @@ struct ParallelAspirationOutcome {
         bool attempt_aborted = false;
         bool window_failed_low = false;
         bool window_failed_high = false;
-        std::fill(lines.begin(), lines.end(), RootLine{});
+        std::ranges::fill(lines, RootLine{});
         pool.run(ctx.root, parallel_moves, depth, root_check_extension,
                  stable_root_indices, lines, use_root_pvs, ctx.root_static_eval,
                  aspiration.alpha, aspiration.beta, attempt_stats, attempt_aborted,
