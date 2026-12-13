@@ -2281,6 +2281,7 @@ void test_handshake_option_table_is_unique_and_well_formed() {
 
     const std::string prefix = "option name ";
     std::vector<std::string> names;
+    std::vector<std::pair<std::string, std::string>> advertised_defaults;
     std::string defaults_transcript;
     for (const std::string& line : options) {
         const std::size_t type_at = line.find(" type ", prefix.size());
@@ -2314,8 +2315,33 @@ void test_handshake_option_table_is_unique_and_well_formed() {
                     "combo options must declare their variables: " + line);
             default_value = default_value.substr(0, default_value.find(" var "));
         }
+        advertised_defaults.emplace_back(name, default_value);
         defaults_transcript += "setoption name " + name + " value " + default_value + "\n";
     }
+
+    // Keep advertised handshake defaults aligned with SearchOptions defaults.
+    const auto find_default = [&](const std::string_view option_name) -> std::string {
+        for (const auto& [opt_name, opt_val] : advertised_defaults) {
+            if (opt_name == option_name) {
+                return opt_val;
+            }
+        }
+        return {};
+    };
+    const koi::SearchOptions search_defaults{};
+    const auto bool_str = [](const bool flag) -> std::string { return flag ? "true" : "false"; };
+    require(find_default("Threads") == std::to_string(search_defaults.threads) &&
+                find_default("MultiPV") == std::to_string(search_defaults.multi_pv) &&
+                find_default("UCI_AnalyseMode") == bool_str(search_defaults.analyse_mode) &&
+                find_default("UCI_ShowWDL") == bool_str(search_defaults.show_wdl) &&
+                find_default("Move Overhead") == std::to_string(search_defaults.move_overhead_ms) &&
+                find_default("Dynamic Overhead") == bool_str(search_defaults.dynamic_move_overhead) &&
+                find_default("Slow Mover") == std::to_string(search_defaults.slow_mover_percent) &&
+                find_default("Contempt") == std::to_string(search_defaults.contempt_cp) &&
+                find_default("RandomSeed") == std::to_string(search_defaults.random_seed) &&
+                find_default("SyzygyInteriorDepth") ==
+                    std::to_string(search_defaults.syzygy_interior_depth),
+            "advertised UCI option defaults must stay aligned with SearchOptions defaults");
 
     const ControllerResult defaults =
         run_controller(defaults_transcript + "isready\nquit\n");

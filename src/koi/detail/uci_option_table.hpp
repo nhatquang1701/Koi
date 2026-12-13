@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string_view>
 
 #include "koi/detail/search_constants.hpp"
@@ -154,17 +155,84 @@ inline constexpr std::array<UciOptionDescriptor, 28> kUciOptions{{
     return index < kUciOptions.size() ? &kUciOptions[index] : nullptr;
 }
 
+[[nodiscard]] constexpr bool parse_constexpr_uint64(
+    std::string_view text, std::uint64_t& value) noexcept {
+    if (text.empty()) {
+        return false;
+    }
+    std::uint64_t parsed = 0;
+    for (const char ch : text) {
+        if (ch < '0' || ch > '9') {
+            return false;
+        }
+        const std::uint64_t digit = static_cast<std::uint64_t>(ch - '0');
+        if (parsed > (std::numeric_limits<std::uint64_t>::max() - digit) / 10ULL) {
+            return false;
+        }
+        parsed = parsed * 10ULL + digit;
+    }
+    value = parsed;
+    return true;
+}
+
+[[nodiscard]] constexpr bool combo_values_contain_default(
+    std::string_view combo_values, std::string_view default_value) noexcept {
+    if (default_value.empty()) {
+        return false;
+    }
+    std::size_t pos = 0;
+    while (pos < combo_values.size()) {
+        while (pos < combo_values.size() && combo_values[pos] == ' ') {
+            ++pos;
+        }
+        if (pos + 4 > combo_values.size() || combo_values.substr(pos, 4) != "var ") {
+            return false;
+        }
+        pos += 4;
+        const std::size_t next = combo_values.find(" var ", pos);
+        const std::string_view entry = (next == std::string_view::npos)
+            ? combo_values.substr(pos)
+            : combo_values.substr(pos, next - pos);
+        if (entry == default_value) {
+            return true;
+        }
+        if (next == std::string_view::npos) {
+            break;
+        }
+        pos = next + 1;
+    }
+    return false;
+}
+
 [[nodiscard]] constexpr bool uci_option_catalog_valid() noexcept {
     for (std::size_t i = 0; i < kUciOptions.size(); ++i) {
         const UciOptionDescriptor& opt = kUciOptions[i];
         if (opt.name.empty()) {
             return false;
         }
-        if (opt.kind == UciOptionKind::spin && !opt.dynamic_maximum &&
-            opt.minimum > opt.maximum) {
+        if (opt.kind == UciOptionKind::button && !opt.default_value.empty()) {
             return false;
         }
-        if (opt.kind == UciOptionKind::combo && opt.combo_values.empty()) {
+        if (opt.kind == UciOptionKind::check &&
+            opt.default_value != "true" && opt.default_value != "false") {
+            return false;
+        }
+        if (opt.kind == UciOptionKind::spin) {
+            std::uint64_t parsed_default = 0;
+            if (!parse_constexpr_uint64(opt.default_value, parsed_default)) {
+                return false;
+            }
+            if (!opt.dynamic_maximum && opt.minimum > opt.maximum) {
+                return false;
+            }
+            if (parsed_default < opt.minimum ||
+                (!opt.dynamic_maximum && parsed_default > opt.maximum)) {
+                return false;
+            }
+        }
+        if (opt.kind == UciOptionKind::combo &&
+            (opt.combo_values.empty() ||
+             !combo_values_contain_default(opt.combo_values, opt.default_value))) {
             return false;
         }
         for (std::size_t j = i + 1; j < kUciOptions.size(); ++j) {
@@ -181,6 +249,9 @@ static_assert(uci_option_catalog_valid(),
               "kUciOptions must contain unique, well-formed option definitions");
 static_assert(find_uci_option_index("hash") < kUciOptions.size() &&
               kUciOptions[find_uci_option_index("hash")].id == UciOptionId::hash &&
+              find_uci_option("HASH") != nullptr &&
+              find_uci_option("HASH")->id == UciOptionId::hash &&
+              find_uci_option("nonexistent") == nullptr &&
               find_uci_option_index("nonexistent") == kUciOptions.size());
 
 } // namespace koi::detail

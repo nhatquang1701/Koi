@@ -1229,7 +1229,7 @@ inline constexpr bool is_metadata_sink_v = requires { typename T::MetadataTag; }
         for (std::size_t index = 0; index < field.size(); ++index) {
             const char right = field[index];
             if (!std::string_view("KQkq").contains(right) ||
-                field.find(right, index + 1) != std::string_view::npos) {
+                field.substr(index + 1).contains(right)) {
                 return false;
             }
             if (right == 'K') candidate.castling |= kWhiteKingSide;

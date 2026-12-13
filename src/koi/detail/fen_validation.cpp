@@ -119,7 +119,7 @@ bool valid_castling(std::string_view castling, const FenLayout& layout) {
     }
     for (std::size_t index = 0; index < castling.size(); ++index) {
         if (!std::string_view("KQkq").contains(castling[index]) ||
-            castling.find(castling[index], index + 1) != std::string_view::npos) {
+            castling.substr(index + 1).contains(castling[index])) {
             return false;
         }
     }
