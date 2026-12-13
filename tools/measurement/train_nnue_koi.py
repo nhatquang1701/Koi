@@ -85,9 +85,11 @@ import numpy as np
 try:
     import torch
     import torch.nn as nn
+    import torch.nn.functional as F
 except ImportError:  # pragma: no cover - exercised only without PyTorch
     torch = None
     nn = None
+    F = None
 
 TOOLS_DIR = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS_DIR))
@@ -622,6 +624,136 @@ def piece_count_buckets(offsets: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 
+_MPS_EMBED_MAX_ELEMS = 16 * 1024 * 1024
+
+
+def _mps_available() -> bool:
+    return bool(
+        torch is not None
+        and hasattr(torch, "backends")
+        and hasattr(torch.backends, "mps")
+        and torch.backends.mps.is_available()
+    )
+
+
+def _sync_device(device: "torch.device") -> None:
+    if device.type == "cuda":
+        torch.cuda.synchronize()
+    elif device.type == "mps" and hasattr(torch, "mps"):
+        torch.mps.synchronize()
+
+
+def _empty_device_cache(device: "torch.device") -> None:
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    elif device.type == "mps" and hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache"):
+        torch.mps.empty_cache()
+
+
+def _describe_device(device: "torch.device") -> str:
+    if device.type == "cuda":
+        return f"training device {device} (torch {torch.__version__}, cuda {torch.version.cuda})"
+    if device.type == "mps":
+        return f"training device {device} (torch {torch.__version__}, Apple Silicon MPS)"
+    return f"training device {device} (torch {torch.__version__}, threads {torch.get_num_threads()})"
+
+
+def _embed_sum_padded_tensor(
+    weight: "torch.Tensor",
+    indices: "torch.Tensor",
+    pad_idx: int,
+    *,
+    force_gather: bool = False,
+) -> "torch.Tensor":
+    """Sum feature rows for 2-D indices where ``pad_idx`` denotes padding.
+
+    On Apple Silicon MPS (or when ``force_gather`` is set), avoids
+    ``EmbeddingBag(..., per_sample_weights=...)`` CPU fallbacks by running
+    native Metal ``F.embedding`` over a single zero padding row in
+    memory-bounded chunks.  On CPU/CUDA, uses ``F.embedding_bag(...,
+    padding_idx=pad_idx)`` with zero intermediate ``(B, P, H)`` allocation.
+    """
+    padded_weight = F.pad(weight, (0, 0, 0, 1))
+    if not force_gather and indices.device.type != "mps":
+        return F.embedding_bag(indices, padded_weight, mode="sum", padding_idx=pad_idx)
+    batch_rows, pad_len = indices.shape
+    hidden_units = weight.shape[1]
+    chunk_rows = max(1, _MPS_EMBED_MAX_ELEMS // max(1, pad_len * hidden_units))
+    if batch_rows <= chunk_rows:
+        return F.embedding(indices, padded_weight, padding_idx=pad_idx).sum(dim=1)
+    parts = [
+        F.embedding(indices[start : start + chunk_rows], padded_weight, padding_idx=pad_idx).sum(dim=1)
+        for start in range(0, batch_rows, chunk_rows)
+    ]
+    return torch.cat(parts, dim=0)
+
+
+def _embed_sum_weighted_mps(
+    weight: "torch.Tensor",
+    indices: "torch.Tensor",
+    per_sample_weights: "torch.Tensor",
+) -> "torch.Tensor":
+    """MPS-native fallback for callers passing legacy ``per_sample_weights``."""
+    batch_rows, pad_len = indices.shape
+    hidden_units = weight.shape[1]
+    chunk_rows = max(1, _MPS_EMBED_MAX_ELEMS // max(1, pad_len * hidden_units))
+    if batch_rows <= chunk_rows:
+        gathered = F.embedding(indices, weight)
+        return (gathered * per_sample_weights.unsqueeze(-1).to(gathered.dtype)).sum(dim=1)
+    parts = []
+    for start in range(0, batch_rows, chunk_rows):
+        end = start + chunk_rows
+        gathered = F.embedding(indices[start:end], weight)
+        parts.append(
+            (gathered * per_sample_weights[start:end].unsqueeze(-1).to(gathered.dtype)).sum(dim=1)
+        )
+    return torch.cat(parts, dim=0)
+
+
+def _feature_sum_single(
+    feature_layer: "nn.EmbeddingBag",
+    flat: "torch.Tensor",
+    weights: "torch.Tensor | None",
+    *,
+    pad_idx: int,
+) -> "torch.Tensor":
+    if weights is None:
+        return _embed_sum_padded_tensor(feature_layer.weight, flat, pad_idx)
+    if flat.device.type == "mps":
+        return _embed_sum_weighted_mps(feature_layer.weight, flat, weights)
+    return feature_layer(flat, per_sample_weights=weights)
+
+
+def _feature_sum_dual(
+    feature_layer: "nn.EmbeddingBag",
+    own_flat: "torch.Tensor",
+    own_weights: "torch.Tensor | None",
+    opp_flat: "torch.Tensor",
+    opp_weights: "torch.Tensor | None",
+    *,
+    pad_idx: int,
+) -> tuple["torch.Tensor", "torch.Tensor"]:
+    if own_weights is None and opp_weights is None and own_flat.shape[1] == opp_flat.shape[1]:
+        both = torch.cat([own_flat, opp_flat], dim=0)
+        both_out = _embed_sum_padded_tensor(feature_layer.weight, both, pad_idx)
+        return both_out.chunk(2, dim=0)
+    return (
+        _feature_sum_single(feature_layer, own_flat, own_weights, pad_idx=pad_idx),
+        _feature_sum_single(feature_layer, opp_flat, opp_weights, pad_idx=pad_idx),
+    )
+
+
+def _bucketed_linear(
+    inputs: "torch.Tensor",
+    output_weight: "torch.Tensor",
+    output_bias: "torch.Tensor",
+    buckets: "torch.Tensor",
+) -> "torch.Tensor":
+    """Evaluate all 8 output buckets in one dense GEMM and gather the active bucket."""
+    all_scores = F.linear(inputs, output_weight, output_bias)
+    return all_scores.gather(1, buckets.to(torch.int64).unsqueeze(1)).squeeze(1)
+
+
 if nn is not None:
 
     class KoiNet(nn.Module):
@@ -640,17 +772,16 @@ if nn is not None:
             nn.init.uniform_(self.output_weight, -0.05, 0.05)
             self.output_bias = nn.Parameter(torch.zeros(OUTPUT_BUCKETS))
 
-        def forward(self, flat: torch.Tensor, weights: torch.Tensor,
+        def forward(self, flat: torch.Tensor, weights: torch.Tensor | None,
                     buckets: torch.Tensor) -> torch.Tensor:
             hidden = torch.clamp(
-                self.feature(flat, per_sample_weights=weights) + self.hidden_bias,
+                _feature_sum_single(self.feature, flat, weights, pad_idx=INPUT_UNITS)
+                + self.hidden_bias,
                 0.0,
                 1.0,
             )
             pairs = hidden[:, : self.half] * hidden[:, self.half :]
-            weight = self.output_weight[buckets]
-            bias = self.output_bias[buckets]
-            return (pairs * weight).sum(dim=1) + bias
+            return _bucketed_linear(pairs, self.output_weight, self.output_bias, buckets)
 
     class KoiNetV4Dual(nn.Module):
         """Dual-perspective HalfKA (``[9216 -> H]x2 -> 8``) with intra-perspective CReLU pairs."""
@@ -668,25 +799,18 @@ if nn is not None:
             nn.init.uniform_(self.output_weight, -0.05, 0.05)
             self.output_bias = nn.Parameter(torch.zeros(OUTPUT_BUCKETS))
 
-        def forward(self, own_flat: torch.Tensor, own_weights: torch.Tensor,
-                    opp_flat: torch.Tensor, opp_weights: torch.Tensor,
+        def forward(self, own_flat: torch.Tensor, own_weights: torch.Tensor | None,
+                    opp_flat: torch.Tensor, opp_weights: torch.Tensor | None,
                     buckets: torch.Tensor) -> torch.Tensor:
-            own = torch.clamp(
-                self.feature(own_flat, per_sample_weights=own_weights) + self.hidden_bias,
-                0.0,
-                1.0,
+            own_sum, opp_sum = _feature_sum_dual(
+                self.feature, own_flat, own_weights, opp_flat, opp_weights, pad_idx=INPUT_UNITS
             )
-            opp = torch.clamp(
-                self.feature(opp_flat, per_sample_weights=opp_weights) + self.hidden_bias,
-                0.0,
-                1.0,
-            )
+            own = torch.clamp(own_sum + self.hidden_bias, 0.0, 1.0)
+            opp = torch.clamp(opp_sum + self.hidden_bias, 0.0, 1.0)
             own_pairs = own[:, : self.half] * own[:, self.half :]
             opp_pairs = opp[:, : self.half] * opp[:, self.half :]
             both_pairs = torch.cat([own_pairs, opp_pairs], dim=1)
-            weight = self.output_weight[buckets]
-            bias = self.output_bias[buckets]
-            return (both_pairs * weight).sum(dim=1) + bias
+            return _bucketed_linear(both_pairs, self.output_weight, self.output_bias, buckets)
 
     class KoiNetV5(nn.Module):
         """Shared feature layer for both perspectives, full-width cross pairs, L1 head."""
@@ -719,15 +843,14 @@ if nn is not None:
         def forward(self, own_flat, own_weights, opp_flat, opp_weights, buckets):
             # The exported integer net clamps activations to 0..127 after
             # shifting, so the training forward keeps the same [0, 1] range.
-            own = torch.clamp(
-                self.feature(own_flat, per_sample_weights=own_weights) + self.hidden_bias,
-                0.0, 1.0)
-            opp = torch.clamp(
-                self.feature(opp_flat, per_sample_weights=opp_weights) + self.hidden_bias,
-                0.0, 1.0)
+            own_sum, opp_sum = _feature_sum_dual(
+                self.feature, own_flat, own_weights, opp_flat, opp_weights, pad_idx=V5_INPUT_UNITS
+            )
+            own = torch.clamp(own_sum + self.hidden_bias, 0.0, 1.0)
+            opp = torch.clamp(opp_sum + self.hidden_bias, 0.0, 1.0)
             pairs = own * opp
-            l1 = torch.clamp(pairs @ self.l1_weight.T + self.l1_bias, 0.0, 1.0)
-            return (l1 * self.output_weight[buckets]).sum(dim=1) + self.output_bias[buckets]
+            l1 = torch.clamp(F.linear(pairs, self.l1_weight, self.l1_bias), 0.0, 1.0)
+            return _bucketed_linear(l1, self.output_weight, self.output_bias, buckets)
 
     class KoiNetV6(nn.Module):
         """v5 plus an antisymmetric ``own - opp`` channel in the L1 head.
@@ -775,18 +898,20 @@ if nn is not None:
             self.output_bias = nn.Parameter(torch.zeros(OUTPUT_BUCKETS))
 
         def forward(self, own_flat, own_weights, opp_flat, opp_weights, buckets):
-            own = torch.clamp(
-                self.feature(own_flat, per_sample_weights=own_weights) + self.hidden_bias,
-                0.0, 1.0)
-            opp = torch.clamp(
-                self.feature(opp_flat, per_sample_weights=opp_weights) + self.hidden_bias,
-                0.0, 1.0)
+            own_sum, opp_sum = _feature_sum_dual(
+                self.feature, own_flat, own_weights, opp_flat, opp_weights, pad_idx=V5_INPUT_UNITS
+            )
+            own = torch.clamp(own_sum + self.hidden_bias, 0.0, 1.0)
+            opp = torch.clamp(opp_sum + self.hidden_bias, 0.0, 1.0)
             pairs = own * opp
             diff = own - opp
             l1 = torch.clamp(
-                pairs @ self.l1_weight.T + diff @ self.l1_diff_weight.T + self.l1_bias,
-                0.0, 1.0)
-            return (l1 * self.output_weight[buckets]).sum(dim=1) + self.output_bias[buckets]
+                F.linear(pairs, self.l1_weight, self.l1_bias)
+                + F.linear(diff, self.l1_diff_weight),
+                0.0,
+                1.0,
+            )
+            return _bucketed_linear(l1, self.output_weight, self.output_bias, buckets)
 
 else:  # pragma: no cover - only without PyTorch
 
@@ -876,7 +1001,8 @@ def validate(model: "KoiNet", indices: np.ndarray, offsets: np.ndarray,
         ):
             if device is not None:
                 flat = flat.to(device)
-                weights = weights.to(device)
+                if weights is not None:
+                    weights = weights.to(device)
                 batch_buckets = batch_buckets.to(device)
             value = model(flat, weights, batch_buckets)
             prediction[position : position + flat.shape[0]] = value.cpu().numpy()
@@ -933,9 +1059,11 @@ def validate_v5(model, own_indices, own_offsets, opp_indices, opp_offsets, bucke
         ):
             if device is not None:
                 own_flat = own_flat.to(device)
-                own_weights = own_weights.to(device)
+                if own_weights is not None:
+                    own_weights = own_weights.to(device)
                 opp_flat = opp_flat.to(device)
-                opp_weights = opp_weights.to(device)
+                if opp_weights is not None:
+                    opp_weights = opp_weights.to(device)
                 batch_buckets = batch_buckets.to(device)
             value = model(own_flat, own_weights, opp_flat, opp_weights, batch_buckets)
             prediction[position : position + own_flat.shape[0]] = value.cpu().numpy()
@@ -1056,10 +1184,10 @@ def compute_training_loss(prediction: torch.Tensor, batch_targets: torch.Tensor,
 def quantize_v4(model: "KoiNet", hidden_shift: int, output_shift: int) -> dict:
     """Fixed-point quantization with explicit shifts (container version 4)."""
     scale = float(2**hidden_shift)
-    feature = model.feature.weight.detach().numpy().astype(np.float64)
-    hidden_bias = model.hidden_bias.detach().numpy().astype(np.float64)
-    output_weight = model.output_weight.detach().numpy().astype(np.float64)
-    output_bias = model.output_bias.detach().numpy().astype(np.float64)
+    feature = model.feature.weight.detach().cpu().numpy().astype(np.float64)
+    hidden_bias = model.hidden_bias.detach().cpu().numpy().astype(np.float64)
+    output_weight = model.output_weight.detach().cpu().numpy().astype(np.float64)
+    output_bias = model.output_bias.detach().cpu().numpy().astype(np.float64)
 
     feature_q = np.clip(np.rint(feature * scale), -W1_LIMIT, W1_LIMIT).astype(np.int64)
     hidden_bias_q = np.rint(hidden_bias * scale).astype(np.int64)
@@ -1082,10 +1210,10 @@ def quantize_v4(model: "KoiNet", hidden_shift: int, output_shift: int) -> dict:
 def quantize_v5(model, hidden_shift: int, l1_shift: int) -> dict:
     scale = float(2**hidden_shift)
     l1_scale = float(2**l1_shift)
-    feature = model.feature.weight.detach().numpy().astype(np.float64)
-    hidden_bias = model.hidden_bias.detach().numpy().astype(np.float64)
-    l1_weight = model.l1_weight.detach().numpy().astype(np.float64)
-    l1_bias = model.l1_bias.detach().numpy().astype(np.float64)
+    feature = model.feature.weight.detach().cpu().numpy().astype(np.float64)
+    hidden_bias = model.hidden_bias.detach().cpu().numpy().astype(np.float64)
+    l1_weight = model.l1_weight.detach().cpu().numpy().astype(np.float64)
+    l1_bias = model.l1_bias.detach().cpu().numpy().astype(np.float64)
     feature_q = np.clip(np.rint(feature * scale), -W1_LIMIT, W1_LIMIT).astype(np.int64)
     hidden_bias_q = np.rint(hidden_bias * scale).astype(np.int64)
     l1_weight_q = np.clip(np.rint(l1_weight * l1_scale / 127.0), -L1_LIMIT,
@@ -1118,11 +1246,11 @@ def quantize_v6(model, hidden_shift: int, l1_shift: int, l1_diff_shift: int) -> 
     scale = float(2**hidden_shift)
     pair_scale = float(2**l1_shift)
     diff_scale = float(2**l1_diff_shift)
-    feature = model.feature.weight.detach().numpy().astype(np.float64)
-    hidden_bias = model.hidden_bias.detach().numpy().astype(np.float64)
-    l1_weight = model.l1_weight.detach().numpy().astype(np.float64)
-    l1_diff_weight = model.l1_diff_weight.detach().numpy().astype(np.float64)
-    l1_bias = model.l1_bias.detach().numpy().astype(np.float64)
+    feature = model.feature.weight.detach().cpu().numpy().astype(np.float64)
+    hidden_bias = model.hidden_bias.detach().cpu().numpy().astype(np.float64)
+    l1_weight = model.l1_weight.detach().cpu().numpy().astype(np.float64)
+    l1_diff_weight = model.l1_diff_weight.detach().cpu().numpy().astype(np.float64)
+    l1_bias = model.l1_bias.detach().cpu().numpy().astype(np.float64)
     feature_q = np.clip(np.rint(feature * scale), -W1_LIMIT, W1_LIMIT).astype(np.int64)
     hidden_bias_q = np.rint(hidden_bias * scale).astype(np.int64)
     l1_weight_q = np.clip(np.rint(l1_weight * pair_scale / 127.0), -L1_LIMIT,
@@ -1438,24 +1566,27 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def resolve_training_device() -> "torch.device":
-    """Select the training device; set KOI_NNUE_DEVICE=cpu|cuda|mps to override."""
-    preference = os.environ.get("KOI_NNUE_DEVICE", "auto").strip().lower()
-    if preference == "":
-        preference = "auto"
+def resolve_training_device(requested: str | None = None) -> "torch.device":
+    """Select the training device; CLI ``--device`` or ``KOI_NNUE_DEVICE`` overrides."""
+    if requested is not None and requested.strip().lower() not in ("", "auto"):
+        preference = requested.strip().lower()
+    else:
+        preference = os.environ.get("KOI_NNUE_DEVICE", "auto").strip().lower()
+        if preference == "":
+            preference = "auto"
     if preference not in ("auto", "cpu", "cuda", "mps"):
         raise TrainerError(
             f"unsupported KOI_NNUE_DEVICE={preference!r}; expected auto, cpu, cuda, or mps"
         )
     if preference == "cuda" and not torch.cuda.is_available():
         raise TrainerError("KOI_NNUE_DEVICE=cuda was set but CUDA is not available")
-    if preference == "mps" and not torch.backends.mps.is_available():
+    if preference == "mps" and not _mps_available():
         raise TrainerError("KOI_NNUE_DEVICE=mps was set but MPS is not available")
     if preference == "cpu":
         return torch.device("cpu")
     if preference in ("cuda", "auto") and torch.cuda.is_available():
         return torch.device("cuda")
-    if preference in ("mps", "auto") and torch.backends.mps.is_available():
+    if preference in ("mps", "auto") and _mps_available():
         return torch.device("mps")
     return torch.device("cpu")
 
@@ -1467,8 +1598,8 @@ def prepare_dual_training(args, *, check_l1: bool = False) -> tuple["torch.devic
     if not args.dataset and not args.corpus:
         raise TrainerError("either --dataset or --corpus is required")
     torch.set_num_threads(max(1, args.threads))
-    device = resolve_training_device()
-    log(f"training device {device} (torch {torch.__version__}, cuda {torch.version.cuda})")
+    device = resolve_training_device(getattr(args, "device", None))
+    log(_describe_device(device))
     hidden_units = args.hidden_units
     if hidden_units < 32 or hidden_units % 2 != 0:
         raise TrainerError("hidden units must be even and at least 32")
@@ -1551,11 +1682,10 @@ class BestCheckpointTracker:
                  float_out: pathlib.Path | None, *,
                  empty_cuda_cache: bool = False,
                  saved_prefix: str = "saved float checkpoint to") -> None:
-        if device.type == "cuda":
-            torch.cuda.synchronize()
+        _sync_device(device)
         model.to("cpu")
-        if empty_cuda_cache and device.type == "cuda":
-            torch.cuda.empty_cache()
+        if empty_cuda_cache:
+            _empty_device_cache(device)
         if self.best_state is not None:
             model.load_state_dict(self.best_state)
             log(f"exporting best-val checkpoint (epoch {self.best_epoch}, "
@@ -1649,35 +1779,39 @@ def _train_dual_smooth_l1(
     for epoch in range(1, epochs + 1):
         model.train()
         epoch_started = time.perf_counter()
-        loss_total = 0.0
+        loss_acc = torch.zeros((), dtype=torch.float32, device=device)
         seen = 0
         for (own_flat, own_weights, opp_flat, opp_weights, batch_buckets,
              batch_targets) in batches_dual(
                 own_indices, own_offsets, opp_indices, opp_offsets, buckets, targets,
                 train_order, args.batch_size, pad_length):
             own_flat = own_flat.to(device)
-            own_weights = own_weights.to(device)
+            if own_weights is not None:
+                own_weights = own_weights.to(device)
             opp_flat = opp_flat.to(device)
-            opp_weights = opp_weights.to(device)
+            if opp_weights is not None:
+                opp_weights = opp_weights.to(device)
             batch_buckets = batch_buckets.to(device)
             batch_targets = batch_targets.to(device)
-            optimizer.zero_grad()
+            optimizer.zero_grad(set_to_none=True)
             prediction = model(own_flat, own_weights, opp_flat, opp_weights, batch_buckets)
             loss = loss_fn(prediction, batch_targets)
             loss.backward()
             optimizer.step()
-            loss_total += float(loss.detach())
+            loss_acc = loss_acc + loss.detach().to(torch.float32)
             seen += int(own_flat.shape[0])
         scheduler.step()
         epochs_run = epoch
-        train_loss = loss_total / max(1, seen)
+        train_loss = float(loss_acc.item()) / max(1, seen)
         val_prediction = validate_v5(model, own_indices, own_offsets, opp_indices,
                                      opp_offsets, buckets, targets, val_order,
                                      args.batch_size, pad_length, device)
         val_loss = float(np.mean(np.abs(val_prediction / TARGET_SCALE - targets[val_order])))
         val_mae = float(np.mean(np.abs(val_prediction - scores[val_order])))
+        elapsed = time.perf_counter() - epoch_started
+        pos_s = int(seen / max(elapsed, 1e-6))
         log(f"epoch {epoch}/{epochs} train_loss {train_loss:.5f} val_loss {val_loss:.5f} "
-            f"val_mae_cp {val_mae:.2f} time {time.perf_counter() - epoch_started:.1f}s")
+            f"val_mae_cp {val_mae:.2f} time {elapsed:.1f}s pos_s {pos_s}")
         if tracker.observe(epoch, val_mae, model, args.early_stop_patience):
             break
     tracker.finalize(model, device, args.float_out, empty_cuda_cache=True)
@@ -1696,8 +1830,8 @@ def _select_v5_quantization(
     hidden_units: int,
     args,
 ):
-    output_weight = model.output_weight.detach().numpy().astype(np.float64)
-    output_bias = model.output_bias.detach().numpy().astype(np.float64)
+    output_weight = model.output_weight.detach().cpu().numpy().astype(np.float64)
+    output_bias = model.output_bias.detach().cpu().numpy().astype(np.float64)
     best = None
     best_output_saturated = False
     best_hidden_saturated = False
@@ -1748,8 +1882,8 @@ def _select_v6_quantization(
     hidden_units: int,
     args,
 ):
-    output_weight = model.output_weight.detach().numpy().astype(np.float64)
-    output_bias = model.output_bias.detach().numpy().astype(np.float64)
+    output_weight = model.output_weight.detach().cpu().numpy().astype(np.float64)
+    output_bias = model.output_bias.detach().cpu().numpy().astype(np.float64)
     best = None
     best_output_saturated = False
     best_hidden_saturated = False
@@ -1818,8 +1952,8 @@ def _select_v4_dual_quantization(
     args,
 ):
     best = None
-    output_weight = model.output_weight.detach().numpy().astype(np.float64)
-    output_bias = model.output_bias.detach().numpy().astype(np.float64)
+    output_weight = model.output_weight.detach().cpu().numpy().astype(np.float64)
+    output_bias = model.output_bias.detach().cpu().numpy().astype(np.float64)
     for hidden_shift in args.hidden_shifts:
         params = quantize_v4(model, hidden_shift, 0)
         own_hidden, opp_hidden = hidden_activations_v4_dual(
@@ -2052,7 +2186,7 @@ def _train_v4_dual_model(
     for epoch in range(1, epochs + 1):
         model.train()
         epoch_started = time.perf_counter()
-        loss_total = 0.0
+        loss_acc = torch.zeros((), dtype=torch.float32, device=device)
         seen = 0
         permutation = rng.permutation(train_order)
         for (own_flat, own_weights, opp_flat, opp_weights, batch_buckets,
@@ -2060,9 +2194,11 @@ def _train_v4_dual_model(
                 own_indices, own_offsets, opp_indices, opp_offsets, buckets, targets,
                 permutation, args.batch_size, pad_length, prepacked_dual=prepacked_dual):
             own_flat = own_flat.to(device)
-            own_weights = own_weights.to(device)
+            if own_weights is not None:
+                own_weights = own_weights.to(device)
             opp_flat = opp_flat.to(device)
-            opp_weights = opp_weights.to(device)
+            if opp_weights is not None:
+                opp_weights = opp_weights.to(device)
             batch_buckets = batch_buckets.to(device)
             batch_targets = batch_targets.to(device)
             optimizer.zero_grad(set_to_none=True)
@@ -2075,10 +2211,11 @@ def _train_v4_dual_model(
             optimizer.step()
             with torch.no_grad():
                 model.feature.weight.clamp_(-255.0, 255.0)
-            loss_total += float(loss.detach()) * int(own_flat.shape[0])
-            seen += int(own_flat.shape[0])
+            batch_n = int(own_flat.shape[0])
+            loss_acc = loss_acc + loss.detach().to(torch.float32) * float(batch_n)
+            seen += batch_n
         scheduler.step()
-        train_loss = loss_total / max(1, seen)
+        train_loss = float(loss_acc.item()) / max(1, seen)
         val_prediction = validate_v5(
             model, own_indices, own_offsets, opp_indices, opp_offsets, buckets,
             targets, val_order, args.batch_size, pad_length, device,
@@ -2086,11 +2223,13 @@ def _train_v4_dual_model(
         )
         val_loss = float(np.mean(np.abs(val_prediction / TARGET_SCALE - targets[val_order])))
         val_mae = float(np.mean(np.abs(val_prediction - scores[val_order])))
+        elapsed = time.perf_counter() - epoch_started
+        pos_s = int(seen / max(elapsed, 1e-6))
         log(f"epoch {epoch}/{epochs} train_loss {train_loss:.5f} val_loss {val_loss:.5f} "
-            f"val_mae_cp {val_mae:.2f} time {time.perf_counter() - epoch_started:.1f}s")
+            f"val_mae_cp {val_mae:.2f} time {elapsed:.1f}s pos_s {pos_s}")
         if tracker.observe(epoch, val_mae, model, args.early_stop_patience):
             break
-    tracker.finalize(model, device, args.float_out)
+    tracker.finalize(model, device, args.float_out, empty_cuda_cache=True)
     return epochs
 
 
@@ -2252,8 +2391,8 @@ def _train_v4_model(
     tracker = BestCheckpointTracker()
     for epoch in range(epochs):
         model.train()
-        epoch_started = time.time()
-        total = 0.0
+        epoch_started = time.perf_counter()
+        loss_acc = torch.zeros((), dtype=torch.float32, device=device)
         seen = 0
         permutation = rng.permutation(train_order)
         for flat, weights, batch_buckets, batch_targets in batches(
@@ -2261,7 +2400,8 @@ def _train_v4_model(
             prepacked=prepacked
         ):
             flat = flat.to(device)
-            weights = weights.to(device)
+            if weights is not None:
+                weights = weights.to(device)
             batch_buckets = batch_buckets.to(device)
             batch_targets = batch_targets.to(device)
             optimizer.zero_grad(set_to_none=True)
@@ -2274,31 +2414,35 @@ def _train_v4_model(
             optimizer.step()
             with torch.no_grad():
                 model.feature.weight.clamp_(-255.0, 255.0)
-            total += float(loss.detach()) * flat.shape[0]
-            seen += flat.shape[0]
+            batch_n = int(flat.shape[0])
+            loss_acc = loss_acc + loss.detach().to(torch.float32) * float(batch_n)
+            seen += batch_n
         prediction = validate(model, indices, offsets, buckets, scores, val_order,
                               args.batch_size, pad_length, device=device, prepacked=prepacked)
         val_mae = float(np.mean(np.abs(prediction - scores[val_order])))
         val_loss = float(np.mean(np.abs(prediction / TARGET_SCALE -
                                         scores[val_order] / TARGET_SCALE)))
+        elapsed = time.perf_counter() - epoch_started
+        pos_s = int(seen / max(elapsed, 1e-6))
         log(
-            f"epoch {epoch + 1}/{epochs} train_loss {total / max(seen, 1):.5f} "
+            f"epoch {epoch + 1}/{epochs} train_loss {float(loss_acc.item()) / max(seen, 1):.5f} "
             f"val_loss {val_loss:.5f} val_mae_cp {val_mae:.1f} "
-            f"time {time.time() - epoch_started:.1f}s"
+            f"time {elapsed:.1f}s pos_s {pos_s}"
         )
         scheduler.step()
         if tracker.observe(epoch + 1, val_mae, model, args.early_stop_patience):
             break
 
     tracker.finalize(model, device, args.float_out,
+                     empty_cuda_cache=True,
                      saved_prefix="wrote float checkpoint")
     return epochs
 
 
 def _select_v4_quantization(model, indices, offsets, buckets, scores, tune_order, args):
     best = None
-    output_weight = model.output_weight.detach().numpy().astype(np.float64)
-    output_bias = model.output_bias.detach().numpy().astype(np.float64)
+    output_weight = model.output_weight.detach().cpu().numpy().astype(np.float64)
+    output_bias = model.output_bias.detach().cpu().numpy().astype(np.float64)
     for hidden_shift in args.hidden_shifts:
         params = quantize_v4(model, hidden_shift, 0)
         hidden = hidden_activations(params, indices, offsets, tune_order, args.hidden_units)
@@ -2346,8 +2490,8 @@ def _load_v4_training_corpus(args):
 
 
 def main_v4(args, rng, *, v8_halfka: bool) -> int:
-    device = resolve_training_device()
-    log(f"training device {device} (torch {torch.__version__}, cuda {torch.version.cuda})")
+    device = resolve_training_device(getattr(args, "device", None))
+    log(_describe_device(device))
     indices, offsets, scores, buckets, pad_length, prepacked = _load_v4_training_corpus(args)
     val_order, train_order, targets = split_train_val(
         offsets.size - 1, args.val_fraction, rng, scores, target_dtype=np.float64
