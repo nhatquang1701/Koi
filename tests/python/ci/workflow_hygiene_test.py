@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
 import unittest
 
@@ -126,6 +129,43 @@ class WorkflowAndDocsHygieneTests(unittest.TestCase):
         for asset_match in re.findall(r"^\s*-\s*(assets/[A-Za-z0-9_./-]+)\s*$", text, re.MULTILINE):
             asset_disk = REPO_ROOT / "docs" / asset_match
             self.assertTrue(asset_disk.is_file(), f"mkdocs.yml asset missing on disk: {asset_disk}")
+
+    def test_cmake_presets_references_and_workflows_are_consistent(self) -> None:
+        presets_path = REPO_ROOT / "CMakePresets.json"
+        data = json.loads(presets_path.read_text(encoding="utf-8"))
+        configure = {entry["name"] for entry in data.get("configurePresets", [])}
+        build = {entry["name"] for entry in data.get("buildPresets", [])}
+        test = {entry["name"] for entry in data.get("testPresets", [])}
+        workflows = data.get("workflowPresets", [])
+
+        self.assertGreaterEqual(len(configure), 10)
+        self.assertGreaterEqual(len(workflows), 8)
+        for entry in data.get("buildPresets", []):
+            self.assertIn(entry["configurePreset"], configure, f"buildPreset {entry['name']} references missing configurePreset")
+        for entry in data.get("testPresets", []):
+            self.assertIn(entry["configurePreset"], configure, f"testPreset {entry['name']} references missing configurePreset")
+
+        step_tables = {"configure": configure, "build": build, "test": test}
+        for wf in workflows:
+            steps = wf.get("steps", [])
+            self.assertGreaterEqual(len(steps), 2, f"workflowPreset {wf['name']} needs at least 2 steps")
+            self.assertEqual(steps[0]["type"], "configure", f"workflowPreset {wf['name']} must start with configure")
+            for step in steps:
+                table = step_tables.get(step["type"])
+                self.assertIsNotNone(table, f"Unknown workflow step type {step['type']}")
+                self.assertIn(step["name"], table, f"workflowPreset {wf['name']} references unknown {step['type']} preset {step['name']}")
+
+        cmake_exe = shutil.which("cmake")
+        if cmake_exe:
+            proc = subprocess.run(
+                [cmake_exe, "--list-presets=all"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"cmake --list-presets=all failed:\n{proc.stderr}")
+            self.assertIn("Available workflow presets:", proc.stdout)
 
 
 if __name__ == "__main__":
