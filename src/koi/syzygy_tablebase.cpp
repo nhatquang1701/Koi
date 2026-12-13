@@ -115,24 +115,34 @@ std::optional<std::string> try_narrow_fathom_component(const std::filesystem::pa
 // components are dropped and a list with no components becomes empty (which
 // Fathom treats as "no tables").  This is fail-closed and does not change the
 // meaning of any valid component.
-NativeString sanitized_native_path_list(NativeStringView text) {
-    NativeString result;
+template <typename Callback>
+bool for_each_native_path_component(const NativeStringView text, Callback&& callback) {
     std::size_t begin = 0;
     while (begin <= text.size()) {
         const std::size_t end = text.find(kNativeSyzygySeparator, begin);
         const std::size_t length =
             (end == NativeStringView::npos ? text.size() : end) - begin;
-        if (length != 0) {
-            if (!result.empty()) {
-                result.push_back(kNativeSyzygySeparator);
-            }
-            result.append(text.substr(begin, length));
+        if (length != 0 && !callback(text.substr(begin, length))) {
+            return false;
         }
         if (end == NativeStringView::npos) {
             break;
         }
         begin = end + 1;
     }
+    return true;
+}
+
+NativeString sanitized_native_path_list(NativeStringView text) {
+    NativeString result;
+    result.reserve(text.size());
+    (void)for_each_native_path_component(text, [&](const NativeStringView component) {
+        if (!result.empty()) {
+            result.push_back(kNativeSyzygySeparator);
+        }
+        result.append(component);
+        return true;
+    });
     return result;
 }
 
@@ -142,28 +152,20 @@ bool is_native_path_list(NativeStringView text) noexcept {
 
 std::optional<std::string> build_fathom_narrow_list(NativeStringView sanitized_list) {
     std::string narrow;
-    std::size_t begin = 0;
-    while (begin <= sanitized_list.size()) {
-        const std::size_t end = sanitized_list.find(kNativeSyzygySeparator, begin);
-        const std::size_t length =
-            (end == NativeStringView::npos ? sanitized_list.size() : end) - begin;
-        if (length != 0) {
-            const std::filesystem::path component(sanitized_list.substr(begin, length));
-            const auto encoded = try_narrow_fathom_component(component);
+    const bool ok = for_each_native_path_component(
+        sanitized_list, [&](const NativeStringView component) {
+            const std::filesystem::path entry(component);
+            const auto encoded = try_narrow_fathom_component(entry);
             if (!encoded.has_value()) {
-                return std::nullopt;
+                return false;
             }
             if (!narrow.empty()) {
                 narrow.push_back(kSyzygyPathSeparator);
             }
             narrow.append(*encoded);
-        }
-        if (end == NativeStringView::npos) {
-            break;
-        }
-        begin = end + 1;
-    }
-    return narrow;
+            return true;
+        });
+    return ok ? std::optional<std::string>{std::move(narrow)} : std::nullopt;
 }
 
 struct FathomAcquireResult {

@@ -14,7 +14,7 @@ SearchRequestIdentity SearchRequestIdentity::from(const GameState& root,
 
 std::size_t maximum_search_threads() noexcept {
     const unsigned hardware = std::thread::hardware_concurrency();
-    return std::max<std::size_t>(1, std::min<std::size_t>(64, hardware == 0 ? 1 : hardware));
+    return std::clamp<std::size_t>(hardware, 1, 64);
 }
 
 } // namespace koi

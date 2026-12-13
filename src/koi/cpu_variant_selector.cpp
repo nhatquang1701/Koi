@@ -1,7 +1,6 @@
 #include "koi/cpu_variant.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <system_error>

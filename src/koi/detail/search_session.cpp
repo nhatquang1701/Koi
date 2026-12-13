@@ -107,7 +107,7 @@ void SearchSession::request_ponderhit(
     const bool depth_already_satisfied =
         limits_.ponder && limits.depth.has_value() && !limits.infinite && !limits.ponder &&
         completed_depth_.load(std::memory_order_acquire) >=
-            std::min(kMaximumSearchDepth, std::max(1, *limits.depth));
+            std::clamp(*limits.depth, 1, kMaximumSearchDepth);
     {
         std::lock_guard stop_lock(stop_mutex_);
         {
