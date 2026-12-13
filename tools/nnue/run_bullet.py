@@ -28,9 +28,11 @@ from pathlib import Path
 import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+TOOLS_NNUE = REPO_ROOT / "tools" / "nnue"
 TOOLS_MEASUREMENT = REPO_ROOT / "tools" / "measurement"
-if str(TOOLS_MEASUREMENT) not in sys.path:
-    sys.path.insert(0, str(TOOLS_MEASUREMENT))
+for _tool_dir in (TOOLS_NNUE, TOOLS_MEASUREMENT):
+    if str(_tool_dir) not in sys.path:
+        sys.path.insert(0, str(_tool_dir))
 
 import export_bullet_v4  # noqa: E402
 import export_bullet_v5  # noqa: E402

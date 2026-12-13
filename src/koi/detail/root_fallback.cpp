@@ -38,16 +38,16 @@ constexpr std::size_t kMaximumEmergencyForcingCheckEvasions = 3;
 constexpr std::size_t kMaximumEmergencyQuietForcingResearches = 16;
 constexpr std::size_t kMaximumEmergencyRootEvasionReplies = 6;
 
-[[nodiscard]] bool is_safe_short_capture(const MoveMetadata& metadata) noexcept {
+[[nodiscard]] constexpr bool is_safe_short_capture(const MoveMetadata& metadata) noexcept {
     return metadata.is_capture() && metadata.see_computed && metadata.see_score >= 0;
 }
 
-[[nodiscard]] bool is_safe_material_capture(const MoveMetadata& metadata) noexcept {
+[[nodiscard]] constexpr bool is_safe_material_capture(const MoveMetadata& metadata) noexcept {
     return is_safe_short_capture(metadata) &&
         metadata.captured_piece != PieceType::pawn;
 }
 
-[[nodiscard]] bool is_safe_equal_non_pawn_exchange(const MoveMetadata& metadata) noexcept {
+[[nodiscard]] constexpr bool is_safe_equal_non_pawn_exchange(const MoveMetadata& metadata) noexcept {
     return is_safe_short_capture(metadata) && metadata.moving_piece != PieceType::pawn &&
         metadata.captured_piece == metadata.moving_piece &&
         metadata.captured_piece != PieceType::none;

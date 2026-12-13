@@ -67,7 +67,7 @@ struct ShallowRootCandidate {
     bool forcing = false;
 };
 
-[[nodiscard]] bool is_same_target_capture_move(
+[[nodiscard]] constexpr bool is_same_target_capture_move(
     const MoveMetadata& incumbent, const MoveMetadata& candidate) noexcept {
     return incumbent.is_capture() && candidate.is_capture() &&
         candidate.move.to() == incumbent.move.to();

@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cstdlib>
 #include <optional>
 
 #include "koi/detail/attack_tables.hpp"
@@ -14,10 +13,10 @@ namespace koi::detail {
 
 namespace {
 
-[[nodiscard]] bool target_triggers_fork(const Piece target, const std::uint8_t square,
-                                        const std::size_t enemy,
-                                        const bool minors_only_pair,
-                                        int& paired_hits) noexcept {
+[[nodiscard]] constexpr bool target_triggers_fork(const Piece target, const std::uint8_t square,
+                                                  const std::size_t enemy,
+                                                  const bool minors_only_pair,
+                                                  int& paired_hits) noexcept {
     if (target.empty() || target.type == PieceType::king ||
         (target.color == Color::white ? 0U : 1U) != enemy) {
         return false;
@@ -39,9 +38,9 @@ namespace {
     return ++paired_hits >= 2;
 }
 
-[[nodiscard]] bool piece_attacks_square(const PositionFeatures& features,
-                                        const std::uint8_t source,
-                                        const std::uint8_t target) noexcept {
+[[nodiscard]] constexpr bool piece_attacks_square(const PositionFeatures& features,
+                                                  const std::uint8_t source,
+                                                  const std::uint8_t target) noexcept {
     if (source >= 64 || target >= 64 || source == target) {
         return false;
     }
@@ -56,8 +55,8 @@ namespace {
     const int target_rank = target / 8;
     const int file_delta = target_file - source_file;
     const int rank_delta = target_rank - source_rank;
-    const int abs_file_delta = std::abs(file_delta);
-    const int abs_rank_delta = std::abs(rank_delta);
+    const int abs_file_delta = file_delta < 0 ? -file_delta : file_delta;
+    const int abs_rank_delta = rank_delta < 0 ? -rank_delta : rank_delta;
 
     switch (piece.type) {
     case PieceType::pawn:
@@ -94,7 +93,7 @@ namespace {
     return true;
 }
 
-[[nodiscard]] bool deep_quiet_check_candidate(const MoveMetadata& metadata) noexcept {
+[[nodiscard]] constexpr bool deep_quiet_check_candidate(const MoveMetadata& metadata) noexcept {
     return metadata.gives_check && !metadata.is_capture() &&
         metadata.move.promotion() == Promotion::none &&
         (metadata.moving_piece == PieceType::pawn ||

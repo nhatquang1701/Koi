@@ -196,7 +196,7 @@ function New-Schedule([int]$RequestedGames, [int]$ScheduleSeed, $Allocation, $Op
                 threads = $threadCycle[$index % $threadCycle.Count]
                 source_kind = $sourceKind
                 source_name = if ($null -eq $sourceEntry) { 'startpos' } else { $sourceEntry.name }
-                source_text = if ($null -eq $sourceEntry) { $null } elseif ($sourceKind -eq 'opening') { $sourceEntry.line } else { $sourceEntry.line }
+                source_text = if ($null -eq $sourceEntry) { $null } else { $sourceEntry.line }
                 book_requested = $bookRequested
                 book_enabled = $bookEnabled
                 book_status = $bookStatus
