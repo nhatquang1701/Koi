@@ -157,6 +157,23 @@ try {
     if (-not $fileOutFailed) {
         throw 'run_tests.ps1 must reject an existing file passed as -OutputDirectory.'
     }
+
+    # Verify in-process Push-Location resolves relative BuildDirectory and OutputDirectory
+    # against PowerShell's current location rather than .NET's stale CurrentDirectory.
+    $pushedRelativeOut = 'pushed-out'
+    $expectedPushedJunit = Join-Path (Join-Path $temporaryRoot $pushedRelativeOut) 'ctest-junit.xml'
+    Push-Location $temporaryRoot
+    try {
+        & $RunTestsPath `
+            -BuildDirectory 'build' -Configuration Release -NoBuild `
+            -Parallel 1 -RepeatUntilPass 1 -CMakePath $CMakePath `
+            -CTestPath $fakeCTestPath -OutputDirectory $pushedRelativeOut | Out-Null
+    } finally {
+        Pop-Location
+    }
+    if (-not (Test-Path -LiteralPath $expectedPushedJunit -PathType Leaf)) {
+        throw "run_tests.ps1 failed to resolve relative paths against PowerShell's Push-Location ($expectedPushedJunit missing)."
+    }
     Write-Output 'run_tests.ps1 preserves JUnit and LastTest.log in the selected output directory.'
 } finally {
     $repositoryBuild = Join-Path $repositoryRoot 'build'

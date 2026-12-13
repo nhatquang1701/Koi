@@ -1,8 +1,8 @@
 # On Windows this requires the repository's MSVC x64 environment. Either run it
-# from a Visual Studio developer shell, or pass -EnvironmentScript pointing at a
-# .cmd wrapper that calls vcvars64.bat and forwards its arguments (see the
-# developer notes in tools/README.md). On Linux and macOS no wrapper is needed:
-# the default GCC/Clang toolchain is used as-is.
+# from a Visual Studio developer shell, let it auto-discover vcvars64.bat via
+# vswhere.exe, or pass -EnvironmentScript pointing at a .cmd wrapper that calls
+# vcvars64.bat and forwards its arguments. On Linux and macOS no wrapper is
+# needed: the default GCC/Clang toolchain is used as-is.
 #
 # Examples:
 #   .\tools\test\run_tests.ps1                                  # full Release suite, parallel
@@ -46,6 +46,34 @@ function Resolve-CommandPath {
     return $command.Source
 }
 
+function Resolve-PsFullPath {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    return [System.IO.Path]::GetFullPath(
+        $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path))
+}
+
+function Find-VisualStudioVcVars64 {
+    $programFilesX86 = ${env:ProgramFiles(x86)}
+    if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
+        return $null
+    }
+    $vswhere = Join-Path $programFilesX86 'Microsoft Visual Studio/Installer/vswhere.exe'
+    if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
+        return $null
+    }
+    $installPath = (& $vswhere -latest -products * `
+        -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+        -property installationPath 2>$null | Select-Object -First 1)
+    if ([string]::IsNullOrWhiteSpace($installPath)) {
+        return $null
+    }
+    $vcvars = Join-Path $installPath.Trim() 'VC/Auxiliary/Build/vcvars64.bat'
+    if (Test-Path -LiteralPath $vcvars -PathType Leaf) {
+        return $vcvars
+    }
+    return $null
+}
+
 $cmake = if (-not $NoBuild) { Resolve-CommandPath $CMakePath } else { $null }
 $ctest = Resolve-CommandPath $CTestPath
 
@@ -54,6 +82,7 @@ if ($Parallel -le 0) {
 }
 
 $isWindowsHost = $env:OS -eq 'Windows_NT'
+$BuildDirectory = Resolve-PsFullPath $BuildDirectory
 
 if (-not (Test-Path -LiteralPath $BuildDirectory -PathType Container)) {
     throw "Build directory '$BuildDirectory' does not exist or is not a directory. Configure the tree first (see tests/README.md)."
@@ -66,11 +95,16 @@ if (-not $NoBuild) {
         & $cmake --build $BuildDirectory --config $Configuration --parallel $Parallel
     } elseif (Get-Command cl.exe -ErrorAction SilentlyContinue) {
         & $cmake --build $BuildDirectory --config $Configuration --parallel $Parallel
-    } else {
-        if (-not $EnvironmentScript) {
-            throw "cl.exe is not on PATH and no -EnvironmentScript was provided."
-        }
+    } elseif ($EnvironmentScript) {
         & $EnvironmentScript $cmake --build $BuildDirectory --config $Configuration --parallel $Parallel
+    } else {
+        $vcvars = Find-VisualStudioVcVars64
+        if (-not $vcvars) {
+            throw "cl.exe is not on PATH, Visual Studio x64 tools were not found via vswhere, and no -EnvironmentScript was provided."
+        }
+        $cmdLine = ('call "{0}" >nul && "{1}" --build "{2}" --config "{3}" --parallel {4}' -f `
+            $vcvars, $cmake, $BuildDirectory, $Configuration, $Parallel)
+        & cmd.exe /d /c $cmdLine
     }
     if ($LASTEXITCODE -ne 0) {
         throw "Build failed with exit code $LASTEXITCODE."
@@ -83,7 +117,7 @@ if (-not $OutputDirectory) {
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
     $OutputDirectory = Join-Path "artifacts/verification/test-suite-hardening" "run-$stamp"
 }
-$OutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
+$OutputDirectory = Resolve-PsFullPath $OutputDirectory
 if (Test-Path -LiteralPath $OutputDirectory -PathType Leaf) {
     throw "Output directory '$OutputDirectory' points to an existing file."
 }
