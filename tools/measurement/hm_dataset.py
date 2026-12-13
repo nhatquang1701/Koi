@@ -370,7 +370,7 @@ def build_mmap_dataset(
     def _iter_line_chunks():
         buf: list[str] = []
         for path in inputs:
-            with path.open("r", encoding="utf-8", errors="replace") as handle:
+            with path.open("r", encoding="utf-8-sig", errors="replace") as handle:
                 for line in handle:
                     buf.append(line)
                     if len(buf) >= chunk_lines:
@@ -525,7 +525,7 @@ class MmapHmDataset:
         if not meta_path.is_file():
             raise HmDatasetError(f"meta.json not found in {self.directory}")
         try:
-            self.meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            self.meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
         except (OSError, json.JSONDecodeError) as exc:
             raise HmDatasetError(f"cannot read {meta_path}: {exc}") from exc
 

@@ -198,7 +198,7 @@ def _parse_parameters(raw: object) -> list[Parameter]:
 
 def load_manifest(path: pathlib.Path) -> list[Parameter]:
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
+        document = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as error:
         raise TuningError(f"manifest is unreadable: {error}") from error
     if not isinstance(document, dict):
@@ -357,7 +357,7 @@ def _evaluate_variant(
         raise TuningError(f"runner failed for {tag} at iteration {iteration}")
     score_file = output / "score.json"
     try:
-        score = float(json.loads(score_file.read_text(encoding="utf-8"))["score"])
+        score = float(json.loads(score_file.read_text(encoding="utf-8-sig"))["score"])
     except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
         raise TuningError(
             f"runner did not leave a usable score.json in {output}: {error}"
@@ -511,7 +511,7 @@ def main(argv: list[str] | None = None) -> int:
     if arguments.stage_final:
         report_path, out_dir = (pathlib.Path(item) for item in arguments.stage_final)
         try:
-            report = json.loads(report_path.read_text(encoding="utf-8"))
+            report = json.loads(report_path.read_text(encoding="utf-8-sig"))
             if not isinstance(report, dict):
                 raise TuningError("report root must be a JSON object")
             parameters = _parse_parameters(report.get("parameters"))

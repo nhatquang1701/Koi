@@ -165,7 +165,7 @@ class BulletConversionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             source = pathlib.Path(tmp) / "source.txt"
             destination = pathlib.Path(tmp) / "corpus.txt"
-            source.write_text("\n".join(rows) + "\n", encoding="utf-8")
+            source.write_text("\n".join(rows) + "\n", encoding="utf-8-sig")
             written = convert_file(source, destination, progress_every=0)
             self.assertEqual(written, 2)
             self.assertEqual(

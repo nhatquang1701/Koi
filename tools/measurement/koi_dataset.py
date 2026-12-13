@@ -299,7 +299,7 @@ def output_bucket(board: chess.Board) -> int:
 
 def parse_row(raw: bytes) -> tuple[chess.Board, int] | None:
     """Parse one ``FEN;cp;best_move`` line; return None when the row is skipped."""
-    line = raw.decode("utf-8", errors="replace").strip()
+    line = raw.decode("utf-8-sig", errors="replace").strip()
     if not line:
         return None
     parts = line.split(";")
@@ -370,7 +370,7 @@ class DatasetEncoder:
                 return True
         if self.output.exists() and self.state_path.exists():
             try:
-                state = json.loads(self.state_path.read_text(encoding="utf-8"))
+                state = json.loads(self.state_path.read_text(encoding="utf-8-sig"))
             except (OSError, json.JSONDecodeError) as error:
                 raise DatasetError(
                     f"unable to parse checkpoint {self.state_path}: {error}"

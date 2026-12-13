@@ -316,7 +316,7 @@ def load_text_corpus(
     chunks: list[list[int]] = []
     scores: list[int] = []
     try:
-        handle_cm = path.open("r", encoding="utf-8", errors="replace")
+        handle_cm = path.open("r", encoding="utf-8-sig", errors="replace")
     except OSError as exc:
         raise TrainerError(f"cannot open corpus {path}: {exc}") from exc
     with handle_cm as handle:
@@ -368,7 +368,7 @@ def load_text_corpus_v4_dual(
     scores: list[int] = []
     buckets: list[int] = []
     try:
-        handle_cm = path.open("r", encoding="utf-8", errors="replace")
+        handle_cm = path.open("r", encoding="utf-8-sig", errors="replace")
     except OSError as exc:
         raise TrainerError(f"cannot open corpus {path}: {exc}") from exc
     with handle_cm as handle:
@@ -714,7 +714,7 @@ def load_text_corpus_v5(
     scores: list[int] = []
     buckets: list[int] = []
     try:
-        handle_cm = path.open("r", encoding="utf-8", errors="replace")
+        handle_cm = path.open("r", encoding="utf-8-sig", errors="replace")
     except OSError as exc:
         raise TrainerError(f"cannot open corpus {path}: {exc}") from exc
     with handle_cm as handle:

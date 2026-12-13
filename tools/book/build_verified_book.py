@@ -179,7 +179,7 @@ def _open_pgn_lines(path: pathlib.Path) -> Iterable[str]:
                 raise RuntimeError(f"zstd failed for {path}: {err}")
         return
 
-    with path.open("r", encoding="utf-8", errors="replace") as handle:
+    with path.open("r", encoding="utf-8-sig", errors="replace") as handle:
         yield from handle
 
 
@@ -246,7 +246,7 @@ def _load_seed_openings(dag: CandidateDAG, seed_paths: list[str], max_ply: int) 
     for pattern in seed_paths:
         for file_str in sorted(glob.glob(str(pathlib.Path(pattern).expanduser()))):
             path = pathlib.Path(file_str)
-            with path.open("r", encoding="utf-8", errors="replace") as handle:
+            with path.open("r", encoding="utf-8-sig", errors="replace") as handle:
                 for raw in handle:
                     line = raw.strip()
                     if not line or line.startswith("#"):
@@ -643,7 +643,7 @@ def _load_eval_cache(cache_path: pathlib.Path | None) -> dict[int, EngineEval]:
     cached: dict[int, EngineEval] = {}
     if cache_path is None or not cache_path.exists():
         return cached
-    with cache_path.open("r", encoding="utf-8") as handle:
+    with cache_path.open("r", encoding="utf-8-sig") as handle:
         for line in handle:
             line = line.strip()
             if not line:

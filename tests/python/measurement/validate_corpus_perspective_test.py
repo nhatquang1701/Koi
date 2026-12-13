@@ -150,6 +150,23 @@ class ValidateCorpusPerspectiveTests(unittest.TestCase):
             self.assertIn("not a regular file", proc.stderr)
             self.assertNotIn("Traceback", proc.stderr)
 
+    def test_utf8_bom_corpus_retains_first_row(self) -> None:
+        rows = [
+            "rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1;900",
+            "rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1;-900",
+            "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1;100",
+            "4k3/4p3/8/8/8/8/8/4K3 b - - 0 1;100",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            corpus = pathlib.Path(tmp) / "bom.txt"
+            corpus.write_text("\n".join(rows) + "\n", encoding="utf-8-sig")
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                rc = validator.main([str(corpus), "--threshold", "0.9"])
+            self.assertEqual(rc, 0, stderr.getvalue())
+            self.assertIn("rows 4 sampled 4", stdout.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

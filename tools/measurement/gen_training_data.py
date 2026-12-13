@@ -98,7 +98,7 @@ def load_seen_positions(path: Path) -> set[str]:
     seen: set[str] = set()
     if not path.exists():
         return seen
-    with path.open(encoding="utf-8") as handle:
+    with path.open(encoding="utf-8-sig") as handle:
         for line in handle:
             line = line.strip()
             if not line:
@@ -122,7 +122,7 @@ def load_labeled_fens(path: Path) -> set[str]:
     done: set[str] = set()
     if not path.exists():
         return done
-    with path.open(encoding="utf-8") as handle:
+    with path.open(encoding="utf-8-sig") as handle:
         for line in handle:
             parts = line.strip().split(";")
             if parts and parts[0]:
@@ -390,7 +390,7 @@ def run_games_stage(args: argparse.Namespace) -> int:
 
 def _load_positions_file(positions_path: Path) -> list[tuple[str, str | None]]:
     rows: list[tuple[str, str | None]] = []
-    with positions_path.open(encoding="utf-8") as handle:
+    with positions_path.open(encoding="utf-8-sig") as handle:
         for raw_line in handle:
             line = raw_line.strip()
             if not line:

@@ -576,7 +576,7 @@ def _nnue_split_paths(args: argparse.Namespace) -> dict[str, pathlib.Path]:
         if any(path is not None for path in explicit.values()):
             raise ValueError("--manifest cannot be combined with --train/--validation/--holdout")
         manifest_path = args.manifest
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
         values = manifest.get("splits", manifest)
         try:
             explicit = {
@@ -658,7 +658,7 @@ def nnue_main(argv: list[str]) -> int:
             if _same_path(metadata_path, input_path):
                 raise ValueError(f"--output-metadata must not overwrite {input_name} input: {input_path}")
         splits = {
-            name: parse_rows(path.read_text(encoding="utf-8"))
+            name: parse_rows(path.read_text(encoding="utf-8-sig"))
             for name, path in split_paths.items()
         }
         backend = args.backend

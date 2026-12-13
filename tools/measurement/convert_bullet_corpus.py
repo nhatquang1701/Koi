@@ -82,7 +82,7 @@ def convert_file(
     tmp_path: pathlib.Path | None = None
     try:
         with (
-            source.open("r", encoding="utf-8", errors="replace") as handle,
+            source.open("r", encoding="utf-8-sig", errors="replace") as handle,
             tempfile.NamedTemporaryFile(
                 mode="w",
                 encoding="utf-8",

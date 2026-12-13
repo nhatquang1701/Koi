@@ -119,7 +119,7 @@ def convert_labels(
 
     try:
         with (
-            input_path.open("r", encoding="utf-8", errors="replace") as handle,
+            input_path.open("r", encoding="utf-8-sig", errors="replace") as handle,
             train_tmp.open("w", encoding="utf-8", newline="\n") as train_out,
             validation_tmp.open("w", encoding="utf-8", newline="\n") as validation_out,
         ):

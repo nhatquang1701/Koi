@@ -83,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
     rng = random.Random(args.seed)
     seen = 0
     try:
-        with args.corpus.open("r", encoding="utf-8", errors="replace") as handle:
+        with args.corpus.open("r", encoding="utf-8-sig", errors="replace") as handle:
             for raw in handle:
                 raw = raw.strip()
                 if not raw or raw.startswith("#"):

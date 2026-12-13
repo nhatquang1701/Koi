@@ -198,7 +198,7 @@ def parse_opening_corpus(text: str) -> tuple[Opening, ...]:
 def load_openings(path: Path) -> tuple[Opening, ...]:
     resolved = _require_file(path, "opening corpus")
     try:
-        return parse_opening_corpus(resolved.read_text(encoding="utf-8"))
+        return parse_opening_corpus(resolved.read_text(encoding="utf-8-sig"))
     except UnicodeDecodeError as error:
         raise EloEstimateError(f"opening corpus is not UTF-8: {resolved}") from error
 
@@ -222,7 +222,7 @@ def load_koi_options_json(path: Path) -> KoiOptionsJson:
 
     resolved = _require_file(path, "Koi options JSON")
     try:
-        value = json.loads(resolved.read_text(encoding="utf-8"))
+        value = json.loads(resolved.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise EloEstimateError(f"invalid Koi options JSON: {resolved}") from error
     if not isinstance(value, Mapping):
@@ -254,7 +254,7 @@ def load_anchor_manifest(path: Path, stockfish_path: Path, prior_elo: int) -> An
     manifest_path = _require_file(path, "anchor manifest")
     requested_stockfish = _require_file(stockfish_path, "Stockfish executable")
     try:
-        value = json.loads(manifest_path.read_text(encoding="utf-8"))
+        value = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise EloEstimateError(f"invalid anchor manifest: {manifest_path}") from error
     if not isinstance(value, Mapping) or value.get("schema") != ANCHOR_SCHEMA:
@@ -627,7 +627,7 @@ def import_schedule(
 
     schedule_path = _require_file(path, "schedule artifact")
     try:
-        payload = json.loads(schedule_path.read_text(encoding="utf-8"))
+        payload = json.loads(schedule_path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise EloEstimateError(f"invalid schedule artifact: {schedule_path}") from error
     all_anchor_schedule, initial_batch_count, raw_batches, normalized_openings = (
