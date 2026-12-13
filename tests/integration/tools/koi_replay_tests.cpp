@@ -1,4 +1,5 @@
 #include <array>
+#include <cstddef>
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
@@ -233,6 +234,38 @@ void test_cli_flags_and_invalid_fen_rejection() {
     if (run_replay_exit_code(replay_path, "fen \"not-a-fen\"") == 0) {
         throw std::runtime_error("koi-replay must exit non-zero on a malformed FEN");
     }
+    if (run_replay_exit_code(replay_path, "") == 0) {
+        throw std::runtime_error("koi-replay with no arguments must exit non-zero");
+    }
+    if (run_replay_exit_code(replay_path, "--pgn") == 0) {
+        throw std::runtime_error("koi-replay --pgn without a position must exit non-zero");
+    }
+}
+
+void test_bare_fen_and_custom_fen_pgn_export() {
+    // Bare 4-field and 6-field FENs without the optional leading "fen" token.
+    const auto bare_four = run_replay(
+        replay_path, "\"r3k2r/8/8/8/8/8/8/R3K2R w KQkq -\" moves e1g1");
+    require_field(bare_four, "legal", "1");
+    require_field(bare_four, "fen", "r3k2r/8/8/8/8/8/8/R4RK1 b kq - 1 1");
+
+    const auto bare_six = run_replay(
+        replay_path, "\"7k/5Q2/5K2/8/8/8/8/8 w - - 0 1\" moves f7g7");
+    require_field(bare_six, "legal", "1");
+    require_field(bare_six, "result", "1-0");
+    require_field(bare_six, "termination", "checkmate");
+
+    // --pgn from a custom non-startpos FEN must emit SetUp/FEN headers and mate result.
+    const std::string pgn = run_replay_raw(
+        replay_path, "--pgn fen \"7k/5Q2/5K2/8/8/8/8/8 w - - 0 1\" moves Qg7#");
+    koi::test::require(pgn.find("[SetUp \"1\"]") != std::string::npos,
+                       "custom FEN PGN export must include SetUp tag");
+    koi::test::require(pgn.find("[FEN \"7k/5Q2/5K2/8/8/8/8/8 w - - 0 1\"]") != std::string::npos,
+                       "custom FEN PGN export must include starting FEN tag");
+    koi::test::require(pgn.find("[Result \"1-0\"]") != std::string::npos,
+                       "checkmate PGN export must record 1-0 result");
+    koi::test::require(pgn.find("1. Qg7# 1-0") != std::string::npos,
+                       "checkmate PGN export must format mate SAN movetext");
 }
 
 } // namespace
@@ -260,6 +293,7 @@ int main(int argc, char** argv) {
         {"queenside castling underpromotion and EP pin",
          test_queenside_castling_underpromotion_and_ep_pin},
         {"CLI flags and invalid FEN rejection", test_cli_flags_and_invalid_fen_rejection},
+        {"bare FEN and custom FEN PGN export", test_bare_fen_and_custom_fen_pgn_export},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

@@ -14,6 +14,7 @@ sys.path.insert(0, str(REPOSITORY_ROOT / "tests" / "support"))
 import unittest_progress  # noqa: E402,F401
 sys.path.insert(0, str(REPOSITORY_ROOT / "tools" / "measurement"))
 
+import gigabase_extract  # noqa: E402
 import koi_chess as chess  # noqa: E402
 PGN_FORENSICS_SCRIPT = REPOSITORY_ROOT / "tools" / "measurement" / "pgn_forensics.py"
 GIGABASE_SCRIPT = REPOSITORY_ROOT / "tools" / "measurement" / "gigabase_extract.py"
@@ -183,6 +184,92 @@ class MeasurementForensicsTests(unittest.TestCase):
         self.assertNotEqual(completed.returncode, 0)
         self.assertIn("under artifacts", completed.stderr)
         self.assertFalse(output_path.exists())
+
+    def test_pgn_forensics_rejects_file_path_and_empty_directory(self):
+        with tempfile.TemporaryDirectory(prefix="koi pgn empty ") as temporary_directory:
+            tmp = Path(temporary_directory)
+            not_a_dir = tmp / "single.pgn"
+            not_a_dir.write_text('[Result "*"]\n\n1. e4 *\n', encoding="utf-8")
+            empty_dir = tmp / "empty"
+            empty_dir.mkdir()
+            (empty_dir / "notes.txt").write_text("not a pgn", encoding="utf-8")
+            out_path = tmp / "report.json"
+
+            file_res = run_script(PGN_FORENSICS_SCRIPT, "--pgn-dir", str(not_a_dir), "--output", str(out_path))
+            self.assertEqual(file_res.returncode, 2)
+            self.assertIn("not a directory", file_res.stderr)
+            self.assertNotIn("Traceback", file_res.stderr)
+
+            empty_res = run_script(PGN_FORENSICS_SCRIPT, "--pgn-dir", str(empty_dir), "--output", str(out_path))
+            self.assertEqual(empty_res.returncode, 2)
+            self.assertIn("no .pgn files found", empty_res.stderr)
+            self.assertNotIn("Traceback", empty_res.stderr)
+
+    def test_gigabase_pgn_position_counting_and_identifier_quoting(self):
+        noisy_pgn = (
+            '[Event "Sample"]\n'
+            '[Result "1-0"]\n\n'
+            '1. e4! {comment (ignored)} ; line comment e5 d4\n'
+            '1... e5 (1... c5 2. Nf3 (2. c3 d5)) 2. Nf3 $1 Nc6?! 1-0\n'
+        )
+        self.assertEqual(gigabase_extract.count_pgn_positions(noisy_pgn), 4)
+        self.assertEqual(gigabase_extract.count_pgn_positions('[Result "*"]\n\n*'), 0)
+
+        self.assertEqual(gigabase_extract._quote_identifier("games"), '"games"')
+        self.assertEqual(gigabase_extract._quote_identifier('a"b'), '"a""b"')
+        for bad in ("", "bad\x00name"):
+            with self.assertRaises(gigabase_extract.GigaBaseError):
+                gigabase_extract._quote_identifier(bad)
+
+    def test_gigabase_error_paths_fail_closed_without_tracebacks(self):
+        with tempfile.TemporaryDirectory(prefix="koi gigabase err ") as temporary_directory:
+            tmp = Path(temporary_directory)
+            out_dir = tmp / "out"
+
+            missing_res = run_script(
+                GIGABASE_SCRIPT, "--database", str(tmp / "absent.sqlite"), "--output-dir", str(out_dir)
+            )
+            self.assertEqual(missing_res.returncode, 2)
+            self.assertIn("missing", missing_res.stderr)
+            self.assertNotIn("Traceback", missing_res.stderr)
+
+            corrupt_db = tmp / "corrupt.sqlite"
+            corrupt_db.write_bytes(b"not a sqlite file at all")
+            corrupt_res = run_script(
+                GIGABASE_SCRIPT, "--database", str(corrupt_db), "--output-dir", str(out_dir)
+            )
+            self.assertEqual(corrupt_res.returncode, 2)
+            self.assertIn("file is not a database", corrupt_res.stderr)
+            self.assertNotIn("Traceback", corrupt_res.stderr)
+
+            unrelated_db = tmp / "unrelated.sqlite"
+            conn = sqlite3.connect(unrelated_db)
+            try:
+                conn.execute("CREATE TABLE players (id INTEGER PRIMARY KEY, name TEXT)")
+                conn.execute("INSERT INTO players(id, name) VALUES (1, 'Koi')")
+                conn.commit()
+            finally:
+                conn.close()
+
+            no_table_res = run_script(
+                GIGABASE_SCRIPT, "--database", str(unrelated_db), "--output-dir", str(out_dir)
+            )
+            self.assertEqual(no_table_res.returncode, 2)
+            self.assertIn("could not identify", no_table_res.stderr)
+            self.assertNotIn("Traceback", no_table_res.stderr)
+
+            explicit_missing_res = run_script(
+                GIGABASE_SCRIPT,
+                "--database",
+                str(unrelated_db),
+                "--table",
+                "nonexistent",
+                "--output-dir",
+                str(out_dir),
+            )
+            self.assertEqual(explicit_missing_res.returncode, 2)
+            self.assertIn("table is missing", explicit_missing_res.stderr)
+            self.assertNotIn("Traceback", explicit_missing_res.stderr)
 
     def test_forensic_fixture_categories_are_legal(self):
         fixture = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
