@@ -282,6 +282,66 @@ class TuneEvalTests(unittest.TestCase):
                 self.assertIn("tune_eval.py nnue:", stderr_buf.getvalue())
             self.assertFalse(out_net.exists())
 
+    def test_numpy_vectorized_helpers_match_pure_python_fallback(self) -> None:
+        if tune_eval.np is None:
+            self.skipTest("NumPy is not installed")
+        sample = [
+            tune_eval.nnue_v2_features(STARTPOS),
+            tune_eval.nnue_v2_features(ENDGAME),
+        ]
+        fw = [((i * 17) % 11) - 5 for i in range(960 * 256)]
+        hb = [((i * 13) % 9) - 4 for i in range(256)]
+        bw = [((i * 7) % 7) - 3 for i in range(256 * 32)]
+        bb = [((i * 5) % 9) - 4 for i in range(32)]
+        out_f = [((i * 3) % 11 - 5) * 0.05 for i in range(32)]
+        ref = [35.0, -20.0]
+
+        np_act = tune_eval._compute_legacy_bottleneck_activations(sample, fw, hb, bw, bb, 5)
+        np_shift = tune_eval._select_legacy_output_shift(out_f, 0.05, np_act, ref, 128.0, 400.0)
+        np_packed = (
+            tune_eval._pack_int16(fw[:64]),
+            tune_eval._pack_int32(hb[:64]),
+            tune_eval._pack_int8(bw[:64]),
+        )
+
+        saved_np = tune_eval.np
+        try:
+            tune_eval.np = None
+            py_act = tune_eval._compute_legacy_bottleneck_activations(sample, fw, hb, bw, bb, 5)
+            py_shift = tune_eval._select_legacy_output_shift(out_f, 0.05, py_act, ref, 128.0, 400.0)
+            py_packed = (
+                tune_eval._pack_int16(fw[:64]),
+                tune_eval._pack_int32(hb[:64]),
+                tune_eval._pack_int8(bw[:64]),
+            )
+        finally:
+            tune_eval.np = saved_np
+
+        self.assertEqual(np_act, py_act)
+        self.assertEqual(np_shift[1:], py_shift[1:])
+        self.assertAlmostEqual(np_shift[0], py_shift[0], places=9)
+        self.assertEqual(np_packed, py_packed)
+
+    def test_nnue_main_mps_device_option_handled_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            corpus = root / "c.csv"
+            corpus.write_text(f"{STARTPOS},1-0\n", encoding="utf-8")
+            out_net = root / "mps.nnue"
+            with contextlib.redirect_stderr(io.StringIO()) as stderr_buf:
+                rc = tune_eval.nnue_main(
+                    [
+                        "--train", str(corpus),
+                        "--validation", str(corpus),
+                        "--holdout", str(corpus),
+                        "--output-network", str(out_net),
+                        "--backend", "synthetic",
+                        "--device", "mps",
+                    ]
+                )
+            self.assertEqual(rc, 0, stderr_buf.getvalue())
+            self.assertTrue(out_net.is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

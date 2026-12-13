@@ -13,6 +13,11 @@ import sys
 from collections.abc import Iterable
 from typing import Any
 
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover - pure-Python fallback
+    np = None
+
 
 MEASUREMENT_DIR = pathlib.Path(__file__).resolve().parent
 if str(MEASUREMENT_DIR) not in sys.path:
@@ -83,14 +88,23 @@ def corpus_sha256(rows: Iterable[tuple[str, str]]) -> str:
 
 
 def _pack_int16(values: Iterable[int]) -> bytes:
+    if np is not None:
+        arr = values if isinstance(values, np.ndarray) else np.asarray(list(values), dtype=np.int64)
+        return arr.astype("<i2", copy=False).tobytes()
     return b"".join(struct.pack("<h", value) for value in values)
 
 
 def _pack_int32(values: Iterable[int]) -> bytes:
+    if np is not None:
+        arr = values if isinstance(values, np.ndarray) else np.asarray(list(values), dtype=np.int64)
+        return arr.astype("<i4", copy=False).tobytes()
     return b"".join(struct.pack("<i", value) for value in values)
 
 
 def _pack_int8(values: Iterable[int]) -> bytes:
+    if np is not None:
+        arr = values if isinstance(values, np.ndarray) else np.asarray(list(values), dtype=np.int64)
+        return arr.astype("<i1", copy=False).tobytes()
     return b"".join(struct.pack("<b", value) for value in values)
 
 
@@ -274,6 +288,15 @@ def _compute_legacy_bottleneck_activations(
     bottleneck_bias: list[int],
     bottleneck_shift: int,
 ) -> list[list[int]]:
+    if np is not None and sample_features:
+        x = np.asarray(sample_features, dtype=np.int64)
+        w0 = np.asarray(feature_weights, dtype=np.int64).reshape(960, 256)
+        b0 = np.asarray(hidden_bias, dtype=np.int64)
+        w1 = np.asarray(bottleneck_weights, dtype=np.int64).reshape(256, 32)
+        b1 = np.asarray(bottleneck_bias, dtype=np.int64)
+        hidden = np.clip(x @ w0 + b0, 0, 127)
+        bottleneck = np.clip(((hidden @ w1) >> bottleneck_shift) + b1, 0, 127)
+        return bottleneck.tolist()
     activations: list[list[int]] = []
     for active in sample_features:
         hidden_sums = list(hidden_bias)
@@ -309,25 +332,47 @@ def _select_legacy_output_shift(
     score_scale: float,
 ) -> tuple[float, int, list[int], int]:
     best: tuple[float, int, list[int], int] | None = None
+    act_arr = np.asarray(activations, dtype=np.int64) if (np is not None and activations) else None
+    ref_arr = np.asarray(reference, dtype=np.float64) if (np is not None and activations) else None
+    out_arr = np.asarray(output, dtype=np.float64) if np is not None else None
     for output_shift in (3, 4, 5, 6, 7):
         final_scale = score_scale * float(2 ** output_shift) / hidden_scale
-        candidate_weights = [_clamp_round(value * final_scale, -128, 127) for value in output]
-        candidate_bias = _clamp_round(
-            output_bias * score_scale * float(2 ** output_shift),
-            -2147483648,
-            2147483647,
-        )
-        error = 0.0
-        for values, target in zip(activations, reference):
-            score = candidate_bias
-            for value, weight in zip(values, candidate_weights):
-                score += value * weight
-            error += abs((score >> output_shift) - target)
-        mae = error / max(1, len(activations))
+        if np is not None and act_arr is not None and ref_arr is not None and out_arr is not None:
+            cand_w_arr = np.clip(np.rint(out_arr * final_scale), -128, 127).astype(np.int64)
+            candidate_bias = _clamp_round(
+                output_bias * score_scale * float(2 ** output_shift),
+                -2147483648,
+                2147483647,
+            )
+            scores = (act_arr @ cand_w_arr + candidate_bias) >> output_shift
+            mae = float(np.mean(np.abs(scores.astype(np.float64) - ref_arr)))
+            candidate_weights = cand_w_arr.tolist()
+        else:
+            candidate_weights = [_clamp_round(value * final_scale, -128, 127) for value in output]
+            candidate_bias = _clamp_round(
+                output_bias * score_scale * float(2 ** output_shift),
+                -2147483648,
+                2147483647,
+            )
+            error = 0.0
+            for values, target in zip(activations, reference):
+                score = candidate_bias
+                for value, weight in zip(values, candidate_weights):
+                    score += value * weight
+                error += abs((score >> output_shift) - target)
+            mae = error / max(1, len(activations))
         if best is None or mae < best[0]:
             best = (mae, output_shift, candidate_weights, candidate_bias)
     assert best is not None
     return best
+
+
+def _mps_available(torch_mod: Any) -> bool:
+    return bool(
+        hasattr(torch_mod, "backends")
+        and hasattr(torch_mod.backends, "mps")
+        and torch_mod.backends.mps.is_available()
+    )
 
 
 def _train_legacy_torch_model(
@@ -340,11 +385,21 @@ def _train_legacy_torch_model(
 
     if device_name == "cuda" and not torch.cuda.is_available():
         raise ValueError("--device cuda requested but PyTorch reports no CUDA device")
-    device = torch.device("cuda" if device_name == "cuda" else "cpu")
+    if device_name == "mps" and not _mps_available(torch):
+        raise ValueError("--device mps requested but PyTorch reports no MPS device")
+    if device_name == "cuda":
+        device = torch.device("cuda")
+    elif device_name == "mps":
+        device = torch.device("mps")
+    else:
+        device = torch.device("cpu")
     torch.manual_seed(seed)
     if device.type == "cuda":
         torch.cuda.manual_seed_all(seed)
-    torch.use_deterministic_algorithms(True)
+    elif device.type == "mps" and hasattr(torch, "mps") and hasattr(torch.mps, "manual_seed"):
+        torch.mps.manual_seed(seed)
+    if device.type != "mps":
+        torch.use_deterministic_algorithms(True)
     model = torch.nn.Sequential(
         torch.nn.Linear(960, 256),
         torch.nn.ReLU(),
@@ -370,6 +425,8 @@ def _train_legacy_torch_model(
         loss = loss_function(model(inputs), labels)
         loss.backward()
         optimizer.step()
+    if device.type == "mps" and hasattr(torch, "mps"):
+        torch.mps.synchronize()
     return torch, model, inputs
 
 
@@ -378,6 +435,36 @@ def _quantize_legacy_hidden_and_bottleneck(
     hidden_scale: float,
     bottleneck_scale: float,
 ) -> tuple[list[int], list[int], list[int], list[int], list[float], float]:
+    if np is not None:
+        first_np = state["0.weight"].detach().cpu().numpy().astype(np.float64)
+        first_bias_np = state["0.bias"].detach().cpu().numpy().astype(np.float64)
+        second_np = state["2.weight"].detach().cpu().numpy().astype(np.float64)
+        second_bias_np = state["2.bias"].detach().cpu().numpy().astype(np.float64)
+        output = state["4.weight"].detach().cpu().tolist()[0]
+        output_bias = float(state["4.bias"].detach().cpu().tolist()[0])
+        feature_weights = (
+            np.clip(np.rint(first_np.T * hidden_scale), -32768, 32767)
+            .astype(np.int64)
+            .reshape(-1)
+            .tolist()
+        )
+        hidden_bias = (
+            np.clip(np.rint(first_bias_np * hidden_scale), -2147483648, 2147483647)
+            .astype(np.int64)
+            .tolist()
+        )
+        bottleneck_weights = (
+            np.clip(np.rint(second_np.T * bottleneck_scale), -128, 127)
+            .astype(np.int64)
+            .reshape(-1)
+            .tolist()
+        )
+        bottleneck_bias = (
+            np.clip(np.rint(second_bias_np * hidden_scale), -2147483648, 2147483647)
+            .astype(np.int64)
+            .tolist()
+        )
+        return feature_weights, hidden_bias, bottleneck_weights, bottleneck_bias, output, output_bias
     first = state["0.weight"].detach().cpu().tolist()
     first_bias = state["0.bias"].detach().cpu().tolist()
     second = state["2.weight"].detach().cpu().tolist()
@@ -515,7 +602,7 @@ def nnue_main(argv: list[str]) -> int:
     parser.add_argument("--output-metadata", type=pathlib.Path)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--backend", choices=("synthetic", "torch", "auto"), default="synthetic")
-    parser.add_argument("--device", choices=("cpu", "cuda", "auto"), default="cpu")
+    parser.add_argument("--device", choices=("cpu", "cuda", "mps", "auto"), default="cpu")
     args = parser.parse_args(argv)
     try:
         split_paths = _nnue_split_paths(args)
@@ -539,7 +626,12 @@ def nnue_main(argv: list[str]) -> int:
                 ) from error
             optional_dependencies["torch"] = torch.__version__
             if device == "auto":
-                device = "cuda" if torch.cuda.is_available() else "cpu"
+                if torch.cuda.is_available():
+                    device = "cuda"
+                elif _mps_available(torch):
+                    device = "mps"
+                else:
+                    device = "cpu"
             network, payload_hash, fixed_point = torch_nnue_payload(
                 splits["train"], args.seed, device
             )

@@ -1458,6 +1458,8 @@ class TrainerValidationTests(unittest.TestCase):
                 ["--net-out", str(net), "--meta-out", str(meta), "--float-out", str(existing_dir)],
                 ["--net-out", str(net), "--meta-out", str(meta), "--float-in", str(temp / "missing.pt")],
                 ["--net-out", str(net), "--meta-out", str(meta), "--init-nnue", str(temp / "missing.nnue")],
+                ["--device-cache-mb", "-1"],
+                ["--workers", "0"],
             )
             for argv in bad_cases:
                 with self.subTest(argv=argv):
@@ -1529,6 +1531,194 @@ class TrainerValidationTests(unittest.TestCase):
                 os.environ.pop("KOI_NNUE_DEVICE", None)
             else:
                 os.environ["KOI_NNUE_DEVICE"] = previous
+
+
+class FastPathParityTests(unittest.TestCase):
+    def test_reduceat_hidden_activations_matches_scalar_loop_with_empty_and_duplicate_rows(self):
+        rng = np.random.default_rng(20261213)
+        hidden_units = 32
+        weight = rng.integers(-400, 400, size=(train_nnue_koi.INPUT_UNITS, hidden_units), dtype=np.int64)
+        bias = rng.integers(-100, 100, size=hidden_units, dtype=np.int64)
+        bias[0] = train_nnue_koi.INT32_MAX
+        weight[5, 0] = 1000
+        rows = [
+            [0, 5, 19, 9215],
+            [],
+            [12],
+            [100, 200, 300, 400, 500],
+            [],
+        ]
+        flat, offsets, _ = train_nnue_koi._pack_rows(rows, [0] * len(rows))
+        samples = np.asarray([3, 1, 0, 3, 4, 2, 0], dtype=np.int64)
+        params = {"feature_weights": weight, "hidden_bias": bias}
+        actual = train_nnue_koi.hidden_activations(params, flat, offsets, samples, hidden_units)
+        expected = np.empty((samples.size, hidden_units), dtype=np.int64)
+        for pos, sample in enumerate(samples):
+            val = bias.copy()
+            b, e = offsets[sample], offsets[sample + 1]
+            if e > b:
+                val = val + weight[flat[b:e]].sum(axis=0)
+            expected[pos] = np.clip(np.clip(val, train_nnue_koi.INT32_MIN, train_nnue_koi.INT32_MAX), 0, 127)
+        self.assertTrue(np.array_equal(actual, expected))
+        empty_actual = train_nnue_koi.hidden_activations(
+            params, flat, offsets, np.asarray([], dtype=np.int64), hidden_units
+        )
+        self.assertEqual(empty_actual.shape, (0, hidden_units))
+
+    def test_binary_dataset_v2_npz_cache_does_not_collide_with_v4_dual_cache(self):
+        records = [
+            (list(range(16)), [9216, 9217], list(range(16)), [9220], 35),
+            (list(range(8)), [9218], list(range(8)), [], -12),
+        ]
+        blob = bytearray()
+        blob += struct.pack("<8sIH", b"KOI-DATA", 2, 2)
+        for group in (FEATURE_SET, b"threat-pairs-v1"):
+            blob += struct.pack("<H", len(group))
+            blob += group
+        blob += struct.pack("<Q", len(records))
+        for a_own, b_own, a_opp, b_opp, score in records:
+            blob += struct.pack("<4H", len(a_own), len(b_own), len(a_opp), len(b_opp))
+            for block in (a_own, b_own, a_opp, b_opp):
+                blob += struct.pack(f"<{len(block)}H", *block)
+            blob += struct.pack("<i", score)
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "shared.koi-data"
+            path.write_bytes(bytes(blob))
+            v2_raw = train_nnue_koi.load_binary_dataset_v2(path, 0)
+            v4_raw = train_nnue_koi.load_binary_dataset_v4_dual(path, 0)
+            # Save distinct caches: .npz for v4-dual and .v2.npz for v5/v6.
+            np.savez(
+                path.with_suffix(path.suffix + ".npz"),
+                own_indices=v4_raw[0], own_offsets=v4_raw[1],
+                opp_indices=v4_raw[2], opp_offsets=v4_raw[3],
+                scores=v4_raw[4], buckets=v4_raw[5],
+            )
+            np.savez(
+                path.with_suffix(path.suffix + ".v2.npz"),
+                own_indices=v2_raw[0], own_offsets=v2_raw[1],
+                opp_indices=v2_raw[2], opp_offsets=v2_raw[3],
+                scores=v2_raw[4], buckets=v2_raw[5],
+            )
+            v2_cached = train_nnue_koi.load_binary_dataset_v2(path, 0)
+            v4_cached = train_nnue_koi.load_binary_dataset_v4_dual(path, 0)
+            for a, b in zip(v2_raw, v2_cached):
+                self.assertTrue(np.array_equal(a, b))
+            for a, b in zip(v4_raw, v4_cached):
+                self.assertTrue(np.array_equal(a, b))
+            # v2 retains threat indices (>= 9216); v4-dual strips them.
+            self.assertGreaterEqual(int(v2_cached[0].max()), 9216)
+            self.assertLess(int(v4_cached[0].max()), 9216)
+
+    @unittest.skipUnless(TORCH_AVAILABLE, "PyTorch is not installed")
+    def test_mps_embedding_paths_and_bucketed_linear_match_reference_forward_and_backward(self):
+        import torch.nn.functional as F
+
+        torch.manual_seed(77)
+        num_features, hidden, batch_n, pad_len = 64, 16, 10, 6
+        base_w = torch.randn(num_features, hidden)
+        idx_raw = torch.randint(0, num_features, (batch_n, pad_len), dtype=torch.int64)
+        mask = torch.zeros((batch_n, pad_len), dtype=torch.float32)
+        for row in range(batch_n):
+            active = row % (pad_len + 1)
+            mask[row, :active] = 1.0
+        idx_legacy = idx_raw.clone()
+        idx_legacy[mask == 0] = 0
+        idx_pad = idx_raw.to(torch.int32).clone()
+        idx_pad[mask == 0] = num_features
+
+        w_ref = base_w.clone().requires_grad_(True)
+        y_ref = F.embedding_bag(idx_legacy, w_ref, mode="sum", per_sample_weights=mask)
+        y_ref.square().sum().backward()
+
+        for force_gather in (False, True):
+            w_cand = base_w.clone().requires_grad_(True)
+            y_cand = train_nnue_koi._embed_sum_padded_tensor(
+                w_cand, idx_pad, num_features, force_gather=force_gather
+            )
+            y_cand.square().sum().backward()
+            self.assertTrue(torch.allclose(y_ref, y_cand, atol=1e-5))
+            self.assertTrue(torch.allclose(w_ref.grad, w_cand.grad, atol=1e-5))
+
+        w_mps = base_w.clone().requires_grad_(True)
+        y_mps = train_nnue_koi._embed_sum_weighted_mps(w_mps, idx_legacy, mask)
+        y_mps.square().sum().backward()
+        self.assertTrue(torch.allclose(y_ref, y_mps, atol=1e-5))
+        self.assertTrue(torch.allclose(w_ref.grad, w_mps.grad, atol=1e-5))
+
+        # Bucketed linear GEMM matches gather-multiply-sum.
+        x0 = torch.randn(batch_n, hidden, requires_grad=True)
+        x1 = x0.detach().clone().requires_grad_(True)
+        ow0 = torch.randn(OUTPUT_BUCKETS, hidden, requires_grad=True)
+        ow1 = ow0.detach().clone().requires_grad_(True)
+        ob0 = torch.randn(OUTPUT_BUCKETS, requires_grad=True)
+        ob1 = ob0.detach().clone().requires_grad_(True)
+        buckets = torch.arange(batch_n, dtype=torch.int32) % OUTPUT_BUCKETS
+        ref_out = (x0 * ow0[buckets]).sum(dim=1) + ob0[buckets]
+        ref_out.square().sum().backward()
+        gemm_out = train_nnue_koi._bucketed_linear(x1, ow1, ob1, buckets)
+        gemm_out.square().sum().backward()
+        self.assertTrue(torch.allclose(ref_out, gemm_out, atol=1e-5))
+        self.assertTrue(torch.allclose(x0.grad, x1.grad, atol=1e-5))
+        self.assertTrue(torch.allclose(ow0.grad, ow1.grad, atol=1e-5))
+        self.assertTrue(torch.allclose(ob0.grad, ob1.grad, atol=1e-5))
+
+    @unittest.skipUnless(TORCH_AVAILABLE, "PyTorch is not installed")
+    def test_compact_int32_prepack_and_cpu_cli_telemetry(self):
+        torch.manual_seed(91)
+        rows = [[1, 17, 50], [], [4, 9215], [200, 300]]
+        flat, offsets, scores = train_nnue_koi._pack_rows(rows, [10, 0, -25, 40])
+        buckets = np.asarray([0, 7, 6, 6], dtype=np.int64)
+        targets = scores.astype(np.float32) / train_nnue_koi.TARGET_SCALE
+        pad_len = 3
+        prepacked_legacy = train_nnue_koi._prepack_padded(flat, offsets, pad_len)
+        prepacked_compact = train_nnue_koi._prepack_padded_idx(
+            flat, offsets, pad_len, train_nnue_koi.INPUT_UNITS
+        )
+        self.assertEqual(prepacked_compact.dtype, np.int32)
+        model = train_nnue_koi.KoiNet(32)
+        order = np.asarray([2, 0, 3, 1], dtype=np.int64)
+        pred_legacy = train_nnue_koi.validate(
+            model, flat, offsets, buckets, scores, order, 2, pad_len, prepacked=prepacked_legacy
+        )
+        pred_compact = train_nnue_koi.validate(
+            model, flat, offsets, buckets, scores, order, 2, pad_len, prepacked=prepacked_compact
+        )
+        self.assertTrue(np.allclose(pred_legacy, pred_compact, atol=1e-4))
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            corpus = root / "tiny.txt"
+            corpus_lines = (TRAINER_CORPUS * 5).splitlines()[:32]
+            corpus.write_text("\n".join(corpus_lines) + "\n", encoding="utf-8")
+            net_out = root / "cpu.nnue"
+            meta_out = root / "cpu.json"
+            completed = subprocess.run(
+                [
+                    sys.executable, str(TRAINER),
+                    "--corpus", str(corpus),
+                    "--rows", "32",
+                    "--epochs", "1",
+                    "--hidden-units", "32",
+                    "--batch-size", "16",
+                    "--threads", "1",
+                    "--arch", "v4-dual",
+                    "--device", "cpu",
+                    "--device-cache-mb", "0",
+                    "--hidden-shifts", "7",
+                    "--output-shifts", "12",
+                    "--net-out", str(net_out),
+                    "--meta-out", str(meta_out),
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=300,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertIn("pos_s", completed.stdout)
+            self.assertTrue(net_out.is_file() and meta_out.is_file())
 
 
 if __name__ == "__main__":  # pragma: no cover - manual runs
