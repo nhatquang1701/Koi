@@ -20,7 +20,7 @@ flowchart TD
     CONTEXT --> SEE["static_exchange.cpp<br/>bitboard SEE"]
     CONTEXT --> ORDER["search_ordering.cpp<br/>history · killers · counters · corrhist"]
     CONTEXT --> EVAL["Evaluator boundary<br/>NNUE (default) · Clean HCE (EvalMode=hce)"]
-    EVAL --> NNUE["nnue.cpp · detail/nnue_kernels*.hpp<br/>detail/nnue_io.cpp · classical_evaluator.cpp<br/>HalfKA-HM v9–v14 SCReLU/Pairwise/PSQT · AVX2/NEON · HCE"]
+    EVAL --> NNUE["nnue.cpp · detail/nnue_kernels*.hpp<br/>detail/nnue_io.cpp · detail/nnue_manifest.cpp · classical_evaluator.cpp<br/>HalfKA-HM v9–v14 SCReLU/Pairwise/PSQT · AVX2/NEON · HCE"]
     UCI --> BOOK["opening_book.cpp<br/>optional Polyglot book"]
     UCI --> TB["syzygy_tablebase.cpp · detail/syzygy_validation.cpp<br/>optional Syzygy probing & validation"]
 ```
@@ -57,7 +57,7 @@ flowchart TD
 | `search_ordering.cpp` | History, killers, and continuation counters for move ordering. |
 | `nnue.cpp` | Default/production evaluator orchestration, `NnueWorker`, and Finny incremental accumulator caches. |
 | `detail/nnue_kernels.hpp`, `detail/nnue_kernels_*.hpp` | Facade plus six stateless AVX-512, AVX2, ARM NEON, and scalar NNUE inference and delta kernel headers (`accumulate`, `v4_v9`, `v10_common`, `v10_neon`, `v10_avx2`, `v5_delta`). |
-| `detail/nnue_io.cpp`, `detail/nnue_manifest.hpp`, `detail/sha256.hpp` | NNUE container serialization/deserialization, manifest validation, boot-time network discovery, and self-contained FIPS 180-4 SHA-256 payload verification (`detail/sha256.hpp`). |
+| `detail/nnue_io.cpp`, `detail/nnue_manifest.{hpp,cpp}`, `detail/sha256.hpp` | NNUE container serialization/deserialization and boot-time network discovery (`detail/nnue_io.cpp`), manifest/tensor-layout validation (`detail/nnue_manifest.*`), and self-contained FIPS 180-4 SHA-256 payload verification (`detail/sha256.hpp`). |
 | `classical_evaluator.*`, `detail/classical_eval_tables.hpp` | Clean hand-crafted evaluator (HCE rewrite): stateless, tapered, selectable with `EvalMode=hce`/`KOI_EVALUATOR=hce`, with `constexpr` weight/PST/pawn-mask tables in `detail/classical_eval_tables.hpp`. |
 | `opening_book.cpp` | Optional Polyglot opening book and `discover_opening_book()` candidate lookup; the repository tracks the Stockfish-verified CC0 book at `assets/book/koi.bin`, which release packages bundle as `book.bin`. |
 | `syzygy_tablebase.cpp`, `detail/syzygy_validation.cpp` | Optional Syzygy root and interior probing (`syzygy_tablebase.cpp`) paired with pure Fathom-free path sanitization, magic-byte/canonical-size validation, and directory discovery (`detail/syzygy_validation.cpp`); no tablebase data is bundled. |

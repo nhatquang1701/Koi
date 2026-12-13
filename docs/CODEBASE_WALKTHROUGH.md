@@ -264,9 +264,9 @@ Inside the move loop (`search_context.cpp:1972-2614`), candidates pass through:
 
 Both evaluators implement `koi::Evaluator` (`src/koi/evaluator.hpp`), which exposes `evaluate(state, perspective)`, `supports_concurrent_evaluation()`, and `create_worker()` for per-thread stateful workers (`EvaluatorWorker`).
 
-### NNUE Subsystem (`nnue.*`, `detail/nnue_io.cpp`, `detail/nnue_manifest.hpp`, `detail/sha256.hpp`, `detail/nnue_kernels.hpp`, `evaluation_features.*`)
+### NNUE Subsystem (`nnue.*`, `detail/nnue_io.cpp`, `detail/nnue_manifest.*`, `detail/sha256.hpp`, `detail/nnue_kernels.hpp`, `evaluation_features.*`)
 
-- **Supported container formats (`v2`–`v14`):** `NnueLoader` (`src/koi/detail/nnue_io.cpp`) validates the `KOI-NNUE` magic, 72-byte header, 256 MiB size cap, layer dimensions/shifts, and FIPS 180-4 SHA-256 payload digest (`src/koi/detail/sha256.hpp`) before constructing an immutable `NnueNetwork`. At load time, `v10`–`v14` also build transposed 4-byte-chunk caches (`l1_weights_transposed`, `l2_weights_transposed`) for SIMD dot products.
+- **Supported container formats (`v2`–`v14`):** `detail/nnue_manifest.{hpp,cpp}` owns container version/dimension validation and single-source-of-truth tensor layout sizing (`NnueTensorLayout`, `compute_tensor_layout`, `validate_nnue_manifest`); `NnueLoader` (`src/koi/detail/nnue_io.cpp`) validates the `KOI-NNUE` magic, 72-byte header, 256 MiB size cap, shifts/scales, and FIPS 180-4 SHA-256 payload digest (`src/koi/detail/sha256.hpp`) before constructing an immutable `NnueNetwork`. At load time, `v10`–`v14` also build transposed 4-byte-chunk caches (`l1_weights_transposed`, `l2_weights_transposed`) for SIMD dot products.
 - **Production architecture (`v11`, `halfka-hm-v2`):**
   - Input features (`src/koi/evaluation_features.{hpp,cpp}`): `10` horizontally-mirrored king buckets x `12` piece planes x `64` squares = `7680` sparse binary inputs per perspective (at most 32 active features per side).
   - Feature transformer: `7680 -> H` (`H = 256` on the official network) dual-perspective accumulators (`own` concatenated with `opp`, `2*H`), SCReLU activation with `QA = 255`, `QB = 64`, `eval_scale = 400`.

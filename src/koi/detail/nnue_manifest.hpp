@@ -142,6 +142,45 @@ namespace koi::detail {
         is_halfka_threat_v8(manifest);
 }
 
+struct NnueTensorLayout {
+    std::size_t feature_weights = 0;
+    std::size_t hidden_bias = 0;
+    std::size_t l1_weights = 0;
+    std::size_t l1_diff_weights = 0;
+    std::size_t l1_bias = 0;
+    std::size_t bottleneck_weights = 0;
+    std::size_t bottleneck_bias = 0;
+    std::size_t res_out_weights = 0;
+    std::size_t l2_weights = 0;
+    std::size_t l2_bias = 0;
+    std::size_t res2_out_weights = 0;
+    std::size_t psqt_weights = 0;
+    std::size_t output_weights = 0;
+    bool has_output_bias = false;
+    bool requires_halfka_hm_scale = false;
+
+    [[nodiscard]] constexpr std::size_t payload_bytes() const noexcept {
+        return feature_weights * sizeof(std::int16_t) +
+            hidden_bias * sizeof(std::int32_t) +
+            l1_weights * sizeof(std::int8_t) +
+            l1_diff_weights * sizeof(std::int8_t) +
+            l1_bias * sizeof(std::int32_t) +
+            bottleneck_weights * sizeof(std::int8_t) +
+            bottleneck_bias * sizeof(std::int32_t) +
+            res_out_weights * sizeof(std::int16_t) +
+            l2_weights * sizeof(std::int8_t) +
+            l2_bias * sizeof(std::int32_t) +
+            res2_out_weights * sizeof(std::int16_t) +
+            psqt_weights * sizeof(std::int16_t) +
+            output_weights * sizeof(std::int8_t) +
+            (has_output_bias ? sizeof(std::int32_t) : std::size_t{0});
+    }
+};
+
+[[nodiscard]] NnueTensorLayout compute_tensor_layout(const NnueManifest& manifest) noexcept;
+[[nodiscard]] std::optional<std::size_t> payload_size_for(const NnueManifest& manifest) noexcept;
+[[nodiscard]] bool is_supported_container_version(std::uint32_t version) noexcept;
+
 [[nodiscard]] std::optional<NnueError> validate_nnue_manifest(const NnueManifest& manifest);
 [[nodiscard]] bool nnue_arrays_match_manifest(const NnueNetwork& network) noexcept;
 [[nodiscard]] bool nnue_network_is_usable(const NnueNetwork& network);

@@ -306,6 +306,7 @@ foreach ($required in @('src/koi/detail/uci_support.hpp',
                         'src/koi/detail/uci_san_debug.cpp',
                         'src/koi/detail/syzygy_validation.cpp',
                         'src/koi/detail/nnue_manifest.hpp',
+                        'src/koi/detail/nnue_manifest.cpp',
                         'src/koi/detail/nnue_io.cpp',
                         'src/koi/detail/nnue_kernels.hpp',
                         'src/koi/detail/nnue_kernels_accumulate.hpp',
@@ -342,6 +343,13 @@ if (-not $nnueImpl.Contains('#include "koi/detail/nnue_manifest.hpp"') -or
 }
 if ($nnueImpl -match 'class Sha256|NnueLoader::serialize\(|accumulate_hidden_scalar\(') {
     Fail 'nnue.cpp must not redefine extracted detail/nnue_io container I/O or detail/nnue_kernels math kernels'
+}
+$nnueIoImpl = Read-RepositoryFile 'src/koi/detail/nnue_io.cpp'
+if ($nnueIoImpl -match 'validate_nnue_manifest\(|compute_tensor_layout\(') {
+    # nnue_io.cpp calls them via detail::, never defines them locally.
+    if ($nnueIoImpl -match '(?m)^(?:std::optional<NnueError>|NnueTensorLayout)\s+(?:detail::)?(?:validate_nnue_manifest|compute_tensor_layout)\(') {
+        Fail 'detail/nnue_io.cpp must not redefine extracted detail/nnue_manifest.cpp validation helpers'
+    }
 }
 
 # 3j. Pre-boot CLI parsing and zero-network command handlers stay isolated from
@@ -403,7 +411,7 @@ if (-not $coreMatch.Success) {
     if ($coreSources -notmatch 'detail/debug_log\.cpp') {
         Fail 'KOI_CORE_SOURCES must contain detail/debug_log.cpp'
     }
-    foreach ($requiredSource in @('detail/uci_support.cpp', 'detail/uci_formatting.cpp', 'detail/uci_san_debug.cpp', 'detail/syzygy_validation.cpp', 'detail/nnue_io.cpp', 'detail/polyglot_key.cpp', 'detail/root_confirmation.cpp')) {
+    foreach ($requiredSource in @('detail/uci_support.cpp', 'detail/uci_formatting.cpp', 'detail/uci_san_debug.cpp', 'detail/syzygy_validation.cpp', 'detail/nnue_io.cpp', 'detail/nnue_manifest.cpp', 'detail/polyglot_key.cpp', 'detail/root_confirmation.cpp')) {
         if ($coreSources -notmatch [regex]::Escape($requiredSource)) {
             Fail "KOI_CORE_SOURCES must contain $requiredSource"
         }
