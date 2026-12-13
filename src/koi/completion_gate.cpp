@@ -101,8 +101,10 @@ CompletionValidation CompletionGate::validate(
             result.searchmoves_legal = !limits.search_moves_specified ||
                 limits.search_moves.empty();
         }
-        result.pv_legal = candidate.best_move.has_value() ? legal_pv(root, candidate.pv) :
-            result.terminal && candidate.pv.empty();
+        result.pv_legal = candidate.best_move.has_value()
+            ? (!candidate.pv.empty() && candidate.pv.front() == *candidate.best_move &&
+               legal_pv(root, candidate.pv))
+            : (result.terminal && candidate.pv.empty());
 
         if (candidate.best_move.has_value() && candidate.ponder_move.has_value()) {
             if (result.pv_legal && candidate.pv.size() >= 2 &&

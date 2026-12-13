@@ -304,6 +304,40 @@ void test_completion_once_concurrent_race_allows_exactly_one_winner() {
     }
 }
 
+void test_mismatched_pv_head_or_empty_pv_truncates_to_best_move() {
+    const GameState root = GameState::startpos();
+    CompletionGate gate;
+
+    // A PV whose first move disagrees with best_move must not pass as validated.
+    CompletionCandidate mismatched = candidate(root, "e2e4");
+    mismatched.pv = {move("d2d4"), move("d7d5")};
+    mismatched.ponder_move = move("e7e5");
+    const auto mismatched_res =
+        gate.validate(root, SearchLimits{}, identity(root), mismatched);
+    require(mismatched_res.disposition == CompletionDisposition::emit &&
+                !mismatched_res.pv_legal &&
+                mismatched_res.reason == "truncated_pv" &&
+                mismatched_res.best_move == move("e2e4") &&
+                mismatched_res.pv.size() == 1 &&
+                mismatched_res.pv.front() == move("e2e4") &&
+                !mismatched_res.ponder_move.has_value() &&
+                !mismatched_res.fallback_used,
+            "mismatched PV head must fail pv_legal and truncate PV to best_move");
+
+    // An empty PV on a legal searched move must also truncate cleanly to {best_move}.
+    CompletionCandidate empty_pv = candidate(root, "e2e4");
+    empty_pv.pv.clear();
+    const auto empty_res = gate.validate(root, SearchLimits{}, identity(root), empty_pv);
+    require(empty_res.disposition == CompletionDisposition::emit &&
+                !empty_res.pv_legal &&
+                empty_res.reason == "truncated_pv" &&
+                empty_res.best_move == move("e2e4") &&
+                empty_res.pv.size() == 1 &&
+                empty_res.pv.front() == move("e2e4") &&
+                !empty_res.fallback_used,
+            "empty PV with legal best_move must truncate PV to {best_move}");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -325,6 +359,8 @@ int main(int argc, char** argv) {
          test_impossible_searchmoves_quarantines_and_stalemate_emits_terminal},
         {"completion once concurrent race",
          test_completion_once_concurrent_race_allows_exactly_one_winner},
+        {"mismatched PV head and empty PV truncation",
+         test_mismatched_pv_head_or_empty_pv_truncates_to_best_move},
     };
     return koi::test::run_tests(tests, argc, argv);
 }
