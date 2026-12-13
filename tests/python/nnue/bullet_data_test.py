@@ -123,6 +123,22 @@ class TextConversionTests(unittest.TestCase):
                 to_bullet.convert_labels(corpus, directory / "out", val_fraction=1.5)
             with self.assertRaises(to_bullet.ConversionError):
                 to_bullet.convert_labels(corpus, directory / "out", limit=-1)
+            with self.assertRaises(to_bullet.ConversionError):
+                to_bullet.convert_labels(corpus, directory / "out", val_fraction=float("nan"))
+
+    def test_output_dir_file_and_inplace_overwrite_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            corpus = directory / "train.txt"
+            corpus.write_text(f"{STARTPOS};10;e2e4\n", encoding="utf-8")
+            with self.assertRaises(to_bullet.ConversionError):
+                to_bullet.convert_labels(corpus, corpus, val_fraction=0.0, log=lambda _: None)
+            with self.assertRaises(to_bullet.ConversionError):
+                to_bullet.convert_labels(corpus, directory, val_fraction=0.0, log=lambda _: None)
+            val_corpus = directory / "validation.txt"
+            val_corpus.write_text(f"{STARTPOS};10;e2e4\n", encoding="utf-8")
+            with self.assertRaises(to_bullet.ConversionError):
+                to_bullet.convert_labels(val_corpus, directory, val_fraction=0.5, log=lambda _: None)
 
     def test_streaming_handles_full_validation_split_and_empty_corpus_cleanly(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -261,6 +277,40 @@ class RunBulletTests(unittest.TestCase):
         convert = run_bullet.build_convert_command(Path("labels.txt"), Path("bullet"), 0.05, 0)
         self.assertIn("to_bullet.py", convert[1])
         self.assertEqual(convert[convert.index("--val-fraction") + 1], repr(0.05))
+
+    def test_run_bullet_rejects_invalid_hyperparameters_and_paths_before_spawning(self) -> None:
+        import contextlib
+        import io
+
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            fake_trainer = directory / "bullet_train.exe"
+            fake_trainer.write_bytes(b"")
+            train_data = directory / "train.data"
+            train_data.write_bytes(b"")
+            out_file = directory / "not-a-dir"
+            out_file.write_text("occupied", encoding="utf-8")
+
+            bad_invocations = [
+                ["--out", str(directory / "out"), "--trainer", str(fake_trainer), "--dry-run", "--hidden", "33"],
+                ["--out", str(directory / "out"), "--trainer", str(fake_trainer), "--dry-run", "--threads", "0"],
+                ["--out", str(directory / "out"), "--trainer", str(fake_trainer), "--dry-run", "--lr", "0"],
+                ["--out", str(directory / "out"), "--trainer", str(fake_trainer), "--dry-run", "--lr", "0.001", "--final-lr", "0.002"],
+                ["--out", str(directory / "out"), "--trainer", str(fake_trainer), "--dry-run", "--net-name", "../escape.nnue"],
+                ["--out", str(directory / "out"), "--trainer", str(fake_trainer), "--dry-run", "--net-id", "bad/id"],
+                ["--out", str(directory / "out"), "--trainer", str(fake_trainer), "--dry-run", "--hidden-shifts", "21"],
+                ["--out", str(out_file), "--trainer", str(fake_trainer), "--train-data", str(train_data)],
+                [
+                    "--out", str(directory / "out"), "--trainer", str(fake_trainer),
+                    "--train-data", str(train_data), "--validation", str(directory / "missing-val.txt"),
+                ],
+            ]
+            for argv in bad_invocations:
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    rc = run_bullet.main(argv)
+                self.assertEqual(rc, 2, f"expected exit 2 for {argv}, stderr={stderr.getvalue()!r}")
+                self.assertIn("run_bullet:", stderr.getvalue())
 
 
 @unittest.skipUnless(BULLET_TOOLING_AVAILABLE, "numpy and the bullet tooling are required")

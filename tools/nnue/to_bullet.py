@@ -19,6 +19,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import subprocess
 import sys
@@ -69,6 +70,12 @@ def validation_stride(val_fraction: float) -> int:
     return max(2, int(round(1.0 / val_fraction)))
 
 
+def _paths_alias(first: Path, second: Path) -> bool:
+    return os.path.normcase(os.path.abspath(str(first.resolve(strict=False)))) == os.path.normcase(
+        os.path.abspath(str(second.resolve(strict=False)))
+    )
+
+
 def convert_labels(
     input_path: Path,
     output_dir: Path,
@@ -77,17 +84,23 @@ def convert_labels(
     log=print,
 ) -> tuple[int, int]:
     """Write train/validation bullet text files and return their row counts."""
-    if not (0.0 <= val_fraction <= 1.0):
+    if not math.isfinite(val_fraction) or not (0.0 <= val_fraction <= 1.0):
         raise ConversionError(f"val_fraction must be between 0.0 and 1.0, got {val_fraction}")
     if limit < 0:
         raise ConversionError(f"limit must be non-negative, got {limit}")
     if not input_path.is_file():
         raise ConversionError(f"input corpus not found: {input_path}")
+    if output_dir.exists() and not output_dir.is_dir():
+        raise ConversionError(f"output directory path is not a directory: {output_dir}")
+    train_path = output_dir / "train.txt"
+    validation_path = output_dir / "validation.txt"
+    if _paths_alias(input_path, train_path) or _paths_alias(input_path, validation_path):
+        raise ConversionError(
+            f"input corpus would be overwritten inside output directory {output_dir}: {input_path}"
+        )
     output_dir.mkdir(parents=True, exist_ok=True)
 
     stride = validation_stride(val_fraction)
-    train_path = output_dir / "train.txt"
-    validation_path = output_dir / "validation.txt"
     train_tmp = output_dir / ".train.txt.tmp"
     validation_tmp = output_dir / ".validation.txt.tmp"
     train_count = 0

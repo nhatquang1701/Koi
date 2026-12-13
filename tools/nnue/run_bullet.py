@@ -19,6 +19,7 @@ Use ``--dry-run`` to print the resolved commands without running anything.
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import re
 import subprocess
@@ -297,7 +298,67 @@ def _stream_bullet_training(
     return latest_raw
 
 
+def validate_pipeline_args(args: argparse.Namespace) -> None:
+    """Validate CLI hyperparameters and paths before running subprocesses."""
+    if args.hidden != 0 and (args.hidden < 32 or args.hidden > 8192 or args.hidden % 2 != 0):
+        raise BulletRunError("--hidden must be 0 or an even integer between 32 and 8192")
+    if args.l1_units < 8 or args.l1_units > 128:
+        raise BulletRunError("--l1-units must be between 8 and 128")
+    for flag, value in (
+        ("--batch", args.batch),
+        ("--batches-per-superbatch", args.batches_per_superbatch),
+        ("--superbatches", args.superbatches),
+        ("--threads", args.threads),
+        ("--save-rate", args.save_rate),
+    ):
+        if value < 1:
+            raise BulletRunError(f"{flag} must be positive")
+    if not math.isfinite(args.lr) or args.lr <= 0.0:
+        raise BulletRunError("--lr must be a finite positive number")
+    if not math.isfinite(args.final_lr) or args.final_lr < 0.0:
+        raise BulletRunError("--final-lr must be a finite non-negative number")
+    if args.final_lr > args.lr:
+        raise BulletRunError("--final-lr must not exceed --lr")
+    if not math.isfinite(args.val_fraction) or not (0.0 <= args.val_fraction <= 1.0):
+        raise BulletRunError("--val-fraction must be between 0.0 and 1.0")
+    if args.rows < 0:
+        raise BulletRunError("--rows must be non-negative")
+    if args.tune_samples < 0:
+        raise BulletRunError("--tune-samples must be non-negative")
+
+    net_name = args.net_name
+    if (
+        not net_name
+        or net_name.strip() != net_name
+        or "/" in net_name
+        or "\\" in net_name
+        or "\x00" in net_name
+        or net_name in {".", ".."}
+        or Path(net_name).name != net_name
+    ):
+        raise BulletRunError("--net-name must be a plain filename without path separators")
+
+    if args.net_id is not None:
+        if (
+            not args.net_id.strip()
+            or "/" in args.net_id
+            or "\\" in args.net_id
+            or "\x00" in args.net_id
+            or ".." in args.net_id
+        ):
+            raise BulletRunError("--net-id must be non-empty and free of path separators or '..'")
+
+    for flag, shifts in (
+        ("--hidden-shifts", args.hidden_shifts),
+        ("--l1-shifts", args.l1_shifts),
+        ("--output-shifts", args.output_shifts),
+    ):
+        if shifts is not None and any(shift < 0 or shift > 20 for shift in shifts):
+            raise BulletRunError(f"{flag} entries must be between 0 and 20")
+
+
 def run_pipeline(args: argparse.Namespace) -> int:
+    validate_pipeline_args(args)
     out_dir = args.out
     data_dir = args.data_dir
     checkpoint_dir = args.checkpoint_dir or (out_dir / "checkpoints")
@@ -336,6 +397,16 @@ def run_pipeline(args: argparse.Namespace) -> int:
         print("dry-run train: " + subprocess.list2cmdline(train_command))
         print("dry-run export: " + subprocess.list2cmdline(export_command))
         return 0
+
+    for label, directory in (
+        ("--out", out_dir),
+        ("--checkpoint-dir", checkpoint_dir),
+        *([("--data-dir", data_dir)] if convert_command is not None else []),
+    ):
+        if directory.exists() and not directory.is_dir():
+            raise BulletRunError(f"{label} exists and is not a directory: {directory}")
+    if args.validation is not None and not args.validation.is_file():
+        raise BulletRunError(f"validation file not found at {args.validation}")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     if convert_command is not None:
@@ -406,8 +477,13 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return run_pipeline(args)
-    except (BulletRunError, to_bullet.ConversionError, export_bullet_v4.ExportError,
-            export_bullet_v5.ExportError) as error:
+    except (
+        BulletRunError,
+        to_bullet.ConversionError,
+        export_bullet_v4.ExportError,
+        export_bullet_v5.ExportError,
+        OSError,
+    ) as error:
         print(f"run_bullet: {error}", file=sys.stderr)
         return 2
 
