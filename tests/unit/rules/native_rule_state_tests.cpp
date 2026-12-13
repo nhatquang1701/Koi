@@ -1,5 +1,9 @@
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -853,6 +857,175 @@ void test_moved_from_position_supports_copy_assignment() {
                 target.position_key() == startpos.position_key(),
             "copy-assignment into a live Position must overwrite its state");
 }
+
+void test_feature_state_edge_cases_copy_and_concurrency() {
+    const koi::Position startpos;
+    const koi::Position after_e4("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1");
+    const koi::Position after_e5("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2");
+
+    koi::detail::FeatureState cache;
+
+    // 1. Null builder resets destination to defaults without recording a miss.
+    koi::PositionFeatures out{};
+    out.fullmove_number = 99;
+    require(!cache.get_or_compute_into(0, startpos.position_key(), startpos, nullptr, out),
+            "null feature builder must report no cache miss");
+    require(out.fullmove_number == 1 && cache.cache_misses() == 0,
+            "null feature builder must value-initialize output and leave misses unchanged");
+
+    // 2. Same slot with different key replaces cached value; out-of-range index bypasses slots.
+    require(cache.get_or_compute_into(0, startpos.position_key(), startpos,
+                                      ownership_feature_builder, out) &&
+                out.side_to_move == koi::Color::white && out.fullmove_number == 1,
+            "first build on slot 0 must miss and populate startpos features");
+    require(!cache.get_or_compute_into(0, startpos.position_key(), startpos,
+                                       ownership_feature_builder, out),
+            "repeat lookup with matching key must hit cache");
+    require(cache.get_or_compute_into(0, after_e4.position_key(), after_e4,
+                                      ownership_feature_builder, out) &&
+                out.side_to_move == koi::Color::black && out.fullmove_number == 1,
+            "mismatched key on slot 0 must rebuild and overwrite cached value");
+    require(!cache.get_or_compute_into(0, after_e4.position_key(), after_e4,
+                                       ownership_feature_builder, out),
+            "overwritten slot 0 must serve subsequent matching lookup from cache");
+
+    require(cache.get_or_compute_into(2, after_e5.position_key(), after_e5,
+                                      ownership_feature_builder, out) &&
+                out.fullmove_number == 2,
+            "slot 2 must populate independently");
+
+    const std::size_t out_of_range = koi::detail::kMaximumGameStateHistory + 5;
+    require(cache.get_or_compute_into(out_of_range, after_e5.position_key(), after_e5,
+                                      ownership_feature_builder, out) &&
+                out.fullmove_number == 2,
+            "out-of-range cache_index must compute directly as a miss");
+    require(cache.get_or_compute_into(out_of_range, after_e5.position_key(), after_e5,
+                                      ownership_feature_builder, out),
+            "out-of-range cache_index must not be stored in the fixed slot array");
+    cache.invalidate(out_of_range);
+
+    // 3. Partial copy constructor copies only [0..source_history_size] and preserves misses.
+    const std::uint64_t misses_before_copy = cache.cache_misses();
+    koi::detail::FeatureState partial_copy(cache, 0);
+    require(partial_copy.cache_misses() == misses_before_copy,
+            "partial FeatureState copy must preserve cache_misses count");
+    require(!partial_copy.get_or_compute_into(0, after_e4.position_key(), after_e4,
+                                              ownership_feature_builder, out) &&
+                out.side_to_move == koi::Color::black,
+            "partial copy must retain slot 0");
+    require(partial_copy.get_or_compute_into(2, after_e5.position_key(), after_e5,
+                                             ownership_feature_builder, out) &&
+                out.fullmove_number == 2,
+            "partial copy must omit slots beyond source_history_size");
+
+    // 4. Multi-threaded read/write/invalidate/copy stress (TSan + ASan surface).
+    koi::detail::FeatureState shared;
+    const std::array<const koi::Position*, 3> positions{&startpos, &after_e4, &after_e5};
+    std::atomic<bool> failed{false};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&, t]() {
+            koi::PositionFeatures local{};
+            for (int iter = 0; iter < 200 && !failed.load(std::memory_order_relaxed); ++iter) {
+                const std::size_t pos_idx = static_cast<std::size_t>((iter + t) % 3);
+                const std::size_t slot = static_cast<std::size_t>((iter + t) % 4);
+                const koi::Position& pos = *positions[pos_idx];
+                (void)shared.get_or_compute_into(slot, pos.position_key(), pos,
+                                                 ownership_feature_builder, local);
+                if (local.side_to_move != pos.side_to_move() ||
+                    local.fullmove_number != pos.fullmove_number()) {
+                    failed.store(true, std::memory_order_relaxed);
+                    return;
+                }
+                if (t == 0 && (iter % 5) == 0) {
+                    shared.invalidate(slot);
+                } else if (t == 1 && (iter % 17) == 0) {
+                    const koi::detail::FeatureState snapshot(shared, 3);
+                    const koi::PositionFeatures copied = snapshot.get_or_compute(
+                        slot, pos.position_key(), pos, ownership_feature_builder);
+                    if (copied.side_to_move != pos.side_to_move() ||
+                        copied.fullmove_number != pos.fullmove_number()) {
+                        failed.store(true, std::memory_order_relaxed);
+                        return;
+                    }
+                }
+            }
+        });
+    }
+    for (std::thread& th : threads) {
+        th.join();
+    }
+    require(!failed.load(std::memory_order_relaxed),
+            "concurrent FeatureState reads, writes, invalidations, and copies must be race-free");
+    require(shared.cache_misses() > 0,
+            "concurrent FeatureState stress must record at least one cache miss");
+}
+
+void test_compatibility_mirror_comparison_null_recovery_and_error_guards() {
+    koi::detail::CompatibilityMirror mirror;
+    // Empty history undo guards.
+    require(!mirror.undo_move() && !mirror.undo_null_move() && !mirror.last_move_is_null(),
+            "empty mirror history must reject both normal and null undo");
+
+    // Unusable pinned en-passant comparison normalization vs legal en-passant preservation.
+    constexpr std::string_view pinned_ep_fen = "7k/5p2/8/r5PK/8/8/8/8 b - - 0 1";
+    koi::Position pinned_native(pinned_ep_fen);
+    require(mirror.set_fen(pinned_ep_fen), "mirror must parse pinned EP setup");
+    require(pinned_native.make_move(require_move("f7f5")) &&
+                mirror.apply_move(require_move("f7f5")),
+            "pinned EP double push must succeed on both native and mirror");
+    require(mirror.en_passant_square_for_comparison(pinned_native).index() == Square::kInvalid,
+            "en_passant_square_for_comparison must hide unusable EP square");
+    require(mirror.fen_for_comparison(pinned_native) == pinned_native.fen(),
+            "fen_for_comparison must match canonicalized native FEN");
+    require(!mirror.undo_null_move(),
+            "undo_null_move must reject a normal move at history top");
+
+    // Legal en-passant target must stay visible in comparison helpers.
+    constexpr std::string_view legal_ep_fen = "7k/8/8/5pP1/7K/8/8/8 w - f6 0 2";
+    const koi::Position legal_ep_native(legal_ep_fen);
+    require(mirror.set_fen(legal_ep_fen), "mirror must parse legal EP FEN");
+    require(mirror.en_passant_square_for_comparison(legal_ep_native) == *Square::parse("f6") &&
+                mirror.fen_for_comparison(legal_ep_native) == legal_ep_native.fen(),
+            "legal EP target must be preserved by mirror comparison helpers");
+
+    // Null move suppresses repetition history until an irreversible move starts a fresh segment.
+    constexpr std::string_view null_fen =
+        "4k3/4p3/8/8/8/8/4P3/R3K3 w - - 0 1";
+    koi::Position null_native(null_fen);
+    require(mirror.set_fen(null_fen) && mirror.apply_null_move() && null_native.make_null_move(),
+            "mirror and native must apply null move");
+    require(!mirror.undo_move(),
+            "undo_move must reject a null move at history top");
+    for (const std::string_view uci : {"e8d8", "a1a2", "d8e8", "a2a1"}) {
+        require(mirror.apply_move(require_move(uci)) && null_native.make_move(require_move(uci)),
+                "suppressed cycle move must apply");
+    }
+    require(mirror.repetition_count() == 1 && null_native.repetition_count() == 1,
+            "reversible cycle under null-move suppression must report repetition_count == 1");
+    require(mirror.apply_move(require_move("e7e6")) && null_native.make_move(require_move("e7e6")),
+            "irreversible pawn move after null move must apply cleanly");
+    for (const std::string_view uci : {"a1a2", "e8d8", "a2a1", "d8e8"}) {
+        require(mirror.apply_move(require_move(uci)) && null_native.make_move(require_move(uci)),
+                "post-null cycle move must apply");
+    }
+    require(mirror.repetition_count() == 2 && null_native.repetition_count() == 2,
+            "irreversible move after null move must re-enable repetition counting");
+
+    // Invalid FEN (both kings in check) must fail transactionally without mutating prior state.
+    const std::uint64_t saved_key = mirror.position_key();
+    const std::size_t saved_history = mirror.history_size();
+    require(!mirror.set_fen("4k3/4R3/8/8/8/8/4r3/4K3 w - - 0 1"),
+            "double-sided check FEN must be rejected by CompatibilityMirror::set_fen");
+    require(mirror.position_key() == saved_key && mirror.history_size() == saved_history,
+            "rejected set_fen must leave prior mirror position and history intact");
+    require(mirror.set_fen("4k3/8/8/8/8/8/3Q4/4K3 w - - 0 1"),
+            "valid check-probe FEN must load into mirror");
+    require(mirror.gives_check(require_move("d2e2")) &&
+                !mirror.gives_check(require_move("d2c2")) &&
+                !mirror.gives_check(Move::no_move()),
+            "mirror gives_check must distinguish checking, quiet, and invalid moves");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -886,6 +1059,10 @@ int main(int argc, char** argv) {
          test_concurrent_const_position_queries_are_race_free},
         {"moved-from Position copy assignment",
          test_moved_from_position_supports_copy_assignment},
+        {"feature state edge cases, copy, and concurrency",
+         test_feature_state_edge_cases_copy_and_concurrency},
+        {"compatibility mirror comparison, null recovery, and guards",
+         test_compatibility_mirror_comparison_null_recovery_and_error_guards},
     };
     return koi::test::run_tests(tests, argc, argv);
 }
