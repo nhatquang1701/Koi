@@ -43,6 +43,7 @@ import re
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any
 
@@ -959,6 +960,30 @@ def _autocast_ctx(device: "torch.device", enabled: bool):
     return contextlib.nullcontext()
 
 
+def _atomic_write_bytes(path: pathlib.Path, payload: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: pathlib.Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = pathlib.Path(handle.name)
+            handle.write(payload)
+            handle.flush()
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def verify_with_engine(
     engine_path: pathlib.Path,
     net_path: pathlib.Path,
@@ -981,14 +1006,21 @@ def verify_with_engine(
         buckets[idx] = b
     py_scores = integer_scores_hm(params, own, opp, buckets)
     max_diff = 0
+    run_kwargs: dict[str, Any] = {}
+    if sys.platform == "win32":
+        create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if create_no_window:
+            run_kwargs["creationflags"] = create_no_window
     for idx, fen in enumerate(fens):
         proc = subprocess.run(
             [str(engine_path), "--nnue", str(net_path), "eval", fen],
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
             timeout=30,
             check=False,
+            **run_kwargs,
         )
         if proc.returncode != 0:
             raise HmTrainerError(f"engine eval failed on {fen}: {proc.stderr.strip()}")
@@ -1281,8 +1313,7 @@ def _train_and_export(args: argparse.Namespace, mmap_dir: pathlib.Path) -> int:
         float_mae = float(np.mean(np.abs(float_preds - ev_scr.astype(np.float64))))
         quant_diff_mae = float(np.mean(np.abs(int_preds.astype(np.float64) - float_preds)))
 
-        args.net_out.parent.mkdir(parents=True, exist_ok=True)
-        args.net_out.write_bytes(container)
+        _atomic_write_bytes(args.net_out, container)
 
         engine_parity_max_diff = None
         if args.verify_engine is not None:
@@ -1335,8 +1366,9 @@ def _train_and_export(args: argparse.Namespace, mmap_dir: pathlib.Path) -> int:
             "network_sha256": hashlib.sha256(container).hexdigest(),
             "command": " ".join(sys.argv),
         }
-        meta_out.parent.mkdir(parents=True, exist_ok=True)
-        meta_out.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+        _atomic_write_bytes(
+            meta_out, (json.dumps(metadata, indent=2) + "\n").encode("utf-8")
+        )
         log(
             f"wrote {args.net_out} ({len(container)} bytes, int16_safe={q_params['int16_accumulator_safe']}, "
             f"val_int_mae={int_mae:.2f} cp, quant_gap={quant_diff_mae:.2f} cp) and {meta_out}"

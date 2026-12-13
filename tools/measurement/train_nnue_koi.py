@@ -82,6 +82,7 @@ import os
 import pathlib
 import struct
 import sys
+import tempfile
 import time
 
 import numpy as np
@@ -1957,6 +1958,30 @@ def build_feature_head_param_groups(model: "nn.Module", learning_rate: float,
     ]
 
 
+def _atomic_write_bytes(path: pathlib.Path, payload: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: pathlib.Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = pathlib.Path(handle.name)
+            handle.write(payload)
+            handle.flush()
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def write_nnue_artifact(net_out: pathlib.Path | str, meta_out: pathlib.Path | str,
                         container: bytes, metadata: dict) -> None:
     """Write the quantized container and its JSON metadata sidecar cleanly."""
@@ -1969,10 +1994,10 @@ def write_nnue_artifact(net_out: pathlib.Path | str, meta_out: pathlib.Path | st
     if _same_path(net_path, meta_path):
         raise TrainerError(f"--net-out and --meta-out must differ: {net_path}")
     try:
-        net_path.parent.mkdir(parents=True, exist_ok=True)
-        net_path.write_bytes(container)
-        meta_path.parent.mkdir(parents=True, exist_ok=True)
-        meta_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+        _atomic_write_bytes(net_path, container)
+        _atomic_write_bytes(
+            meta_path, (json.dumps(metadata, indent=2) + "\n").encode("utf-8")
+        )
     except OSError as exc:
         raise TrainerError(f"failed to write NNUE artifact: {exc}") from exc
     log(f"wrote {net_path} ({len(container)} bytes) and {meta_path}")

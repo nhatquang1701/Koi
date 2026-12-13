@@ -39,12 +39,18 @@ def tracked_paths(pathspec: str | None = None) -> list[PurePosixPath]:
     command = ["git", "ls-files", "-z"]
     if pathspec is not None:
         command.extend(["--", pathspec])
+    run_kwargs: dict[str, int] = {}
+    if sys.platform == "win32":
+        create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if create_no_window:
+            run_kwargs["creationflags"] = create_no_window
     result = subprocess.run(
         command,
         cwd=REPOSITORY_ROOT,
         check=True,
         capture_output=True,
         timeout=30,
+        **run_kwargs,
     )
     paths = [
         PurePosixPath(item.decode("utf-8"))

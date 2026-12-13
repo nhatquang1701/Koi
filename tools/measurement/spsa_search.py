@@ -265,8 +265,7 @@ def stage_variant(
         by_path[parameter.path] = apply_values(text, parameter, value)
     for relative, text in by_path.items():
         destination = targets[relative]
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(text, encoding="utf-8")
+        _atomic_write_text(destination, text)
     return output
 
 
@@ -346,7 +345,7 @@ def _evaluate_variant(
     output: pathlib.Path,
 ) -> float:
     params_json = output / "parameters.json"
-    params_json.write_text(json.dumps(variant, indent=2), encoding="utf-8")
+    _atomic_write_text(params_json, json.dumps(variant, indent=2) + "\n")
     command = (
         runner.replace("{dir}", str(output))
         .replace("{tag}", tag)

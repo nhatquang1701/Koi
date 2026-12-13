@@ -24,8 +24,10 @@ import argparse
 from concurrent.futures import ProcessPoolExecutor
 import json
 import math
+import os
 import pathlib
 import sys
+import tempfile
 import time
 from typing import Any
 
@@ -458,7 +460,29 @@ def build_mmap_dataset(
         "sources": [str(p) for p in inputs],
         "encode_seconds": round(elapsed, 3),
     }
-    (out_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    meta_path = out_dir / "meta.json"
+    tmp_path: pathlib.Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=out_dir,
+            prefix=".meta.json.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = pathlib.Path(handle.name)
+            handle.write(json.dumps(meta, indent=2) + "\n")
+            handle.flush()
+        os.replace(tmp_path, meta_path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
     return meta
 
 

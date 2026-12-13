@@ -44,6 +44,7 @@ import json
 import os
 import struct
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -519,7 +520,29 @@ class DatasetEncoder:
             "records": self.records,
             "data_bytes": self.data_bytes,
         }
-        self.state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        payload = json.dumps(state, indent=2) + "\n"
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                newline="\n",
+                dir=self.state_path.parent,
+                prefix=f".{self.state_path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as handle:
+                tmp_path = Path(handle.name)
+                handle.write(payload)
+                handle.flush()
+            os.replace(tmp_path, self.state_path)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def _finalize(self) -> None:
         self._flush()

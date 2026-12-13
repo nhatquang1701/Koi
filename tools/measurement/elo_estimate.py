@@ -1106,6 +1106,11 @@ def _run_color_batch(
         evaluator,
         options_json,
     )
+    run_kwargs: dict[str, Any] = {}
+    if sys.platform == "win32":
+        create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if create_no_window:
+            run_kwargs["creationflags"] = create_no_window
     try:
         completed = subprocess.run(
             command,
@@ -1114,6 +1119,7 @@ def _run_color_batch(
             encoding="utf-8",
             errors="replace",
             check=False,
+            **run_kwargs,
         )
     except OSError as error:
         raise EloEstimateError(f"unable to launch match harness: {error}") from error

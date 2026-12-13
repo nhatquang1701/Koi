@@ -213,6 +213,11 @@ def find_convert_exe(explicit: Path | None = None) -> Path | None:
 
 def run_converter(convert_exe: Path, text_path: Path, data_path: Path, log=print) -> None:
     """Convert one bullet text file to a ``.data`` binary."""
+    run_kwargs: dict[str, int] = {}
+    if sys.platform == "win32":
+        create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if create_no_window:
+            run_kwargs["creationflags"] = create_no_window
     result = subprocess.run(
         [str(convert_exe), str(text_path), str(data_path)],
         capture_output=True,
@@ -220,6 +225,7 @@ def run_converter(convert_exe: Path, text_path: Path, data_path: Path, log=print
         encoding="utf-8",
         errors="replace",
         check=False,
+        **run_kwargs,
     )
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()
