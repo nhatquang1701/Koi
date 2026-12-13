@@ -78,6 +78,7 @@ class BulletConversionTests(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertEqual(proc.returncode, 2, proc.stdout)
             self.assertIn("convert_bullet_corpus: error:", proc.stderr)

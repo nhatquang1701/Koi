@@ -79,6 +79,7 @@ class CliSubcommandsTest(unittest.TestCase):
             env=env,
             cwd=str(cwd) if cwd is not None else None,
             timeout=timeout,
+            check=False,
         )
 
     def test_version_help_and_engine_json(self) -> None:
@@ -417,6 +418,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertEqual(roundtrip_bench.returncode, 0, roundtrip_bench.stderr)
             roundtrip_data = json.loads(roundtrip_json.read_text(encoding="utf-8"))
@@ -876,11 +878,11 @@ class CliSubcommandsTest(unittest.TestCase):
     def test_koi_perft_cli_subcommands(self) -> None:
         perft_exe = _resolve_tool("KOI_PERFT_EXE", "koi-perft", self.engine)
 
-        help_perft = subprocess.run([str(perft_exe), "--help"], capture_output=True, text=True, encoding="utf-8", timeout=15)
+        help_perft = subprocess.run([str(perft_exe), "--help"], capture_output=True, text=True, encoding="utf-8", timeout=15, check=False)
         self.assertEqual(help_perft.returncode, 0, help_perft.stderr)
         self.assertIn("usage: koi-perft", help_perft.stdout)
 
-        perft_plain = subprocess.run([str(perft_exe), "3"], capture_output=True, text=True, encoding="utf-8", timeout=15)
+        perft_plain = subprocess.run([str(perft_exe), "3"], capture_output=True, text=True, encoding="utf-8", timeout=15, check=False)
         self.assertEqual(perft_plain.returncode, 0, perft_plain.stderr)
         self.assertEqual(perft_plain.stdout.strip(), "nodes 8902")
 
@@ -891,6 +893,7 @@ class CliSubcommandsTest(unittest.TestCase):
             text=True,
             encoding="utf-8",
             timeout=15,
+            check=False,
         )
         self.assertEqual(perft_div.returncode, 0, perft_div.stderr)
         self.assertIn("nodes 2039", perft_div.stdout)
@@ -901,19 +904,20 @@ class CliSubcommandsTest(unittest.TestCase):
             text=True,
             encoding="utf-8",
             timeout=15,
+            check=False,
         )
         self.assertEqual(perft_unquoted.returncode, 0, perft_unquoted.stderr)
         self.assertIn("nodes 2039", perft_unquoted.stdout)
 
-        bad_fen = subprocess.run([str(perft_exe), "1", "bad fen"], capture_output=True, text=True, encoding="utf-8", timeout=15)
+        bad_fen = subprocess.run([str(perft_exe), "1", "bad fen"], capture_output=True, text=True, encoding="utf-8", timeout=15, check=False)
         self.assertNotEqual(bad_fen.returncode, 0)
         self.assertIn("invalid FEN", bad_fen.stderr)
 
-        perft_moves = subprocess.run([str(perft_exe), "1", "moves", "e2e4"], capture_output=True, text=True, encoding="utf-8", timeout=15)
+        perft_moves = subprocess.run([str(perft_exe), "1", "moves", "e2e4"], capture_output=True, text=True, encoding="utf-8", timeout=15, check=False)
         self.assertEqual(perft_moves.returncode, 0, perft_moves.stderr)
         self.assertEqual(perft_moves.stdout.strip(), "nodes 20")
 
-        perft_san = subprocess.run([str(perft_exe), "1", "moves", "e4"], capture_output=True, text=True, encoding="utf-8", timeout=15)
+        perft_san = subprocess.run([str(perft_exe), "1", "moves", "e4"], capture_output=True, text=True, encoding="utf-8", timeout=15, check=False)
         self.assertEqual(perft_san.returncode, 0, perft_san.stderr)
         self.assertEqual(perft_san.stdout.strip(), "nodes 20")
 
@@ -923,11 +927,12 @@ class CliSubcommandsTest(unittest.TestCase):
             text=True,
             encoding="utf-8",
             timeout=15,
+            check=False,
         )
         self.assertEqual(perft_4field.returncode, 0, perft_4field.stderr)
         self.assertEqual(perft_4field.stdout.strip(), "nodes 26")
 
-        perft_suite = subprocess.run([str(perft_exe), "--suite"], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        perft_suite = subprocess.run([str(perft_exe), "--suite"], capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
         self.assertEqual(perft_suite.returncode, 0, perft_suite.stderr)
         self.assertEqual(perft_suite.stderr, "")
         self.assertIn("PASS startpos depth 4 nodes 197281", perft_suite.stdout)
@@ -941,6 +946,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertNotEqual(bad_suite.returncode, 0, bad_suite.stdout)
 
@@ -950,6 +956,7 @@ class CliSubcommandsTest(unittest.TestCase):
             text=True,
             encoding="utf-8",
             timeout=60,
+            check=False,
         )
         self.assertEqual(perft_suite_alias.returncode, 0, perft_suite_alias.stderr)
         self.assertEqual(perft_suite_alias.stderr, "")
@@ -961,6 +968,7 @@ class CliSubcommandsTest(unittest.TestCase):
             text=True,
             encoding="utf-8",
             timeout=15,
+            check=False,
         )
         self.assertEqual(bad_perft_opt.returncode, 2, bad_perft_opt.stdout)
         self.assertIn("unknown option", bad_perft_opt.stderr)
@@ -971,6 +979,7 @@ class CliSubcommandsTest(unittest.TestCase):
             text=True,
             encoding="utf-8",
             timeout=15,
+            check=False,
         )
         self.assertEqual(neg_perft.returncode, 1, neg_perft.stdout)
         self.assertIn("non-negative integer", neg_perft.stderr)
@@ -978,7 +987,7 @@ class CliSubcommandsTest(unittest.TestCase):
     def test_koi_replay_cli_subcommands(self) -> None:
         replay_exe = _resolve_tool("KOI_REPLAY_EXE", "koi-replay", self.engine)
 
-        help_replay = subprocess.run([str(replay_exe), "--help"], capture_output=True, text=True, encoding="utf-8", timeout=15)
+        help_replay = subprocess.run([str(replay_exe), "--help"], capture_output=True, text=True, encoding="utf-8", timeout=15, check=False)
         self.assertEqual(help_replay.returncode, 0, help_replay.stderr)
         self.assertIn("usage: koi-replay", help_replay.stdout)
 
@@ -988,6 +997,7 @@ class CliSubcommandsTest(unittest.TestCase):
             text=True,
             encoding="utf-8",
             timeout=15,
+            check=False,
         )
         self.assertEqual(replay_ok.returncode, 0, replay_ok.stderr)
         self.assertIn("legal 1", replay_ok.stdout)
@@ -999,6 +1009,7 @@ class CliSubcommandsTest(unittest.TestCase):
             text=True,
             encoding="utf-8",
             timeout=15,
+            check=False,
         )
         self.assertEqual(replay_san_pgn.returncode, 0, replay_san_pgn.stderr)
         self.assertEqual(replay_san_pgn.stderr, "")
@@ -1011,6 +1022,7 @@ class CliSubcommandsTest(unittest.TestCase):
             text=True,
             encoding="utf-8",
             timeout=15,
+            check=False,
         )
         self.assertEqual(replay_bad_pgn.returncode, 2, replay_bad_pgn.stdout)
         self.assertIn("illegal move:", replay_bad_pgn.stderr)
@@ -1018,7 +1030,7 @@ class CliSubcommandsTest(unittest.TestCase):
     def test_koi_bench_cli_subcommands(self) -> None:
         bench_exe = _resolve_tool("KOI_BENCH_EXE", "koi-bench", self.engine)
 
-        help_bench = subprocess.run([str(bench_exe), "--help"], capture_output=True, text=True, encoding="utf-8", timeout=15)
+        help_bench = subprocess.run([str(bench_exe), "--help"], capture_output=True, text=True, encoding="utf-8", timeout=15, check=False)
         self.assertEqual(help_bench.returncode, 0, help_bench.stderr)
         self.assertIn("usage: koi-bench", help_bench.stdout)
 
@@ -1047,6 +1059,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertEqual(bench_hash.returncode, 0, bench_hash.stderr)
             self.assertEqual(bench_hash.stderr, "")
@@ -1068,6 +1081,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertEqual(bench_eq.returncode, 0, bench_eq.stderr)
             self.assertEqual(bench_eq.stderr, "")
@@ -1086,6 +1100,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertEqual(bad_limit.returncode, 2, bad_limit.stdout)
 
@@ -1095,6 +1110,7 @@ class CliSubcommandsTest(unittest.TestCase):
             text=True,
             encoding="utf-8",
             timeout=15,
+            check=False,
         )
         self.assertEqual(bad_bench_hash.returncode, 2, bad_bench_hash.stdout)
 
@@ -1104,6 +1120,7 @@ class CliSubcommandsTest(unittest.TestCase):
             text=True,
             encoding="utf-8",
             timeout=15,
+            check=False,
         )
         self.assertEqual(empty_bench_hash.returncode, 2, empty_bench_hash.stdout)
 
@@ -1135,6 +1152,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertEqual(bench_epd.returncode, 0, bench_epd.stderr)
             self.assertIn("position BackRankMate ", bench_epd.stdout)
@@ -1164,6 +1182,7 @@ class CliSubcommandsTest(unittest.TestCase):
                     text=True,
                     encoding="utf-8",
                     timeout=15,
+                    check=False,
                 )
                 self.assertNotEqual(bad_proc.returncode, 0)
                 self.assertIn(expected_err, bad_proc.stderr)
@@ -1200,6 +1219,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertEqual(clocked_bench.returncode, 0, clocked_bench.stderr)
             clocked_profile = json.loads(clocked_json.read_text(encoding="utf-8"))
@@ -1226,6 +1246,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertEqual(bench_limit1.returncode, 0, bench_limit1.stderr)
             self.assertEqual(bench_limit1.stderr, "")
@@ -1241,6 +1262,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertEqual(bench_limit2.returncode, 0, bench_limit2.stderr)
             self.assertEqual(bench_limit2.stderr, "")
@@ -1259,7 +1281,7 @@ class CliSubcommandsTest(unittest.TestCase):
             (nnue_fixture_exe, "usage: koi-nnue-fixture"),
         ):
             for flag in ("-h", "--help"):
-                proc = subprocess.run([str(tool_exe), flag], capture_output=True, text=True, encoding="utf-8", timeout=15)
+                proc = subprocess.run([str(tool_exe), flag], capture_output=True, text=True, encoding="utf-8", timeout=15, check=False)
                 self.assertEqual(proc.returncode, 0, f"{tool_exe} {flag}: {proc.stderr}")
                 self.assertIn(expected_prefix, proc.stdout)
 
@@ -1271,7 +1293,7 @@ class CliSubcommandsTest(unittest.TestCase):
             (nnue_fixture_exe, "koi-nnue-fixture"),
         ):
             for flag in ("-v", "--version"):
-                proc = subprocess.run([str(tool_exe), flag], capture_output=True, text=True, encoding="utf-8", timeout=15)
+                proc = subprocess.run([str(tool_exe), flag], capture_output=True, text=True, encoding="utf-8", timeout=15, check=False)
                 self.assertEqual(proc.returncode, 0, f"{tool_exe} {flag}: {proc.stderr}")
                 self.assertEqual(proc.stderr, "")
                 line = proc.stdout.strip()
@@ -1289,6 +1311,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertEqual(gen.returncode, 0, gen.stderr)
             inspected = self._run(["nnue", str(v9_path)], disable_nnue=True)
@@ -1309,6 +1332,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertEqual(gen_eq.returncode, 0, gen_eq.stderr)
             inspected_eq = self._run(["nnue", str(v9_eq_path)], disable_nnue=True)
@@ -1327,6 +1351,7 @@ class CliSubcommandsTest(unittest.TestCase):
                     text=True,
                     encoding="utf-8",
                     timeout=15,
+                    check=False,
                 )
                 self.assertEqual(gen_arch.returncode, 0, gen_arch.stderr)
                 inspected_arch = self._run(["nnue", str(arch_path)], disable_nnue=True)
@@ -1347,6 +1372,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertEqual(gen.returncode, 0, gen.stderr)
 
@@ -1362,6 +1388,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertEqual(eval_nnue.returncode, 0, eval_nnue.stderr)
             self.assertEqual(eval_nnue.stderr, "")
@@ -1376,6 +1403,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertEqual(eval_hce.returncode, 0, eval_hce.stderr)
             self.assertEqual(eval_hce.stderr, "")
@@ -1393,6 +1421,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertEqual(eval_epd.returncode, 0, eval_epd.stderr)
             self.assertEqual(eval_epd.stderr, "")
@@ -1414,6 +1443,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertEqual(eval_bom.returncode, 0, eval_bom.stderr)
             self.assertEqual(eval_bom.stderr, "")
@@ -1425,6 +1455,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=20,
+                check=False,
             )
             self.assertEqual(bench_bom.returncode, 0, bench_bom.stderr)
             self.assertIn("BomMate", bench_bom.stdout)
@@ -1445,6 +1476,7 @@ class CliSubcommandsTest(unittest.TestCase):
                     text=True,
                     encoding="utf-8",
                     timeout=15,
+                    check=False,
                 )
                 self.assertEqual(limited.returncode, 0, limited.stderr)
                 self.assertEqual(limited.stderr, "")
@@ -1460,6 +1492,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertEqual(bad_eval.returncode, 2, bad_eval.stdout)
             self.assertTrue("missing value for" in bad_eval.stderr or "invalid --limit" in bad_eval.stderr, bad_eval.stderr)
@@ -1476,6 +1509,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertEqual(bad_fixture.returncode, 2, bad_fixture.stdout)
             self.assertIn(expected_err, bad_fixture.stderr)

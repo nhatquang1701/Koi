@@ -224,6 +224,17 @@ class WorkflowAndDocsHygieneTests(unittest.TestCase):
                         kw = {k.arg: k.value for k in node.keywords if k.arg}
                         if (
                             isinstance(node.func, ast.Attribute)
+                            and isinstance(node.func.value, ast.Name)
+                            and node.func.value.id == "subprocess"
+                            and node.func.attr == "run"
+                        ):
+                            self.assertIn(
+                                "check",
+                                kw,
+                                f"{rel}:{node.lineno}: subprocess.run() must specify explicit check=",
+                            )
+                        if (
+                            isinstance(node.func, ast.Attribute)
                             and node.func.attr in ("run", "check_output", "check_call", "Popen")
                             and ("text" in kw or "universal_newlines" in kw)
                         ):

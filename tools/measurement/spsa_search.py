@@ -326,7 +326,7 @@ def _evaluate_variant(
         .replace("{params}", str(params_json))
         .replace("{games}", str(games))
     )
-    completed = subprocess.run(command, shell=True)
+    completed = subprocess.run(command, shell=True, check=False)
     if completed.returncode != 0:
         raise TuningError(f"runner failed for {tag} at iteration {iteration}")
     score_file = output / "score.json"

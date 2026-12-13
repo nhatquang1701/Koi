@@ -63,6 +63,7 @@ class ReleaseStrengthOpeningsTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertEqual(bad_count.returncode, 2, bad_count.stdout)
             self.assertIn("sample_release_openings: error:", bad_count.stderr)
@@ -84,6 +85,7 @@ class ReleaseStrengthOpeningsTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertEqual(missing_curated.returncode, 2, missing_curated.stdout)
             self.assertIn("sample_release_openings: error:", missing_curated.stderr)

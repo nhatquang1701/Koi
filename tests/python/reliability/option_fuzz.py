@@ -199,6 +199,7 @@ def run_case(config: dict) -> dict:
                 env=os.environ.copy(),
                 cwd=str(work_dir),
                 timeout=20,
+                check=False,
             )
         result["exit"] = proc.returncode
         if proc.returncode != 0:

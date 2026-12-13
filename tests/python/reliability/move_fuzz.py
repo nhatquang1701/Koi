@@ -117,6 +117,7 @@ def run_case(config: dict) -> dict:
             errors="replace",
             env=os.environ.copy(),
             timeout=15,
+            check=False,
         )
         result["exit"] = proc.returncode
         if proc.returncode != 0:
