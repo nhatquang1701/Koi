@@ -523,10 +523,12 @@ std::vector<BenchPosition> load_fen_positions(const std::string& path) {
     }
     std::vector<BenchPosition> positions;
     std::string line;
+    bool first_line = true;
     while (std::getline(input, line)) {
-        if (positions.empty() && line.starts_with("\xEF\xBB\xBF")) {
+        if (first_line && line.starts_with("\xEF\xBB\xBF")) {
             line.erase(0, 3);
         }
+        first_line = false;
         const std::string_view trimmed = koi::detail::trim_ascii(line);
         if (trimmed.empty() || trimmed.front() == '#') {
             continue;

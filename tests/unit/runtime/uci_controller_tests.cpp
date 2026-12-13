@@ -4147,7 +4147,7 @@ void test_uci_support_helpers_direct() {
                 suite_report.elapsed_ms >= 1 &&
                 suite_report.lines.size() == 7 &&
                 suite_report.lines.front() == "PASS startpos depth 4 nodes 197281" &&
-                suite_report.lines.back().rfind("suite 6/6 passed | nodes 10746536 |", 0) == 0,
+                suite_report.lines.back().starts_with("suite 6/6 passed | nodes 10746536 |"),
             "run_perft_suite summary mismatch");
     for (const std::string& line : suite_report.lines) {
         require(line.find("info string") == std::string::npos,
@@ -4878,7 +4878,7 @@ void test_auto_syzygy_load_after_interrupted_perft_and_ponderhit_infinite_wait()
         std::istringstream lines(result.output);
         std::string line;
         while (std::getline(lines, line)) {
-            if (line.rfind("bestmove ", 0) == 0) {
+            if (line.starts_with("bestmove ")) {
                 ++bestmove_count;
             }
         }

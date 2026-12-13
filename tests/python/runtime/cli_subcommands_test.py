@@ -1604,6 +1604,7 @@ class CliSubcommandsTest(unittest.TestCase):
     def test_unicode_paths_across_cli_argv_and_env(self) -> None:
         nnue_fixture_exe = _resolve_tool("KOI_NNUE_FIXTURE_EXE", "koi-nnue-fixture", self.engine)
         eval_features_exe = _resolve_tool("KOI_EVAL_FEATURES_EXE", "koi-eval-features", self.engine)
+        bench_exe = _resolve_tool("KOI_BENCH_EXE", "koi-bench", self.engine)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             unicode_dir = pathlib.Path(tmpdir) / "caf\u00e9-Nguy\u1ec5n-\u2654"
@@ -1673,9 +1674,43 @@ class CliSubcommandsTest(unittest.TestCase):
             self.assertEqual(tb_proc.returncode, 0, tb_proc.stderr)
             self.assertIn("Syzygy : loaded (max 3 pieces", tb_proc.stdout)
 
+            # koi-bench reading a UTF-8 BOM + CRLF FEN file and writing an atomic JSON report under Unicode paths.
+            fen_path = unicode_dir / "positions-\u2654.fen"
+            report_path = unicode_dir / "report-\u2654.json"
+            fen_path.write_bytes(
+                b"\xef\xbb\xbf# BOM comment\r\n"
+                b"start | rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1\r\n"
+            )
+            bench_proc = subprocess.run(
+                [
+                    str(bench_exe),
+                    "--hce",
+                    "--depth",
+                    "1",
+                    "--fen-file",
+                    str(fen_path),
+                    "--report",
+                    str(report_path),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(bench_proc.returncode, 0, bench_proc.stderr)
+            self.assertTrue(report_path.is_file(), f"expected bench report at {report_path}")
+            self.assertNotIn(b"\r\n", report_path.read_bytes())
+            self.assertEqual([p.name for p in unicode_dir.iterdir() if ".tmp." in p.name], [])
+            report_payload = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(report_payload["schema"], "koi-bench-speed-v1")
+            self.assertEqual(len(report_payload["positions"]), 1)
+
     def test_cli_tools_create_nested_output_parents_and_reject_post_depth_help(self) -> None:
         nnue_fixture_exe = _resolve_tool("KOI_NNUE_FIXTURE_EXE", "koi-nnue-fixture", self.engine)
         eval_features_exe = _resolve_tool("KOI_EVAL_FEATURES_EXE", "koi-eval-features", self.engine)
+        bench_exe = _resolve_tool("KOI_BENCH_EXE", "koi-bench", self.engine)
         bench_exe = _resolve_tool("KOI_BENCH_EXE", "koi-bench", self.engine)
         perft_exe = _resolve_tool("KOI_PERFT_EXE", "koi-perft", self.engine)
 
