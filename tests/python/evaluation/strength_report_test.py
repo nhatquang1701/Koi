@@ -197,6 +197,170 @@ class StrengthReportTests(unittest.TestCase):
         self.assertEqual(report["accepted_count"], 0)
         self.assertEqual(report["mismatch_ids"], ["positional_01", "endgame_01"])
 
+    def test_multi_profile_merge_preserves_hashes_and_explicit_categories(self):
+        with tempfile.TemporaryDirectory(prefix="koi strength multi ") as temporary:
+            root = Path(temporary)
+            first = profile()
+            second = profile()
+            second["positions"] = [
+                {
+                    **second["positions"][0],
+                    "id": "tactics_01",
+                    "category": "custom_tactics",
+                    "score_cp": 80,
+                    "nodes": 30,
+                    "qnodes": 10,
+                    "elapsed_ms": 20,
+                    "expected_move": "c3d5",
+                    "accepted_moves": ["c3d5"],
+                    "pv": ["c3d5"],
+                }
+            ]
+            first_path = root / "first.json"
+            second_path = root / "second.json"
+            output_path = root / "report.json"
+            first_path.write_text(json.dumps(first), encoding="utf-8")
+            second_path.write_text(json.dumps(second), encoding="utf-8")
+
+            completed = run_report(
+                "--profile",
+                str(first_path),
+                "--profile",
+                str(second_path),
+                "--expected-suite",
+                "optional_strength",
+                "--output",
+                str(output_path),
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            report = json.loads(output_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(report["profile_count"], 2)
+        self.assertIsInstance(report["profile_sha256"], list)
+        self.assertEqual(len(report["profile_sha256"]), 2)
+        self.assertNotEqual(report["profile_sha256"][0], report["profile_sha256"][1])
+        self.assertEqual(report["position_count"], 3)
+        self.assertEqual(report["expected_move_count"], 3)
+        self.assertEqual(report["accepted_count"], 2)
+        self.assertEqual(report["total_nodes"], 60)
+        self.assertEqual(report["total_qnodes"], 22)
+        self.assertIn("custom_tactics", report["categories"])
+        self.assertEqual(report["categories"]["custom_tactics"]["acceptance_rate"], 1.0)
+
+    def test_duplicate_position_ids_across_profiles_are_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="koi strength dup ") as temporary:
+            root = Path(temporary)
+            first_path = root / "first.json"
+            second_path = root / "second.json"
+            output_path = root / "report.json"
+            first_path.write_text(json.dumps(profile()), encoding="utf-8")
+            second_path.write_text(json.dumps(profile()), encoding="utf-8")
+            completed = run_report(
+                "--profile",
+                str(first_path),
+                "--profile",
+                str(second_path),
+                "--expected-suite",
+                "optional_strength",
+                "--output",
+                str(output_path),
+            )
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("duplicate position id", completed.stderr)
+
+    def test_suite_schema_bool_and_accepted_moves_validation(self):
+        with tempfile.TemporaryDirectory(prefix="koi strength invalid ") as temporary:
+            root = Path(temporary)
+            output_path = root / "report.json"
+
+            wrong_suite = profile()
+            wrong_suite["suite"] = "strength"
+            wrong_suite_path = root / "wrong_suite.json"
+            wrong_suite_path.write_text(json.dumps(wrong_suite), encoding="utf-8")
+            res = run_report(
+                "--profile",
+                str(wrong_suite_path),
+                "--expected-suite",
+                "optional_strength",
+                "--output",
+                str(output_path),
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("expected 'optional_strength'", res.stderr)
+
+            bad_schema = profile()
+            bad_schema["schema"] = "koi-bench-profile-v99"
+            bad_schema_path = root / "bad_schema.json"
+            bad_schema_path.write_text(json.dumps(bad_schema), encoding="utf-8")
+            res = run_report(
+                "--profile",
+                str(bad_schema_path),
+                "--expected-suite",
+                "optional_strength",
+                "--output",
+                str(output_path),
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("unsupported schema", res.stderr)
+
+            bool_nodes = profile()
+            bool_nodes["positions"][0]["nodes"] = True
+            bool_nodes_path = root / "bool_nodes.json"
+            bool_nodes_path.write_text(json.dumps(bool_nodes), encoding="utf-8")
+            res = run_report(
+                "--profile",
+                str(bool_nodes_path),
+                "--expected-suite",
+                "optional_strength",
+                "--output",
+                str(output_path),
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("non-integer nodes", res.stderr)
+
+            bad_accepted = profile()
+            bad_accepted["positions"][0]["accepted_moves"] = ["c3b5", ""]
+            bad_accepted_path = root / "bad_accepted.json"
+            bad_accepted_path.write_text(json.dumps(bad_accepted), encoding="utf-8")
+            res = run_report(
+                "--profile",
+                str(bad_accepted_path),
+                "--expected-suite",
+                "optional_strength",
+                "--output",
+                str(output_path),
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("invalid accepted_moves", res.stderr)
+
+    def test_optional_expected_move_and_elapsed_ms_produce_null_rates(self):
+        with tempfile.TemporaryDirectory(prefix="koi strength optional ") as temporary:
+            root = Path(temporary)
+            data = profile()
+            for position in data["positions"]:
+                position.pop("expected_move", None)
+                position.pop("accepted_moves", None)
+                position.pop("elapsed_ms", None)
+            profile_path = root / "profile.json"
+            output_path = root / "report.json"
+            profile_path.write_text(json.dumps(data), encoding="utf-8")
+            completed = run_report(
+                "--profile",
+                str(profile_path),
+                "--expected-suite",
+                "optional_strength",
+                "--output",
+                str(output_path),
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            report = json.loads(output_path.read_text(encoding="utf-8"))
+        self.assertEqual(report["expected_move_count"], 0)
+        self.assertIsNone(report["acceptance_rate"])
+        self.assertIsNone(report["mean_elapsed_ms"])
+        self.assertEqual(report["mismatch_ids"], [])
+        self.assertIsNone(report["categories"]["positional"]["acceptance_rate"])
+        self.assertIsNone(report["categories"]["positional"]["mean_elapsed_ms"])
+
 
 if __name__ == "__main__":
     unittest.main()

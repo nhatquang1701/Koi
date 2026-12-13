@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import pathlib
 import subprocess
 import sys
@@ -84,6 +86,33 @@ class ValidateCorpusPerspectiveTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 1, proc.stdout)
             self.assertIn("FAIL: side-to-move correlation", proc.stderr)
 
+    def test_reservoir_sampling_caps_sample_size_deterministically(self) -> None:
+        base_rows = [
+            "rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1;900",
+            "rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1;-900",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/1NBQKBNR b KQkq - 0 1;500",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/1NBQKBNR w KQkq - 0 1;-500",
+            "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1;110",
+            "4k3/4p3/8/8/8/8/8/4K3 b - - 0 1;110",
+        ]
+        rows = base_rows * 4
+        with tempfile.TemporaryDirectory() as tmp:
+            corpus = pathlib.Path(tmp) / "large.txt"
+            corpus.write_text("\n".join(rows) + "\n", encoding="utf-8")
+            stdout_a = io.StringIO()
+            stderr_a = io.StringIO()
+            with contextlib.redirect_stdout(stdout_a), contextlib.redirect_stderr(stderr_a):
+                rc_a = validator.main([str(corpus), "--sample", "10", "--seed", "12345", "--threshold", "0.9"])
+            stdout_b = io.StringIO()
+            stderr_b = io.StringIO()
+            with contextlib.redirect_stdout(stdout_b), contextlib.redirect_stderr(stderr_b):
+                rc_b = validator.main([str(corpus), "--sample", "10", "--seed", "12345", "--threshold", "0.9"])
+            self.assertEqual(rc_a, 0, stderr_a.getvalue())
+            self.assertEqual(rc_b, 0, stderr_b.getvalue())
+            self.assertEqual(stdout_a.getvalue(), stdout_b.getvalue())
+            self.assertIn("rows 24 sampled 10", stdout_a.getvalue())
+            self.assertIn("PASS: corpus scores look side-to-move relative", stdout_a.getvalue())
+
     def test_argument_validation_missing_file_and_empty_corpus(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)
@@ -91,12 +120,21 @@ class ValidateCorpusPerspectiveTests(unittest.TestCase):
             empty = tmp_path / "empty.txt"
             empty.write_text("# only comments\n\nmalformed\n", encoding="utf-8")
 
-            self.assertEqual(validator.main([str(missing)]), 2)
-            self.assertEqual(validator.main([str(empty), "--sample", "0"]), 2)
-            self.assertEqual(validator.main([str(empty), "--threshold", "1.5"]), 2)
-            self.assertEqual(validator.main([str(empty), "--threshold", "-1.5"]), 2)
-            self.assertEqual(validator.main([str(empty), "--threshold", "inf"]), 2)
-            self.assertEqual(validator.main([str(empty)]), 3)
+            for argv, expected_rc in (
+                ([str(missing)], 2),
+                ([str(empty), "--sample", "0"], 2),
+                ([str(empty), "--threshold", "1.5"], 2),
+                ([str(empty), "--threshold", "-1.5"], 2),
+                ([str(empty), "--threshold", "inf"], 2),
+                ([str(empty), "--threshold", "nan"], 2),
+                ([str(empty)], 3),
+            ):
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    rc = validator.main(argv)
+                self.assertEqual(rc, expected_rc, f"argv={argv}")
+                self.assertTrue(stderr.getvalue().strip(), f"expected diagnostic for argv={argv}")
 
 
 if __name__ == "__main__":
