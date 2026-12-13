@@ -60,21 +60,25 @@ inline void append_tenths(std::string& out, const int permille) {
 }
 
 inline void append_signed_pawns(std::string& out, const int cp, const std::size_t min_width = 0) {
-    std::string formatted;
-    formatted.reserve(12);
+    std::array<char, 24> buf{};
+    std::size_t len = 0;
     const std::uint64_t abs_cp = cp < 0
         ? static_cast<std::uint64_t>(-static_cast<std::int64_t>(cp))
         : static_cast<std::uint64_t>(cp);
-    formatted.push_back(cp < 0 ? '-' : '+');
-    append_int(formatted, abs_cp / 100U);
-    formatted.push_back('.');
-    const std::uint64_t rem = abs_cp % 100U;
-    formatted.push_back(static_cast<char>('0' + (rem / 10U)));
-    formatted.push_back(static_cast<char>('0' + (rem % 10U)));
-    if (formatted.size() < min_width) {
-        out.append(min_width - formatted.size(), ' ');
+    buf[len++] = cp < 0 ? '-' : '+';
+    const auto [ptr, ec] =
+        std::to_chars(buf.data() + len, buf.data() + buf.size() - 3U, abs_cp / 100U);
+    if (ec == std::errc{}) {
+        len = static_cast<std::size_t>(ptr - buf.data());
     }
-    out += formatted;
+    buf[len++] = '.';
+    const std::uint64_t rem = abs_cp % 100U;
+    buf[len++] = static_cast<char>('0' + (rem / 10U));
+    buf[len++] = static_cast<char>('0' + (rem % 10U));
+    if (len < min_width) {
+        out.append(min_width - len, ' ');
+    }
+    out.append(buf.data(), len);
 }
 
 inline void append_left_padded(std::string& out, const std::string_view text,
@@ -104,6 +108,9 @@ inline void append_optional(std::string& out, const std::optional<T>& value) {
 
 [[nodiscard]] inline std::string hex_bytes(const std::uint8_t* const data,
                                            const std::size_t count) {
+    if (data == nullptr || count == 0U) {
+        return {};
+    }
     std::string hex;
     hex.reserve(count * 2U);
     for (std::size_t index = 0; index < count; ++index) {

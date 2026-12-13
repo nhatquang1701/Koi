@@ -19,6 +19,7 @@
 #include "koi/position.hpp"
 #include "koi/classical_evaluator.hpp"
 #include "koi/detail/debug_log.hpp"
+#include "koi/detail/uci_format_helpers.hpp"
 #include "koi/detail/uci_support.hpp"
 #include "koi/nnue.hpp"
 #include "../../support/material_evaluator.hpp"
@@ -4193,6 +4194,125 @@ void test_uci_support_helpers_direct() {
                     printed.find("info string") == std::string::npos,
                 "options output did not reflect set_initial_book_path / set_initial_syzygy_path; got:\n" +
                     printed);
+    }
+
+    // Direct coverage for detail/uci_format_helpers.hpp.
+    {
+        std::string s;
+        append_int(s, 0);
+        s.push_back(',');
+        append_int(s, -42);
+        s.push_back(',');
+        append_signed_int(s, 0);
+        s.push_back(',');
+        append_signed_int(s, 17);
+        s.push_back(',');
+        append_signed_int(s, -9);
+        require(s == "0,-42,+0,+17,-9", "append_int / append_signed_int mismatch: " + s);
+
+        s.clear();
+        append_fixed_1(s, 12.34);
+        s.push_back(',');
+        append_tenths(s, 0);
+        s.push_back(',');
+        append_tenths(s, 125);
+        s.push_back(',');
+        append_tenths(s, -5);
+        s.push_back(',');
+        append_tenths(s, std::numeric_limits<int>::min());
+        require(s == "12.3,0.0,12.5,-0.5,-214748364.8",
+                "append_fixed_1 / append_tenths mismatch: " + s);
+
+        s.clear();
+        append_signed_pawns(s, 0);
+        s.push_back(',');
+        append_signed_pawns(s, -5);
+        s.push_back(',');
+        append_signed_pawns(s, 125, 8);
+        s.push_back(',');
+        append_signed_pawns(s, std::numeric_limits<int>::min());
+        require(s == "+0.00,-0.05,   +1.25,-21474836.48",
+                "append_signed_pawns mismatch: " + s);
+
+        s.clear();
+        append_left_padded(s, "abc", 6);
+        s.push_back('|');
+        append_left_padded(s, "abcdef", 4);
+        s.push_back('|');
+        append_optional(s, std::optional<int>{});
+        s.push_back(',');
+        append_optional(s, std::optional<int>{7});
+        require(s == "abc   |abcdef|-,7", "append_left_padded / append_optional mismatch: " + s);
+
+        const std::array<std::uint8_t, 3> raw_bytes{0x00U, 0xABU, 0xF9U};
+        require(debug_hex(0x0123456789abcdefULL) == "0123456789abcdef" &&
+                    debug_hex(0ULL) == "0000000000000000" &&
+                    hex_bytes(raw_bytes.data(), raw_bytes.size()) == "00abf9" &&
+                    hex_bytes(nullptr, 4) == "" &&
+                    hex_bytes(raw_bytes.data(), 0) == "",
+                "debug_hex / hex_bytes mismatch");
+    }
+
+    // Direct coverage for read_bounded_protocol_line, trim/case/parse helpers, root_ply, legal_pv_prefix.
+    {
+        std::istringstream stream("short\r\n1234567890overflow\nafter");
+        std::string line;
+        bool truncated = true;
+        require(read_bounded_protocol_line(stream, line, 8, truncated) == BoundedLineRead::line &&
+                    !truncated && line == "short\r",
+                "bounded line reader must preserve normal lines below limit");
+        require(read_bounded_protocol_line(stream, line, 8, truncated) == BoundedLineRead::line &&
+                    truncated && line.size() == 8 && line == "12345678",
+                "bounded line reader must truncate oversized lines and drain to newline");
+        require(read_bounded_protocol_line(stream, line, 8, truncated) == BoundedLineRead::line &&
+                    !truncated && line == "after",
+                "bounded line reader must recover cleanly at the next line without trailing newline");
+        require(read_bounded_protocol_line(stream, line, 8, truncated) == BoundedLineRead::eof,
+                "bounded line reader must report eof once stream is exhausted");
+
+        require(equals_ignore_case("Move Overhead", "mOvE oVeRhEaD") &&
+                    !equals_ignore_case("Hash", "Hash2") &&
+                    trim_ascii(" \t\r\nhello world\t \n") == "hello world" &&
+                    trim_ascii("   \t ") == "",
+                "equals_ignore_case / trim_ascii boundary mismatch");
+
+        std::uint64_t u64 = 0;
+        require(parse_uint64("0", u64) && u64 == 0ULL &&
+                    parse_uint64("18446744073709551615", u64) &&
+                    u64 == std::numeric_limits<std::uint64_t>::max(),
+                "parse_uint64 must accept 0 and UINT64_MAX");
+        for (const std::string_view bad : {"", " ", "+1", "-1", "18446744073709551616", "12a"}) {
+            require(!parse_uint64(bad, u64), "parse_uint64 must reject invalid or overflowing text");
+        }
+
+        bool flag = false;
+        require(parse_boolean("TrUe", flag) && flag &&
+                    parse_boolean("fAlSe", flag) && !flag &&
+                    !parse_boolean("1", flag) && !parse_boolean("", flag),
+                "parse_boolean must accept case-insensitive true/false only");
+
+        std::uint32_t seed = 0;
+        require(parse_random_seed("0", seed) && seed == 0U &&
+                    parse_random_seed("2147483647", seed) && seed == 2147483647U &&
+                    !parse_random_seed("2147483648", seed) && !parse_random_seed("-1", seed),
+                "parse_random_seed must enforce [0, 2147483647]");
+
+        const koi::GameState start = koi::GameState::startpos();
+        const auto black_move_10 =
+            koi::GameState::from_fen("4k3/8/8/8/8/8/8/4K3 b - - 0 10");
+        require(root_ply(start) == 0U && black_move_10.has_value() &&
+                    root_ply(*black_move_10) == 19U,
+                "root_ply must map (fullmove, side_to_move) cleanly");
+
+        const std::vector<koi::Move> mixed_pv{
+            *koi::Move::parse_uci("e2e4"),
+            *koi::Move::parse_uci("e7e5"),
+            *koi::Move::parse_uci("e1e8"), // illegal jump stops prefix
+            *koi::Move::parse_uci("g1f3"),
+        };
+        const std::vector<koi::Move> prefix = legal_pv_prefix(start, mixed_pv);
+        require(prefix.size() == 2 && prefix[0].uci() == "e2e4" && prefix[1].uci() == "e7e5",
+                "legal_pv_prefix must truncate cleanly at the first illegal move");
     }
 }
 
