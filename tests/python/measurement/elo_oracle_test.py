@@ -673,6 +673,22 @@ class EloOracleExtractionTests(unittest.TestCase):
                 engine.start()
             self.assertIsNone(engine.process)
 
+    def test_rejects_directory_output_and_in_place_pgn_overwrite_upfront(self):
+        with tempfile.TemporaryDirectory(prefix="koi oracle outguard ") as temporary_directory:
+            tmp = Path(temporary_directory)
+            pgn_path = tmp / "fixture.pgn"
+            original = '[Result "*"]\n\n1. e4 *\n'
+            pgn_path.write_text(original, encoding="utf-8")
+            out_dir = tmp / "out-dir"
+            out_dir.mkdir()
+
+            with self.assertRaisesRegex(elo_oracle.OracleError, "output path is a directory"):
+                elo_oracle.main(["--pgn", str(pgn_path), "--extract-only", "--output", str(out_dir)])
+
+            with self.assertRaisesRegex(elo_oracle.OracleError, "must not overwrite PGN input"):
+                elo_oracle.main(["--pgn", str(pgn_path), "--extract-only", "--output", str(pgn_path)])
+            self.assertEqual(pgn_path.read_text(encoding="utf-8"), original)
+
 
 if __name__ == "__main__":
     unittest.main()

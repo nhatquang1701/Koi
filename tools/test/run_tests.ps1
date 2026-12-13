@@ -46,7 +46,7 @@ function Resolve-CommandPath {
     return $command.Source
 }
 
-$cmake = Resolve-CommandPath $CMakePath
+$cmake = if (-not $NoBuild) { Resolve-CommandPath $CMakePath } else { $null }
 $ctest = Resolve-CommandPath $CTestPath
 
 if ($Parallel -le 0) {
@@ -55,8 +55,8 @@ if ($Parallel -le 0) {
 
 $isWindowsHost = $env:OS -eq 'Windows_NT'
 
-if (-not (Test-Path -LiteralPath $BuildDirectory)) {
-    throw "Build directory '$BuildDirectory' does not exist. Configure the tree first (see tests/README.md)."
+if (-not (Test-Path -LiteralPath $BuildDirectory -PathType Container)) {
+    throw "Build directory '$BuildDirectory' does not exist or is not a directory. Configure the tree first (see tests/README.md)."
 }
 
 $runnerStartedUtc = [DateTime]::UtcNow
@@ -84,6 +84,9 @@ if (-not $OutputDirectory) {
     $OutputDirectory = Join-Path "artifacts/verification/test-suite-hardening" "run-$stamp"
 }
 $OutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
+if (Test-Path -LiteralPath $OutputDirectory -PathType Leaf) {
+    throw "Output directory '$OutputDirectory' points to an existing file."
+}
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 
 $arguments = @("--test-dir", $BuildDirectory, "-C", $Configuration, "--progress", "--output-on-failure", "-j", "$Parallel")
@@ -117,22 +120,28 @@ if (-not $NoJUnit) {
 $ctestStartedUtc = [DateTime]::UtcNow
 $lastEtaReportUtc = $ctestStartedUtc
 Write-Host "[2/3] ctest: $ctest $($arguments -join ' ')"
-& $ctest @arguments | ForEach-Object {
-    $_
-    if ($_ -match '^\s*(?<done>[0-9]+)/(?<total>[0-9]+)\s+Test\s+#') {
-        $doneCount = [int]$Matches['done']
-        $totalCount = [int]$Matches['total']
-        $now = [DateTime]::UtcNow
-        if ($doneCount -eq $totalCount -or (($now - $lastEtaReportUtc).TotalSeconds -ge 10.0)) {
-            $lastEtaReportUtc = $now
-            $ctestEta = Get-LinearEta -Completed $doneCount -Total $totalCount `
-                -ElapsedSeconds ($now - $ctestStartedUtc).TotalSeconds
-            Write-Host ("[ctest {0}/{1}] elapsed {2} | eta {3}" -f `
-                $doneCount, $totalCount, $ctestEta.elapsed_text, $ctestEta.eta_text)
+$previousErrorAction = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    & $ctest @arguments | ForEach-Object {
+        $_
+        if ($_ -match '^\s*(?<done>[0-9]+)/(?<total>[0-9]+)\s+Test\s+#') {
+            $doneCount = [int]$Matches['done']
+            $totalCount = [int]$Matches['total']
+            $now = [DateTime]::UtcNow
+            if ($doneCount -eq $totalCount -or (($now - $lastEtaReportUtc).TotalSeconds -ge 10.0)) {
+                $lastEtaReportUtc = $now
+                $ctestEta = Get-LinearEta -Completed $doneCount -Total $totalCount `
+                    -ElapsedSeconds ($now - $ctestStartedUtc).TotalSeconds
+                Write-Host ("[ctest {0}/{1}] elapsed {2} | eta {3}" -f `
+                    $doneCount, $totalCount, $ctestEta.elapsed_text, $ctestEta.eta_text)
+            }
         }
     }
+    $exitCode = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $previousErrorAction
 }
-$exitCode = $LASTEXITCODE
 
 $lastTestLog = Join-Path $BuildDirectory "Testing/Temporary/LastTest.log"
 if (Test-Path -LiteralPath $lastTestLog) {

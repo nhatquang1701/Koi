@@ -37,8 +37,8 @@ $includeLabels = @(
 if (-not $TestRegex -and $includeLabels.Count -eq 0) {
     throw "Provide -TestRegex and/or -Label to select the subset."
 }
-if (-not (Test-Path -LiteralPath $BuildDirectory)) {
-    throw "Build directory '$BuildDirectory' does not exist."
+if (-not (Test-Path -LiteralPath $BuildDirectory -PathType Container)) {
+    throw "Build directory '$BuildDirectory' does not exist or is not a directory."
 }
 
 if (-not $OutputDirectory) {
@@ -46,6 +46,9 @@ if (-not $OutputDirectory) {
     $OutputDirectory = Join-Path "artifacts/verification/test-suite-hardening" "flake-probe-$stamp"
 }
 $OutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
+if (Test-Path -LiteralPath $OutputDirectory -PathType Leaf) {
+    throw "Output directory '$OutputDirectory' points to an existing file."
+}
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 
 $hadPreviousFilter = Test-Path Env:\KOI_TEST_FILTER

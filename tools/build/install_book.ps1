@@ -29,6 +29,8 @@ $BookDownloadUri = "$BookSourceRepository/releases/download/$BookReleaseTag/$Boo
 $BookLicense = 'CC0 1.0 Universal'
 if ([string]::IsNullOrWhiteSpace($ExpectedSha256)) {
     $ExpectedSha256 = '56abc70e5291b4338356009d380e565fd85eab8067f6bf34927b5807ff231370'
+} elseif ($ExpectedSha256 -notmatch '^[0-9a-fA-F]{64}$') {
+    throw "ExpectedSha256 must be a 64-character hexadecimal SHA-256 digest: $ExpectedSha256"
 }
 $DestinationName = 'book.bin'
 
@@ -193,9 +195,22 @@ try {
     $temporaryDownloadPath = New-TemporaryDownloadPath -Directory $engineDirectoryItem.FullName
 
     if (-not [string]::IsNullOrWhiteSpace($SourceFile)) {
+        try {
+            $sourceItem = Get-Item -LiteralPath $SourceFile -Force -ErrorAction Stop
+        }
+        catch {
+            throw "Unable to read the supplied local book source: $SourceFile"
+        }
+        if ($sourceItem.PSProvider.Name -ne 'FileSystem' -or $sourceItem.PSIsContainer -or
+            -not ($sourceItem -is [System.IO.FileInfo])) {
+            throw "SourceFile must be a regular filesystem file: $SourceFile"
+        }
+        if (Test-ReparsePoint -Item $sourceItem) {
+            throw "SourceFile must not be a symbolic link or reparse point: $SourceFile"
+        }
         Write-InstallerMessage "Installing the supplied local asset instead of downloading $BookAssetName."
         try {
-            Copy-Item -LiteralPath $SourceFile -Destination $temporaryDownloadPath -Force -ErrorAction Stop
+            Copy-Item -LiteralPath $sourceItem.FullName -Destination $temporaryDownloadPath -Force -ErrorAction Stop
         }
         catch {
             throw "Unable to read the supplied local book source: $($_.Exception.Message)"

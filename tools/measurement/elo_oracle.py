@@ -16,6 +16,7 @@ import queue
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Sequence
@@ -1293,15 +1294,49 @@ def _resolve_koi_env(
     return None
 
 
+def _same_path(left: Path, right: Path) -> bool:
+    return os.path.normcase(str(left.expanduser().resolve())) == os.path.normcase(
+        str(right.expanduser().resolve())
+    )
+
+
+def _validate_output_path(
+    path: Path, protected_inputs: Sequence[tuple[str, Path | None]]
+) -> Path:
+    resolved = path.expanduser().resolve()
+    if resolved.exists() and resolved.is_dir():
+        raise OracleError(f"Report output path is a directory: '{resolved}'.")
+    for label, input_path in protected_inputs:
+        if input_path is not None and _same_path(resolved, input_path):
+            raise OracleError(f"Report output path must not overwrite {label}: '{resolved}'.")
+    return resolved
+
+
 def _write_json(path: Path, report: dict[str, Any]) -> None:
+    payload = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+    tmp_path: Path | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(report, indent=2, ensure_ascii=False) + "\n",
+        with tempfile.NamedTemporaryFile(
+            mode="w",
             encoding="utf-8",
-        )
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(payload)
+        os.replace(tmp_path, path)
+        tmp_path = None
     except OSError as error:
         raise OracleError(f"Unable to write report '{path}': {error}") from error
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1310,11 +1345,19 @@ def main(argv: list[str] | None = None) -> int:
         raise OracleError("--extract-only and --book-audit cannot be combined")
 
     pgn_path = _resolve_file(args.pgn, "PGN", "--pgn <game.pgn>")
+    output_path = _validate_output_path(
+        args.output or default_report_path(),
+        [
+            ("PGN input", pgn_path),
+            ("Koi executable", args.koi),
+            ("Stockfish executable", args.stockfish),
+            ("book file", args.book),
+            ("NNUE file", args.koi_eval_file),
+        ],
+    )
     pgn_text, pgn_bytes = _read_pgn(pgn_path)
     pgn_sha256 = hashlib.sha256(pgn_bytes).hexdigest()
     games = extract_games(pgn_text)
-
-    output_path = args.output or default_report_path()
 
     if args.extract_only:
         report = build_extraction_report(

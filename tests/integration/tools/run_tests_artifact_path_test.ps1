@@ -118,6 +118,45 @@ try {
     if ((Get-Content -LiteralPath $junitPath -Raw) -notmatch '<testsuites') {
         throw 'The JUnit output is missing its XML document.'
     }
+
+    # -NoBuild must not require CMake to exist, and file paths must be rejected for BuildDirectory/OutputDirectory.
+    $dummyFile = Join-Path $temporaryRoot 'not-a-directory.txt'
+    [System.IO.File]::WriteAllText($dummyFile, 'x')
+    $noCmakeFailed = $false
+    Push-Location $repositoryRoot
+    try {
+        & $RunTestsPath `
+            -BuildDirectory $temporaryBuild -Configuration Release -NoBuild `
+            -Parallel 1 -RepeatUntilPass 1 -CMakePath 'nonexistent-cmake-binary-for-nobuild-check' `
+            -CTestPath $fakeCTestPath -OutputDirectory $relativeOutput | Out-Null
+    } catch {
+        $noCmakeFailed = $true
+    } finally {
+        Pop-Location
+    }
+    if ($noCmakeFailed) {
+        throw 'run_tests.ps1 -NoBuild must not require CMake to be on PATH.'
+    }
+
+    $fileBuildFailed = $false
+    try {
+        & $RunTestsPath -BuildDirectory $dummyFile -NoBuild -CTestPath $fakeCTestPath -OutputDirectory $relativeOutput | Out-Null
+    } catch {
+        $fileBuildFailed = $true
+    }
+    if (-not $fileBuildFailed) {
+        throw 'run_tests.ps1 must reject a regular file passed as -BuildDirectory.'
+    }
+
+    $fileOutFailed = $false
+    try {
+        & $RunTestsPath -BuildDirectory $temporaryBuild -NoBuild -CTestPath $fakeCTestPath -OutputDirectory $dummyFile | Out-Null
+    } catch {
+        $fileOutFailed = $true
+    }
+    if (-not $fileOutFailed) {
+        throw 'run_tests.ps1 must reject an existing file passed as -OutputDirectory.'
+    }
     Write-Output 'run_tests.ps1 preserves JUnit and LastTest.log in the selected output directory.'
 } finally {
     $repositoryBuild = Join-Path $repositoryRoot 'build'

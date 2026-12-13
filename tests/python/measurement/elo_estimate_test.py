@@ -697,6 +697,25 @@ class EloEstimateTests(unittest.TestCase):
                     prior_elo=1500,
                 )
 
+    def test_validate_arguments_rejects_directory_output_and_input_overwrite(self):
+        with external_temp_directory(prefix="koi elo outguard ") as directory:
+            paths = make_paths(directory)
+            manifest_path = write_anchor_manifest(directory, paths)
+            out_dir = directory / "out-dir"
+            out_dir.mkdir()
+
+            args_dir = elo_estimate._build_parser().parse_args(
+                requested_args(paths, manifest_path, out_dir, "--dry-run")
+            )
+            with self.assertRaisesRegex(elo_estimate.EloEstimateError, "output path is a directory"):
+                elo_estimate._validate_arguments(args_dir)
+
+            args_overwrite = elo_estimate._build_parser().parse_args(
+                requested_args(paths, manifest_path, paths["openings"], "--dry-run")
+            )
+            with self.assertRaisesRegex(elo_estimate.EloEstimateError, "must not overwrite opening corpus"):
+                elo_estimate._validate_arguments(args_overwrite)
+
 
 if __name__ == "__main__":
     unittest.main()

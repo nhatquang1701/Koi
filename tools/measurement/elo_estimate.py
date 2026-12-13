@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -1139,6 +1140,30 @@ def _utc_timestamp() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+def _write_text_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(text)
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def _output_is_external(path: Path) -> Path:
     resolved = _canonical(path)
     root = Path(__file__).resolve().parents[2]
@@ -1277,6 +1302,22 @@ def _validate_arguments(args: argparse.Namespace) -> ValidatedRunConfig:
     if evaluator is not None:
         options["EvalFile"] = str(evaluator.path)
     output = _output_is_external(args.output)
+    if output.exists() and output.is_dir():
+        raise EloEstimateError(f"output path is a directory: {output}")
+    protected_inputs = (
+        ("Koi executable", koi),
+        ("replay executable", replay),
+        ("Stockfish executable", stockfish),
+        ("opening corpus", openings_path),
+        ("anchor manifest", manifest.path),
+        ("book file", book),
+        ("Koi EvalFile", evaluator.path if evaluator is not None else None),
+        ("Koi options JSON", options_json.path if options_json is not None else None),
+        ("schedule import", args.schedule_import),
+    )
+    for label, input_path in protected_inputs:
+        if input_path is not None and _same_path(output, input_path):
+            raise EloEstimateError(f"output path must not overwrite {label}: {output}")
     return ValidatedRunConfig(
         koi=koi,
         replay=replay,
@@ -1530,8 +1571,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         resolved = _resolve_schedule(args, config)
         outcome = _execute_schedule(args, config, resolved)
         report = _build_report_payload(args, config, resolved, outcome)
-        config.output.parent.mkdir(parents=True, exist_ok=True)
-        config.output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        _write_text_atomic(config.output, json.dumps(report, indent=2, sort_keys=True) + "\n")
         print(f"report {config.output}")
         return 0
     except (EloEstimateError, OSError, json.JSONDecodeError) as error:

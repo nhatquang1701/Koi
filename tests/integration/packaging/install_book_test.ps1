@@ -173,6 +173,30 @@ if (Test-Path -LiteralPath $installerPath -PathType Leaf) {
             $missingSourceFailed = $true
         }
         Assert-True $missingSourceFailed 'A missing SourceFile must fail closed.'
+
+        $dirSourceFailed = $false
+        $dirSourceOutput = ''
+        try {
+            & $installerPath -EnginePath $emptyEngine -SourceFile $emptyRoot -ExpectedSha256 $fixtureHash | Out-Null
+        }
+        catch {
+            $dirSourceFailed = $true
+            $dirSourceOutput = ($_ | Out-String)
+        }
+        Assert-True $dirSourceFailed 'A directory SourceFile must fail closed.'
+        Assert-Contains $dirSourceOutput 'regular filesystem file' 'Directory SourceFile error must be explicit.'
+
+        $badFormatShaFailed = $false
+        $badFormatShaOutput = ''
+        try {
+            & $installerPath -EnginePath $emptyEngine -SourceFile $fixturePath -ExpectedSha256 'not-a-sha256' | Out-Null
+        }
+        catch {
+            $badFormatShaFailed = $true
+            $badFormatShaOutput = ($_ | Out-String)
+        }
+        Assert-True $badFormatShaFailed 'A malformed ExpectedSha256 must fail closed.'
+        Assert-Contains $badFormatShaOutput '64-character hexadecimal' 'Malformed ExpectedSha256 error must identify the format.'
     }
     finally {
         if (Test-Path -LiteralPath $tempRoot) {
