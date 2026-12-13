@@ -13,6 +13,7 @@
 
 #include "koi/detail/cli_flag.hpp"
 #include "koi/detail/env_var.hpp"
+#include "koi/detail/path_utf8.hpp"
 #include "koi/detail/static_exchange.hpp"
 #include "koi/detail/uci_support.hpp"
 #include "koi/executable_path.hpp"
@@ -28,10 +29,8 @@ namespace koi::cli {
 
 namespace {
 
-std::string path_to_utf8(const std::filesystem::path& path) {
-    const std::u8string utf8 = path.u8string();
-    return std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size());
-}
+using detail::display_filename;
+using detail::path_to_utf8;
 
 void write_engine_json(int argc, char* argv[], std::string_view version,
                        std::size_t threads, std::size_t hash_mb) {
@@ -556,9 +555,7 @@ void restore_deferred_subcommand_env(CliOptions& out, const std::size_t max_benc
                   << loaded.error().message << ").\n";
         return 2;
     }
-    const std::string display_name = target_path.filename().empty()
-        ? path_to_utf8(target_path)
-        : path_to_utf8(target_path.filename());
+    const std::string display_name = display_filename(target_path);
     std::cout << detail::format_nnue_info(display_name, *loaded) << std::flush;
     return 0;
 }

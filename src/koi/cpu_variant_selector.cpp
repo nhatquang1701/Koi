@@ -20,6 +20,7 @@
 
 #include "koi/cpu_features.hpp"
 #include "koi/detail/env_var.hpp"
+#include "koi/detail/path_utf8.hpp"
 #include "koi/executable_path.hpp"
 
 namespace koi {
@@ -109,8 +110,7 @@ std::optional<int> launch_variant(const std::filesystem::path& directory, CpuVar
                 (void)::SetConsoleCtrlHandler(nullptr, FALSE);
             }
             if (explicit_choice) {
-                const std::u8string utf8_path = child_path.u8string();
-                const std::string display_path(utf8_path.begin(), utf8_path.end());
+                const std::string display_path = detail::path_to_utf8(child_path);
                 std::fprintf(stderr, "koi: could not start %s (error %lu).\n",
                              display_path.c_str(), static_cast<unsigned long>(error));
             }
