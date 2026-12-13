@@ -509,11 +509,31 @@ void restore_deferred_subcommand_env(CliOptions& out, const std::size_t max_benc
     }
 }
 
+[[nodiscard]] constexpr std::size_t count_one_shot_subcommands(
+    const CliOptions& out) noexcept {
+    return static_cast<std::size_t>(out.bench_depth.has_value()) +
+        static_cast<std::size_t>(out.speedtest) +
+        static_cast<std::size_t>(out.compiler) +
+        static_cast<std::size_t>(out.nnue_info) +
+        static_cast<std::size_t>(out.display) +
+        static_cast<std::size_t>(out.fen) +
+        static_cast<std::size_t>(out.epd) +
+        static_cast<std::size_t>(out.key) +
+        static_cast<std::size_t>(out.moves) +
+        static_cast<std::size_t>(out.history) +
+        static_cast<std::size_t>(out.pgn) +
+        static_cast<std::size_t>(out.flip) +
+        static_cast<std::size_t>(out.book) +
+        static_cast<std::size_t>(out.tb) +
+        static_cast<std::size_t>(out.see_move.has_value()) +
+        static_cast<std::size_t>(out.eval) +
+        static_cast<std::size_t>(out.options) +
+        static_cast<std::size_t>(out.perft_depth.has_value()) +
+        static_cast<std::size_t>(out.perft_suite);
+}
+
 [[nodiscard]] constexpr bool has_one_shot_subcommand(const CliOptions& out) noexcept {
-    return out.bench_depth.has_value() || out.speedtest || out.compiler || out.nnue_info ||
-        out.display || out.fen || out.epd || out.key || out.moves || out.history || out.pgn ||
-        out.flip || out.book || out.tb || out.see_move.has_value() || out.eval || out.options ||
-        out.perft_depth.has_value() || out.perft_suite;
+    return count_one_shot_subcommands(out) != 0;
 }
 
 [[nodiscard]] int run_nnue_info_command(const CliOptions& options, int argc, char* argv[]) {
@@ -894,6 +914,10 @@ struct CliArgResult {
     restore_env_bounded_uint(out.initial_hash_mb, "KOI_CLI_HASH", 1ULL, kMaximumBenchHashMb);
     restore_env_bounded_uint(out.initial_threads, "KOI_CLI_THREADS", 1ULL, max_bench_threads);
     if (state.emit_engine_json) {
+        if (has_one_shot_subcommand(out) || !out.commands.empty()) {
+            std::cerr << "koi: --engine-json cannot be combined with subcommands or --cmd.\n";
+            return 2;
+        }
         write_engine_json(argc, argv, version, out.initial_threads.value_or(1),
                           out.initial_hash_mb.value_or(512));
         return 0;
@@ -920,6 +944,10 @@ struct CliArgResult {
         }
     }
     restore_deferred_subcommand_env(out, max_bench_threads);
+    if (count_one_shot_subcommands(out) > 1) {
+        std::cerr << "koi: multiple one-shot subcommands cannot be combined.\n";
+        return 2;
+    }
     if (!out.commands.empty() && has_one_shot_subcommand(out)) {
         std::cerr << "koi: --cmd cannot be combined with one-shot subcommands.\n";
         return 2;

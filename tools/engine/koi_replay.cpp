@@ -67,21 +67,29 @@ int main(int argument_count, char* arguments[]) {
     if (argument_count < 2) {
         return usage();
     }
-    const std::string_view first(arguments[1]);
-    if (first == "-h" || first == "--help") {
-        std::cout << kUsage;
-        return 0;
-    }
-    if (first == "-v" || first == "--version") {
-        std::cout << "koi-replay " << KOI_ENGINE_BUILD_VERSION << " (" << KOI_ENGINE_BUILD_COMMIT << ")\n";
-        return 0;
-    }
 
     bool emit_pgn = false;
     int arg_start = 1;
-    if (arg_start < argument_count && std::string_view(arguments[arg_start]) == "--pgn") {
-        emit_pgn = true;
-        ++arg_start;
+    while (arg_start < argument_count) {
+        const std::string_view token(arguments[arg_start]);
+        if (token == "-h" || token == "--help") {
+            std::cout << kUsage;
+            return 0;
+        }
+        if (token == "-v" || token == "--version") {
+            std::cout << "koi-replay " << KOI_ENGINE_BUILD_VERSION << " (" << KOI_ENGINE_BUILD_COMMIT << ")\n";
+            return 0;
+        }
+        if (token == "--pgn") {
+            emit_pgn = true;
+            ++arg_start;
+            continue;
+        }
+        if (token.starts_with('-')) {
+            std::cerr << "koi-replay: unknown option '" << token << "'\n" << kUsage;
+            return 2;
+        }
+        break;
     }
     if (arg_start >= argument_count) {
         return usage();

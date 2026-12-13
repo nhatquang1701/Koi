@@ -224,9 +224,24 @@ void test_cli_flags_and_invalid_fen_rejection() {
     koi::test::require(help.find("usage: koi-replay") != std::string::npos,
                        "koi-replay --help must print usage text");
 
+    const std::string pgn_help = run_replay_raw(replay_path, "--pgn --help");
+    koi::test::require(pgn_help.find("usage: koi-replay") != std::string::npos,
+                       "koi-replay --pgn --help must print usage text");
+
     const std::string version = run_replay_raw(replay_path, "--version");
     koi::test::require(version.find("koi-replay ") != std::string::npos,
                        "koi-replay --version must print version banner");
+
+    const std::string pgn_version = run_replay_raw(replay_path, "--pgn --version");
+    koi::test::require(pgn_version.find("koi-replay ") != std::string::npos,
+                       "koi-replay --pgn --version must print version banner");
+
+    if (run_replay_exit_code(replay_path, "--bogus --help") == 0) {
+        throw std::runtime_error("koi-replay must reject unknown flags before --help");
+    }
+    if (run_replay_exit_code(replay_path, "--bogus startpos") == 0) {
+        throw std::runtime_error("koi-replay must reject unknown flags before startpos");
+    }
 
     if (run_replay_exit_code(replay_path, "fen \"8/8/8/8/8/8/8/8 w - - 0 1\"") == 0) {
         throw std::runtime_error("koi-replay must exit non-zero on a kingless invalid FEN");

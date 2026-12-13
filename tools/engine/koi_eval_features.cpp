@@ -274,6 +274,13 @@ int main(int argc, char** argv) {
             std::cerr << "koi-eval-features: --input and --output must refer to different files\n";
             return 2;
         }
+        status_error.clear();
+        if (!config.nnue_path.empty() &&
+            std::filesystem::equivalent(koi::detail::path_from_utf8(config.nnue_path), output_fs,
+                                        status_error) && !status_error) {
+            std::cerr << "koi-eval-features: --output must not overwrite --nnue in place\n";
+            return 2;
+        }
         file_output.open(output_fs, std::ios::trunc);
         if (!file_output) {
             std::cerr << "koi-eval-features: cannot write " << config.output_path << '\n';

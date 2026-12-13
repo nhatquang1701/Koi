@@ -1528,6 +1528,80 @@ class CliSubcommandsTest(unittest.TestCase):
             self.assertEqual(dir_out.returncode, 2, dir_out.stdout)
             self.assertIn("is a directory", dir_out.stderr)
 
+            net_path = pathlib.Path(tmpdir) / "protect.nnue"
+            gen = subprocess.run(
+                [str(nnue_fixture_exe), "--arch", "v4", "--output", str(net_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(gen.returncode, 0, gen.stderr)
+            before_bytes = net_path.read_bytes()
+            in_place = subprocess.run(
+                [str(eval_features_exe), "--nnue", str(net_path), "--output", str(net_path)],
+                input="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1\n",
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(in_place.returncode, 2, in_place.stdout)
+            self.assertIn("must not overwrite --nnue in place", in_place.stderr)
+            self.assertEqual(net_path.read_bytes(), before_bytes)
+
+    def test_cli_subcommand_conflict_and_tool_help_ordering(self) -> None:
+        bench_exe = _resolve_tool("KOI_BENCH_EXE", "koi-bench", self.engine)
+        replay_exe = _resolve_tool("KOI_REPLAY_EXE", "koi-replay", self.engine)
+
+        for conflicting_args, expected_err in (
+            (["bench", "4", "16", "1", "perft", "1"], "multiple one-shot subcommands cannot be combined"),
+            (["options", "bench", "4"], "multiple one-shot subcommands cannot be combined"),
+            (["compiler", "options"], "multiple one-shot subcommands cannot be combined"),
+            (["--engine-json", "bench", "4"], "--engine-json cannot be combined"),
+            (["--engine-json", "-c", "uci"], "--engine-json cannot be combined"),
+        ):
+            with self.subTest(conflicting_args=conflicting_args):
+                proc = self._run(conflicting_args, disable_nnue=True)
+                self.assertEqual(proc.returncode, 2, proc.stdout)
+                self.assertIn(expected_err, proc.stderr)
+
+        for bad_bench_args in (["--bogus", "--help"], ["--nnue", "--help"]):
+            with self.subTest(bad_bench_args=bad_bench_args):
+                proc = subprocess.run(
+                    [str(bench_exe), *bad_bench_args],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=15,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 2, proc.stdout)
+
+        replay_help = subprocess.run(
+            [str(replay_exe), "--pgn", "--help"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(replay_help.returncode, 0, replay_help.stderr)
+        self.assertIn("usage: koi-replay", replay_help.stdout)
+
+        replay_bad = subprocess.run(
+            [str(replay_exe), "--bogus", "--help"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(replay_bad.returncode, 2, replay_bad.stdout)
+        self.assertIn("unknown option", replay_bad.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -236,10 +236,22 @@ bool validate_config_combinations(const BenchmarkConfig& config) {
     return true;
 }
 
-std::optional<BenchmarkConfig> parse_arguments(int argc, char** argv) {
+struct BenchCliParseResult {
+    std::optional<BenchmarkConfig> config;
+    bool help_requested = false;
+    bool version_requested = false;
+};
+
+BenchCliParseResult parse_arguments(int argc, char** argv) {
     BenchmarkConfig config;
     for (int index = 1; index < argc; ++index) {
         const std::string_view argument(argv[index]);
+        if (argument == "-h" || argument == "--help") {
+            return {std::nullopt, true, false};
+        }
+        if (argument == "-v" || argument == "--version") {
+            return {std::nullopt, false, true};
+        }
         if (argument == "--timed") {
             config.timed = true;
             continue;
@@ -261,16 +273,18 @@ std::optional<BenchmarkConfig> parse_arguments(int argc, char** argv) {
             continue;
         }
         if (path_status == FlagParseStatus::invalid) {
-            return std::nullopt;
+            return {};
         }
         const FlagParseStatus num_status = apply_numeric_flag(argument, index, argc, argv, config);
         if (num_status == FlagParseStatus::applied) {
             continue;
         }
-        return std::nullopt;
+        return {};
     }
-    return validate_config_combinations(config) ? std::optional<BenchmarkConfig>(config)
-                                                : std::nullopt;
+    if (!validate_config_combinations(config)) {
+        return {};
+    }
+    return {std::optional<BenchmarkConfig>(std::move(config)), false, false};
 }
 
 std::vector<BenchPosition> load_suite_positions(const bool optional) {
@@ -948,18 +962,16 @@ koi::EvaluatorSelection create_bench_evaluator(BenchmarkConfig& config) {
 } // namespace
 
 int main(int argc, char** argv) {
-    for (int index = 1; index < argc; ++index) {
-        const std::string_view argument(argv[index]);
-        if (argument == "-h" || argument == "--help") {
-            std::cout << kBenchUsage;
-            return 0;
-        }
-        if (argument == "-v" || argument == "--version") {
-            std::cout << "koi-bench " << KOI_ENGINE_BUILD_VERSION << " (" << KOI_ENGINE_BUILD_COMMIT << ")\n";
-            return 0;
-        }
+    BenchCliParseResult parsed = parse_arguments(argc, argv);
+    if (parsed.help_requested) {
+        std::cout << kBenchUsage;
+        return 0;
     }
-    auto config = parse_arguments(argc, argv);
+    if (parsed.version_requested) {
+        std::cout << "koi-bench " << KOI_ENGINE_BUILD_VERSION << " (" << KOI_ENGINE_BUILD_COMMIT << ")\n";
+        return 0;
+    }
+    auto& config = parsed.config;
     if (!config.has_value()) {
         std::cerr << kBenchUsage;
         return 2;
