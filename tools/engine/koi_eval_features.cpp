@@ -8,6 +8,8 @@
 // static evaluation for the same perspective. The FEN field never contains a
 // comma, so the output is plain CSV with the FEN first.
 
+#include "atomic_output.hpp"
+
 #include "koi/classical_evaluator.hpp"
 #include "koi/detail/cli_flag.hpp"
 #include "koi/detail/path_utf8.hpp"
@@ -15,7 +17,6 @@
 #include "koi/game_state.hpp"
 #include "koi/nnue.hpp"
 
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -289,44 +290,25 @@ int main(int argc, char** argv) {
         return stream_evaluated_csv(config, *selection->evaluator, input, std::cout);
     }
 
-    const std::filesystem::path parent = output_fs.parent_path();
-    if (!parent.empty()) {
-        std::error_code dir_error;
-        std::filesystem::create_directories(parent, dir_error);
-        if (dir_error) {
-            std::cerr << "koi-eval-features: cannot write " << config.output_path << '\n';
-            return 2;
-        }
+    int stream_status = 0;
+    const auto write_status = koi::tool_io::write_binary_file_atomically(
+        output_fs, [&](std::ofstream& file_output) {
+            stream_status =
+                stream_evaluated_csv(config, *selection->evaluator, input, file_output);
+            return stream_status == 0;
+        });
+    if (write_status == koi::tool_io::AtomicWriteStatus::open_failed) {
+        std::cerr << "koi-eval-features: cannot write " << config.output_path << '\n';
+        return 2;
     }
-    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    std::filesystem::path temp_path = output_fs;
-    temp_path += ".tmp.";
-    temp_path += std::to_string(stamp);
-
-    int status = 0;
-    {
-        std::ofstream file_output(temp_path, std::ios::binary | std::ios::trunc);
-        if (!file_output) {
-            std::cerr << "koi-eval-features: cannot write " << config.output_path << '\n';
-            return 2;
+    if (write_status == koi::tool_io::AtomicWriteStatus::write_failed) {
+        if (stream_status != 0) {
+            return stream_status;
         }
-        status = stream_evaluated_csv(config, *selection->evaluator, input, file_output);
-        file_output.close();
-        if (status != 0 || !file_output) {
-            std::error_code cleanup_error;
-            std::filesystem::remove(temp_path, cleanup_error);
-            if (status == 0) {
-                std::cerr << "koi-eval-features: failed writing CSV output\n";
-                status = 1;
-            }
-            return status;
-        }
+        std::cerr << "koi-eval-features: failed writing CSV output\n";
+        return 1;
     }
-    std::error_code rename_error;
-    std::filesystem::rename(temp_path, output_fs, rename_error);
-    if (rename_error) {
-        std::error_code cleanup_error;
-        std::filesystem::remove(temp_path, cleanup_error);
+    if (write_status == koi::tool_io::AtomicWriteStatus::rename_failed) {
         std::cerr << "koi-eval-features: cannot write " << config.output_path << '\n';
         return 1;
     }

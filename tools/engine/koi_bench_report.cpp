@@ -1,7 +1,8 @@
 #include "koi_bench_report.hpp"
 
+#include "atomic_output.hpp"
+
 #include <algorithm>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -261,39 +262,13 @@ template <typename Writer>
 void write_report_atomically(const std::string& path, const char* open_error,
                              const char* write_error, Writer&& writer) {
     const std::filesystem::path destination = koi::detail::path_from_utf8(path);
-    std::error_code ec;
-    const std::filesystem::path parent = destination.parent_path();
-    if (!parent.empty()) {
-        std::filesystem::create_directories(parent, ec);
-        if (ec) {
-            throw std::runtime_error(open_error);
-        }
+    const auto status = koi::tool_io::write_binary_file_atomically(
+        destination, [&](std::ofstream& output) { writer(output); });
+    if (status == koi::tool_io::AtomicWriteStatus::open_failed) {
+        throw std::runtime_error(open_error);
     }
-    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    std::filesystem::path temp_path = destination;
-    temp_path += ".tmp.";
-    temp_path += std::to_string(stamp);
-
-    try {
-        {
-            std::ofstream output(temp_path, std::ios::binary | std::ios::trunc);
-            if (!output) {
-                throw std::runtime_error(open_error);
-            }
-            writer(output);
-            output.flush();
-            if (!output) {
-                throw std::runtime_error(write_error);
-            }
-        }
-        std::filesystem::rename(temp_path, destination, ec);
-        if (ec) {
-            throw std::runtime_error(write_error);
-        }
-    } catch (...) {
-        std::error_code cleanup_ec;
-        std::filesystem::remove(temp_path, cleanup_ec);
-        throw;
+    if (status != koi::tool_io::AtomicWriteStatus::ok) {
+        throw std::runtime_error(write_error);
     }
 }
 
