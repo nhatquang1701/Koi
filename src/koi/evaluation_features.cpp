@@ -176,6 +176,23 @@ constexpr std::size_t kThreatSliderOffset = 768;
 constexpr std::size_t kThreatKingOffset = 1920;
 constexpr std::size_t kThreatSliderStride = 384;
 
+static_assert([]() constexpr -> bool {
+    for (std::size_t sq = 0; sq < 64U; ++sq) {
+        if (perspective_square(sq, Color::white) != sq ||
+            perspective_square(perspective_square(sq, Color::black), Color::black) != sq) {
+            return false;
+        }
+    }
+    return perspective_color(Color::white, Color::white) == kWhite &&
+        perspective_color(Color::black, Color::white) == kBlack &&
+        perspective_color(Color::black, Color::black) == kWhite &&
+        perspective_color(Color::white, Color::black) == kBlack &&
+        kThreatPawnOffset + 6U * 64U == kThreatKnightOffset &&
+        kThreatKnightOffset + 6U * 64U == kThreatSliderOffset &&
+        kThreatSliderOffset + 3U * kThreatSliderStride == kThreatKingOffset &&
+        kThreatKingOffset + 6U * 64U == kNnueThreatPairsBucketFeatureCount;
+}());
+
 // Collects the active threat-pairs-v1 indices for one position under an
 // explicit real-color perspective.  Every attack relation in the position is
 // encoded (either colour attacking the other), expressed in the requested

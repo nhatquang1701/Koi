@@ -49,6 +49,37 @@ NnueError make_error(NnueErrorCode code, std::string message) {
     return units >= minimum && units <= maximum && units % alignment == 0U;
 }
 
+static_assert([]() constexpr -> bool {
+    if (!is_valid_even_hidden_units(kKoiNnueMinimumHiddenUnits) ||
+        !is_valid_even_hidden_units(kKoiNnueMaximumHiddenUnits) ||
+        is_valid_even_hidden_units(kKoiNnueMinimumHiddenUnits - 2U) ||
+        is_valid_even_hidden_units(kKoiNnueMinimumHiddenUnits + 1U) ||
+        is_valid_even_hidden_units(kKoiNnueMaximumHiddenUnits + 2U)) {
+        return false;
+    }
+    if (!is_valid_layer_units(8U, kKoiNnueMinimumL1Units, kKoiNnueMaximumL1Units, 4U) ||
+        !is_valid_layer_units(128U, kKoiNnueMinimumL1Units, kKoiNnueMaximumL1Units, 4U) ||
+        is_valid_layer_units(10U, kKoiNnueMinimumL1Units, kKoiNnueMaximumL1Units, 4U) ||
+        is_valid_layer_units(4U, kKoiNnueMinimumL1Units, kKoiNnueMaximumL1Units, 4U)) {
+        return false;
+    }
+    NnueManifest v14{};
+    v14.version = kKoiNnueHalfkaHm32V14FormatVersion;
+    v14.feature_set = kKoiNnueHalfkaHm32V1FeatureSet;
+    NnueManifest v14_wrong = v14;
+    v14_wrong.feature_set = kKoiNnueHalfkaHmV2FeatureSet;
+    NnueManifest v11{};
+    v11.version = kKoiNnueHalfkaHmV11FormatVersion;
+    v11.feature_set = kKoiNnueHalfkaHmV2FeatureSet;
+    NnueManifest v4{};
+    v4.version = kKoiNnueHalfkaKingBucketV1FormatVersion;
+    v4.feature_set = kKoiNnueHalfkaKingBucketV1FeatureSet;
+    return manifest_feature_set_matches(v14) &&
+        !manifest_feature_set_matches(v14_wrong) &&
+        manifest_feature_set_matches(v11) &&
+        manifest_feature_set_matches(v4);
+}());
+
 [[nodiscard]] std::optional<NnueError> validate_halfka_hm_manifest(const NnueManifest& manifest) {
     const std::uint32_t hidden_units = manifest.layer_sizes[1];
     const bool is_hm32 = is_halfka_hm32_v14(manifest);

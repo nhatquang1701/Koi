@@ -278,4 +278,112 @@ public:
     }
 };
 
+static_assert([]() constexpr -> bool {
+    const Square invalid = Square::from_index(Square::kInvalid);
+    if (EvaluationFeatureExtractor::halfka_king_bucket_for_square(invalid, Color::white) != 0U ||
+        EvaluationFeatureExtractor::halfka_hm_v2_horizontal_mirror(invalid, Color::white) != 0U ||
+        EvaluationFeatureExtractor::halfka_hm_v2_king_bucket_for_square(invalid, Color::white) != 0U ||
+        EvaluationFeatureExtractor::halfka_hm32_v1_king_bucket_for_square(invalid, Color::white) != 0U) {
+        return false;
+    }
+
+    std::uint64_t seen_hm32_slots = 0ULL;
+    for (std::uint8_t idx = 0; idx < 64U; ++idx) {
+        const Square sq = Square::from_index(idx);
+        const Square sq_h = Square::from_index(static_cast<std::uint8_t>(idx ^ 7U));
+        const Square sq_v = Square::from_index(static_cast<std::uint8_t>(idx ^ 56U));
+
+        const std::size_t v4_w =
+            EvaluationFeatureExtractor::halfka_king_bucket_for_square(sq, Color::white);
+        const std::size_t v4_b =
+            EvaluationFeatureExtractor::halfka_king_bucket_for_square(sq_v, Color::black);
+        if (v4_w >= kNnueKingBucketCount || v4_w != v4_b) {
+            return false;
+        }
+
+        const std::size_t hm_w =
+            EvaluationFeatureExtractor::halfka_hm_v2_king_bucket_for_square(sq, Color::white);
+        const std::size_t hm_h =
+            EvaluationFeatureExtractor::halfka_hm_v2_king_bucket_for_square(sq_h, Color::white);
+        const std::size_t hm_b =
+            EvaluationFeatureExtractor::halfka_hm_v2_king_bucket_for_square(sq_v, Color::black);
+        const std::size_t hm_slot =
+            EvaluationFeatureExtractor::halfka_hm_v2_finny_slot_for_square(sq, Color::white);
+        if (hm_w >= kNnueHalfkaHmV2KingBucketCount || hm_w != hm_h || hm_w != hm_b ||
+            hm_slot >= kNnueHalfkaHmV2FinnyBucketCount ||
+            (hm_slot & 1U) != ((idx & 7U) >= 4U ? 1U : 0U)) {
+            return false;
+        }
+
+        const std::size_t hm32_w =
+            EvaluationFeatureExtractor::halfka_hm32_v1_king_bucket_for_square(sq, Color::white);
+        const std::size_t hm32_h =
+            EvaluationFeatureExtractor::halfka_hm32_v1_king_bucket_for_square(sq_h, Color::white);
+        const std::size_t hm32_b =
+            EvaluationFeatureExtractor::halfka_hm32_v1_king_bucket_for_square(sq_v, Color::black);
+        const std::size_t hm32_slot =
+            EvaluationFeatureExtractor::halfka_hm32_v1_finny_slot_for_square(sq, Color::white);
+        if (hm32_w >= kNnueHalfkaHm32V1KingBucketCount || hm32_w != hm32_h || hm32_w != hm32_b ||
+            hm32_slot >= kNnueHalfkaHm32V1FinnyBucketCount) {
+            return false;
+        }
+        seen_hm32_slots |= (std::uint64_t{1} << hm32_slot);
+    }
+    if (seen_hm32_slots != ~std::uint64_t{0}) {
+        return false;
+    }
+
+    // Horizontal mirror and vertical colour-perspective feature-index invariance (v9 & v14).
+    const Square wk = Square::from_index(6U);      // g1 (mirrored side)
+    const Square wk_h = Square::from_index(1U);    // b1 (unmirrored twin)
+    const Square bk = Square::from_index(62U);     // g8 (vertical twin)
+    const Square wp = Square::from_index(28U);     // e4
+    const Square wp_h = Square::from_index(27U);   // d4
+    const Square bp = Square::from_index(36U);     // e5
+    const Piece white_knight{PieceType::knight, Color::white};
+    const Piece black_knight{PieceType::knight, Color::black};
+
+    const std::size_t slot9_w =
+        EvaluationFeatureExtractor::halfka_hm_v2_finny_slot_for_square(wk, Color::white);
+    const std::size_t slot9_h =
+        EvaluationFeatureExtractor::halfka_hm_v2_finny_slot_for_square(wk_h, Color::white);
+    const std::size_t slot9_b =
+        EvaluationFeatureExtractor::halfka_hm_v2_finny_slot_for_square(bk, Color::black);
+    const std::uint16_t f9_w =
+        EvaluationFeatureExtractor::halfka_hm_v2_feature_index(slot9_w, Color::white, white_knight, wp);
+    const std::uint16_t f9_h =
+        EvaluationFeatureExtractor::halfka_hm_v2_feature_index(slot9_h, Color::white, white_knight, wp_h);
+    const std::uint16_t f9_b =
+        EvaluationFeatureExtractor::halfka_hm_v2_feature_index(slot9_b, Color::black, black_knight, bp);
+
+    const std::size_t slot14_w =
+        EvaluationFeatureExtractor::halfka_hm32_v1_finny_slot_for_square(wk, Color::white);
+    const std::size_t slot14_h =
+        EvaluationFeatureExtractor::halfka_hm32_v1_finny_slot_for_square(wk_h, Color::white);
+    const std::size_t slot14_b =
+        EvaluationFeatureExtractor::halfka_hm32_v1_finny_slot_for_square(bk, Color::black);
+    const std::uint16_t f14_w =
+        EvaluationFeatureExtractor::halfka_hm_v2_feature_index(slot14_w, Color::white, white_knight, wp);
+    const std::uint16_t f14_h =
+        EvaluationFeatureExtractor::halfka_hm_v2_feature_index(slot14_h, Color::white, white_knight, wp_h);
+    const std::uint16_t f14_b =
+        EvaluationFeatureExtractor::halfka_hm_v2_feature_index(slot14_b, Color::black, black_knight, bp);
+
+    const std::uint16_t max_v4 = EvaluationFeatureExtractor::halfka_king_bucket_feature_index(
+        kNnueKingBucketCount - 1U, Color::white, Piece{PieceType::king, Color::black},
+        Square::from_index(63U));
+    const std::uint16_t max_v9 = EvaluationFeatureExtractor::halfka_hm_v2_feature_index(
+        kNnueHalfkaHmV2FinnyBucketCount - 2U, Color::white, Piece{PieceType::king, Color::black},
+        Square::from_index(63U));
+    const std::uint16_t max_v14 = EvaluationFeatureExtractor::halfka_hm_v2_feature_index(
+        kNnueHalfkaHm32V1FinnyBucketCount - 2U, Color::white, Piece{PieceType::king, Color::black},
+        Square::from_index(63U));
+
+    return f9_w == f9_h && f9_w == f9_b &&
+        f14_w == f14_h && f14_w == f14_b &&
+        max_v4 + 1U == kNnueHalfkaKingBucketV1FeatureCount &&
+        max_v9 + 1U == kNnueHalfkaHmV2FeatureCount &&
+        max_v14 + 1U == kNnueHalfkaHm32V1FeatureCount;
+}());
+
 } // namespace koi
