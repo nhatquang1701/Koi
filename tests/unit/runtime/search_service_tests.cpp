@@ -6,18 +6,25 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <type_traits>
 #include <vector>
 
 #include "../../support/material_evaluator.hpp"
+#include "koi/detail/debug_log.hpp"
+#include "koi/detail/search_budget.hpp"
 #include "koi/detail/search_constants.hpp"
+#include "koi/detail/search_session.hpp"
 #include "koi/search_service.hpp"
 #include "koi/search_types.hpp"
+#include "koi/time_manager.hpp"
 #include "koi_test_support.hpp"
 
 namespace {
@@ -1084,6 +1091,287 @@ void test_null_evaluator_rejection_empty_handle_and_option_clamping() {
     }
 }
 
+void test_search_budget_local_and_concurrent_shared_limits() {
+    // 1. Local budget without a node limit always reserves and mirrors local_nodes.
+    {
+        koi::TimeManager unlimited(SearchLimits{}, Color::white, {});
+        koi::detail::SearchBudget budget(unlimited, nullptr);
+        require(!budget.uses_shared_counter(), "null shared counter must use local mode");
+        require(budget.reserve(0) && budget.reserve(1'000'000) && budget.visited(42) == 42,
+                "unbounded local SearchBudget must always admit and echo local count");
+    }
+
+    // 2. Local budget with a node limit enforces strict < limit.
+    {
+        SearchLimits limits;
+        limits.nodes = 3;
+        koi::TimeManager tm(limits, Color::white, {});
+        koi::detail::SearchBudget budget(tm, nullptr);
+        require(budget.reserve(0) && budget.reserve(2) && !budget.reserve(3) && !budget.reserve(4),
+                "local SearchBudget must refuse reservations once local_nodes reaches limit");
+    }
+
+    // 3. Shared budget without limit increments shared counter atomically.
+    {
+        koi::TimeManager unlimited(SearchLimits{}, Color::white, {});
+        std::atomic<std::uint64_t> shared{0};
+        koi::detail::SearchBudget budget(unlimited, &shared);
+        require(budget.uses_shared_counter(), "shared counter must enable shared mode");
+        require(budget.reserve(999) && budget.reserve(999) && budget.visited(0) == 2,
+                "unbounded shared SearchBudget must advance and report the shared atomic counter");
+    }
+
+    // 4. Multi-threaded shared budget with exact cap must never over-admit (TSan/ASan).
+    {
+        constexpr std::uint64_t kCap = 500;
+        SearchLimits limits;
+        limits.nodes = kCap;
+        koi::TimeManager tm(limits, Color::white, {});
+        std::atomic<std::uint64_t> shared{0};
+        koi::detail::SearchBudget budget(tm, &shared);
+
+        std::atomic<std::uint64_t> granted{0};
+        std::vector<std::thread> workers;
+        for (int t = 0; t < 8; ++t) {
+            workers.emplace_back([&]() {
+                std::uint64_t local_granted = 0;
+                for (int i = 0; i < 300; ++i) {
+                    if (budget.reserve(0)) {
+                        ++local_granted;
+                    }
+                }
+                granted.fetch_add(local_granted, std::memory_order_relaxed);
+            });
+        }
+        for (std::thread& worker : workers) {
+            worker.join();
+        }
+        require(granted.load(std::memory_order_relaxed) == kCap &&
+                    shared.load(std::memory_order_relaxed) == kCap &&
+                    budget.visited(0) == kCap &&
+                    !budget.reserve(0),
+                "concurrent shared SearchBudget must admit exactly the configured node cap");
+    }
+}
+
+void test_search_session_lifecycle_guards_ponderhit_and_once_completion() {
+    // 1. Empty launch and double launch must throw std::logic_error.
+    {
+        SearchOptions opts;
+        opts.generation = 77;
+        koi::detail::SearchSession session(GameState::startpos(), SearchLimits{}, opts);
+        require(session.generation() == 77 && !session.running(),
+                "fresh SearchSession must preserve generation and start idle");
+
+        bool empty_threw = false;
+        try {
+            session.launch({});
+        } catch (const std::logic_error&) {
+            empty_threw = true;
+        }
+        require(empty_threw, "launch({}) must throw std::logic_error");
+
+        std::atomic<bool> release{false};
+        session.launch([&]() {
+            while (!release.load(std::memory_order_acquire)) {
+                std::this_thread::sleep_for(1ms);
+            }
+        });
+        bool double_threw = false;
+        try {
+            session.launch([]() {});
+        } catch (const std::logic_error&) {
+            double_threw = true;
+        }
+        release.store(true, std::memory_order_release);
+        session.wait();
+        require(double_threw && !session.running(),
+                "second launch on an already-launched SearchSession must throw std::logic_error");
+    }
+
+    // 2. Worker exception still marks session finished cleanly.
+    {
+        koi::detail::SearchSession session(GameState::startpos(), SearchLimits{}, {});
+        session.launch([]() { throw std::runtime_error("synthetic worker failure"); });
+        session.wait();
+        require(!session.running(),
+                "SearchSession must clear running state even when the worker throws");
+    }
+
+    // 3. publish_completion fires exactly once concurrently and swallows callback exceptions.
+    {
+        koi::detail::SearchSession session(GameState::startpos(), SearchLimits{}, {});
+        std::atomic<int> callbacks{0};
+        std::atomic<int> winners{0};
+        SearchEventSink sink;
+        sink.on_complete = [&](const SearchResult&) {
+            callbacks.fetch_add(1, std::memory_order_relaxed);
+            throw std::runtime_error("sink error must be swallowed");
+        };
+        SearchResult res;
+        res.completed = true;
+
+        std::vector<std::thread> racers;
+        for (int t = 0; t < 6; ++t) {
+            racers.emplace_back([&]() {
+                if (session.publish_completion(sink, res)) {
+                    winners.fetch_add(1, std::memory_order_relaxed);
+                }
+            });
+        }
+        for (std::thread& racer : racers) {
+            racer.join();
+        }
+        require(winners.load(std::memory_order_relaxed) == 1 &&
+                    callbacks.load(std::memory_order_relaxed) == 1 &&
+                    !session.publish_completion(sink, res),
+                "SearchSession::publish_completion must deliver at most once and swallow throws");
+    }
+
+    // 4. Ponderhit wakes wait_until_stopped_or_ponderhit and take_ponderhit consumes once;
+    //    request_stop_after(<=0) is a no-op and positive delay stops cleanly.
+    {
+        SearchLimits ponder;
+        ponder.ponder = true;
+        koi::detail::SearchSession session(GameState::startpos(), ponder, {});
+        session.request_stop_after(0ms);
+        session.request_stop_after(-5ms);
+        require(!session.stop_requested().load(std::memory_order_acquire) &&
+                    !session.take_ponderhit().has_value(),
+                "non-positive request_stop_after must be a no-op");
+
+        std::atomic<bool> woke{false};
+        session.launch([&]() {
+            session.wait_until_stopped_or_ponderhit();
+            woke.store(true, std::memory_order_release);
+            session.wait_until_stopped();
+        });
+        SearchLimits converted;
+        converted.depth = 12;
+        session.request_ponderhit(converted, 15U);
+        require(wait_for([&]() { return woke.load(std::memory_order_acquire); }, 1000ms),
+                "request_ponderhit must wake wait_until_stopped_or_ponderhit");
+        const auto taken = session.take_ponderhit();
+        require(taken.has_value() && taken->limits.depth == std::optional<int>(12) &&
+                    taken->observed_overhead_ms == std::optional<std::uint32_t>(15U) &&
+                    !session.take_ponderhit().has_value(),
+                "take_ponderhit must deliver the conversion exactly once");
+        session.request_stop_after(5000ms);
+        session.request_stop_after(15ms);
+        session.wait();
+        require(session.stop_requested().load(std::memory_order_acquire) && !session.running(),
+                "re-arming request_stop_after with a shorter delay must stop the session promptly");
+    }
+}
+
+void test_debug_log_formatting_directory_rejection_rotation_and_concurrency() {
+    koi::test::TempDirectory scratch;
+    const std::filesystem::path log_dir = scratch.path() / "logs";
+    std::filesystem::create_directories(log_dir);
+
+    // 1. Disabled log creates no file; relative path resolves under executable_directory.
+    {
+        koi::detail::DebugLog log;
+        log.set_executable_directory(log_dir);
+        log.set_requested_path("trace.jsonl");
+        require(!log.enabled() && log.requested_path() == std::filesystem::path("trace.jsonl"),
+                "DebugLog must start disabled and retain requested path");
+        log.write_event("ignored", "\"k\":1");
+        require(!std::filesystem::exists(log_dir / "trace.jsonl"),
+                "disabled DebugLog must not create any file");
+
+        log.set_enabled(true);
+        log.configure();
+        log.write_event("boot", "");
+        log.write_event("go\"quote", "\"depth\":4");
+    }
+    {
+        std::ifstream in(log_dir / "trace.jsonl", std::ios::binary);
+        std::string line1;
+        std::string line2;
+        require(std::getline(in, line1) && std::getline(in, line2),
+                "enabled DebugLog must flush both JSON lines");
+        require(line1 == "{\"event\":\"boot\"}" &&
+                    line2 == "{\"event\":\"go\\\"quote\",\"depth\":4}",
+                "DebugLog must quote event names and append optional fields cleanly");
+    }
+
+    // 2. Pointing DebugLog at an existing directory must fail closed without throwing.
+    {
+        koi::detail::DebugLog log;
+        log.set_requested_path(log_dir);
+        log.set_enabled(true);
+        log.configure();
+        log.write_event("dir_target", "\"ok\":false");
+        require(std::filesystem::is_directory(log_dir),
+                "directory target must remain intact and fail closed");
+    }
+
+    // 3. Rotation across 8 MiB boundary shifts .1 -> .2 -> .3 and drops older backups.
+    {
+        const std::filesystem::path rot_path = scratch.path() / "rotate.log";
+        const std::string payload(8U * 1024U * 1024U, 'A');
+        koi::detail::DebugLog log;
+        log.set_requested_path(rot_path);
+        log.set_enabled(true);
+
+        for (int cycle = 0; cycle < 4; ++cycle) {
+            {
+                std::ofstream fill(rot_path, std::ios::binary | std::ios::trunc);
+                fill.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+            }
+            log.configure();
+            log.write_event("after_rotate", "\"cycle\":" + std::to_string(cycle));
+            // Close before overwriting for next rotation cycle.
+            log.set_enabled(false);
+            log.configure();
+            log.set_enabled(true);
+        }
+        const auto backup = [&](const int n) {
+            std::filesystem::path p = rot_path;
+            p += ".";
+            p += std::to_string(n);
+            return p;
+        };
+        require(std::filesystem::exists(rot_path) &&
+                    std::filesystem::exists(backup(1)) &&
+                    std::filesystem::exists(backup(2)) &&
+                    std::filesystem::exists(backup(3)) &&
+                    !std::filesystem::exists(backup(4)),
+                "DebugLog rotation must keep exactly .1, .2, and .3 backups");
+    }
+
+    // 4. Multi-threaded write_event / set_enabled / configure stress (TSan/ASan).
+    {
+        const std::filesystem::path conc_path = scratch.path() / "concurrent.log";
+        koi::detail::DebugLog log;
+        log.set_requested_path(conc_path);
+        log.set_enabled(true);
+        log.configure();
+
+        std::vector<std::thread> writers;
+        for (int t = 0; t < 4; ++t) {
+            writers.emplace_back([&, t]() {
+                for (int i = 0; i < 40; ++i) {
+                    log.write_event("tick", "\"t\":" + std::to_string(t) + ",\"i\":" +
+                                                std::to_string(i));
+                    if (t == 0 && (i % 10) == 0) {
+                        log.set_enabled((i % 20) == 0);
+                        log.configure();
+                        log.set_enabled(true);
+                    }
+                }
+            });
+        }
+        for (std::thread& writer : writers) {
+            writer.join();
+        }
+        require(std::filesystem::exists(conc_path) &&
+                    std::filesystem::file_size(conc_path) > 0,
+                "concurrent DebugLog writes must complete cleanly without races");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1118,6 +1406,12 @@ int main(int argc, char** argv) {
          test_search_service_move_operations_and_impossible_searchmoves},
         {"search service null evaluator, empty handle, and option clamping",
          test_null_evaluator_rejection_empty_handle_and_option_clamping},
+        {"search budget local and concurrent shared limits",
+         test_search_budget_local_and_concurrent_shared_limits},
+        {"search session lifecycle guards, ponderhit, and once completion",
+         test_search_session_lifecycle_guards_ponderhit_and_once_completion},
+        {"debug log formatting, directory rejection, rotation, and concurrency",
+         test_debug_log_formatting_directory_rejection_rotation_and_concurrency},
     };
     return koi::test::run_tests(tests, argc, argv);
 }
