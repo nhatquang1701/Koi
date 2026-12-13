@@ -40,17 +40,17 @@ flowchart TD
 
 ## Current Official Network (v11)
 
-The current development and next-release official network is a **v11 `halfka-hm-v2` dual-activation residual `L1=16 → L2=16`** network:
+The current development and next-release official network is a **v11 `halfka-hm-v2` dual-activation residual `L1=16 → L2=32`** network:
 
 | Property | Value |
 | :--- | :--- |
-| **Filename** | `koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue` |
+| **Filename** | `koi-v11-hm10-h256-l16-l232-selfplay-13m-sf19.nnue` |
 | **Container** | `KOI-NNUE` v11 (`halfka-hm-v2`, `qa=255`, `qb=64`, `eval_scale=400`) |
-| **Architecture** | `7680 → 256×2 (SCReLU) → 1` linear skip + bucketed dual-activation (`CReLU ∥ SCReLU`) residual `L1=16 → L2=16` across 10 horizontally-mirrored king buckets and 8 piece-count output buckets |
+| **Architecture** | `7680 → 256×2 (SCReLU) → 1` linear skip + bucketed dual-activation (`CReLU ∥ SCReLU`) residual `L1=16 → L2=32` across 10 horizontally-mirrored king buckets and 8 piece-count output buckets |
 | **Runtime caching** | 20-slot `(bucket, mirror)` Finny table with fused AVX2 / ARM NEON int16 accumulators and transposed 4-byte-chunk L1/L2 kernels |
-| **SHA-256** | `92f02ee41f42df95798228f014d3ce2ce42ec3ade1c8ff05cb04f05711d35a70` |
+| **SHA-256** | `c672fdaa25f4842923ac94cefcf617ce71cb7f1813b1861028d742acc966522d` |
 | **Download** | [Koi NNUEs release hub](https://github.com/nhatquang1701/Koi/releases/tag/koi-nnues) |
-| **Strength delta** | **+7.53 Elo** (`1+0` `600g`, 95% CI `[-4.07, +19.15]`, `LLR +0.722`, Penta `[2, 37, 210, 48, 3]`, paired color diff `+6.5` pts White / `+6.5` pts Black, `vlong>=200` endgames `+17` net wins, `+0.031` ply deeper, `0.0%` NPS tax, `0` anomalies) and **+13.03 Elo** (`200ms` `160g`; `760g` combined `+8.69 Elo`) over the previous v11 official network `koi-v11-hm10-h256-l16-l216-selfplay-sf19.nnue` (trained on 65.3M Lichess quiet SF19 `n10k` + 6.70M Koi self-play SF19 `n10k` positions) |
+| **Strength delta** | **+10.43 Elo** (`1+0` `600g`, `+207 =204 -189`, 95% CI `[-3.97, +24.86]`, `LLR +1.005`, Penta `[8, 38, 192, 52, 10]`, symmetric `+3.00%` paired W/B, `long120-199 +22`, `0` anomalies) and **+28.29 Elo** (`200ms` `160g`; `760g` pooled `+14.18 Elo`, `LLR_comb +1.902`) over the previous v11 `10M` self-play network (trained from scratch with top-3 tail SWA on 65.3M Lichess quiet SF19 `n10k` + 13.57M Koi self-play SF19 `n10k` positions) |
 
 ## Historical Milestone: First Official Network (v7, 2026-10-25)
 

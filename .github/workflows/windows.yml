@@ -96,7 +96,7 @@ jobs:
           exit /b %STATUS%
           :run-flake-attempt
           set "ATTEMPT=%1"
-          ctest --test-dir build/ci-flake -C Release -j 1 --timeout 900 -R "^(koi_search_tests_[1-4]of4|transposition_table_tests|uci_controller_tests|search_service_tests|time_manager_tests|koi_engine_process|koi_engine_variant_process|koi_engine_en_croissant_process|koi_engine_time_safety_process)$" --output-on-failure --output-junit "build/ci-flake/ctest-flake-%ATTEMPT%.xml" > "build/ci-flake/ctest-flake-%ATTEMPT%.log" 2>&1
+          ctest --test-dir build/ci-flake -C Release -j 1 --timeout 900 -R "^(koi_search_tests_[1-4]of4|koi_soak_tests|transposition_table_tests|uci_controller_tests|search_service_tests|time_manager_tests|koi_engine_process|koi_engine_variant_process|koi_engine_en_croissant_process|koi_engine_time_safety_process)$" --output-on-failure --output-junit "build/ci-flake/ctest-flake-%ATTEMPT%.xml" > "build/ci-flake/ctest-flake-%ATTEMPT%.log" 2>&1
           set "ATTEMPT_STATUS=%ERRORLEVEL%"
           type "build\ci-flake\ctest-flake-%ATTEMPT%.log"
           echo Flake attempt %ATTEMPT% exit=%ATTEMPT_STATUS%
@@ -163,6 +163,11 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: tools/measurement/requirements.txt
       - name: Build and test with AddressSanitizer
         shell: cmd
         env:
@@ -183,15 +188,14 @@ jobs:
           if errorlevel 1 exit /b 1
           cmake -S . -B build/ci-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=cl -DKOI_SANITIZE=ON
           if errorlevel 1 exit /b 1
-          cmake --build build/ci-asan --config Debug
+          cmake --build build/ci-asan --config Debug --target koi_unit_tests koi koi_test_nnue_fixture
           if errorlevel 1 exit /b 1
           ctest --test-dir build/ci-asan -C Debug -j 2 -L unit -LE heavy --output-on-failure --output-junit build/ci-asan/ctest-junit.xml
           if errorlevel 1 exit /b 1
-          rem The deterministic protocol corpus (and the churn/broken-pipe legs) is
-          rem the fastest adversarial alarm; run it under ASan as well.  Debug
-          rem builds scale the test timeouts by KOI_TIMEOUT_SCALE, so the 176 s
-          rem local ASan run has ample headroom on CI.
-          ctest --test-dir build/ci-asan -C Debug -j 1 -R "koi_protocol_fuzz_process|koi_protocol_option_churn_process|koi_protocol_broken_pipe_process|koi_protocol_mode_fuzz_process" --output-on-failure --output-junit build/ci-asan/ctest-reliability-junit.xml
+          rem Run the deterministic protocol corpus, churn/broken-pipe legs, and
+          rem all six Python protocol fuzzers under ASan. Debug builds scale test
+          rem timeouts by KOI_TIMEOUT_SCALE so each leg has ample headroom on CI.
+          ctest --test-dir build/ci-asan -C Debug -j 1 -R "^(koi_protocol_fuzz_process|koi_protocol_option_churn_process|koi_protocol_broken_pipe_process|koi_fen_fuzz_process|koi_move_fuzz_process|koi_option_fuzz_process|koi_go_fuzz_process|koi_command_fuzz_process|koi_protocol_mode_fuzz_process)$" --output-on-failure --output-junit build/ci-asan/ctest-reliability-junit.xml
           if errorlevel 1 exit /b 1
       - name: Upload sanitizer diagnostics
         if: always()
@@ -225,7 +229,7 @@ jobs:
           if errorlevel 1 exit /b 1
           cmake -S . -B build/ci-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DKOI_BUILD_SHADOW_DIFF=ON
           if errorlevel 1 exit /b 1
-          cmake --build build/ci-release --config Release
+          cmake --build build/ci-release --config Release --target koi_shadow_diff_tests
           if errorlevel 1 exit /b 1
           ctest --test-dir build/ci-release -C Release -R koi_shadow_diff_tests --output-on-failure
           if errorlevel 1 exit /b 1
@@ -253,7 +257,7 @@ jobs:
           if errorlevel 1 exit /b 1
           cmake -S . -B build/ci-package -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl
           if errorlevel 1 exit /b 1
-          cmake --build build/ci-package --config Release
+          cmake --build build/ci-package --config Release --target koi koi_avx2 koi_avx512 koi_test_nnue_fixture
           if errorlevel 1 exit /b 1
           pwsh -NoProfile -File tools/build/package_release.ps1 -BuildDirectory build/ci-package -OutputDirectory artifacts/packages
           if errorlevel 1 exit /b 1

@@ -259,7 +259,6 @@ if(MSVC)
     add_link_options("/STACK:16777216")
 else()
     add_compile_options(
-        "$<$<CONFIG:Release>:-O2>"
         "$<$<CONFIG:Release>:-O3>"
         "$<$<CONFIG:Release>:-DNDEBUG>"
         "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=."
@@ -888,7 +887,7 @@ if(WIN32)
     koi_add_engine_ps_test(hash_memory_stability tests/integration/runtime/hash_memory_stability_test.ps1 60)
 endif() # WIN32
 
-koi_add_ps_test(windows_ci_configuration tests/integration/packaging/ci_configuration_test.ps1 0)
+koi_add_ps_test(windows_ci_configuration tests/integration/packaging/ci_configuration_test.ps1 60)
 koi_add_ps_test(install_book_script tests/integration/packaging/install_book_test.ps1 30)
 koi_add_ps_test(package_release_layout tests/integration/packaging/package_release_test.ps1 60
     -BuildDirectory "${CMAKE_BINARY_DIR}"
@@ -929,6 +928,11 @@ if(Python3_Interpreter_FOUND)
     )
     koi_add_python_unittest(spsa_search_python tests/python/measurement/spsa_search_test.py)
     koi_add_python_unittest(nnue_training_python tests/python/evaluation/nnue_training_test.py)
+    set_property(
+        TEST nnue_training_python
+        APPEND
+        PROPERTY ENVIRONMENT "KOI_NNUE_BOUNDARY_EXE=$<TARGET_FILE:nnue_boundary_tests>"
+    )
     koi_add_python_unittest(nnue_info_python tests/python/evaluation/nnue_info_test.py)
     koi_add_python_unittest(nnue_wrapper_python tests/python/evaluation/nnue_wrapper_test.py)
     koi_add_python_unittest(koi_dataset_python tests/python/evaluation/koi_dataset_test.py)
@@ -976,16 +980,39 @@ endif()
 # PROCESSORS hints keep the heavy search/process tests from oversubscribing a
 # `ctest -j` run, and RUN_SERIAL protects the one test that writes into the
 # build tree next to the engine binary.
-set_tests_properties(
-    koi_core_tests koi_cpu_features_tests koi_cpu_variant_tests syzygy_tablebase_tests
-    koi_rules_tests native_rule_state_tests opening_book_tests completion_gate_tests
-    search_ordering_tests search_architecture_tests search_policy_tests
-    search_runtime_tests static_exchange_tests time_manager_tests perft_tests
-    PROPERTIES LABELS "unit"
+set(KOI_UNIT_TEST_TARGETS
+    koi_core_tests evaluation_architecture_tests classical_evaluator_tests
+    nnue_boundary_tests koi_cpu_features_tests koi_cpu_variant_tests
+    syzygy_tablebase_tests koi_rules_tests native_rule_state_tests
+    opening_book_tests uci_controller_tests cli_support_tests
+    completion_gate_tests search_ordering_tests search_architecture_tests
+    search_policy_tests search_runtime_tests static_exchange_tests
+    transposition_table_tests search_service_tests koi_soak_tests
+    evaluation_features_tests time_manager_tests perft_tests
 )
 if(TARGET koi_module_tests)
-    set_tests_properties(koi_module_tests PROPERTIES LABELS "unit")
+    list(APPEND KOI_UNIT_TEST_TARGETS koi_module_tests)
 endif()
+add_custom_target(koi_unit_tests DEPENDS ${KOI_UNIT_TEST_TARGETS})
+
+set_tests_properties(koi_core_tests PROPERTIES LABELS "unit;core")
+if(TARGET koi_module_tests)
+    set_tests_properties(koi_module_tests PROPERTIES LABELS "unit;core")
+endif()
+set_tests_properties(
+    koi_rules_tests native_rule_state_tests perft_tests
+    PROPERTIES LABELS "unit;rules"
+)
+set_tests_properties(syzygy_tablebase_tests PROPERTIES LABELS "unit;tablebase")
+set_tests_properties(
+    koi_cpu_features_tests koi_cpu_variant_tests opening_book_tests completion_gate_tests
+    PROPERTIES LABELS "unit;runtime"
+)
+set_tests_properties(
+    search_ordering_tests search_architecture_tests search_policy_tests
+    search_runtime_tests static_exchange_tests time_manager_tests
+    PROPERTIES LABELS "unit;search"
+)
 set_tests_properties(
     classical_evaluator_tests evaluation_architecture_tests nnue_boundary_tests
     evaluation_features_tests
@@ -1106,7 +1133,7 @@ if(Python3_Interpreter_FOUND)
         )
         koi_set_timeout("koi_${KOI_FUZZ_NAME}_fuzz_process" 300)
         set_tests_properties("koi_${KOI_FUZZ_NAME}_fuzz_process"
-            PROPERTIES LABELS "process;reliability" PROCESSORS 4)
+            PROPERTIES LABELS "process;reliability" PROCESSORS 2)
     endforeach()
 endif()
 
@@ -1122,6 +1149,7 @@ add_custom_command(
     COMMENT "Generating the NNUE test fixture network"
 )
 add_custom_target(koi_test_nnue_fixture ALL DEPENDS "${CMAKE_BINARY_DIR}/koi.nnue")
+add_dependencies(koi_unit_tests koi_test_nnue_fixture)
 
 # Bound every registered test. A pathological search, an unresponsive child
 # process, or a stalled network call must fail the test instead of hanging the

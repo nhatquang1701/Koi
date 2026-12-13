@@ -78,6 +78,13 @@ jobs:
         run: |
           ctest --test-dir build/ci-release -C Release -j 2 -L reliability -LE heavy \
             --output-on-failure --output-junit build/ci-release/ctest-reliability-junit.xml
+      - name: Reliability resource-churn soak
+        env:
+          KOI_TEST_RETRIES: "2"
+        timeout-minutes: 10
+        run: |
+          ctest --test-dir build/ci-release -C Release -j 1 -R "^koi_protocol_soak_process$" \
+            --output-on-failure --output-junit build/ci-release/ctest-reliability-soak-junit.xml
       - name: Packaging and architecture suite
         timeout-minutes: 5
         run: |
@@ -203,7 +210,7 @@ jobs:
             -DCMAKE_C_COMPILER="$LLVM_PREFIX/bin/clang" \
             -DCMAKE_CXX_COMPILER="$LLVM_PREFIX/bin/clang++" \
             -DKOI_BUILD_MODULES=OFF -DKOI_STATIC_RUNTIME=OFF
-          cmake --build build/ci-package --config Release -j 4
+          cmake --build build/ci-package --config Release --target koi koi_test_nnue_fixture -j 4
       - name: Package and verify the release tarball
         run: |
           pwsh -NoProfile -File tools/build/package_release.ps1 -BuildDirectory build/ci-package -OutputDirectory artifacts/packages
@@ -242,13 +249,13 @@ jobs:
           # Packages ship the gated network; the CI-built package has none, so
           # expose the build-tree fixture network to the packaged engine smoke.
           export KOI_NNUE_PATH="$PWD/build/ci-package/koi.nnue"
-          printf "uci\nisready\nposition startpos\ngo depth 2\nwait\nquit\n" | "$extracted/koi" > /tmp/koi-macos-auto.txt 2> /tmp/koi-macos-auto.err
+          printf "uci\nisready\nposition startpos\ngo depth 2\nwait\nquit\n" | perl -e 'alarm 15; exec @ARGV' "$extracted/koi" > /tmp/koi-macos-auto.txt 2> /tmp/koi-macos-auto.err
           test ! -s /tmp/koi-macos-auto.err
           grep -q "uciok" /tmp/koi-macos-auto.txt
           grep -q "readyok" /tmp/koi-macos-auto.txt
           test "$(grep -Ec "^bestmove " /tmp/koi-macos-auto.txt)" -eq 1
           grep -Eq "^bestmove [a-h][1-8][a-h][1-8][nbrq]?( ponder [a-h][1-8][a-h][1-8][nbrq]?)?$" /tmp/koi-macos-auto.txt
-          printf "uci\nisready\nposition startpos\ngo depth 2\nwait\nquit\n" | KOI_CPU_VARIANT=generic "$extracted/koi" > /tmp/koi-macos-generic.txt 2> /tmp/koi-macos-generic.err
+          printf "uci\nisready\nposition startpos\ngo depth 2\nwait\nquit\n" | KOI_CPU_VARIANT=generic perl -e 'alarm 15; exec @ARGV' "$extracted/koi" > /tmp/koi-macos-generic.txt 2> /tmp/koi-macos-generic.err
           test ! -s /tmp/koi-macos-generic.err
           grep -q "uciok" /tmp/koi-macos-generic.txt
           grep -q "readyok" /tmp/koi-macos-generic.txt

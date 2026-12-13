@@ -28,9 +28,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
-  DEFAULT_NNUE_SHA256: '1e3365d88ec05d01d84fabcc121256ae5320ba390a81a5172802df2103a6b96a'
-  DEFAULT_NNUE_URL: 'https://github.com/nhatquang1701/Koi/releases/download/koi-nnues/koi-v11-hm10-h256-l16-l216-70m-sf19.nnue'
+  DEFAULT_NNUE_SHA256: 'c672fdaa25f4842923ac94cefcf617ce71cb7f1813b1861028d742acc966522d'
+  DEFAULT_NNUE_URL: 'https://github.com/nhatquang1701/Koi/releases/download/koi-nnues/koi-v11-hm10-h256-l16-l232-selfplay-13m-sf19.nnue'
 
 jobs:
   prepare-nnue:
@@ -51,7 +55,7 @@ jobs:
           mkdir -p artifacts/release-nnue
           url="${INPUT_URL:-${VAR_URL:-$DEFAULT_NNUE_URL}}"
           expected_sha="${INPUT_SHA:-${VAR_SHA:-$DEFAULT_NNUE_SHA256}}"
-          curl -fsSL -o artifacts/release-nnue/koi.nnue "$url"
+          curl --retry 5 --retry-all-errors -fsSL -o artifacts/release-nnue/koi.nnue "$url"
           actual_sha=$(sha256sum artifacts/release-nnue/koi.nnue | awk '{print $1}')
           if [ "$actual_sha" != "$expected_sha" ]; then
             echo "NNUE SHA-256 mismatch: expected $expected_sha, got $actual_sha" >&2
@@ -87,7 +91,7 @@ jobs:
           if errorlevel 1 exit /b 1
           cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DKOI_BUILD_MODULES=OFF
           if errorlevel 1 exit /b 1
-          cmake --build build/release --config Release
+          cmake --build build/release --config Release --target koi koi_avx2 koi_avx512
           if errorlevel 1 exit /b 1
           for %%F in (koi.exe koi-avx2.exe koi-avx512.exe) do (
             dumpbin /nologo /headers build\release\%%F | findstr /C:"Control Flow Guard" >nul
@@ -177,7 +181,7 @@ jobs:
           apt_retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends g++-14 powershell
           python3 -m pip install --disable-pip-version-check --quiet --upgrade cmake ninja
           cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DKOI_BUILD_MODULES=OFF
-          cmake --build build/release --config Release -j 4
+          cmake --build build/release --config Release --target koi koi_avx2 koi_avx512 -j 4
           pwsh -NoProfile -File tools/build/package_release.ps1 -BuildDirectory build/release -OutputDirectory artifacts/release -NnuePath artifacts/release-nnue/koi.nnue
           archive=$(find artifacts/release -maxdepth 1 -name "*-linux-x86_64.tar.gz" | head -n 1)
           test -n "$archive"
@@ -225,14 +229,14 @@ jobs:
             -DCMAKE_C_COMPILER="$LLVM_PREFIX/bin/clang" \
             -DCMAKE_CXX_COMPILER="$LLVM_PREFIX/bin/clang++" \
             -DKOI_BUILD_MODULES=OFF -DKOI_STATIC_RUNTIME=OFF
-          cmake --build build/release --config Release -j 4
+          cmake --build build/release --config Release --target koi -j 4
           pwsh -NoProfile -File tools/build/package_release.ps1 -BuildDirectory build/release -OutputDirectory artifacts/release -NnuePath artifacts/release-nnue/koi.nnue
           extracted=/tmp/koi-release-check
           mkdir -p "$extracted"
           archive=$(find artifacts/release -maxdepth 1 -name "*-macos-arm64.tar.gz" | head -n 1)
           tar -xzf "$archive" -C "$extracted"
-          "$extracted/koi" nnue | grep -q "valid (checksum verified)"
-          "$extracted/koi" -c "uci" -c "isready" -c "position startpos" -c "go depth 2" | grep -q "^bestmove "
+          perl -e 'alarm 15; exec @ARGV' "$extracted/koi" nnue | grep -q "valid (checksum verified)"
+          perl -e 'alarm 15; exec @ARGV' "$extracted/koi" -c "uci" -c "isready" -c "position startpos" -c "go depth 2" | grep -q "^bestmove "
       - uses: actions/upload-artifact@v7
         with:
           name: release-macos-assets
@@ -249,6 +253,7 @@ jobs:
       - build-linux
       - build-macos
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
       id-token: write

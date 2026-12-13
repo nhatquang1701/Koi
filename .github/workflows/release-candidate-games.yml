@@ -1,9 +1,6 @@
 name: Linux Release Candidate Games
 
 on:
-  push:
-    branches:
-      - codex/v1-release-candidate
   workflow_dispatch:
     inputs:
       nnue_url:
@@ -18,9 +15,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
-  DEFAULT_NNUE_SHA256: '1e3365d88ec05d01d84fabcc121256ae5320ba390a81a5172802df2103a6b96a'
-  DEFAULT_NNUE_URL: 'https://github.com/nhatquang1701/Koi/releases/download/koi-nnues/koi-v11-hm10-h256-l16-l216-70m-sf19.nnue'
+  DEFAULT_NNUE_SHA256: 'c672fdaa25f4842923ac94cefcf617ce71cb7f1813b1861028d742acc966522d'
+  DEFAULT_NNUE_URL: 'https://github.com/nhatquang1701/Koi/releases/download/koi-nnues/koi-v11-hm10-h256-l16-l232-selfplay-13m-sf19.nnue'
 
 jobs:
   package:
@@ -39,7 +40,7 @@ jobs:
           mkdir -p artifacts/release-nnue
           url="${INPUT_URL:-${VAR_URL:-$DEFAULT_NNUE_URL}}"
           expected_sha="${INPUT_SHA:-${VAR_SHA:-$DEFAULT_NNUE_SHA256}}"
-          curl -fsSL -o artifacts/release-nnue/koi.nnue "$url"
+          curl --retry 5 --retry-all-errors -fsSL -o artifacts/release-nnue/koi.nnue "$url"
           actual_sha=$(sha256sum artifacts/release-nnue/koi.nnue | awk '{print $1}')
           if [ "$actual_sha" != "$expected_sha" ]; then
             echo "NNUE SHA-256 mismatch: expected $expected_sha, got $actual_sha" >&2
@@ -60,7 +61,7 @@ jobs:
           apt_retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends g++-14 powershell
           python3 -m pip install --disable-pip-version-check --quiet --upgrade cmake ninja
           cmake -S . -B build/ci-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DKOI_BUILD_MODULES=OFF
-          cmake --build build/ci-release --config Release -j 4
+          cmake --build build/ci-release --config Release --target koi koi_avx2 koi_avx512 koi_test_nnue_fixture -j 4
           pwsh -NoProfile -File tools/build/package_release.ps1 -BuildDirectory build/ci-release -OutputDirectory artifacts/packages -NnuePath artifacts/release-nnue/koi.nnue
           pwsh -NoProfile -File tests/integration/packaging/package_release_test.ps1 -BuildDirectory build/ci-release -PackageScript tools/build/package_release.ps1
           (cd artifacts/packages && sha256sum -c koi-v1.2.0-linux-x86_64.tar.gz.sha256)
@@ -112,6 +113,9 @@ jobs:
             max_moves: 6
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
       - uses: actions/download-artifact@v8
         with:
           name: release-candidate-linux-package
@@ -119,15 +123,13 @@ jobs:
       - name: Install match tools
         run: |
           sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates wget stockfish
-          wget -q https://packages.microsoft.com/config/ubuntu/24.04/packages-microsoft-prod.deb -O /tmp/packages-microsoft-prod.deb
-          sudo dpkg -i /tmp/packages-microsoft-prod.deb
-          sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends powershell
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates curl stockfish
+          # Ubuntu 24.04 runners preinstall pwsh; no Microsoft apt repo needed.
+          command -v pwsh > /dev/null
           # Ubuntu 24.04 no longer provides a cutechess apt package. Pin the
           # upstream AppImage and run its CLI in extract mode, which needs no FUSE.
           appimage="$RUNNER_TEMP/Cute_Chess-1.5.1-x86_64.AppImage"
-          wget -q https://github.com/cutechess/cutechess/releases/download/v1.5.1/Cute_Chess-1.5.1-x86_64.AppImage -O "$appimage"
+          curl --retry 5 --retry-all-errors -fsSL -o "$appimage" https://github.com/cutechess/cutechess/releases/download/v1.5.1/Cute_Chess-1.5.1-x86_64.AppImage
           printf '%s  %s\n' d9448693e45bd57f1aeb32c46e94466894cd7cc5b6937effd285a02e871387b5 "$appimage" | sha256sum -c -
           chmod +x "$appimage"
           cat > "$RUNNER_TEMP/cutechess-cli" <<'SH'
