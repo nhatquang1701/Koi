@@ -7,6 +7,7 @@
 #include <limits>
 #include <mutex>
 #include <random>
+#include <span>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -34,7 +35,7 @@ struct FileSignature {
 };
 
 template <class UInt>
-UInt read_big_endian(const unsigned char* bytes, std::size_t offset) noexcept {
+constexpr UInt read_big_endian(std::span<const unsigned char> bytes, std::size_t offset) noexcept {
     UInt value = 0;
     for (std::size_t index = 0; index < sizeof(UInt); ++index) {
         value = static_cast<UInt>((value << 8) | bytes[offset + index]);
@@ -70,7 +71,7 @@ std::optional<FileSignature> signature_for(const std::filesystem::path& path) {
     return FileSignature{canonical, timestamp, size, true};
 }
 
-std::optional<Move> decode_move(std::uint16_t encoded, const GameState& state) {
+std::optional<Move> decode_move(std::uint16_t encoded, const GameState& state) noexcept {
     // Polyglot encodes destination in bits 0..5 and origin in bits 6..11.
     // This ordering is easy to invert accidentally because Koi's coordinate
     // move representation is written from -> to.
@@ -110,7 +111,7 @@ std::optional<Move> decode_move(std::uint16_t encoded, const GameState& state) {
     return state.is_legal(move) ? std::optional<Move>(move) : std::nullopt;
 }
 
-std::uint32_t book_move_tie_break_key(Move move) noexcept {
+constexpr std::uint32_t book_move_tie_break_key(Move move) noexcept {
     const auto square_key = [](Square square) noexcept -> std::uint32_t {
         if (square.index() == Square::kInvalid) {
             return 64;
@@ -343,12 +344,14 @@ public:
             replacement = std::make_shared<Cache>();
             replacement->signature = *signature;
             replacement->records.reserve(buffer.size() / 32U + 1U);
-            for (std::size_t offset = 0; offset < buffer.size(); offset += 16U) {
-                const std::uint64_t key = read_big_endian<std::uint64_t>(buffer.data(), offset);
+            const std::span<const unsigned char> bytes(buffer);
+            for (std::size_t offset = 0; offset < bytes.size(); offset += 16U) {
+                const auto record = bytes.subspan(offset, 16U);
+                const std::uint64_t key = read_big_endian<std::uint64_t>(record, 0U);
                 replacement->records[key].push_back(Record{
-                    read_big_endian<std::uint16_t>(buffer.data(), offset + 8U),
-                    read_big_endian<std::uint16_t>(buffer.data(), offset + 10U),
-                    read_big_endian<std::uint32_t>(buffer.data(), offset + 12U),
+                    read_big_endian<std::uint16_t>(record, 8U),
+                    read_big_endian<std::uint16_t>(record, 10U),
+                    read_big_endian<std::uint32_t>(record, 12U),
                 });
             }
             replacement->usable = !replacement->records.empty();

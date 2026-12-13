@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <limits>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -424,11 +425,11 @@ std::size_t CompatibilityMirror::repetition_count() const noexcept {
     }
     const std::uint64_t key = shadow_repetition_key(board_);
     std::size_t count = 1;
-    for (auto record = history_.rbegin(); record != history_.rend(); ++record) {
-        if (record->null_move) {
+    for (const HistoryRecord& record : history_ | std::views::reverse) {
+        if (record.null_move) {
             break;
         }
-        if (record->repetition_key == key) {
+        if (record.repetition_key == key) {
             ++count;
         }
     }
