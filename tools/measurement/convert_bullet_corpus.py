@@ -56,6 +56,15 @@ def convert_file(
     progress_every: int = 200000,
 ) -> int:
     """Convert ``source`` into ``destination`` and return the rows written."""
+    if not source.exists():
+        raise FileNotFoundError(f"input corpus does not exist: {source}")
+    if not source.is_file():
+        raise ValueError(f"input corpus is not a regular file: {source}")
+    if source.resolve() == destination.resolve():
+        raise ValueError(f"input and output paths must differ: {source}")
+    if destination.exists() and destination.is_dir():
+        raise ValueError(f"output path is a directory: {destination}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
     written = 0
     with source.open("r", encoding="utf-8", errors="replace") as handle, destination.open(
         "w", encoding="utf-8", newline="\n"
@@ -77,9 +86,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", required=True, type=pathlib.Path)
     args = parser.parse_args(argv)
     try:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
         written = convert_file(args.input, args.output)
-    except OSError as error:
+    except (OSError, ValueError) as error:
         print(f"convert_bullet_corpus: error: {error}", file=sys.stderr)
         return 2
     print(f"{args.input} -> {args.output}: {written} rows")

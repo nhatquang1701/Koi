@@ -67,14 +67,16 @@ class BulletConversionTests(unittest.TestCase):
     def test_cli_missing_input_exits_two(self) -> None:
         script = REPO_ROOT / "tools" / "measurement" / "convert_bullet_corpus.py"
         with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            nested_out = root / "uncreated" / "out.txt"
             proc = subprocess.run(
                 [
                     sys.executable,
                     str(script),
                     "--input",
-                    str(pathlib.Path(tmp) / "missing.txt"),
+                    str(root / "missing.txt"),
                     "--output",
-                    str(pathlib.Path(tmp) / "out.txt"),
+                    str(nested_out),
                 ],
                 capture_output=True,
                 text=True,
@@ -84,6 +86,52 @@ class BulletConversionTests(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 2, proc.stdout)
             self.assertIn("convert_bullet_corpus: error:", proc.stderr)
+            self.assertFalse(
+                nested_out.parent.exists(),
+                "missing input must fail before creating output parent directories",
+            )
+
+            # Same input/output path must refuse in-place truncation and preserve content.
+            corpus = root / "same.txt"
+            original = f"{STARTPOS} w KQkq - 0 1 | 42 | 0.5\n"
+            corpus.write_text(original, encoding="utf-8")
+            same_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(script),
+                    "--input",
+                    str(corpus),
+                    "--output",
+                    str(corpus),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(same_proc.returncode, 2, same_proc.stdout)
+            self.assertIn("must differ", same_proc.stderr)
+            self.assertEqual(corpus.read_text(encoding="utf-8"), original)
+
+            # Directory input or output must fail cleanly with exit 2.
+            dir_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(script),
+                    "--input",
+                    str(root),
+                    "--output",
+                    str(root / "out.txt"),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(dir_proc.returncode, 2, dir_proc.stdout)
+            self.assertIn("not a regular file", dir_proc.stderr)
 
     def test_convert_file_writes_side_to_move_scores(self) -> None:
         rows = [
