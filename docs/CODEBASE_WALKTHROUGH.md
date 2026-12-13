@@ -22,7 +22,7 @@ For concise architectural contracts and the module map, see [System Architecture
 
 ### CMake Configuration, Presets, and Targets
 
-[CMakeLists.txt](../CMakeLists.txt) requires CMake 3.31+, a 64-bit toolchain, and C++26 (`CMAKE_CXX_STANDARD 26`, `CMAKE_CXX_EXTENSIONS OFF`; MSVC uses `/std:c++latest` plus `/EHsc /permissive- /utf-8 /Zc:__cplusplus /W4 /wd4324 /O2 /Ob3` and `/STACK:16777216`; GCC and Clang use `-Wall -Wextra`, with `third_party/` marked `SYSTEM PRIVATE` and vendored Fathom warnings suppressed). Supported compilers are MSVC x64 on Windows, GCC 14+ or Clang 18+ on Linux x86-64, and AppleClang 18+ or Homebrew LLVM Clang 18+ on macOS arm64.
+[CMakeLists.txt](../CMakeLists.txt) requires CMake 3.31+, a 64-bit toolchain, and C++26 (`CMAKE_CXX_STANDARD 26`, `CMAKE_CXX_EXTENSIONS OFF`; MSVC uses `/std:c++latest` plus `/EHsc /permissive- /utf-8 /Zc:__cplusplus /Zc:inline /Zc:throwingNew /W4 /wd4324 /O2 /Ob3` and `/STACK:16777216`; GCC and Clang use `-Wall -Wextra`, with `third_party/` marked `SYSTEM PRIVATE` and vendored Fathom warnings suppressed). Supported compilers are MSVC x64 on Windows, GCC 14+ or Clang 18+ on Linux x86-64, and AppleClang 18+ or Homebrew LLVM Clang 18+ on macOS arm64.
 
 Standard configurations and one-command `workflowPresets` (`cmake --workflow --preset <name>`) live in [CMakePresets.json](../CMakePresets.json):
 

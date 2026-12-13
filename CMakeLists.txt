@@ -252,6 +252,8 @@ if(MSVC)
         /permissive-
         /utf-8
         /Zc:__cplusplus
+        /Zc:inline
+        /Zc:throwingNew
         /W4
         /wd4324
         "$<$<CONFIG:Release>:/O2>"
