@@ -13,7 +13,7 @@ $soakScript = Join-Path $repositoryRoot 'tools/stability/hash_memory_soak.ps1'
 # and removes the previous "newest manifest wins" race under parallel CTest.
 # It must stay under the repository artifact directory because the soak script
 # enforces that policy; the GUID suffix is what makes parallel runs safe.
-$outputDirectory = Join-Path $repositoryRoot ("artifacts\stability\hash-memory-" + [System.Guid]::NewGuid().ToString('N'))
+$outputDirectory = Join-Path $repositoryRoot ('artifacts/stability/hash-memory-' + [System.Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
 
 try {

@@ -573,6 +573,43 @@ foreach ($psFile in $psFiles) {
     if ($environmentPropAccess.Count -gt 0) {
         throw "PowerShell script $relPath accesses .NET Core-only ProcessStartInfo.Environment; use EnvironmentVariables for PS 5.1 compatibility."
     }
+    if ($relPath -ne 'tests/integration/packaging/ci_configuration_test.ps1' -and
+        $psText -match 'System\.Buffers\.Binary|BinaryPrimitives') {
+        throw "PowerShell script $relPath references .NET Core-only System.Buffers.Binary / BinaryPrimitives; use portable byte[] bit shifts for PS 5.1 compatibility."
+    }
+    $joinPathBackslashes = @($ast.FindAll({
+        param($node)
+        if (-not ($node -is [System.Management.Automation.Language.CommandAst]) -or
+            $node.GetCommandName() -ine 'Join-Path') {
+            return $false
+        }
+        $elements = $node.CommandElements
+        for ($i = 1; $i -lt $elements.Count; $i++) {
+            $badLiterals = @($elements[$i].FindAll({
+                param($inner)
+                if (-not ($inner -is [System.Management.Automation.Language.StringConstantExpressionAst]) -or
+                    -not $inner.Value.Contains('\')) {
+                    return $false
+                }
+                $ancestor = $inner.Parent
+                while ($null -ne $ancestor -and $ancestor -ne $elements[$i]) {
+                    if ($ancestor -is [System.Management.Automation.Language.BinaryExpressionAst] -and
+                        $ancestor.Operator.ToString() -match '(?i)Replace|Match|Split') {
+                        return $false
+                    }
+                    $ancestor = $ancestor.Parent
+                }
+                return $true
+            }, $true))
+            if ($badLiterals.Count -gt 0) {
+                return $true
+            }
+        }
+        return $false
+    }, $true))
+    if ($joinPathBackslashes.Count -gt 0) {
+        throw "PowerShell script $relPath passes a Windows-only backslash literal to Join-Path (line $($joinPathBackslashes[0].Extent.StartLineNumber)); use '/' or nested Join-Path for cross-platform compatibility."
+    }
     if ($null -ne $ast.ParamBlock) {
         $paramScriptRoot = @($ast.ParamBlock.FindAll({
             param($node)
