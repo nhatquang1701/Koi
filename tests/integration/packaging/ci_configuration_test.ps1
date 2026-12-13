@@ -32,24 +32,24 @@ if (-not (Test-Path -LiteralPath $nnuePipelineDoc -PathType Leaf)) {
     throw "NNUE pipeline doc is missing: $nnuePipelineDoc"
 }
 
-$content = Get-Content -LiteralPath $workflow -Raw
+$content = Get-Content -LiteralPath $workflow -Raw -Encoding UTF8
 $windowsFlakeMatch = [regex]::Match($content, '(?ms)^  windows-flake:\s*.*?(?=^  [a-z0-9_-]+:\s*$|\z)')
 if (-not $windowsFlakeMatch.Success) {
     throw 'Windows CI workflow must define an independent Windows flake job.'
 }
 $windowsFlakeContent = $windowsFlakeMatch.Value
-$linuxContent = Get-Content -LiteralPath $linuxWorkflow -Raw
-$macosContent = Get-Content -LiteralPath $macosWorkflow -Raw
-$docsContent = Get-Content -LiteralPath $docsWorkflow -Raw
-$releaseContent = Get-Content -LiteralPath $releaseWorkflow -Raw
-$candidateContent = Get-Content -LiteralPath $candidateWorkflow -Raw
-$nnuePipelineContent = Get-Content -LiteralPath $nnuePipelineDoc -Raw
-$cmakeContent = Get-Content -LiteralPath $cmake -Raw
+$linuxContent = Get-Content -LiteralPath $linuxWorkflow -Raw -Encoding UTF8
+$macosContent = Get-Content -LiteralPath $macosWorkflow -Raw -Encoding UTF8
+$docsContent = Get-Content -LiteralPath $docsWorkflow -Raw -Encoding UTF8
+$releaseContent = Get-Content -LiteralPath $releaseWorkflow -Raw -Encoding UTF8
+$candidateContent = Get-Content -LiteralPath $candidateWorkflow -Raw -Encoding UTF8
+$nnuePipelineContent = Get-Content -LiteralPath $nnuePipelineDoc -Raw -Encoding UTF8
+$cmakeContent = Get-Content -LiteralPath $cmake -Raw -Encoding UTF8
 $requirements = Join-Path $repositoryRoot 'tools/measurement/requirements.txt'
 if (-not (Test-Path -LiteralPath $requirements -PathType Leaf)) {
     throw "Python requirements file is missing: $requirements"
 }
-$requirementsContent = Get-Content -LiteralPath $requirements -Raw
+$requirementsContent = Get-Content -LiteralPath $requirements -Raw -Encoding UTF8
 
 # Ubuntu 24.04 runners do not provide a cutechess apt package. Use a pinned,
 # hash-checked upstream CLI bundle rather than relying on the runner image.
@@ -413,7 +413,7 @@ $releaseVerifyScript = Join-Path $repositoryRoot 'tools/build/release_verify.ps1
 if (-not (Test-Path -LiteralPath $releaseVerifyScript -PathType Leaf)) {
     throw "Release verification script is missing: $releaseVerifyScript"
 }
-$releaseVerifyContent = Get-Content -LiteralPath $releaseVerifyScript -Raw
+$releaseVerifyContent = Get-Content -LiteralPath $releaseVerifyScript -Raw -Encoding UTF8
 
 foreach ($wf in @(
     @{ Name = 'windows.yml'; Content = $content },
@@ -440,7 +440,7 @@ $koiBotScript = Join-Path $repositoryRoot 'tools/bot/koi-bot.sh'
 if (-not (Test-Path -LiteralPath $koiBotScript -PathType Leaf)) {
     throw "Bot management script is missing: $koiBotScript"
 }
-$koiBotContent = Get-Content -LiteralPath $koiBotScript -Raw
+$koiBotContent = Get-Content -LiteralPath $koiBotScript -Raw -Encoding UTF8
 if ($koiBotContent -notmatch 'koi\\\.nnue\$' -or $koiBotContent -notmatch 'nnue/koi\\\.nnue\$') {
     throw 'tools/bot/koi-bot.sh must handle both flat koi.nnue and legacy nnue/koi.nnue tarball entries without overwriting newer flat networks.'
 }
@@ -459,7 +459,7 @@ $makefilePath = Join-Path $repositoryRoot 'Makefile'
 if (-not (Test-Path -LiteralPath $makefilePath -PathType Leaf)) {
     throw "Makefile is missing: $makefilePath"
 }
-$makefileContent = Get-Content -LiteralPath $makefilePath -Raw
+$makefileContent = Get-Content -LiteralPath $makefilePath -Raw -Encoding UTF8
 if ($makefileContent -notmatch 'artifacts/networks/koi-v11-\*\.nnue') {
     throw 'Makefile EVALFILE auto-detection must include koi-v11-*.nnue networks.'
 }
@@ -474,7 +474,7 @@ $hashSoakScript = Join-Path $repositoryRoot 'tools/stability/hash_memory_soak.ps
 if (-not (Test-Path -LiteralPath $hashSoakScript -PathType Leaf)) {
     throw "Hash memory soak script is missing: $hashSoakScript"
 }
-$hashSoakContent = Get-Content -LiteralPath $hashSoakScript -Raw
+$hashSoakContent = Get-Content -LiteralPath $hashSoakScript -Raw -Encoding UTF8
 if ($hashSoakContent -notmatch "(?s)'go depth 1'\s*\r?\n\s*'wait'\s*\r?\n\s*'ucinewgame'\s*\r?\n\s*'position startpos'\s*\r?\n\s*'go depth 1'\s*\r?\n\s*'wait'") {
     throw 'tools/stability/hash_memory_soak.ps1 must wait for both depth-1 searches instead of racing with stop.'
 }
@@ -525,7 +525,7 @@ foreach ($psFile in $psFiles) {
     if ($parseErrors.Count -gt 0) {
         throw "PowerShell syntax error in ${relPath}: $($parseErrors[0].Message)"
     }
-    $psText = Get-Content -LiteralPath $psFile.FullName -Raw
+    $psText = Get-Content -LiteralPath $psFile.FullName -Raw -Encoding UTF8
     if ($psFile.Extension -eq '.ps1' -and $psText -notmatch 'ErrorActionPreference\s*=\s*[''"]Stop[''"]') {
         throw "PowerShell script $relPath must set `$ErrorActionPreference = 'Stop'."
     }
@@ -651,49 +651,47 @@ foreach ($psFile in $psFiles) {
     if ($ps7EncodingCommands.Count -gt 0) {
         throw "PowerShell script $relPath uses PS7-only -Encoding utf8NoBOM/utf8BOM; use [System.IO.File]::WriteAllText with UTF8Encoding(`$false) for PS 5.1 compatibility."
     }
-    if ($relPath.StartsWith('tools/', [System.StringComparison]::OrdinalIgnoreCase)) {
-        $bomUtf8Writers = @($ast.FindAll({
-            param($node)
-            if (-not ($node -is [System.Management.Automation.Language.CommandAst])) {
-                return $false
-            }
-            $cmdName = $node.GetCommandName()
-            if ($cmdName -notin @('Set-Content', 'Add-Content', 'Out-File')) {
-                return $false
-            }
-            $elements = $node.CommandElements
-            for ($i = 0; $i + 1 -lt $elements.Count; $i++) {
-                $paramAst = $elements[$i] -as [System.Management.Automation.Language.CommandParameterAst]
-                $valAst = $elements[$i + 1] -as [System.Management.Automation.Language.StringConstantExpressionAst]
-                if ($null -ne $paramAst -and $paramAst.ParameterName -ieq 'Encoding' -and
-                    $null -ne $valAst -and $valAst.Value -ieq 'utf8') {
-                    return $true
-                }
-            }
+    $bomUtf8Writers = @($ast.FindAll({
+        param($node)
+        if (-not ($node -is [System.Management.Automation.Language.CommandAst])) {
             return $false
-        }, $true))
-        if ($bomUtf8Writers.Count -gt 0) {
-            throw "PowerShell tool script $relPath uses Set-Content/Add-Content/Out-File -Encoding UTF8 (emits UTF-8 BOM in Windows PowerShell 5.1); use [System.IO.File]::WriteAllText/AppendAllText with UTF8Encoding(`$false)."
         }
-        $implicitEncodingReaders = @($ast.FindAll({
-            param($node)
-            if ($node -isnot [System.Management.Automation.Language.CommandAst]) {
+        $cmdName = $node.GetCommandName()
+        if ($cmdName -notin @('Set-Content', 'Add-Content', 'Out-File')) {
+            return $false
+        }
+        $elements = $node.CommandElements
+        for ($i = 0; $i + 1 -lt $elements.Count; $i++) {
+            $paramAst = $elements[$i] -as [System.Management.Automation.Language.CommandParameterAst]
+            $valAst = $elements[$i + 1] -as [System.Management.Automation.Language.StringConstantExpressionAst]
+            if ($null -ne $paramAst -and $paramAst.ParameterName -ieq 'Encoding' -and
+                $null -ne $valAst -and $valAst.Value -ieq 'utf8') {
+                return $true
+            }
+        }
+        return $false
+    }, $true))
+    if ($bomUtf8Writers.Count -gt 0) {
+        throw "PowerShell script $relPath uses Set-Content/Add-Content/Out-File -Encoding UTF8 (emits UTF-8 BOM in Windows PowerShell 5.1); use [System.IO.File]::WriteAllText/AppendAllText with UTF8Encoding(`$false)."
+    }
+    $implicitEncodingReaders = @($ast.FindAll({
+        param($node)
+        if ($node -isnot [System.Management.Automation.Language.CommandAst]) {
+            return $false
+        }
+        if ($node.GetCommandName() -ine 'Get-Content') {
+            return $false
+        }
+        foreach ($element in $node.CommandElements) {
+            $paramAst = $element -as [System.Management.Automation.Language.CommandParameterAst]
+            if ($null -ne $paramAst -and $paramAst.ParameterName -ieq 'Encoding') {
                 return $false
             }
-            if ($node.GetCommandName() -ine 'Get-Content') {
-                return $false
-            }
-            foreach ($element in $node.CommandElements) {
-                $paramAst = $element -as [System.Management.Automation.Language.CommandParameterAst]
-                if ($null -ne $paramAst -and $paramAst.ParameterName -ieq 'Encoding') {
-                    return $false
-                }
-            }
-            return $true
-        }, $true))
-        if ($implicitEncodingReaders.Count -gt 0) {
-            throw "PowerShell tool script $relPath calls Get-Content without explicit -Encoding (defaults to CP1252 ANSI in Windows PowerShell 5.1); specify -Encoding UTF8."
         }
+        return $true
+    }, $true))
+    if ($implicitEncodingReaders.Count -gt 0) {
+        throw "PowerShell script $relPath calls Get-Content without explicit -Encoding (defaults to CP1252 ANSI in Windows PowerShell 5.1); specify -Encoding UTF8."
     }
     if ($relPath -ne 'tests/integration/packaging/ci_configuration_test.ps1') {
         if ($psText -match '\.RedirectStandardOutput\s*=\s*\$true' -and

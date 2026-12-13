@@ -80,7 +80,7 @@ Write-Output '[1/4] run koi-eval-features --hce CSV evaluation across FEN/corpus
 $result = Invoke-Tool @('--hce', '--input', $inputPath, '--output', $outputPath)
 if ($result.ExitCode -ne 0) { throw "koi-eval-features --hce failed: $($result.Stderr)" }
 if ($result.Stderr.Length -ne 0) { throw "koi-eval-features --hce wrote stderr: $($result.Stderr)" }
-$rows = @(Get-Content -LiteralPath $outputPath)
+$rows = @(Get-Content -LiteralPath $outputPath -Encoding UTF8)
 if ($rows.Count -ne 5 -or $rows[0] -cne 'fen,label_cp,hce_cp') {
     throw "HCE eval CSV is malformed: $($rows -join ' | ')"
 }
@@ -107,7 +107,7 @@ $limited = Invoke-Tool @('--hce', '--input', $inputPath, '--output', $limitOutpu
 if ($limited.ExitCode -ne 0 -or $limited.Stderr.Length -ne 0) {
     throw "koi-eval-features --limit 1 failed: $($limited.Stderr)"
 }
-$limitRows = @(Get-Content -LiteralPath $limitOutputPath)
+$limitRows = @(Get-Content -LiteralPath $limitOutputPath -Encoding UTF8)
 if ($limitRows.Count -ne 2 -or $limitRows[0] -cne 'fen,label_cp,hce_cp') {
     throw "Expected header + 1 row with --limit 1, got $($limitRows.Count) rows."
 }
@@ -143,12 +143,12 @@ $dirOutput = Invoke-Tool @('--hce', '--input', $inputPath, '--output', $scratch)
 if ($dirOutput.ExitCode -ne 2 -or $dirOutput.Stderr -notmatch 'directory') {
     throw "koi-eval-features must reject a directory as --output (exit=$($dirOutput.ExitCode), stderr=$($dirOutput.Stderr))."
 }
-$beforeInPlace = Get-Content -LiteralPath $inputPath -Raw
+$beforeInPlace = Get-Content -LiteralPath $inputPath -Raw -Encoding UTF8
 $samePath = Invoke-Tool @('--hce', '--input', $inputPath, '--output', $inputPath)
 if ($samePath.ExitCode -ne 2 -or $samePath.Stderr -notmatch 'different files') {
     throw "koi-eval-features must reject in-place overwrite (exit=$($samePath.ExitCode), stderr=$($samePath.Stderr))."
 }
-$afterInPlace = Get-Content -LiteralPath $inputPath -Raw
+$afterInPlace = Get-Content -LiteralPath $inputPath -Raw -Encoding UTF8
 if ($afterInPlace -cne $beforeInPlace) {
     throw 'koi-eval-features must preserve --input contents when rejecting in-place overwrite.'
 }

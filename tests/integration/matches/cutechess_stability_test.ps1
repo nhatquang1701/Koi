@@ -148,7 +148,7 @@ function Assert-DiagnosticHarnessArtifacts {
             throw "Fixture stability run exited with ${LASTEXITCODE}: $($successOutput -join ' | ')"
         }
         $successReportPath = Get-ReportPath $successOutput
-        $successReport = Get-Content -LiteralPath $successReportPath -Raw | ConvertFrom-Json
+        $successReport = Get-Content -LiteralPath $successReportPath -Raw -Encoding UTF8 | ConvertFrom-Json
         $expectedKoiHash = (Get-FileHash -LiteralPath $fixtureKoi -Algorithm SHA256).Hash
         $expectedOpponentHash = (Get-FileHash -LiteralPath $fixtureOpponent -Algorithm SHA256).Hash
         $expectedCutechessHash = (Get-FileHash -LiteralPath $fakeCutechess -Algorithm SHA256).Hash
@@ -177,12 +177,12 @@ function Assert-DiagnosticHarnessArtifacts {
                 throw "Stability artifact '$artifactName' must be preserved for a completed run."
             }
         }
-        $commandArtifact = Get-Content -LiteralPath $successReport.artifacts.cutechess_command -Raw | ConvertFrom-Json
+        $commandArtifact = Get-Content -LiteralPath $successReport.artifacts.cutechess_command -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($commandArtifact.global_debug -ne $false -or
             (@($commandArtifact.arguments | Where-Object { $_ -ceq '-debug' }).Count -ne 0)) {
             throw 'The stability harness must not use Cutechess global -debug.'
         }
-        foreach ($jsonLine in Get-Content -LiteralPath $successReport.artifacts.protocol_events) {
+        foreach ($jsonLine in Get-Content -LiteralPath $successReport.artifacts.protocol_events -Encoding UTF8) {
             if (-not [string]::IsNullOrWhiteSpace($jsonLine)) {
                 $null = $jsonLine | ConvertFrom-Json
             }
@@ -196,7 +196,7 @@ function Assert-DiagnosticHarnessArtifacts {
         if ($LASTEXITCODE -ne 0) {
             throw "An odd one-game run must allow the single Cutechess-assigned color: $($oneOutput -join ' | ')"
         }
-        $oneReport = Get-Content -LiteralPath (Get-ReportPath $oneOutput) -Raw | ConvertFrom-Json
+        $oneReport = Get-Content -LiteralPath (Get-ReportPath $oneOutput) -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($oneReport.results.started_games -ne 1 -or $oneReport.results.finished_games -ne 1 -or
             [math]::Abs([int]$oneReport.results.koi_white - [int]$oneReport.results.koi_black) -gt 1) {
             throw 'An odd one-game run must retain its actual color assignment without claiming imbalance.'
@@ -212,7 +212,7 @@ function Assert-DiagnosticHarnessArtifacts {
             if ($LASTEXITCODE -ne 0) {
                 throw "A fixed-$fixedColor two-game run must accept both games in the requested color: $($fixedOutput -join ' | ')"
             }
-            $fixedReport = Get-Content -LiteralPath (Get-ReportPath $fixedOutput) -Raw | ConvertFrom-Json
+            $fixedReport = Get-Content -LiteralPath (Get-ReportPath $fixedOutput) -Raw -Encoding UTF8 | ConvertFrom-Json
             $expectedWhite = if ($fixedColor -eq 'white') { 2 } else { 0 }
             $expectedBlack = if ($fixedColor -eq 'black') { 2 } else { 0 }
             if ($fixedReport.results.koi_white -ne $expectedWhite -or
@@ -231,7 +231,7 @@ function Assert-DiagnosticHarnessArtifacts {
         if ($LASTEXITCODE -ne 0) {
             throw "FEN fixture run exited with ${LASTEXITCODE}: $($fenOutput -join ' | ')"
         }
-        $fenReport = Get-Content -LiteralPath (Get-ReportPath $fenOutput) -Raw | ConvertFrom-Json
+        $fenReport = Get-Content -LiteralPath (Get-ReportPath $fenOutput) -Raw -Encoding UTF8 | ConvertFrom-Json
         $expectedFenHash = (Get-FileHash -LiteralPath $fixtureFen -Algorithm SHA256).Hash
         if (@($fenReport.provenance.inputs | Where-Object {
                 $_.kind -eq 'fen' -and $_.path -eq (Resolve-Path $fixtureFen).Path -and $_.sha256 -eq $expectedFenHash
@@ -252,8 +252,8 @@ function Assert-DiagnosticHarnessArtifacts {
             -not (Test-Path -LiteralPath $campaignSchedulePath -PathType Leaf)) {
             throw 'Campaign plan must preserve its report and deterministic schedule.'
         }
-        $campaignReport = Get-Content -LiteralPath $campaignReportPath -Raw | ConvertFrom-Json
-        $campaignSchedule = Get-Content -LiteralPath $campaignSchedulePath -Raw | ConvertFrom-Json
+        $campaignReport = Get-Content -LiteralPath $campaignReportPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $campaignSchedule = Get-Content -LiteralPath $campaignSchedulePath -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($campaignReport.status -ne 'planned' -or
             $campaignReport.requested_games -ne 12 -or
             @($campaignSchedule.games).Count -ne 12 -or
@@ -280,8 +280,8 @@ function Assert-DiagnosticHarnessArtifacts {
             throw 'A crashing Cutechess process must fail the stability run.'
         }
         $crashReportPath = Get-ReportPath $crashOutput
-        $crashReport = Get-Content -LiteralPath $crashReportPath -Raw | ConvertFrom-Json
-        $crashTranscript = Get-Content -LiteralPath $crashReport.artifacts.transcript -Raw
+        $crashReport = Get-Content -LiteralPath $crashReportPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $crashTranscript = Get-Content -LiteralPath $crashReport.artifacts.transcript -Raw -Encoding UTF8
         if ($crashReport.results.termination_classification -ne 'crash' -or
             $crashTranscript -notlike '*partial stdout*' -or
             $crashTranscript -notlike '*partial stderr*' -or
@@ -297,7 +297,7 @@ function Assert-DiagnosticHarnessArtifacts {
             -MaxMoves 4 -TimeControl '1+0' -Hash 16 -Threads 1 `
             -OwnBook:$false -TimeoutMilliseconds 5000)
         if ($LASTEXITCODE -eq 0 -or
-            (Get-Content -LiteralPath (Get-ReportPath $disconnectOutput) -Raw | ConvertFrom-Json).results.termination_classification -ne 'disconnect') {
+            (Get-Content -LiteralPath (Get-ReportPath $disconnectOutput) -Raw -Encoding UTF8 | ConvertFrom-Json).results.termination_classification -ne 'disconnect') {
             throw 'An engine disconnect must be classified and fail the stability run.'
         }
 
@@ -308,9 +308,9 @@ function Assert-DiagnosticHarnessArtifacts {
             -CutechessPath $fakeCutechess -OutputDirectory $noResultDirectory -Games 2 `
             -MaxMoves 4 -TimeControl '1+0' -Hash 16 -Threads 1 `
             -OwnBook:$false -TimeoutMilliseconds 5000)
-        $noResultReport = Get-Content -LiteralPath (Get-ReportPath $noResultOutput) -Raw | ConvertFrom-Json
+        $noResultReport = Get-Content -LiteralPath (Get-ReportPath $noResultOutput) -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($LASTEXITCODE -eq 0 -or $noResultReport.results.termination_classification -ne 'no-result' -or
-            (Get-Content -LiteralPath $noResultReport.artifacts.transcript -Raw) -notlike '*no-result stderr*') {
+            (Get-Content -LiteralPath $noResultReport.artifacts.transcript -Raw -Encoding UTF8) -notlike '*no-result stderr*') {
             throw 'A no-result run must preserve its partial transcript and classify the termination.'
         }
 
@@ -324,9 +324,9 @@ function Assert-DiagnosticHarnessArtifacts {
             throw 'A timed-out Cutechess process must fail the stability run.'
         }
         $timeoutReportPath = Get-ReportPath $timeoutOutput
-        $timeoutReport = Get-Content -LiteralPath $timeoutReportPath -Raw | ConvertFrom-Json
+        $timeoutReport = Get-Content -LiteralPath $timeoutReportPath -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($timeoutReport.results.termination_classification -ne 'timeout' -or
-            (Get-Content -LiteralPath $timeoutReport.artifacts.transcript -Raw) -notlike '*Started game 1*') {
+            (Get-Content -LiteralPath $timeoutReport.artifacts.transcript -Raw -Encoding UTF8) -notlike '*Started game 1*') {
             throw 'A timeout must preserve the partial transcript and classify the termination.'
         }
 
@@ -339,7 +339,7 @@ function Assert-DiagnosticHarnessArtifacts {
         if ($LASTEXITCODE -eq 0) {
             throw 'A Cutechess loses-on-time result must fail the stability run.'
         }
-        $timeForfeitReport = Get-Content -LiteralPath (Get-ReportPath $timeForfeitOutput) -Raw | ConvertFrom-Json
+        $timeForfeitReport = Get-Content -LiteralPath (Get-ReportPath $timeForfeitOutput) -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($timeForfeitReport.results.failures -eq 0 -or
             $timeForfeitReport.results.termination_classification -ne 'incomplete' -or
             (@($timeForfeitReport.results.failure_lines | Where-Object { $_ -match '(?i)loses on time' }).Count -eq 0)) {
@@ -398,7 +398,7 @@ try {
 
     $reportPath = Get-ReportPath $output
 
-    $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+    $report = Get-Content -LiteralPath $reportPath -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($report.schema -ne 'koi-cutechess-stability-v1' -or
         $report.configuration.games -ne 2 -or
         $report.results.finished_games -ne 2 -or
@@ -410,10 +410,10 @@ try {
 
     Write-Output '[6/6] real Cutechess FEN conversion smoke (2 games)'
     New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
-    Set-Content -LiteralPath $fenFile -Value @(
+    [System.IO.File]::WriteAllText($fenFile, (@(
         '# A six-field FEN is converted to a Cutechess EPD opening.'
         'start | rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
-    ) -Encoding UTF8
+    ) -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
     $fenOutputDirectory = Join-Path $outputDirectory 'fen-run'
     $fenOutput = & $StabilityScript -KoiPath $EnginePath -OpponentPath $OpponentPath `
         -CutechessPath $CutechessPath -FenFile $fenFile -OutputDirectory $fenOutputDirectory `
@@ -428,7 +428,7 @@ try {
         -not (Test-Path -LiteralPath $fenReportPath -PathType Leaf)) {
         throw 'Cutechess FEN smoke must report a JSON artifact path.'
     }
-    $fenReport = Get-Content -LiteralPath $fenReportPath -Raw | ConvertFrom-Json
+    $fenReport = Get-Content -LiteralPath $fenReportPath -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($fenReport.configuration.converted_opening_file -notlike '*.epd' -or
         $fenReport.results.started_games -ne 2 -or
         $fenReport.results.finished_games -ne 2 -or

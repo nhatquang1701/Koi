@@ -109,8 +109,8 @@ function Invoke-ScriptedMatch([string]$KoiPath, [string]$OpponentPath, [string]$
         throw 'scripted UCI match must create one JSON and one PGN artifact.'
     }
     return [pscustomobject]@{
-        report = Get-Content -LiteralPath $jsonFiles[0].FullName -Raw | ConvertFrom-Json
-        pgn = Get-Content -LiteralPath $pgnFiles[0].FullName -Raw
+        report = Get-Content -LiteralPath $jsonFiles[0].FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+        pgn = Get-Content -LiteralPath $pgnFiles[0].FullName -Raw -Encoding UTF8
     }
 }
 
@@ -133,7 +133,7 @@ function Write-PackageBindingInputs([string]$PackageEnginePath, [string]$Manifes
             source_dirty = $SourceDirty
         }
     }
-    $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ManifestPath -Encoding UTF8
+    [System.IO.File]::WriteAllText($ManifestPath, ($manifest | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
     [System.IO.File]::WriteAllText($ArchivePath, 'package archive fixture')
     return [pscustomobject]@{ executable_sha256 = $engineHash }
 }
@@ -154,7 +154,7 @@ function Invoke-EvaluatorMatch([string]$Mode, [string]$EvalFile, [string]$Output
     $exitCode = $captured.exit_code
     $reports = @(Get-ChildItem -LiteralPath $OutputDirectory -Filter '*.json' -File -ErrorAction SilentlyContinue)
     $report = if ($reports.Count -eq 1) {
-        Get-Content -LiteralPath $reports[0].FullName -Raw | ConvertFrom-Json
+        Get-Content -LiteralPath $reports[0].FullName -Raw -Encoding UTF8 | ConvertFrom-Json
     } else {
         $null
     }
@@ -178,7 +178,7 @@ try {
         throw "UCI match script must create one JSON and one PGN artifact. Output: $($output -join ' | ')"
     }
 
-    $report = Get-Content -LiteralPath $jsonFiles[0].FullName -Raw | ConvertFrom-Json
+    $report = Get-Content -LiteralPath $jsonFiles[0].FullName -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($report.schema -ne 'koi-uci-match-v2' -or $report.games.Count -ne 1) {
         throw 'UCI match JSON must identify its v2 schema and contain one game.'
     }
@@ -275,7 +275,7 @@ try {
         throw 'Compact UCI match reports must retain the final evaluation without retaining the full info stream.'
     }
 
-    $pgn = Get-Content -LiteralPath $pgnFiles[0].FullName -Raw
+    $pgn = Get-Content -LiteralPath $pgnFiles[0].FullName -Raw -Encoding UTF8
     if ($pgn -notmatch '\[Event "Koi UCI match"\]' -or
         $pgn -notmatch '\[Result "\*"\]' -or
         $pgn -notmatch '\[MoveFormat "UCI coordinate notation"\]') {
@@ -287,12 +287,9 @@ try {
     New-Item -ItemType Directory -Path $jsonOptionsDirectory -Force | Out-Null
     $koiOptionsJsonPath = Join-Path $jsonOptionsDirectory 'koi-options.json'
     $opponentOptionsJsonPath = Join-Path $jsonOptionsDirectory 'opponent-options.json'
-    @{ RandomSeed = '42' } |
-        ConvertTo-Json -Compress |
-        Set-Content -LiteralPath $koiOptionsJsonPath -Encoding UTF8
-    @{ Contempt = '20' } |
-        ConvertTo-Json -Compress |
-        Set-Content -LiteralPath $opponentOptionsJsonPath -Encoding UTF8
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+    [System.IO.File]::WriteAllText($koiOptionsJsonPath, (@{ RandomSeed = '42' } | ConvertTo-Json -Compress), $utf8NoBom)
+    [System.IO.File]::WriteAllText($opponentOptionsJsonPath, (@{ Contempt = '20' } | ConvertTo-Json -Compress), $utf8NoBom)
     $jsonOptionsMatch = Invoke-ScriptedMatch $EnginePath $EnginePath $jsonOptionsMatchDirectory `
         1 2 -KoiOptionsJsonPath $koiOptionsJsonPath -OpponentOptionsJsonPath $opponentOptionsJsonPath
     $jsonKoiEngine = @($jsonOptionsMatch.report.engines | Where-Object { $_.label -eq 'Koi' })[0]
@@ -334,7 +331,7 @@ try {
         throw 'SPRT comparison must emit one match report for each color.'
     }
     foreach ($sprtReportFile in $sprtReports) {
-        $sprtReport = Get-Content -LiteralPath $sprtReportFile.FullName -Raw | ConvertFrom-Json
+        $sprtReport = Get-Content -LiteralPath $sprtReportFile.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
         $candidateEngine = @($sprtReport.engines | Where-Object { $_.label -eq 'Koi' })[0]
         $baselineEngine = @($sprtReport.engines | Where-Object { $_.label -eq 'Opponent' })[0]
         if ($candidateEngine.options -notcontains 'setoption name RandomSeed value 42' -or
@@ -431,7 +428,7 @@ try {
         $caseArchive = Join-Path $caseDirectory 'candidate.zip'
         [void](Write-PackageBindingInputs $caseEnginePath $caseManifest $caseArchive $case.dirty $case.hash)
         if ($case.dirty -is [string]) {
-            $writtenManifest = Get-Content -LiteralPath $caseManifest -Raw | ConvertFrom-Json
+            $writtenManifest = Get-Content -LiteralPath $caseManifest -Raw -Encoding UTF8 | ConvertFrom-Json
             if ($writtenManifest.provenance.source_dirty -isnot [string]) {
                 throw 'The non-Boolean provenance test input must remain a JSON string.'
             }
@@ -474,7 +471,7 @@ try {
 
     Write-TestProgress 6 11 'terminal checkmate, threefold repetition, and illegal move adjudication'
     New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
-    Set-Content -LiteralPath $fenFile -Value 'forced-mate | 7k/6Q1/5K2/8/8/8/8/8 b - - 0 1' -Encoding UTF8
+    [System.IO.File]::WriteAllText($fenFile, "forced-mate | 7k/6Q1/5K2/8/8/8/8/8 b - - 0 1`n", [System.Text.UTF8Encoding]::new($false))
     $terminalOutputDirectory = Join-Path $outputDirectory 'terminal'
     $terminalOutput = & $PowerShellExecutable -NoProfile -ExecutionPolicy Bypass -File $matchScript `
         -KoiPath $EnginePath -OpponentPath $EnginePath -Depth 1 -Games 1 `
@@ -487,13 +484,13 @@ try {
     if ($terminalJson.Count -ne 1 -or $terminalPgn.Count -ne 1) {
         throw 'Terminal UCI match must create one JSON and one PGN artifact.'
     }
-    $terminalReport = Get-Content -LiteralPath $terminalJson[0].FullName -Raw | ConvertFrom-Json
+    $terminalReport = Get-Content -LiteralPath $terminalJson[0].FullName -Raw -Encoding UTF8 | ConvertFrom-Json
     $terminalGame = $terminalReport.games[0]
     if ($terminalGame.result -ne '1-0' -or $terminalGame.winner -ne 'white' -or
         $terminalGame.termination -ne 'checkmate' -or $terminalGame.moves.Count -ne 0) {
         throw 'Terminal UCI match must classify checkmate without asking an engine for a move.'
     }
-    $terminalPgnContents = Get-Content -LiteralPath $terminalPgn[0].FullName -Raw
+    $terminalPgnContents = Get-Content -LiteralPath $terminalPgn[0].FullName -Raw -Encoding UTF8
     if ($terminalPgnContents -notmatch '\[Result "1-0"\]' -or $terminalPgnContents -notmatch '1-0\s*$') {
         throw 'Terminal UCI match PGN result must match the adjudicated checkmate result.'
     }
@@ -634,7 +631,7 @@ try {
     $invalidOpeningDirectory = Join-Path $outputDirectory 'invalid-opening'
     New-Item -ItemType Directory -Path $invalidOpeningDirectory -Force | Out-Null
     $invalidOpeningFile = Join-Path $invalidOpeningDirectory 'invalid-openings.txt'
-    Set-Content -LiteralPath $invalidOpeningFile -Value 'illegal | e2e5' -Encoding UTF8
+    [System.IO.File]::WriteAllText($invalidOpeningFile, "illegal | e2e5`n", [System.Text.UTF8Encoding]::new($false))
     $preflightKoi = New-ScriptedUciEngine -FixturePath $fixturePath -Directory $invalidOpeningDirectory 'preflight-koi'
     $preflightOpponent = New-ScriptedUciEngine -FixturePath $fixturePath -Directory $invalidOpeningDirectory 'preflight-opponent'
     $invalidOutput = & $PowerShellExecutable -NoProfile -ExecutionPolicy Bypass -File $matchScript `
@@ -656,7 +653,7 @@ try {
         $timeoutGame.process_status.koi -ne 'timeout') {
         throw 'A timed-out engine must be retired before subsequent games can reuse it.'
     }
-    $newGameCommands = @(Get-Content -LiteralPath $slowKoi.log | Where-Object { $_ -ceq 'ucinewgame' })
+    $newGameCommands = @(Get-Content -LiteralPath $slowKoi.log -Encoding UTF8 | Where-Object { $_ -ceq 'ucinewgame' })
     if ($newGameCommands.Count -ne 1) {
         throw 'A timed-out engine must not receive a later-game ucinewgame command.'
     }
@@ -810,7 +807,7 @@ try {
         throw "net_match.ps1 clean run exited with $($cleanNetMatchRun.exit_code): $($cleanNetMatchOutput -join ' | ')"
     }
     $cleanNetReport = Get-Content -LiteralPath (Join-Path (Join-Path $netMatchDirectory 'clean') 'net-match.json') `
-        -Raw | ConvertFrom-Json
+        -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($cleanNetReport.effective_games -ne 4 -or $cleanNetReport.requested_games -ne 4 -or
         $cleanNetReport.duplicate_games_detected -ne $false -or $cleanNetReport.report_valid -ne $true -or
         $cleanNetReport.opening_file -ne (Resolve-Path -LiteralPath $terminalOpeningFile).Path -or
@@ -841,7 +838,7 @@ try {
         throw "net_match.ps1 duplicate run exited with $($duplicateNetMatchRun.exit_code): $($duplicateNetMatchOutput -join ' | ')"
     }
     $duplicateNetReport = Get-Content -LiteralPath (Join-Path (Join-Path $netMatchDirectory 'duplicate') 'net-match.json') `
-        -Raw | ConvertFrom-Json
+        -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($duplicateNetReport.duplicate_games_detected -ne $true -or
         $duplicateNetReport.report_valid -ne $false -or
         $duplicateNetReport.verdict -ne 'invalid' -or

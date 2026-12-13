@@ -152,7 +152,7 @@ if ($threadedIds.Count -eq 0 -or ($threadedIds -join ',') -cne ($threadedRepeatI
 if (-not (Test-Path -LiteralPath $threadedVerificationProfile -PathType Leaf)) {
     throw "threaded benchmark did not write its verification profile: $threadedVerificationProfile"
 }
-$threadedVerificationJson = Get-Content -LiteralPath $threadedVerificationProfile -Raw | ConvertFrom-Json
+$threadedVerificationJson = Get-Content -LiteralPath $threadedVerificationProfile -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($threadedVerificationJson.threads -ne $threadedVerificationThreads -or
     $threadedVerificationJson.speed -ne 100 -or $threadedVerificationJson.timed -ne $false -or
     $threadedVerificationJson.hash_state -cne 'cold' -or
@@ -202,11 +202,11 @@ foreach ($profilePath in @($coldProfile, $coldReplayProfile, $warmProfile, $time
         throw "koi-bench did not write profile JSON: $profilePath"
     }
 }
-$coldJson = Get-Content -LiteralPath $coldProfile -Raw | ConvertFrom-Json
-$coldReplayText = Get-Content -LiteralPath $coldReplayProfile -Raw
-$warmJson = Get-Content -LiteralPath $warmProfile -Raw | ConvertFrom-Json
-$timedJson = Get-Content -LiteralPath $timedProfile -Raw | ConvertFrom-Json
-if ((Get-Content -LiteralPath $coldProfile -Raw) -cne $coldReplayText) {
+$coldJson = Get-Content -LiteralPath $coldProfile -Raw -Encoding UTF8 | ConvertFrom-Json
+$coldReplayText = Get-Content -LiteralPath $coldReplayProfile -Raw -Encoding UTF8
+$warmJson = Get-Content -LiteralPath $warmProfile -Raw -Encoding UTF8 | ConvertFrom-Json
+$timedJson = Get-Content -LiteralPath $timedProfile -Raw -Encoding UTF8 | ConvertFrom-Json
+if ((Get-Content -LiteralPath $coldProfile -Raw -Encoding UTF8) -cne $coldReplayText) {
     throw 'untimed profile JSON must be byte-identical across repeated runs.'
 }
 if ($coldJson.build -cne 'Koi 1.2.0') {
@@ -281,7 +281,7 @@ Assert-BenchmarkOutput $optional
 if (-not (Test-Path -LiteralPath $optionalProfile -PathType Leaf)) {
     throw "koi-bench did not write the optional profile JSON: $optionalProfile"
 }
-$optionalJson = Get-Content -LiteralPath $optionalProfile -Raw | ConvertFrom-Json
+$optionalJson = Get-Content -LiteralPath $optionalProfile -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($optionalJson.suite -cne 'optional_strength' -or $optionalJson.positions.Count -ne 128) {
     throw 'the optional benchmark profile must identify and contain all 128 optional strength positions.'
 }
@@ -305,7 +305,7 @@ if ($steady.Stdout -notmatch '(?m)^config threads 1 speed 100 timed 1 hash warm 
 if (-not (Test-Path -LiteralPath $steadyProfile -PathType Leaf)) {
     throw "steady-state benchmark did not write profile JSON: $steadyProfile"
 }
-$steadyJson = Get-Content -LiteralPath $steadyProfile -Raw | ConvertFrom-Json
+$steadyJson = Get-Content -LiteralPath $steadyProfile -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($steadyJson.schema -ne 'koi-bench-profile-v1' -or $steadyJson.node_limit -ne 2000 -or
     $steadyJson.warmup -ne 1 -or $steadyJson.repeat -ne 2 -or
     $steadyJson.timed -ne $true -or $steadyJson.hash_state -cne 'warm') {
@@ -370,7 +370,7 @@ foreach ($line in $fixedRows) {
 if (-not (Test-Path -LiteralPath $fixedReport -PathType Leaf)) {
     throw "fixed-depth FEN benchmark did not write its speed report: $fixedReport"
 }
-$fixedJson = Get-Content -LiteralPath $fixedReport -Raw | ConvertFrom-Json
+$fixedJson = Get-Content -LiteralPath $fixedReport -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($fixedJson.schema -cne 'koi-bench-speed-v1' -or $fixedJson.suite -cne 'fen_file' -or
     $fixedJson.depth -ne 4 -or $null -ne $fixedJson.depth_sweep -or
     $fixedJson.positions.Count -ne 2 -or $fixedJson.totals.samples -ne 2) {
@@ -432,7 +432,7 @@ if (($sweepDepths -join ',') -cne '2,3,2,3') {
 if (-not (Test-Path -LiteralPath $sweepReport -PathType Leaf)) {
     throw "depth-sweep benchmark did not write its speed report: $sweepReport"
 }
-$sweepJson = Get-Content -LiteralPath $sweepReport -Raw | ConvertFrom-Json
+$sweepJson = Get-Content -LiteralPath $sweepReport -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($sweepJson.schema -cne 'koi-bench-speed-v1' -or $sweepJson.suite -cne 'fen_file' -or
     $null -eq $sweepJson.depth_sweep -or $sweepJson.depth_sweep.from -ne 2 -or
     $sweepJson.depth_sweep.to -ne 3 -or $sweepJson.positions.Count -ne 4 -or
@@ -457,7 +457,7 @@ $terminalSweep = Invoke-Benchmark $BenchPath "--threads 1 --speed 100 --timed --
 if ($terminalSweep.ExitCode -ne 0 -or $terminalSweep.Stderr.Length -ne 0) {
     throw "terminal depth-sweep FEN benchmark failed: $($terminalSweep.Stderr)"
 }
-$terminalSweepJson = Get-Content -LiteralPath $terminalSweepReport -Raw | ConvertFrom-Json
+$terminalSweepJson = Get-Content -LiteralPath $terminalSweepReport -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($terminalSweepJson.positions.Count -ne 2 -or $terminalSweepJson.totals.samples -ne 2) {
     throw "terminal depth-sweep must exclude out-of-range completed depth 0 samples: got $($terminalSweepJson.positions.Count) rows"
 }
@@ -481,7 +481,7 @@ $iterationProfileRun = Invoke-Benchmark $BenchPath `
 if ($iterationProfileRun.ExitCode -ne 0 -or $iterationProfileRun.Stderr.Length -ne 0) {
     throw "iteration-profile benchmark failed: $($iterationProfileRun.Stderr)"
 }
-$iterationJson = Get-Content -LiteralPath $iterationProfile -Raw | ConvertFrom-Json
+$iterationJson = Get-Content -LiteralPath $iterationProfile -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($iterationJson.schema -cne 'koi-bench-iteration-profile-v1' -or
     $iterationJson.positions.Count -ne 1 -or
     $iterationJson.positions[0].id -cne 'opening') {
@@ -539,7 +539,7 @@ Write-TestProgress 9 9 'HCE mode profile verification'
 $hceProfile = Join-Path $scratchDirectory 'hce-profile.json'
 $hce = Invoke-Benchmark $BenchPath "--hce --depth 1 --profile-json `"$hceProfile`"" 'hce-mode' -Hce
 Assert-BenchmarkOutput $hce
-$hceJson = Get-Content -LiteralPath $hceProfile -Raw | ConvertFrom-Json
+$hceJson = Get-Content -LiteralPath $hceProfile -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($hceJson.evaluator -cne 'hce' -or $hceJson.hce.active -ne $true -or
     $hceJson.positions.Count -lt 1) {
     throw 'koi-bench --hce must report the HCE evaluator and a non-empty profile.'

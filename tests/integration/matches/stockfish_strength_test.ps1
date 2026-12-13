@@ -38,7 +38,7 @@ try {
         throw "default match exited with ${LASTEXITCODE}: $($defaultOutput -join ' | ')"
     }
     $defaultJson = @(Get-ChildItem -LiteralPath $defaultOutputDirectory -Filter '*.json' -File)
-    $defaultReport = Get-Content -LiteralPath $defaultJson[0].FullName -Raw | ConvertFrom-Json
+    $defaultReport = Get-Content -LiteralPath $defaultJson[0].FullName -Raw -Encoding UTF8 | ConvertFrom-Json
     $defaultOpponent = @($defaultReport.engines | Where-Object { $_.label -eq 'Opponent' })[0]
     if (@($defaultOpponent.options | Where-Object { $_ -match '^setoption name UCI_(LimitStrength|Elo) value ' }).Count -ne 0) {
         throw 'omitted opponent strength must not send Stockfish strength options.'
@@ -57,7 +57,7 @@ try {
     if ($jsonFiles.Count -ne 1) {
         throw 'strength match must create one JSON report.'
     }
-    $report = Get-Content -LiteralPath $jsonFiles[0].FullName -Raw | ConvertFrom-Json
+    $report = Get-Content -LiteralPath $jsonFiles[0].FullName -Raw -Encoding UTF8 | ConvertFrom-Json
     $opponent = @($report.engines | Where-Object { $_.label -eq 'Opponent' })[0]
     $koi = @($report.engines | Where-Object { $_.label -eq 'Koi' })[0]
     if ($opponent.options -notcontains 'setoption name UCI_LimitStrength value true' -or
@@ -77,7 +77,7 @@ try {
         throw "upper-clamp match exited with ${LASTEXITCODE}: $($upperOut -join ' | ')"
     }
     $upperJson = @(Get-ChildItem -LiteralPath $upperOutputDirectory -Filter '*.json' -File)
-    $upperReport = Get-Content -LiteralPath $upperJson[0].FullName -Raw | ConvertFrom-Json
+    $upperReport = Get-Content -LiteralPath $upperJson[0].FullName -Raw -Encoding UTF8 | ConvertFrom-Json
     $upperOpponent = @($upperReport.engines | Where-Object { $_.label -eq 'Opponent' })[0]
     if ($upperOpponent.options -notcontains 'setoption name UCI_LimitStrength value true' -or
         $upperOpponent.options -notcontains 'setoption name UCI_Elo value 3190') {
@@ -93,7 +93,7 @@ try {
         throw "mid-range strength match exited with ${LASTEXITCODE}: $($midOut -join ' | ')"
     }
     $midJson = @(Get-ChildItem -LiteralPath $midOutputDirectory -Filter '*.json' -File)
-    $midReport = Get-Content -LiteralPath $midJson[0].FullName -Raw | ConvertFrom-Json
+    $midReport = Get-Content -LiteralPath $midJson[0].FullName -Raw -Encoding UTF8 | ConvertFrom-Json
     $midOpponent = @($midReport.engines | Where-Object { $_.label -eq 'Opponent' })[0]
     if ($midOpponent.options -notcontains 'setoption name UCI_Elo value 2150' -or
         $midReport.configuration.opponent_limit_strength -ne $true -or

@@ -30,7 +30,7 @@ function Invoke-ClockMatch([string]$KoiPath, [string]$OpponentPath, [string]$Dir
     if ($jsonFiles.Count -ne 1) {
         throw 'clock match must create one JSON artifact.'
     }
-    return Get-Content -LiteralPath $jsonFiles[0].FullName -Raw | ConvertFrom-Json
+    return Get-Content -LiteralPath $jsonFiles[0].FullName -Raw -Encoding UTF8 | ConvertFrom-Json
 }
 
 try {
@@ -66,7 +66,7 @@ try {
         $afterGame.moves.Count -ne 0) {
         throw 'A bestmove after the 1+0 chess-clock deadline must be adjudicated as timeout and not accepted as a legal game move.'
     }
-    $newGameCommands = @(Get-Content -LiteralPath $afterKoi.log | Where-Object { $_ -ceq 'ucinewgame' })
+    $newGameCommands = @(Get-Content -LiteralPath $afterKoi.log -Encoding UTF8 | Where-Object { $_ -ceq 'ucinewgame' })
     if ($newGameCommands.Count -ne 1) {
         throw 'A chess-clock timeout must safely retire the engine before a later game can start.'
     }

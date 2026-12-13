@@ -45,7 +45,7 @@ Write-Output '[1/6] verify install_book.ps1 source contract'
 Assert-True (Test-Path -LiteralPath $installerPath -PathType Leaf) 'install_book.ps1 must exist.'
 
 if (Test-Path -LiteralPath $installerPath -PathType Leaf) {
-    $source = Get-Content -LiteralPath $installerPath -Raw
+    $source = Get-Content -LiteralPath $installerPath -Raw -Encoding UTF8
     Assert-Contains $source 'Mandatory = $true' 'EnginePath must be mandatory.'
     Assert-Contains $source '[string]$EnginePath' 'Installer must expose EnginePath.'
     Assert-Contains $source '[string]$SourceFile' 'Installer must expose the offline SourceFile seam.'

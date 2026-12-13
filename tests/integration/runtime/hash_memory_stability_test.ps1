@@ -30,7 +30,7 @@ try {
     }
 
     Write-Output '[2/2] verify hash memory manifest and telemetry records'
-    $report = Get-Content -LiteralPath $manifest.FullName -Raw | ConvertFrom-Json
+    $report = Get-Content -LiteralPath $manifest.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($report.status -cne 'pass' -or @($report.failures).Count -ne 0) {
         throw "Hash memory soak manifest reported failure status '$($report.status)'."
     }
@@ -55,7 +55,7 @@ try {
         if (-not (Test-Path -LiteralPath $record.diagnostics -PathType Leaf)) {
             throw "Hash memory record is missing diagnostics for requested hash $($record.hash_requested_mb) MB"
         }
-        $diagText = Get-Content -LiteralPath $record.diagnostics -Raw
+        $diagText = Get-Content -LiteralPath $record.diagnostics -Raw -Encoding UTF8
         if ([string]::IsNullOrWhiteSpace($diagText) -or $diagText -match 'AddressSanitizer|Assertion failed') {
             throw "Hash memory diagnostics for $($record.hash_requested_mb) MB are empty or contain error markers."
         }

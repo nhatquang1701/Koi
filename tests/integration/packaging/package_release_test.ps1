@@ -234,7 +234,7 @@ try {
     Assert-True ($manifest.archive.name -ceq $archivePathName) 'manifest archive name mismatch'
     Assert-True ($manifest.archive.sha256 -ceq $archiveHash) 'manifest archive SHA-256 mismatch'
     Assert-True ($manifest.archive.size_bytes -eq (Get-Item -LiteralPath $archivePath).Length) 'manifest archive size mismatch'
-    $sidecar = (Get-Content -LiteralPath $archiveHashPath -Raw).Trim()
+    $sidecar = (Get-Content -LiteralPath $archiveHashPath -Raw -Encoding UTF8).Trim()
     Assert-True ($sidecar -match "^$archiveHash\s+\*?$([regex]::Escape($archivePathName))$") 'archive SHA-256 sidecar does not match the archive'
 
     Write-Output '[2/4] extract archive and run replay/engine UCI smoke'
@@ -293,7 +293,8 @@ try {
     $netSource = Join-Path $netSourceDirectory 'candidate.nnue'
     [System.IO.File]::WriteAllBytes($netSource, [byte[]](1..64))
     $metadataSource = Join-Path $netSourceDirectory 'candidate.metadata.json'
-    Set-Content -LiteralPath $metadataSource -Value '{"schema":"test"}' -Encoding UTF8
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+    [System.IO.File]::WriteAllText($metadataSource, '{"schema":"test"}', $utf8NoBom)
     $netOutputDirectory = Join-Path $outputDirectory 'with-net'
     & $powerShellExecutable -NoProfile -ExecutionPolicy Bypass -File $PackageScript `
         -BuildDirectory $BuildDirectory -OutputDirectory $netOutputDirectory `
@@ -307,7 +308,7 @@ try {
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $netPackage 'koi.nnue.metadata.json'))) 'clean release package must not include koi.nnue.metadata.json inside the archive'
     Assert-True ((Get-TestSha256 -Path $netTarget) -ceq (Get-TestSha256 -Path $netSource)) 'bundled network differs from the source network'
     $netManifestPath = Join-Path $netOutputDirectory "$packageName.package.json"
-    $netManifest = Get-Content -LiteralPath $netManifestPath -Raw | ConvertFrom-Json
+    $netManifest = Get-Content -LiteralPath $netManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-True ($netManifest.nnue_included -eq $true) 'manifest must state that the network is included'
     Assert-True ($netManifest.nnue_metadata_sha256 -ceq (Get-TestSha256 -Path $metadataSource)) 'manifest must record external metadata SHA-256'
     $netPaths = @($netManifest.files | ForEach-Object { [string]$_.path })
@@ -326,28 +327,28 @@ try {
 
     Write-Output '[4/4] verify NNUE gate report acceptance and rejection enforcement'
     $gateReport = Join-Path $netSourceDirectory 'nnue-gate.json'
-    [ordered]@{
+    [System.IO.File]::WriteAllText($gateReport, ([ordered]@{
         schema = 'koi-nnue-gate-test-v1'
         decision = 'accept'
         candidate_sha256 = Get-TestSha256 -Path $netSource
-    } | ConvertTo-Json | Set-Content -LiteralPath $gateReport -Encoding UTF8
+    } | ConvertTo-Json), $utf8NoBom)
     $gatedOutputDirectory = Join-Path $outputDirectory 'with-gated-net'
     & $powerShellExecutable -NoProfile -ExecutionPolicy Bypass -File $PackageScript `
         -BuildDirectory $BuildDirectory -OutputDirectory $gatedOutputDirectory `
         -NnuePath $netSource -NnueMetadataPath $metadataSource `
         -NnueGateReport $gateReport -ReleasePackage | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "package script with a gate report exited with $LASTEXITCODE" }
-    $gatedManifest = Get-Content -LiteralPath (Join-Path $gatedOutputDirectory "$packageName.package.json") -Raw |
+    $gatedManifest = Get-Content -LiteralPath (Join-Path $gatedOutputDirectory "$packageName.package.json") -Raw -Encoding UTF8 |
         ConvertFrom-Json
     Assert-True ($gatedManifest.nnue_gate.decision -ceq 'accept') 'manifest must record the NNUE gate decision'
     Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path $gatedOutputDirectory $packageName) 'koi.nnue') -PathType Leaf) 'gated package is missing flat koi.nnue'
 
     $badGate = Join-Path $netSourceDirectory 'nnue-gate-rejected.json'
-    [ordered]@{
+    [System.IO.File]::WriteAllText($badGate, ([ordered]@{
         schema = 'koi-nnue-gate-test-v1'
         decision = 'reject'
         candidate_sha256 = Get-TestSha256 -Path $netSource
-    } | ConvertTo-Json | Set-Content -LiteralPath $badGate -Encoding UTF8
+    } | ConvertTo-Json), $utf8NoBom)
     $badOutputDirectory = Join-Path $outputDirectory 'with-rejected-net'
     $badResult = Invoke-BoundedProcess -FilePath $powerShellExecutable -Arguments @(
         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PackageScript,
@@ -356,11 +357,11 @@ try {
     Assert-True ($badResult.ExitCode -ne 0) 'packaging must refuse a network whose gate report rejected it'
 
     $mismatchGate = Join-Path $netSourceDirectory 'nnue-gate-mismatch.json'
-    [ordered]@{
+    [System.IO.File]::WriteAllText($mismatchGate, ([ordered]@{
         schema = 'koi-nnue-gate-test-v1'
         decision = 'accept'
         candidate_sha256 = ('0' * 64)
-    } | ConvertTo-Json | Set-Content -LiteralPath $mismatchGate -Encoding UTF8
+    } | ConvertTo-Json), $utf8NoBom)
     $mismatchOutputDirectory = Join-Path $outputDirectory 'with-mismatch-net'
     $mismatchResult = Invoke-BoundedProcess -FilePath $powerShellExecutable -Arguments @(
         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PackageScript,

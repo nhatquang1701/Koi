@@ -114,7 +114,7 @@ foreach ($paramName in @('NnuePath', 'CandidateNnuePath', 'BaselineNnuePath', 'H
         throw "sprt_compare.ps1 must declare parameter -$paramName."
     }
 }
-$sprtRaw = Get-Content -LiteralPath $scriptPath -Raw
+$sprtRaw = Get-Content -LiteralPath $scriptPath -Raw -Encoding UTF8
 if ($sprtRaw -notmatch '(?m)if\s*\(\$MinGames\s*-lt\s*2\)\s*\{') {
     throw 'sprt_compare.ps1 must clamp $MinGames < 2 to satisfy uci_match.ps1 -SprtMinGames.'
 }
@@ -258,11 +258,12 @@ if ($null -eq $readProgressFunction) {
 . ([scriptblock]::Create($readProgressFunction.Extent.Text))
 $progressLog = Join-Path ([System.IO.Path]::GetTempPath()) ("koi-sprt-progress-$([guid]::NewGuid().ToString('N')).log")
 try {
-    @(
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+    [System.IO.File]::WriteAllText($progressLog, (@(
         '[SPRT] Game 12/200 | +4 =6 -2 | Elo: +28.9 | LLR: 0,145 [-2,944, 2,944] | Elapsed 12s | ETA calculating'
         '[SPRT] Game 25/200 | +10 =11 -4 | Elo: +41.7 | LLR: 0.412 [-2.944, 2.944] | Elapsed 25s | ETA ~2m20s (cap 2m55s)'
         'non-sprt footer line'
-    ) | Set-Content -LiteralPath $progressLog -Encoding UTF8
+    ) -join "`n") + "`n", $utf8NoBom)
     $parsedProgress = Read-LatestSprtProgress -LogPath $progressLog
     if ($null -eq $parsedProgress -or $parsedProgress.games -ne 25 -or
         $parsedProgress.wins -ne 10 -or $parsedProgress.draws -ne 11 -or $parsedProgress.losses -ne 4 -or
@@ -273,7 +274,7 @@ try {
     if ($null -ne $missingProgress) {
         throw 'Read-LatestSprtProgress must return null for a missing log file.'
     }
-    Set-Content -LiteralPath $progressLog -Value 'only unrelated banner output' -Encoding UTF8
+    [System.IO.File]::WriteAllText($progressLog, "only unrelated banner output`n", $utf8NoBom)
     $emptyProgress = Read-LatestSprtProgress -LogPath $progressLog
     if ($null -ne $emptyProgress) {
         throw 'Read-LatestSprtProgress must return null when no SPRT lines exist in the log.'

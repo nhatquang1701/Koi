@@ -94,7 +94,7 @@ if ($matches -lt 60) {
 if (-not (Test-Path -LiteralPath $profilePath -PathType Leaf)) {
     throw 'koi-bench --hce did not write its profile JSON.'
 }
-$profile = Get-Content -LiteralPath $profilePath -Raw | ConvertFrom-Json
+$profile = Get-Content -LiteralPath $profilePath -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($profile.schema -cne 'koi-bench-profile-v1' -or
     $profile.evaluator -cne 'hce' -or
     $profile.hce.active -ne $true -or
@@ -118,7 +118,7 @@ $repeat = Invoke-Bench @('--hce', '--depth', '3', '--limit', '4', '--profile-jso
 if ($repeat.ExitCode -ne 0 -or $repeat.Stderr.Length -ne 0) {
     throw "koi-bench --hce --limit 4 failed ($($repeat.ExitCode)): $($repeat.Stderr)"
 }
-$repeatProfile = Get-Content -LiteralPath $repeatProfilePath -Raw | ConvertFrom-Json
+$repeatProfile = Get-Content -LiteralPath $repeatProfilePath -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($repeatProfile.positions.Count -ne 4) {
     throw "Expected 4 positions with --limit 4, got $($repeatProfile.positions.Count)."
 }
@@ -154,12 +154,12 @@ if ($sameOutputs.ExitCode -ne 2 -or $sameOutputs.Stderr -notmatch 'distinct file
 }
 $fenFixture = Join-Path $scratchDirectory 'input.fen'
 $fenText = "start | rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1`n"
-Set-Content -LiteralPath $fenFixture -Value $fenText -NoNewline -Encoding utf8
+[System.IO.File]::WriteAllText($fenFixture, $fenText, [System.Text.UTF8Encoding]::new($false))
 $overwriteFen = Invoke-Bench @('--hce', '--depth', '1', '--fen-file', $fenFixture, '--report', $fenFixture) 30000
 if ($overwriteFen.ExitCode -ne 2 -or $overwriteFen.Stderr -notmatch 'overwrite --fen-file') {
     throw "koi-bench must reject --report aliasing --fen-file (exit=$($overwriteFen.ExitCode) stderr=$($overwriteFen.Stderr))."
 }
-if ((Get-Content -LiteralPath $fenFixture -Raw) -cne $fenText) {
+if ((Get-Content -LiteralPath $fenFixture -Raw -Encoding UTF8) -cne $fenText) {
     throw 'koi-bench modified --fen-file when rejecting in-place --report overwrite.'
 }
 } finally {

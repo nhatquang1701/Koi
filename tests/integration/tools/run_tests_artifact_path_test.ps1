@@ -115,7 +115,7 @@ try {
     if (-not (Test-Path -LiteralPath $lastTestPath -PathType Leaf)) {
         throw "The runner did not copy LastTest.log to '$outputDirectory'."
     }
-    if ((Get-Content -LiteralPath $junitPath -Raw) -notmatch '<testsuites') {
+    if ((Get-Content -LiteralPath $junitPath -Raw -Encoding UTF8) -notmatch '<testsuites') {
         throw 'The JUnit output is missing its XML document.'
     }
 
