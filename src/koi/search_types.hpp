@@ -25,22 +25,22 @@ struct ClockLimit {
 };
 
 struct SearchLimits {
-    std::optional<int> depth;
+    std::optional<int> depth{};
     // `go mate N` asks for a mate in at most N moves. The UCI limit parser
     // combines its 2N - 1 ply proof horizon with any explicit depth limit.
-    std::optional<int> mate;
+    std::optional<int> mate{};
     // `go perft N` is a debugging command: the controller answers with the
     // per-move node counts and total instead of starting a search.
-    std::optional<int> perft;
-    std::optional<std::uint64_t> nodes;
-    std::optional<std::chrono::milliseconds> movetime;
-    std::optional<ClockLimit> white_clock;
-    std::optional<ClockLimit> black_clock;
-    std::optional<std::uint32_t> moves_to_go;
+    std::optional<int> perft{};
+    std::optional<std::uint64_t> nodes{};
+    std::optional<std::chrono::milliseconds> movetime{};
+    std::optional<ClockLimit> white_clock{};
+    std::optional<ClockLimit> black_clock{};
+    std::optional<std::uint32_t> moves_to_go{};
     bool infinite = false;
     bool ponder = false;
     bool search_moves_specified = false;
-    std::vector<Move> search_moves;
+    std::vector<Move> search_moves{};
 };
 
 struct RootTimingContext {
@@ -59,7 +59,7 @@ struct RootTimingContext {
     std::uint16_t fullmove_number = 0;
     // Best-move evaluation from the previous search in the same game, used to
     // detect unexpected inter-move score drops.
-    std::optional<int> previous_search_score;
+    std::optional<int> previous_search_score{};
 };
 
 struct SearchIterationObservation {
@@ -197,7 +197,7 @@ struct SearchIterationProfile {
     std::chrono::milliseconds elapsed{0};
     std::uint64_t iteration_nodes = 0;
     std::uint64_t iteration_qnodes = 0;
-    SearchStats stats;
+    SearchStats stats{};
     // Buckets 0..15 report the exact qsearch depth; bucket 16 collects
     // qsearch nodes at the configured cap or beyond it while resolving check.
     std::array<std::uint64_t, 17> qnodes_by_depth{};
@@ -207,7 +207,7 @@ struct SearchIterationProfile {
     std::uint64_t current_root_move_qnodes = 0;
     std::uint64_t current_root_move_tt_hits = 0;
     std::chrono::milliseconds current_root_move_elapsed{0};
-    std::vector<SearchRootMoveProfile> root_moves;
+    std::vector<SearchRootMoveProfile> root_moves{};
 };
 
 struct SearchInfo {
@@ -226,11 +226,11 @@ struct SearchInfo {
 
     int depth = 0;
     int score_cp = 0;
-    std::optional<int> mate;
+    std::optional<int> mate{};
     std::uint64_t nodes = 0;
     std::uint64_t nps = 0;
     std::chrono::milliseconds elapsed{0};
-    std::vector<Move> pv;
+    std::vector<Move> pv{};
     int seldepth = 0;
     std::uint64_t qnodes = 0;
     std::uint64_t tt_hits = 0;
@@ -241,7 +241,7 @@ struct SearchInfo {
     // a Syzygy root probe (cursed wins and blessed losses count as draws).
     // nullopt means the UCI layer derives the heuristic WDL triplet from the
     // score instead.
-    std::optional<std::array<int, 3>> exact_wdl;
+    std::optional<std::array<int, 3>> exact_wdl{};
     // Root move currently under search, published by interim lines so a GUI
     // can show live progress between completed iterations (same fields
     // Stockfish emits). no_move means "omit". Appended last so positional
@@ -265,7 +265,7 @@ struct SearchInfo {
 struct SearchRequestIdentity {
     std::uint64_t generation = 0;
     std::uint64_t root_key = 0;
-    std::string root_fen;
+    std::string root_fen{};
 
     // The single definition of request-identity equality: generation + root
     // key + root fen.  The completion gate and the UCI controller call this
@@ -304,15 +304,15 @@ enum class SearchFailureReason : std::uint8_t {
 }
 
 struct SearchResult {
-    std::optional<Move> best_move;
-    std::vector<Move> pv;
+    std::optional<Move> best_move{};
+    std::vector<Move> pv{};
     int score_cp = 0;
-    std::optional<int> mate;
+    std::optional<int> mate{};
     int completed_depth = 0;
-    SearchStats stats;
-    TimeManagementStats timing;
-    std::optional<Move> ponder_move;
-    SearchRequestIdentity identity;
+    SearchStats stats{};
+    TimeManagementStats timing{};
+    std::optional<Move> ponder_move{};
+    SearchRequestIdentity identity{};
     bool completed = false;
     bool cancelled = false;
     bool failed = false;
@@ -320,11 +320,11 @@ struct SearchResult {
 };
 
 struct SearchEventSink {
-    std::function<void(const SearchInfo&)> on_info;
-    std::function<void(const SearchResult&)> on_complete;
+    std::function<void(const SearchInfo&)> on_info{};
+    std::function<void(const SearchResult&)> on_complete{};
     // Called only when a developer tool explicitly subscribes. Exceptions are
     // isolated from search just like info/completion observer failures.
-    std::function<void(const SearchIterationProfile&)> on_profile;
+    std::function<void(const SearchIterationProfile&)> on_profile{};
 };
 
 // Side-to-move relative score reported by an interior tablebase probe.  A
@@ -332,7 +332,7 @@ struct SearchEventSink {
 // nominal-depth exact score.
 struct TablebaseProbeResult {
     int score_cp = 0;
-    std::optional<int> mate;
+    std::optional<int> mate{};
 };
 
 struct SearchOptions {
@@ -367,7 +367,7 @@ struct SearchOptions {
     // never dropping below observed GUI/network latency or explicit Move Overhead.
     bool dynamic_move_overhead = false;
     std::uint32_t observed_overhead_ms = 0;
-    std::optional<int> previous_search_score;
+    std::optional<int> previous_search_score{};
     // Centipawns added against drawing: a draw scores -contempt for the root
     // side and +contempt for its opponent, so the engine only settles for a
     // draw when every alternative is worse.  0 keeps the historical neutral
@@ -379,14 +379,14 @@ struct SearchOptions {
     // request identity, not the transposition table's replacement epoch (see
     // SearchRequestIdentity).
     std::uint64_t generation = 0;
-    std::shared_ptr<const SyzygyTablebase> syzygy;
+    std::shared_ptr<const SyzygyTablebase> syzygy{};
     // Interior (in-tree) WDL probing depth.  0 keeps interior probing off and
     // leaves the root-only behaviour (gated by SyzygyProbeDepth) unchanged.
     // When non-zero, nodes at this remaining depth or deeper may use tablebase
     // WDL cutoffs in addition to the root probe.
     std::uint8_t syzygy_interior_depth = 0;
-    QuietHistorySideHook quiet_history_side_hook;
-    TablebaseProbeHook tablebase_probe_hook;
+    QuietHistorySideHook quiet_history_side_hook{};
+    TablebaseProbeHook tablebase_probe_hook{};
     // Test/diagnostic seam for interim UCI progress lines. During a long
     // iteration the runner thread republishes the most recent completed
     // iteration's score and bound with the in-flight iteration's principal

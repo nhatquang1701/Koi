@@ -300,9 +300,8 @@ std::size_t u64_to_size(std::uint64_t value) noexcept {
     return static_cast<std::size_t>(product >> 32U);
 }
 
-// Reported size rounds to the nearest megabyte so a request that lands just
-// under the boundary (24-byte entries never divide 1 MiB exactly) still
-// reports the requested value.
+// Reported size rounds to the nearest megabyte so a request that lands
+// slightly below a MiB boundary after clamping still reports the nearest MiB.
 [[nodiscard]] std::size_t bytes_to_reported_megabytes(const std::size_t bytes) noexcept {
     return (bytes + kBytesPerMegabyte / 2) / kBytesPerMegabyte;
 }

@@ -471,7 +471,7 @@ bool CompatibilityMirror::matches(const Position& native) const {
     for (const Color color : {Color::white, Color::black}) {
         const chess::Color shadow_color = color == Color::white ?
             chess::Color::WHITE : chess::Color::BLACK;
-        for (const auto [native_type, shadow_type] : piece_types) {
+        for (const auto& [native_type, shadow_type] : piece_types) {
             if (native.piece_bitboard(native_type, color) !=
                 board_.pieces(shadow_type, shadow_color).getBits()) {
                 return false;

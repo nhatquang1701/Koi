@@ -855,7 +855,9 @@ int SearchContext::quiescence(GameState& state, int alpha, int beta, int ply,
 #ifndef NDEBUG
         // Poison the unreachable context in debug builds until lazy
         // initialization overwrites it.
-        std::memset(history_storage.data(), 0xAA, sizeof(SearchHistoryContext));
+        static_assert(std::is_trivially_copyable_v<SearchHistoryContext>);
+        std::memset(static_cast<void*>(history_storage.data()), 0xAA,
+                    sizeof(SearchHistoryContext));
 #endif
         struct LazyQHistoryCtx {
             SearchContext* self;

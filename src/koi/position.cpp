@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <charconv>
 #include <cstdint>
 #include <cstdlib>
@@ -2207,9 +2208,10 @@ public:
         // restores the exact parent hash verbatim.
         const UndoRecord& record = state.history[--state.history_size];
         if (!record.null_move) {
+            assert(!record.move.is_no_move());
             const Color mover = opposite(state.side);
-            const int from = record.move.from().index();
-            const int to = record.move.to().index();
+            const int from = static_cast<int>(record.move.raw() & 0x3FU);
+            const int to = static_cast<int>((record.move.raw() >> 6U) & 0x3FU);
             const Piece moved_now = state.board[static_cast<std::size_t>(to)];
             const Piece mover_piece = record.move.promotion() != Promotion::none
                 ? Piece{PieceType::pawn, mover} : moved_now;
