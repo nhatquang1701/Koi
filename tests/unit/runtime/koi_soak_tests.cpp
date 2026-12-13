@@ -237,6 +237,66 @@ void test_rapid_start_stop_generation_storm_completes_cleanly() {
     }
 }
 
+void test_evaluator_hot_swap_and_clear_hash_during_live_searches() {
+    SearchService service = make_service(8);
+    GameState root = GameState::startpos();
+    SearchOptions options;
+    options.threads = 4;
+
+    for (int round = 0; round < 6; ++round) {
+        CompletionSpy spy;
+        SearchLimits limits;
+        limits.infinite = true;
+        SearchHandle handle = service.start(root, limits, spy.sink(), options);
+        std::this_thread::sleep_for(5ms);
+        service.set_evaluator(std::make_shared<MaterialEvaluator>());
+        if (round % 2 == 0) {
+            service.clear_hash();
+        }
+        handle.stop();
+        handle.wait();
+        koi::test::require(spy.completions.load() == 1,
+                           "search concurrent with set_evaluator/clear_hash must complete once");
+        koi::test::require(spy.result.has_value() && !spy.result->failed &&
+                               spy.result->best_move.has_value() &&
+                               root.is_legal(*spy.result->best_move),
+                           "search concurrent with evaluator swap must return a legal move");
+    }
+}
+
+void test_ponderhit_conversion_soak_completes_once_with_legal_move() {
+    SearchService service = make_service(8);
+    GameState root = GameState::startpos();
+    SearchOptions options;
+    options.threads = 2;
+
+    for (int cycle = 0; cycle < 4; ++cycle) {
+        CompletionSpy spy;
+        SearchLimits ponder_limits;
+        ponder_limits.ponder = true;
+        ponder_limits.depth = 4;
+        SearchHandle handle = service.start(root, ponder_limits, spy.sink(), options);
+        std::this_thread::sleep_for(15ms);
+        koi::test::require(spy.completions.load() == 0,
+                           "ponder search must not publish before ponderhit");
+
+        SearchLimits converted;
+        if (cycle % 2 == 0) {
+            converted.depth = 4;
+        } else {
+            converted.movetime = 25ms;
+        }
+        handle.request_ponderhit(converted);
+        handle.wait();
+        koi::test::require(spy.completions.load() == 1,
+                           "ponderhit conversion must publish exactly one completion");
+        koi::test::require(spy.result.has_value() && !spy.result->failed &&
+                               spy.result->best_move.has_value() &&
+                               root.is_legal(*spy.result->best_move),
+                           "ponderhit conversion must return a legal best move");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -246,6 +306,10 @@ int main(int argc, char** argv) {
         {"ponder cycle soak", test_ponder_cycles_stop_exactly_once},
         {"thread sweep soak", test_thread_count_sweep_keeps_every_result_legal},
         {"rapid start/stop generation storm", test_rapid_start_stop_generation_storm_completes_cleanly},
+        {"evaluator hot-swap and clear_hash soak",
+         test_evaluator_hot_swap_and_clear_hash_during_live_searches},
+        {"ponderhit conversion soak",
+         test_ponderhit_conversion_soak_completes_once_with_legal_move},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

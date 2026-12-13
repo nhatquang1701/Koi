@@ -308,8 +308,8 @@ $statsHeader = Read-RepositoryFile 'src/koi/detail/search_stats_support.hpp'
 if (-not $statsHeader.Contains('#include <algorithm>')) {
     Fail 'search_stats_support.hpp must include <algorithm> directly'
 }
-if (-not $statsHeader.Contains('inline void accumulate_stats(')) {
-    Fail 'search_stats_support.hpp accumulate_stats must be inline'
+if ($statsHeader -notmatch '(?:inline|constexpr)\s+void\s+accumulate_stats\(') {
+    Fail 'search_stats_support.hpp accumulate_stats must be inline or constexpr'
 }
 
 # 3i. UCI parsing/formatting helpers and NNUE container I/O stay separated

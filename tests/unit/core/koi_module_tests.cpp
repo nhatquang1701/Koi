@@ -1,8 +1,10 @@
 import koi;
 
 #include <cstdint>
+#include <string_view>
 #include <vector>
 
+#include "koi/detail/uci_option_table.hpp"
 #include "koi/move.hpp"
 #include "koi/search_types.hpp"
 #include "koi_test_support.hpp"
@@ -10,6 +12,54 @@ import koi;
 namespace {
 
 using koi::test::require;
+
+// Compile-time verification that module value contracts remain constexpr-usable
+// and stay locked to the UCI option catalog defaults and Move sentinel.
+static_assert(koi::module_api::architecture_version == 1U);
+static_assert(koi::module_api::aggregate_boundary_version == 1U);
+static_assert(koi::module_api::types_boundary_version == 1U &&
+              koi::module_api::position_boundary_version == 1U &&
+              koi::module_api::evaluation_boundary_version == 1U &&
+              koi::module_api::tablebase_boundary_version == 2U &&
+              koi::module_api::search_boundary_version == 1U &&
+              koi::module_api::runtime_boundary_version == 1U);
+static_assert(koi::module_api::PackedMove::kNoMove == koi::Move::no_move().raw());
+static_assert(koi::module_api::PackedMove{}.is_null() &&
+              !koi::module_api::PackedMove{0U}.is_null());
+
+[[nodiscard]] constexpr std::uint64_t uci_spin_default(std::string_view name) noexcept {
+    const auto* opt = koi::detail::find_uci_option(name);
+    if (opt == nullptr) {
+        return 0;
+    }
+    std::uint64_t value = 0;
+    return koi::detail::parse_constexpr_uint64(opt->default_value, value) ? value : 0;
+}
+
+[[nodiscard]] constexpr bool uci_check_default(std::string_view name) noexcept {
+    const auto* opt = koi::detail::find_uci_option(name);
+    return opt != nullptr && opt->default_value == "true";
+}
+
+constexpr koi::module_api::SearchOptionsContract kDefaultOptionsContract{};
+constexpr koi::module_api::TablebaseContract kDefaultTablebaseContract{};
+static_assert(kDefaultOptionsContract.threads == uci_spin_default("Threads"));
+static_assert(kDefaultOptionsContract.multi_pv == uci_spin_default("MultiPV"));
+static_assert(kDefaultOptionsContract.analyse_mode == uci_check_default("UCI_AnalyseMode"));
+static_assert(kDefaultOptionsContract.show_wdl == uci_check_default("UCI_ShowWDL"));
+static_assert(kDefaultOptionsContract.move_overhead_ms == uci_spin_default("Move Overhead"));
+static_assert(kDefaultOptionsContract.slow_mover_percent == uci_spin_default("Slow Mover"));
+static_assert(kDefaultOptionsContract.dynamic_move_overhead == uci_check_default("Dynamic Overhead"));
+static_assert(static_cast<std::uint64_t>(kDefaultOptionsContract.contempt_cp) ==
+              uci_spin_default("Contempt"));
+static_assert(kDefaultOptionsContract.random_seed == uci_spin_default("RandomSeed"));
+static_assert(kDefaultOptionsContract.syzygy_interior_depth ==
+              uci_spin_default("SyzygyInteriorDepth"));
+static_assert(kDefaultTablebaseContract.probe_limit == uci_spin_default("SyzygyProbeLimit"));
+static_assert(kDefaultTablebaseContract.probe_depth == uci_spin_default("SyzygyProbeDepth"));
+static_assert(kDefaultTablebaseContract.interior_depth ==
+              uci_spin_default("SyzygyInteriorDepth"));
+static_assert(kDefaultTablebaseContract.fifty_move_rule == uci_check_default("Syzygy50MoveRule"));
 
 void test_module_contracts() {
     // The optional module layer mirrors native value contracts.  Keep the
@@ -118,11 +168,41 @@ void test_module_contracts() {
             "aggregate module boundary version must be stable");
 }
 
+void test_module_value_roundtrips_and_packed_move_encoding() {
+    const koi::Move e2e4 = koi::test::require_value(koi::Move::parse_uci("e2e4"), "e2e4");
+    const koi::Move promo = koi::test::require_value(koi::Move::parse_uci("a7a8q"), "a7a8q");
+    const koi::module_api::PackedMove packed_e2e4{e2e4.raw()};
+    const koi::module_api::PackedMove packed_promo{promo.raw()};
+    require(!packed_e2e4.is_null() && !packed_promo.is_null(),
+            "packed legal moves must never compare null");
+    require(koi::Move::from_raw(packed_e2e4.value) == e2e4 &&
+                koi::Move::from_raw(packed_promo.value) == promo,
+            "PackedMove must round-trip raw Move encodings losslessly");
+
+    koi::module_api::SearchResultContract populated{};
+    populated.best_move = packed_e2e4;
+    populated.has_best_move = true;
+    populated.score_cp = 25;
+    populated.completed_depth = 10;
+    populated.statistics.nodes = 12'345;
+    populated.statistics.qnodes = 4'567;
+    populated.statistics.tt_hits = 890;
+    populated.statistics.tbhits = 3;
+    populated.statistics.seldepth = 18;
+    require(!populated.best_move.is_null() && populated.has_best_move &&
+                populated.statistics.nodes == 12'345 && populated.statistics.qnodes == 4'567 &&
+                populated.statistics.tt_hits == 890 && populated.statistics.tbhits == 3 &&
+                populated.statistics.seldepth == 18,
+            "SearchResultContract must carry nested search statistics cleanly");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     const std::vector<koi::test::TestCase> tests{
         {"module contracts", test_module_contracts},
+        {"module value roundtrips and packed move encoding",
+         test_module_value_roundtrips_and_packed_move_encoding},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

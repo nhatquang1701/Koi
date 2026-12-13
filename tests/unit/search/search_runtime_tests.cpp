@@ -9,7 +9,10 @@
 #include <tuple>
 #include <vector>
 
+#include "koi/detail/root_confirmation.hpp"
 #include "koi/detail/search_budget.hpp"
+#include "koi/detail/search_context_support.hpp"
+#include "koi/detail/search_stack.hpp"
 #include "koi/detail/search_stats_support.hpp"
 #include "koi/detail/search_table_access.hpp"
 #include "koi/detail/search_worker_pools.hpp"
@@ -575,6 +578,88 @@ void test_accumulate_stats_sums_all_counters_and_takes_max_seldepth() {
             "accumulate_stats must preserve a deeper existing seldepth");
 }
 
+void test_constexpr_search_helpers_stack_and_metadata_list() {
+    // Compile-time checks for constexpr search helpers and stack bounds.
+    constexpr auto merged = []() constexpr {
+        koi::SearchStats a{};
+        koi::SearchStats b{};
+        a.nodes = 10;
+        a.seldepth = 4;
+        b.nodes = 5;
+        b.seldepth = 9;
+        koi::detail::accumulate_stats(a, b);
+        return a;
+    }();
+    static_assert(merged.nodes == 15 && merged.seldepth == 9);
+
+    constexpr auto stack_check = []() constexpr {
+        koi::detail::SearchStack stack{};
+        stack.frame(0).static_eval = 42;
+        stack.frame(koi::detail::SearchStack::kCapacity + 99U).static_eval = -7;
+        const int clamped = stack.frame(koi::detail::SearchStack::kCapacity - 1U).static_eval;
+        stack.reset();
+        return clamped == -7 && stack.frame(0).static_eval == 0 &&
+               stack.frame(koi::detail::SearchStack::kCapacity - 1U).static_eval == 0;
+    }();
+    static_assert(stack_check);
+
+    constexpr koi::MoveMetadata quiet_meta{
+        koi::Move(koi::Square::from_index(12), koi::Square::from_index(28)),
+        koi::PieceType::pawn, koi::PieceType::none, koi::MoveKind::quiet,
+        false, false, 0, 0, 0, 0};
+    constexpr koi::MoveMetadata capture_meta{
+        koi::Move(koi::Square::from_index(12), koi::Square::from_index(21)),
+        koi::PieceType::pawn, koi::PieceType::pawn, koi::MoveKind::capture,
+        false, false, 0, 0, 0, 0};
+    constexpr koi::MoveMetadata check_meta{
+        koi::Move(koi::Square::from_index(3), koi::Square::from_index(39)),
+        koi::PieceType::queen, koi::PieceType::none, koi::MoveKind::quiet,
+        true, false, 0, 0, 0, 0};
+    constexpr koi::MoveMetadata promo_meta{
+        koi::Move(koi::Square::from_index(48), koi::Square::from_index(56), koi::Promotion::queen),
+        koi::PieceType::pawn, koi::PieceType::none, koi::MoveKind::promotion,
+        false, false, 0, 0, 0, 0};
+    static_assert(koi::detail::is_quiet_non_checking_move(quiet_meta) &&
+                  !koi::detail::is_forcing_move(quiet_meta));
+    static_assert(koi::detail::is_forcing_move(capture_meta) &&
+                  !koi::detail::is_quiet_non_checking_move(capture_meta));
+    static_assert(koi::detail::is_forcing_move(check_meta) &&
+                  !koi::detail::is_quiet_non_checking_move(check_meta));
+    static_assert(koi::detail::is_forcing_move(promo_meta) &&
+                  !koi::detail::is_quiet_non_checking_move(promo_meta));
+
+    static_assert(std::string_view(koi::search_failure_reason_name(
+                      koi::SearchFailureReason::none)) == "none");
+    static_assert(std::string_view(koi::search_failure_reason_name(
+                      koi::SearchFailureReason::setup_failed)) == "setup_failed");
+    static_assert(std::string_view(koi::search_failure_reason_name(
+                      koi::SearchFailureReason::helper_failed)) == "helper_failed");
+    static_assert(std::string_view(koi::search_failure_reason_name(
+                      koi::SearchFailureReason::internal_error)) == "internal_error");
+    static_assert(std::string_view(koi::search_failure_reason_name(
+                      static_cast<koi::SearchFailureReason>(255))) == "unknown");
+
+    // Runtime check for MoveMetadataList copy/move prefix preservation.
+    koi::MoveMetadataList source;
+    require(source.push_back(quiet_meta) && source.push_back(capture_meta) &&
+                source.push_back(check_meta),
+            "MoveMetadataList::push_back must accept entries within capacity");
+    koi::MoveMetadataList copy_ctor(source);
+    require(copy_ctor.size() == 3U && copy_ctor[0].move == quiet_meta.move &&
+                copy_ctor[1].move == capture_meta.move && copy_ctor[2].move == check_meta.move,
+            "MoveMetadataList copy constructor must copy live prefix verbatim");
+    koi::MoveMetadataList assigned;
+    assigned = copy_ctor;
+    koi::MoveMetadataList& alias = assigned;
+    assigned = alias;  // self-assignment guard
+    require(assigned.size() == 3U && assigned.back().move == check_meta.move,
+            "MoveMetadataList copy/self-assignment must preserve live prefix");
+    koi::MoveMetadataList moved(std::move(assigned));
+    require(moved.size() == 3U && moved.front().move == quiet_meta.move &&
+                moved.back().move == check_meta.move,
+            "MoveMetadataList move constructor must preserve live prefix");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -587,6 +672,8 @@ int main(int argc, char** argv) {
          test_table_access_exclusive_pinned_and_resize_refresh},
         {"accumulate_stats merges all counters and max seldepth",
          test_accumulate_stats_sums_all_counters_and_takes_max_seldepth},
+        {"constexpr search helpers, stack, and metadata list",
+         test_constexpr_search_helpers_stack_and_metadata_list},
         {"local node budget", test_local_budget_rejects_the_first_node_at_the_limit},
         {"shared node budget", test_shared_budget_reservation_is_capped_by_the_global_limit},
         {"RootWorkerPool selective single-PV aspiration",
