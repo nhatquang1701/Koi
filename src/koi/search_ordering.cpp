@@ -1,6 +1,9 @@
 #include "koi/detail/search_ordering.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <span>
 #include <utility>
@@ -25,7 +28,7 @@ constexpr int kGoodQuietPriorityThreshold = -4'096;
 constexpr int kBadCapturePenalty = 210'000;
 constexpr int kCaptureHistoryDivisor = 2;
 
-int piece_value(const PieceType type) noexcept {
+constexpr int piece_value(const PieceType type) noexcept {
     // Shared material table. A king can appear here as the *attacker* of a
     // capture delta, and Koi's ordering has always treated a king attacker as
     // weightless, so the king maps to 0 instead of kKingMaterialValue.
@@ -197,7 +200,7 @@ inline constexpr std::array<std::uint8_t, 8> kPromotionTieKey{
     0U,
 };
 
-[[nodiscard]] inline std::uint32_t generated_move_tie_break_key(const Move move) noexcept {
+[[nodiscard]] constexpr std::uint32_t generated_move_tie_break_key(const Move move) noexcept {
     const std::uint32_t raw = move.raw();
     const std::uint32_t from_key = kSquareTransposeTieKey[raw & 0x3FU];
     const std::uint32_t to_key = kSquareTransposeTieKey[(raw >> 6U) & 0x3FU];
@@ -205,7 +208,7 @@ inline constexpr std::array<std::uint8_t, 8> kPromotionTieKey{
     return (from_key * 64U + to_key) * 5U + promo_key;
 }
 
-[[nodiscard]] inline std::uint32_t generated_quiet_tie_break_key(const Move move) noexcept {
+[[nodiscard]] constexpr std::uint32_t generated_quiet_tie_break_key(const Move move) noexcept {
     const std::uint32_t raw = move.raw();
     const std::uint32_t from_key = kSquareTransposeTieKey[raw & 0x3FU];
     const std::uint32_t to_key = kSquareTransposeTieKey[(raw >> 6U) & 0x3FU];

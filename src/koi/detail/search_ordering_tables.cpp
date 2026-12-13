@@ -28,26 +28,26 @@ constexpr int kInitialContinuationHistory = -586;
 constexpr int kInitialPawnHistory = -1338;
 constexpr int kInitialLowPlyHistory = 102;
 
-int color_index(const Color color) noexcept {
+constexpr int color_index(const Color color) noexcept {
     return color == Color::white ? 0 : 1;
 }
 
-int clamp_history(const std::int64_t value, const int maximum) noexcept {
+constexpr int clamp_history(const std::int64_t value, const int maximum) noexcept {
     return static_cast<int>(std::clamp<std::int64_t>(value, -maximum, maximum));
 }
 
-int clamp_history_i32(const std::int32_t value, const int maximum) noexcept {
+constexpr int clamp_history_i32(const std::int32_t value, const int maximum) noexcept {
     return static_cast<int>(std::clamp<std::int32_t>(value, -maximum, maximum));
 }
 
 
-std::uint64_t mix64(const std::uint64_t value) noexcept {
+constexpr std::uint64_t mix64(const std::uint64_t value) noexcept {
     return ordering_mix64(value);
 }
 
-std::size_t continuation_slot(const SearchHistoryContext& context,
-                              const std::size_t distance,
-                              const std::size_t scaled_move) noexcept {
+constexpr std::size_t continuation_slot(const SearchHistoryContext& context,
+                                        const std::size_t distance,
+                                        const std::size_t scaled_move) noexcept {
     constexpr std::size_t kSize = SearchOrderingTables::QuietHistoryBatch::kContSize;
     constexpr std::size_t kMask = SearchOrderingTables::QuietHistoryBatch::kContMask;
     const std::uint32_t cached = context.continuation_previous_scaled[distance];
@@ -61,7 +61,7 @@ std::size_t continuation_slot(const SearchHistoryContext& context,
 }
 
 template <typename Entry>
-void update_gravity_entry(Entry& score, const int delta, const int maximum) noexcept {
+constexpr void update_gravity_entry(Entry& score, const int delta, const int maximum) noexcept {
     const std::int64_t wide_score = score;
     const std::int64_t wide_delta = delta;
     const std::int64_t wide_abs_delta = wide_delta < 0 ? -wide_delta : wide_delta;
@@ -70,7 +70,7 @@ void update_gravity_entry(Entry& score, const int delta, const int maximum) noex
     score = static_cast<Entry>(clamp_history(updated, maximum));
 }
 
-int stat_bonus(const int depth) noexcept {
+constexpr int stat_bonus(const int depth) noexcept {
     const int d = std::clamp(depth, 1, 64);
     return std::min(140 * d - 80, 1'600);
 }

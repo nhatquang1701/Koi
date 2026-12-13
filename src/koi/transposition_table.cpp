@@ -181,7 +181,7 @@ void clear_slot(AtomicSlot& slot) noexcept {
     slot.word1.store(0, std::memory_order_relaxed);
 }
 
-int score_for_storage(int score, int ply) noexcept {
+constexpr int score_for_storage(int score, int ply) noexcept {
     if (score >= kMateThreshold) {
         return score + ply;
     }
@@ -191,7 +191,7 @@ int score_for_storage(int score, int ply) noexcept {
     return score;
 }
 
-int score_for_probe(int score, int ply) noexcept {
+constexpr int score_for_probe(int score, int ply) noexcept {
     if (score >= kMateThreshold) {
         return score - ply;
     }
@@ -204,11 +204,11 @@ int score_for_probe(int score, int ply) noexcept {
 // Entry fields are narrower than the search-domain values that feed them.
 // Clamp on the way in so the packed widths stay lossless for every realistic
 // depth and evaluation while a stray extreme value cannot wrap around.
-std::int8_t pack_depth(int depth) noexcept {
+constexpr std::int8_t pack_depth(int depth) noexcept {
     return static_cast<std::int8_t>(std::clamp(depth, -128, 127));
 }
 
-std::int16_t pack_eval(int eval) noexcept {
+constexpr std::int16_t pack_eval(int eval) noexcept {
     if (eval == kNoEvaluation) {
         return kNoEvaluation;
     }
@@ -267,7 +267,7 @@ HashMemorySnapshot default_memory_snapshot() noexcept {
     return {};
 }
 
-std::size_t megabytes_to_bytes(std::size_t megabytes) noexcept {
+constexpr std::size_t megabytes_to_bytes(std::size_t megabytes) noexcept {
     constexpr std::size_t maximum = std::numeric_limits<std::size_t>::max();
     if (megabytes > maximum / kBytesPerMegabyte) {
         return maximum;
@@ -275,7 +275,7 @@ std::size_t megabytes_to_bytes(std::size_t megabytes) noexcept {
     return megabytes * kBytesPerMegabyte;
 }
 
-std::size_t u64_to_size(std::uint64_t value) noexcept {
+constexpr std::size_t u64_to_size(std::uint64_t value) noexcept {
     const std::uint64_t maximum = std::numeric_limits<std::size_t>::max();
     return static_cast<std::size_t>(std::min(value, maximum));
 }
@@ -284,14 +284,15 @@ std::size_t u64_to_size(std::uint64_t value) noexcept {
 // cluster count does not have to be a power of two and the allocation can
 // track the requested size almost exactly instead of rounding down to the
 // next power-of-two cluster count.
-[[nodiscard]] std::size_t round_down_power_of_two(const std::size_t value) noexcept {
+[[nodiscard]] constexpr std::size_t round_down_power_of_two(const std::size_t value) noexcept {
     if (value <= 1) {
         return 1;
     }
     return std::bit_floor(value);
 }
 
-[[nodiscard]] std::size_t cluster_index(std::uint64_t key, std::size_t cluster_count) noexcept {
+[[nodiscard]] constexpr std::size_t cluster_index(std::uint64_t key,
+                                                  std::size_t cluster_count) noexcept {
     std::uint32_t folded = static_cast<std::uint32_t>(key) ^
         static_cast<std::uint32_t>(key >> 32U);
     folded *= 0x9E3779B9U;
@@ -302,11 +303,11 @@ std::size_t u64_to_size(std::uint64_t value) noexcept {
 
 // Reported size rounds to the nearest megabyte so a request that lands
 // slightly below a MiB boundary after clamping still reports the nearest MiB.
-[[nodiscard]] std::size_t bytes_to_reported_megabytes(const std::size_t bytes) noexcept {
+[[nodiscard]] constexpr std::size_t bytes_to_reported_megabytes(const std::size_t bytes) noexcept {
     return (bytes + kBytesPerMegabyte / 2) / kBytesPerMegabyte;
 }
 
-[[nodiscard]] std::size_t rounded_size_mb(const std::size_t megabytes) noexcept {
+[[nodiscard]] constexpr std::size_t rounded_size_mb(const std::size_t megabytes) noexcept {
     const std::size_t clusters = std::max<std::size_t>(
         1, megabytes_to_bytes(megabytes) / sizeof(Cluster));
     return std::max<std::size_t>(
