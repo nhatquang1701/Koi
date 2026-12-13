@@ -11,6 +11,10 @@
       "displayName": "Windows x64 Release (MSVC + Ninja)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/windows-release",
+      "architecture": {
+        "value": "x64",
+        "strategy": "external"
+      },
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",
@@ -26,6 +30,10 @@
       "displayName": "Windows x64 Debug (MSVC + Ninja)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/windows-debug",
+      "architecture": {
+        "value": "x64",
+        "strategy": "external"
+      },
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",
@@ -41,6 +49,10 @@
       "displayName": "Windows x64 ASan Debug (MSVC + Ninja)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/windows-asan",
+      "architecture": {
+        "value": "x64",
+        "strategy": "external"
+      },
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",
@@ -57,6 +69,10 @@
       "displayName": "Windows x64 Shadow Diff Release (MSVC + Ninja)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/windows-shadow-diff",
+      "architecture": {
+        "value": "x64",
+        "strategy": "external"
+      },
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",
@@ -247,6 +263,9 @@
       "name": "windows-asan",
       "configurePreset": "windows-asan",
       "configuration": "Debug",
+      "environment": {
+        "ASAN_OPTIONS": "halt_on_error=1"
+      },
       "filter": {
         "include": { "label": "unit" },
         "exclude": { "label": "heavy" }

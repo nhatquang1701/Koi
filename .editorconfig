@@ -6,9 +6,12 @@ end_of_line = lf
 insert_final_newline = true
 trim_trailing_whitespace = true
 
-[*.{cpp,hpp,h,ixx,cmake,py,ps1,sh}]
+[*.{cpp,hpp,h,ixx,cmake,py,ps1,psm1,sh}]
 indent_style = space
 indent_size = 4
+
+[*.{bat,cmd}]
+end_of_line = crlf
 
 [CMakeLists.txt]
 indent_style = space

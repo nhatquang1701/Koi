@@ -185,10 +185,29 @@ class WorkflowAndDocsHygieneTests(unittest.TestCase):
         self.assertEqual(build, configure, "Every configurePreset must have a matching buildPreset")
         self.assertEqual(test, configure, "Every configurePreset must have a matching testPreset")
         self.assertEqual(workflow_names, configure, "Every configurePreset must have a matching workflowPreset")
+        for entry in data.get("configurePresets", []):
+            if entry["name"].startswith("windows-"):
+                arch = entry.get("architecture", {})
+                self.assertEqual(
+                    arch.get("value"),
+                    "x64",
+                    f"Windows configurePreset {entry['name']} must declare x64 external architecture",
+                )
+                self.assertEqual(
+                    arch.get("strategy"),
+                    "external",
+                    f"Windows configurePreset {entry['name']} must use external architecture strategy with Ninja",
+                )
         for entry in data.get("buildPresets", []):
             self.assertIn(entry["configurePreset"], configure, f"buildPreset {entry['name']} references missing configurePreset")
         for entry in data.get("testPresets", []):
             self.assertIn(entry["configurePreset"], configure, f"testPreset {entry['name']} references missing configurePreset")
+            if entry["name"] == "windows-asan":
+                self.assertIn(
+                    "halt_on_error=1",
+                    entry.get("environment", {}).get("ASAN_OPTIONS", ""),
+                    "windows-asan testPreset must set ASAN_OPTIONS=halt_on_error=1",
+                )
 
         step_tables = {"configure": configure, "build": build, "test": test}
         for wf in workflows:
