@@ -837,7 +837,7 @@ void TranspositionTable::store_storage(Storage* storage, std::uint64_t key, int 
                     bound != TranspositionBound::exact) {
                     const std::uint8_t bound_raw = static_cast<std::uint8_t>((w1 >> 56U) & 0x3ULL);
                     keeps_equal_exact_entry =
-                        bound_raw <= static_cast<std::uint8_t>(TranspositionBound::upper) &&
+                        bound_raw <= std::to_underlying(TranspositionBound::upper) &&
                         static_cast<TranspositionBound>(bound_raw) == TranspositionBound::exact;
                 }
                 if (keeps_deeper_entry || keeps_equal_exact_entry) {
@@ -972,7 +972,7 @@ std::optional<TranspositionEntry> TranspositionTable::probe_storage(
         result.generation = slot_gen;
         result.generation_age = static_cast<std::uint8_t>(gen - slot_gen);
         const std::uint8_t bound_raw = static_cast<std::uint8_t>((w1 >> 56U) & 0x3ULL);
-        result.bound = bound_raw <= static_cast<std::uint8_t>(TranspositionBound::upper) ?
+        result.bound = bound_raw <= std::to_underlying(TranspositionBound::upper) ?
             static_cast<TranspositionBound>(bound_raw) :
             TranspositionBound::exact;
         result.occupied = true;

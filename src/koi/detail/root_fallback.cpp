@@ -61,6 +61,37 @@ constexpr std::size_t kMaximumEmergencyRootEvasionReplies = 6;
         metadata.move.promotion() == Promotion::none;
 }
 
+[[nodiscard]] bool is_safe_short_capture(const MoveMetadata& metadata) noexcept {
+    return metadata.is_capture() && metadata.see_computed && metadata.see_score >= 0;
+}
+
+[[nodiscard]] bool is_safe_material_capture(const MoveMetadata& metadata) noexcept {
+    return is_safe_short_capture(metadata) &&
+        metadata.captured_piece != PieceType::pawn;
+}
+
+[[nodiscard]] bool is_safe_equal_non_pawn_exchange(const MoveMetadata& metadata) noexcept {
+    return is_safe_short_capture(metadata) && metadata.moving_piece != PieceType::pawn &&
+        metadata.captured_piece == metadata.moving_piece &&
+        metadata.captured_piece != PieceType::none;
+}
+
+[[nodiscard]] bool quiet_move_leaves_safe_capture(
+    const MoveMetadata& candidate, const MoveMetadataList& opponent_moves) noexcept {
+    if (!is_quiet_non_checking_move(candidate)) {
+        return false;
+    }
+    return std::any_of(opponent_moves.begin(), opponent_moves.end(),
+                       [&candidate](const MoveMetadata& opponent_move) {
+                           if (!opponent_move.is_capture() || !opponent_move.see_computed ||
+                               opponent_move.see_score < 0) {
+                               return false;
+                           }
+                           return opponent_move.move.to() == candidate.move.to() ||
+                               opponent_move.captured_piece != PieceType::pawn;
+                       });
+}
+
 } // namespace
 
 bool FallbackControl::interrupted() const noexcept {
@@ -70,7 +101,9 @@ bool FallbackControl::interrupted() const noexcept {
     return time_manager != nullptr && time_manager->should_stop(0);
 }
 
-static int apply_claimable_draw_option(const GameState& state, const Color root_color,
+namespace {
+
+int apply_claimable_draw_option(const GameState& state, const Color root_color,
                                 const int score) noexcept {
     // Preserve the interruption sentinel: it is control flow, not a chess
     // score that can be replaced by the draw option.
@@ -81,7 +114,7 @@ static int apply_claimable_draw_option(const GameState& state, const Color root_
         std::max(0, score) : std::min(0, score);
 }
 
-static int short_fallback_evaluate(const Evaluator& evaluator, const GameState& state,
+int short_fallback_evaluate(const Evaluator& evaluator, const GameState& state,
                             const Color root_color, std::mutex* evaluator_mutex) {
     int score = 0;
     if (evaluator_mutex != nullptr) {
@@ -98,7 +131,7 @@ static int short_fallback_evaluate(const Evaluator& evaluator, const GameState& 
 // terminal ordering in one place: a no-legal-move mate must win over a rule
 // draw, and a stalemate must remain neutral.  Returning nullopt means the
 // position is live and not currently draw-terminated.
-static std::optional<int> fallback_terminal_or_draw_score(
+std::optional<int> fallback_terminal_or_draw_score(
     const GameState& state, const Color root_color, const int mate_distance) {
     if (!state.has_legal_move()) {
         if (!state.in_check()) {
@@ -115,7 +148,7 @@ static std::optional<int> fallback_terminal_or_draw_score(
     return std::nullopt;
 }
 
-static std::optional<int> emergency_king_escape_risk(
+std::optional<int> emergency_king_escape_risk(
     const bool root_in_check, const Color root_color,
     const MoveMetadata& metadata, const GameState& after_move) noexcept {
     if (!root_in_check || metadata.moving_piece != PieceType::king) {
@@ -129,7 +162,7 @@ static std::optional<int> emergency_king_escape_risk(
         (metadata.is_capture() ? kEmergencyKingCaptureRisk : 0);
 }
 
-static int quiet_forcing_fallback_score(
+int quiet_forcing_fallback_score(
     const GameState& after_move, const Color root_color,
     const Evaluator& evaluator, std::mutex* evaluator_mutex,
     const FallbackControl* control = nullptr) {
@@ -210,7 +243,7 @@ static int quiet_forcing_fallback_score(
         after_move, root_color, found_reply ? worst_score : -kInfinity);
 }
 
-static int checked_root_fallback_score(
+int checked_root_fallback_score(
     const GameState& after_check, const Color root_color,
     const Evaluator& evaluator, std::mutex* evaluator_mutex,
     const FallbackControl* control = nullptr) {
@@ -288,7 +321,7 @@ static int checked_root_fallback_score(
         after_check, root_color, found_evasion ? worst_evasion_score : -kInfinity);
 }
 
-static bool hanging_major_piece_check(const GameState& after_check,
+bool hanging_major_piece_check(const GameState& after_check,
                                const MoveMetadata& checking_move) noexcept {
     if (!after_check.in_check() ||
         (checking_move.moving_piece != PieceType::queen &&
@@ -304,7 +337,7 @@ static bool hanging_major_piece_check(const GameState& after_check,
                        });
 }
 
-static int shallow_checked_root_fallback_score(
+int shallow_checked_root_fallback_score(
     const GameState& after_check, const MoveMetadata& checking_move,
     const Color root_color,
     const Evaluator& evaluator, std::mutex* evaluator_mutex,
@@ -370,13 +403,13 @@ static int shallow_checked_root_fallback_score(
         after_check, root_color, found_evasion ? worst_evasion_score : -kInfinity);
 }
 
-static int forcing_reply_fallback_score(const GameState& after_forcing_reply,
+int forcing_reply_fallback_score(const GameState& after_forcing_reply,
                                  Color root_color, const Evaluator& evaluator,
                                  std::mutex* evaluator_mutex,
                                  PieceType captured_piece,
                                  const FallbackControl* control);
 
-static int king_evasion_fallback_score(
+int king_evasion_fallback_score(
     const GameState& after_evasion, const Color root_color,
     const Evaluator& evaluator, std::mutex* evaluator_mutex,
     const bool is_capture,
@@ -483,7 +516,7 @@ static int king_evasion_fallback_score(
         found_check ? worst_score - king_exposure_penalty : static_score);
 }
 
-static int checked_reply_fallback_score(const GameState& after_check, const Color root_color,
+int checked_reply_fallback_score(const GameState& after_check, const Color root_color,
                                  const Evaluator& evaluator,
                                  std::mutex* evaluator_mutex,
                                  const FallbackControl* control = nullptr) {
@@ -554,7 +587,7 @@ static int checked_reply_fallback_score(const GameState& after_check, const Colo
     return apply_claimable_draw_option(after_check, root_color, best_evasion_score);
 }
 
-static int root_evasion_fallback_score(
+int root_evasion_fallback_score(
     const GameState& after_evasion, const Color root_color,
     const Evaluator& evaluator, std::mutex* evaluator_mutex,
     const FallbackControl* control = nullptr) {
@@ -620,7 +653,7 @@ static int root_evasion_fallback_score(
     return apply_claimable_draw_option(after_evasion, root_color, score);
 }
 
-static int overdue_evasion_priority(const MoveMetadata& move) noexcept {
+int overdue_evasion_priority(const MoveMetadata& move) noexcept {
     if (move.is_capture()) {
         return 0;
     }
@@ -633,7 +666,7 @@ static int overdue_evasion_priority(const MoveMetadata& move) noexcept {
     return 3;
 }
 
-static int apply_overdue_major_capture_reply(
+int apply_overdue_major_capture_reply(
     const GameState& after_evasion, const Color root_color,
     const Evaluator& evaluator, std::mutex* evaluator_mutex,
     int evasion_score) {
@@ -671,7 +704,7 @@ static int apply_overdue_major_capture_reply(
     return std::min(evasion_score, reply_score);
 }
 
-static int overdue_check_reply_fallback_score(
+int overdue_check_reply_fallback_score(
     const GameState& after_check, const Color root_color,
     const Evaluator& evaluator, std::mutex* evaluator_mutex) {
     constexpr std::size_t kMaximumEvasions = 2;
@@ -730,7 +763,7 @@ static int overdue_check_reply_fallback_score(
     return apply_claimable_draw_option(after_check, root_color, best_evasion_score);
 }
 
-static int forcing_reply_fallback_score(const GameState& after_forcing_reply,
+int forcing_reply_fallback_score(const GameState& after_forcing_reply,
                                  const Color root_color, const Evaluator& evaluator,
                                  std::mutex* evaluator_mutex,
                                  const PieceType captured_piece,
@@ -822,6 +855,8 @@ static int forcing_reply_fallback_score(const GameState& after_forcing_reply,
     return apply_claimable_draw_option(after_forcing_reply, root_color, best_score);
 }
 
+} // namespace
+
 bool root_move_is_broad_quiet_check(
     const GameState& root, const MoveMetadata& metadata) noexcept {
     if (!metadata.gives_check || metadata.is_capture() ||
@@ -853,13 +888,6 @@ std::optional<Move> first_safe_short_search_move(
     }
     return std::nullopt;
 }
-
-static bool is_safe_equal_non_pawn_exchange(const MoveMetadata& metadata) noexcept;
-bool short_quiet_needs_fallback(
-    const GameState& root, const MoveMetadataList& legal_moves,
-    const std::optional<Move>& candidate) noexcept;
-static bool quiet_move_leaves_safe_capture(
-    const MoveMetadata& candidate, const MoveMetadataList& opponent_moves) noexcept;
 
 std::optional<ShortFallbackChoice> scored_safe_checking_capture(
     const GameState& root, const MoveMetadataList& legal_moves,
@@ -1540,7 +1568,9 @@ std::optional<ShortFallbackChoice> short_search_fallback_move(
     }
 }
 
-static bool forcing_fallback_should_replace_current(
+namespace {
+
+bool forcing_fallback_should_replace_current(
     const GameState& root, const MoveMetadata& current_metadata,
     const MoveMetadata& fallback_metadata) {
     if (!current_metadata.gives_check || current_metadata.is_capture() ||
@@ -1562,6 +1592,8 @@ static bool forcing_fallback_should_replace_current(
     // Keep a completed non-hanging check over another shallow non-capturing check.
     return hanging_major_piece_check(after_current, current_metadata);
 }
+
+} // namespace
 
 bool short_fallback_should_replace_completed_root(
     const GameState& root, const MoveMetadataList& legal_moves,
@@ -1642,21 +1674,6 @@ bool short_check_needs_fallback(const MoveMetadataList& legal_moves,
         metadata->moving_piece == PieceType::rook;
 }
 
-static bool is_safe_short_capture(const MoveMetadata& metadata) noexcept {
-    return metadata.is_capture() && metadata.see_computed && metadata.see_score >= 0;
-}
-
-static bool is_safe_material_capture(const MoveMetadata& metadata) noexcept {
-    return is_safe_short_capture(metadata) &&
-        metadata.captured_piece != PieceType::pawn;
-}
-
-static bool is_safe_equal_non_pawn_exchange(const MoveMetadata& metadata) noexcept {
-    return is_safe_short_capture(metadata) && metadata.moving_piece != PieceType::pawn &&
-        metadata.captured_piece == metadata.moving_piece &&
-        metadata.captured_piece != PieceType::none;
-}
-
 bool short_quiet_needs_fallback(
     const GameState& root, const MoveMetadataList& legal_moves,
     const std::optional<Move>& candidate) noexcept {
@@ -1693,22 +1710,6 @@ bool short_checked_root_king_evasion_needs_fallback(
     }
     const MoveMetadata* metadata = find_move_metadata(legal_moves, candidate);
     return metadata != nullptr && metadata->moving_piece == PieceType::king;
-}
-
-static bool quiet_move_leaves_safe_capture(
-    const MoveMetadata& candidate, const MoveMetadataList& opponent_moves) noexcept {
-    if (!is_quiet_non_checking_move(candidate)) {
-        return false;
-    }
-    return std::any_of(opponent_moves.begin(), opponent_moves.end(),
-                       [&candidate](const MoveMetadata& opponent_move) {
-                           if (!opponent_move.is_capture() || !opponent_move.see_computed ||
-                               opponent_move.see_score < 0) {
-                               return false;
-                           }
-                           return opponent_move.move.to() == candidate.move.to() ||
-                               opponent_move.captured_piece != PieceType::pawn;
-                       });
 }
 
 } // namespace koi::detail
