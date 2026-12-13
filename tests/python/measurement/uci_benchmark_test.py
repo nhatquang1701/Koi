@@ -520,6 +520,8 @@ for raw in sys.stdin:
                     ["sysctl", "-n", "hw.memsize"],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=1,
                     check=False,
                 )
