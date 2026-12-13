@@ -1000,6 +1000,90 @@ void test_search_service_move_operations_and_impossible_searchmoves() {
             "impossible searchmoves must complete exactly once with no best_move");
 }
 
+void test_null_evaluator_rejection_empty_handle_and_option_clamping() {
+    // 1. Null evaluator must throw std::invalid_argument on construct and set_evaluator.
+    {
+        bool ctor_threw = false;
+        try {
+            SearchService invalid(nullptr);
+            (void)invalid;
+        } catch (const std::invalid_argument&) {
+            ctor_threw = true;
+        }
+        require(ctor_threw, "SearchService(nullptr) must throw std::invalid_argument");
+
+        auto eval = std::make_shared<koi::test::MaterialEvaluator>();
+        SearchService service(eval, {}, 1);
+        bool swap_threw = false;
+        try {
+            service.set_evaluator(nullptr);
+        } catch (const std::invalid_argument&) {
+            swap_threw = true;
+        }
+        require(swap_threw && service.evaluator() == eval,
+                "set_evaluator(nullptr) must throw and retain the previous evaluator");
+    }
+
+    // 2. Moved-from SearchHandle operations must be safe no-ops.
+    {
+        auto eval = std::make_shared<koi::test::MaterialEvaluator>();
+        SearchService service(eval, {}, 1);
+        SearchLimits depth1;
+        depth1.depth = 1;
+        koi::SearchHandle original = service.start(GameState::startpos(), depth1, {}, {});
+        koi::SearchHandle moved = std::move(original);
+        require(!original.running(), "moved-from SearchHandle must not be running");
+        original.stop();
+        original.wait();
+        original.stop_after(5ms);
+        original.request_ponderhit(SearchLimits{}, 10U);
+        require(!original.running(), "no-op calls on moved-from SearchHandle must leave it idle");
+        moved.wait();
+    }
+
+    // 3. Move-assigning over an active infinite SearchHandle stops and joins the prior search.
+    {
+        auto eval = std::make_shared<koi::test::MaterialEvaluator>();
+        SearchService service(eval, {}, 1);
+        std::atomic<int> first_completions{0};
+        std::atomic<int> second_completions{0};
+        SearchLimits infinite;
+        infinite.infinite = true;
+        SearchEventSink sink_first;
+        sink_first.on_complete = [&](const SearchResult&) { ++first_completions; };
+        SearchLimits depth1;
+        depth1.depth = 1;
+        SearchEventSink sink_second;
+        sink_second.on_complete = [&](const SearchResult&) { ++second_completions; };
+
+        koi::SearchHandle handle = service.start(GameState::startpos(), infinite, sink_first, {});
+        handle = service.start(GameState::startpos(), depth1, sink_second, {});
+        handle.wait();
+        require(first_completions.load() == 1 && second_completions.load() == 1,
+                "move-assigning SearchHandle must cleanly stop and complete the superseded search");
+    }
+
+    // 4. Out-of-range SearchOptions normalize safely without crashing or failing.
+    {
+        auto eval = std::make_shared<koi::test::MaterialEvaluator>();
+        SearchService service(eval, {}, 1);
+        SearchLimits depth1;
+        depth1.depth = 1;
+        SearchOptions extreme;
+        extreme.threads = 0;
+        extreme.multi_pv = 0;
+        extreme.move_overhead_ms = 999'999;
+        extreme.slow_mover_percent = 0;
+        std::optional<SearchResult> done;
+        SearchEventSink sink;
+        sink.on_complete = [&](const SearchResult& res) { done = res; };
+        service.start(GameState::startpos(), depth1, sink, extreme).wait();
+        require(done.has_value() && done->completed && done->best_move.has_value() &&
+                    GameState::startpos().is_legal(*done->best_move),
+                "out-of-range SearchOptions must clamp cleanly and produce a legal move");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1032,6 +1116,8 @@ int main(int argc, char** argv) {
          test_evaluator_worker_pool_reuses_and_trims_multi_thread_workers},
         {"search service move operations and impossible searchmoves",
          test_search_service_move_operations_and_impossible_searchmoves},
+        {"search service null evaluator, empty handle, and option clamping",
+         test_null_evaluator_rejection_empty_handle_and_option_clamping},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

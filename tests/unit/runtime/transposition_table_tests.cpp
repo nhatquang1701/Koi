@@ -704,7 +704,34 @@ void test_hash_memory_policy_caps_and_allocation_failures() {
         require(res.status == koi::HashResizeStatus::disabled &&
                     res.reason == koi::HashResizeReason::allocation_failed,
                 "subsequent failing resize on a disabled table must report disabled/allocation_failed");
+        table.prefetch(0x1ULL); // prefetch on disabled table must be a safe no-op
     }
+}
+
+void test_no_move_entries_pv_bit_and_zero_size_clamping() {
+    TranspositionTable table(1);
+    const Move e2e4 = parse_move("e2e4");
+
+    // 1. Eval-only entry with Move::no_move() preserves eval, score, and no_move.
+    table.store(0xF00DULL, 4, 35, TranspositionBound::lower, Move::no_move(), 0, false, 128);
+    const auto eval_only = table.probe(0xF00DULL, 0);
+    require(eval_only.has_value() && eval_only->best_move.is_no_move() &&
+                eval_only->score == 35 && eval_only->eval == 128 &&
+                eval_only->bound == TranspositionBound::lower && !eval_only->pv,
+            "Move::no_move() TT entry must round-trip eval, bound, and pv=false");
+
+    // 2. PV bit distinguishes pv=true vs pv=false on distinct entries.
+    table.store(0xBEEFULL, 6, -15, TranspositionBound::exact, e2e4, 0, true, -20);
+    const auto pv_entry = table.probe(0xBEEFULL, 0);
+    require(pv_entry.has_value() && pv_entry->best_move == e2e4 && pv_entry->pv &&
+                pv_entry->eval == -20,
+            "PV bit and negative eval must round-trip cleanly");
+
+    // 3. Zero-MB resize request clamps to minimum (1 MiB) and reports request_clamped.
+    const koi::HashResizeResult zero_req = table.set_size_mb(0);
+    require(zero_req.effective_mb == 1 && table.size_mb() == 1 &&
+                zero_req.reason == koi::HashResizeReason::request_clamped,
+            "zero-MB resize request must clamp to 1 MiB with request_clamped reason");
 }
 
 } // namespace
@@ -736,6 +763,8 @@ int main(int argc, char** argv) {
          test_same_key_replacement_and_cluster_eviction_policy},
         {"transposition HashMemoryPolicy caps and allocation failures",
          test_hash_memory_policy_caps_and_allocation_failures},
+        {"transposition no-move entries, PV bit, and zero-MB clamping",
+         test_no_move_entries_pv_bit_and_zero_size_clamping},
     };
     return koi::test::run_tests(tests, argc, argv);
 }
