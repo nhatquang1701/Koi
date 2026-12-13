@@ -18,8 +18,7 @@ bool CompletionGate::allowed_root_move(const SearchLimits& limits,
     if (!limits.search_moves_specified) {
         return true;
     }
-    return std::find(limits.search_moves.begin(), limits.search_moves.end(), move) !=
-        limits.search_moves.end();
+    return std::ranges::contains(limits.search_moves, move);
 }
 
 bool CompletionGate::contains_uci(const std::vector<std::string>& moves,

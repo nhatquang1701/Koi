@@ -409,8 +409,7 @@ struct RunnerContext {
     std::size_t write_index = 0;
     const std::size_t total = legal_moves.size();
     for (std::size_t read_index = 0; read_index < total; ++read_index) {
-        if (std::find(limits.search_moves.begin(), limits.search_moves.end(),
-                      legal_moves[read_index].move) != limits.search_moves.end()) {
+        if (std::ranges::contains(limits.search_moves, legal_moves[read_index].move)) {
             if (write_index != read_index) {
                 legal_moves[write_index] = legal_moves[read_index];
             }
@@ -1964,8 +1963,7 @@ void populate_exception_fallback(const GameState& root,
     for (std::size_t index = 0; index < legal_count; ++index) {
         const Move& move = legal[index];
         if (!limits.search_moves_specified ||
-            std::find(limits.search_moves.begin(), limits.search_moves.end(),
-                      move) != limits.search_moves.end()) {
+            std::ranges::contains(limits.search_moves, move)) {
             result.best_move = move;
             result.pv = {move};
             return;

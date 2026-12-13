@@ -49,15 +49,13 @@ using koi::bench_tool::write_requested_reports;
 bool accepts_move(const BenchPosition& benchmark, const koi::Move& move) {
     std::array<char, 5> buf{};
     const std::string_view uci = move.format_uci(buf);
-    return std::find(benchmark.accepted_moves.begin(), benchmark.accepted_moves.end(), uci) !=
-        benchmark.accepted_moves.end();
+    return std::ranges::contains(benchmark.accepted_moves, uci);
 }
 
 bool avoids_move(const BenchPosition& benchmark, const koi::Move& move) {
     std::array<char, 5> buf{};
     const std::string_view uci = move.format_uci(buf);
-    return std::find(benchmark.avoid_moves.begin(), benchmark.avoid_moves.end(), uci) !=
-        benchmark.avoid_moves.end();
+    return std::ranges::contains(benchmark.avoid_moves, uci);
 }
 
 bool parse_depth_sweep(std::string_view value, std::uint8_t& from, std::uint8_t& to) {
@@ -354,7 +352,7 @@ void parse_epd_move_list(const koi::GameState& state, std::string_view operand,
         if (destination.empty() && first_move != nullptr) {
             *first_move = uci;
         }
-        if (std::find(destination.begin(), destination.end(), uci) == destination.end()) {
+        if (!std::ranges::contains(destination, uci)) {
             destination.push_back(std::move(uci));
         }
     }

@@ -2132,9 +2132,7 @@ void UciController::handle_search_start_failure(
         std::min(search_root.legal_moves_into(fallback_moves), fallback_moves.size());
     for (std::size_t index = 0; index < move_count; ++index) {
         const Move& move = fallback_moves[index];
-        if (!has_search_moves ||
-            std::find(fallback_search_moves.begin(), fallback_search_moves.end(), move) !=
-                fallback_search_moves.end()) {
+        if (!has_search_moves || std::ranges::contains(fallback_search_moves, move)) {
             start_failure_fallback.best_move = move;
             start_failure_fallback.pv = {move};
             break;

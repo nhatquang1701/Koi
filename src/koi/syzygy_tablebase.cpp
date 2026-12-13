@@ -564,8 +564,7 @@ std::optional<SyzygyRootResult> SyzygyTablebase::probe_root(
         return std::nullopt;
     }
     const auto permitted = [&allowed_moves](const Move& move) {
-        return allowed_moves.empty() || std::find(allowed_moves.begin(), allowed_moves.end(), move) !=
-            allowed_moves.end();
+        return allowed_moves.empty() || std::ranges::contains(allowed_moves, move);
     };
     int best_rank = std::numeric_limits<int>::min();
     std::vector<Move> best_moves;
