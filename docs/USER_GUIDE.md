@@ -126,11 +126,12 @@ fallback), and writes benchmark, UCI, replay, and En Croissant-style artifacts
 under `artifacts/verification`:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build\release_verify.ps1 `
+pwsh -NoProfile -File .\tools\build\release_verify.ps1 `
   -NnuePath .\artifacts\networks\koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue `
-  -CMakePath "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" `
   -OutputDirectory .\artifacts\verification\release-verify
 ```
+
+(Pass `-CMakePath <path>` if `cmake` is not on `PATH`; Windows PowerShell 5.1 is also supported with `powershell -NoProfile -ExecutionPolicy Bypass -File ...`.)
 
 The harness records the exact Debug/Release configure, build, CTest, benchmark,
 transcript, replay, and match command outputs under the supplied artifact

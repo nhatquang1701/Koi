@@ -184,7 +184,7 @@ cmake -S . -B build/pgo-use -DCMAKE_BUILD_TYPE=Release -DKOI_PGO=use \
 cmake --build build/pgo-use -j8 --target koi_bench koi
 ```
 
-Recipe (Windows, VS 2022 BuildTools shell, from the repository root):
+Recipe (Windows, x64 Visual Studio developer shell, from the repository root):
 
 ```powershell
 # 1. Instrumented build.

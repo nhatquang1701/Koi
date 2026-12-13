@@ -57,12 +57,12 @@ The PowerShell process tests are registered only when `pwsh` is found; the C++
 and Python suites are registered on Windows, Linux, and macOS.
 
 `tools/test/run_tests.ps1` wraps that flow (build + parallel CTest + JUnit and
-`LastTest.log` capture). When `cl.exe` is not on `PATH`, pass the developer
-environment bootstrap:
+`LastTest.log` capture). On Windows, when `cl.exe` is not already on `PATH`,
+`run_tests.ps1` automatically discovers the latest Visual Studio `vcvars64.bat`
+via `vswhere.exe`; pass `-EnvironmentScript <path>` only to override that lookup:
 
 ```powershell
 pwsh -NoProfile -File .\tools\test\run_tests.ps1 `
-  -EnvironmentScript C:\path\to\vcvars64.cmd `
   -Label unit -Parallel 8
 ```
 

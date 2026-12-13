@@ -23,9 +23,8 @@ def _resolve_engine() -> pathlib.Path:
         if path.is_file():
             return path
     candidates = [
-        ROOT / "build" / "loop-win" / "koi.exe",
-        ROOT / "build" / "windows-release" / "koi.exe",
         ROOT / "build" / "release" / "koi.exe",
+        ROOT / "build" / "windows-release" / "koi.exe",
         ROOT / "build" / "release" / "koi",
         ROOT / "build" / "linux-gcc-release" / "koi",
         ROOT / "build" / "macos-arm64-release" / "koi",
