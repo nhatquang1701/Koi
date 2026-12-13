@@ -180,8 +180,7 @@ std::filesystem::path resolve_cli_asset_path(
     if (raw_path.empty()) {
         return {};
     }
-    const bool path_list =
-        allow_path_list && raw_path.find(kSyzygyPathSeparator) != std::string_view::npos;
+    const bool path_list = allow_path_list && raw_path.contains(kSyzygyPathSeparator);
     std::filesystem::path resolved(raw_path);
     if (!path_list && resolved.is_relative() && !resolved.has_root_name()) {
         std::error_code ec;

@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace koi {
 
@@ -93,7 +94,7 @@ private:
         }
         return static_cast<std::uint32_t>(from.index()) |
             (static_cast<std::uint32_t>(to.index()) << 6U) |
-            (static_cast<std::uint32_t>(promotion) << 12U);
+            (static_cast<std::uint32_t>(std::to_underlying(promotion)) << 12U);
     }
 
     std::uint32_t packed_ = kNoMove;

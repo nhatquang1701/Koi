@@ -164,7 +164,7 @@ constexpr std::uint16_t kPackedNoMove = 0xFFFFU;
         (static_cast<std::uint64_t>(generation) << 24U) |
         (static_cast<std::uint64_t>(clear_epoch) << 32U) |
         (static_cast<std::uint64_t>(pack_move(best_move)) << 40U) |
-        ((static_cast<std::uint64_t>(static_cast<std::uint8_t>(bound)) & 0x3ULL) << 56U) |
+        ((static_cast<std::uint64_t>(std::to_underlying(bound)) & 0x3ULL) << 56U) |
         (std::uint64_t{1} << 58U) |
         (static_cast<std::uint64_t>(pv ? 1U : 0U) << 59U) |
         tag4_bits;

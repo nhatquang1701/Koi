@@ -20,7 +20,7 @@ using NativeStringView = std::basic_string_view<NativeChar>;
 constexpr NativeChar kNativeSyzygySeparator = static_cast<NativeChar>(kSyzygyPathSeparator);
 
 bool is_native_path_list(const NativeStringView text) noexcept {
-    return text.find(kNativeSyzygySeparator) != NativeStringView::npos;
+    return text.contains(kNativeSyzygySeparator);
 }
 
 struct StandardSyzygyFile {

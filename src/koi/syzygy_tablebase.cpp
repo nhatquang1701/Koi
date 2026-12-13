@@ -136,8 +136,8 @@ NativeString sanitized_native_path_list(NativeStringView text) {
     return result;
 }
 
-bool is_native_path_list(NativeStringView text) {
-    return text.find(kNativeSyzygySeparator) != NativeStringView::npos;
+bool is_native_path_list(NativeStringView text) noexcept {
+    return text.contains(kNativeSyzygySeparator);
 }
 
 std::optional<std::string> build_fathom_narrow_list(NativeStringView sanitized_list) {

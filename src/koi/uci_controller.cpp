@@ -281,7 +281,7 @@ void UciController::set_initial_syzygy_path(const std::string_view path) {
     }
     syzygy_path_explicit_ = true;
     syzygy_auto_detected_ = false;
-    const bool path_list = path.find(kSyzygyPathSeparator) != std::string_view::npos;
+    const bool path_list = path.contains(kSyzygyPathSeparator);
     std::filesystem::path resolved = path_from_utf8(path);
     if (!path_list && resolved.is_relative() && !resolved.has_root_name()) {
         std::error_code ec;
@@ -2648,7 +2648,7 @@ std::filesystem::path UciController::resolve_syzygy_option_path(
     // EvalFile and BookFile.  A path list is left untouched because its
     // separators belong to Fathom's platform policy.
     std::filesystem::path resolved = path_from_utf8(value);
-    const bool path_list = value.find(kSyzygyPathSeparator) != std::string_view::npos;
+    const bool path_list = value.contains(kSyzygyPathSeparator);
     if (!path_list && resolved.is_relative() && !resolved.has_root_name() &&
         !executable_directory_.empty()) {
         resolved = executable_directory_ / resolved;

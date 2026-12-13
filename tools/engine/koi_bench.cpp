@@ -438,9 +438,7 @@ void apply_epd_operations(
     std::string_view payload = trimmed;
     if (const std::size_t separator = trimmed.find('|'); separator != std::string_view::npos) {
         const std::string_view prefix = trimmed.substr(0, separator);
-        if (prefix.find('/') == std::string_view::npos &&
-            prefix.find(';') == std::string_view::npos &&
-            prefix.find('"') == std::string_view::npos) {
+        if (!prefix.contains('/') && !prefix.contains(';') && !prefix.contains('"')) {
             name = koi::detail::trim_ascii(prefix);
             payload = koi::detail::trim_ascii(trimmed.substr(separator + 1));
         }
@@ -452,9 +450,9 @@ void apply_epd_operations(
     BenchPosition position;
     std::string epd_id;
     bool is_epd = false;
-    if (payload.find('/') != std::string_view::npos) {
+    if (payload.contains('/')) {
         std::optional<koi::GameState> parsed_state;
-        if (payload.find(';') == std::string_view::npos) {
+        if (!payload.contains(';')) {
             if (const auto fen_state = koi::GameState::from_fen(payload); fen_state.has_value()) {
                 parsed_state = *fen_state;
             }

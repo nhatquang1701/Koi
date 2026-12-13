@@ -752,7 +752,7 @@ std::optional<ParsedEpdPrefix> parse_epd_prefix(std::string_view line) {
         fields[field_index] = line.substr(start, cursor - start);
     }
     const std::string_view operations = trim_ascii(line.substr(cursor));
-    if (!operations.empty() && operations.find(';') == std::string_view::npos) {
+    if (!operations.empty() && !operations.contains(';')) {
         return std::nullopt;
     }
     std::string four_field_fen;
