@@ -210,6 +210,17 @@ void test_lazy_smp_pool_live_counters_stop_and_exception_containment() {
         std::atomic_bool stop_requested = false;
         koi::detail::SearchOrderingPool ordering_pool;
         koi::detail::EvaluatorWorkerPool eval_pool;
+        // Pre-warm two pooled leases so post-stop accounting checks exact
+        // zero-leak reuse regardless of whether the two OS threads overlap or
+        // execute sequentially on a busy CI runner.
+        {
+            const auto seed_a = ordering_pool.acquire();
+            const auto seed_b = ordering_pool.acquire();
+            (void)seed_a;
+            (void)seed_b;
+        }
+        require(ordering_pool.cached_count() == 2U,
+                "pre-warmed ordering pool must hold both seeded leases");
 
         koi::detail::LazySmpPool pool(
             2, root, root_moves, evaluator, table, time_manager, stop_requested, nullptr,
