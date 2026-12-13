@@ -39,4 +39,18 @@ enum class ValueFlagStatus : std::uint8_t {
     return consume_value_flag(arg, index, argc, argv, long_flag, {}, value_out);
 }
 
+static_assert([]() constexpr -> bool {
+    int idx = 1;
+    std::string_view eq_val;
+    std::string_view other_val;
+    const auto eq_ok = consume_value_flag("--hash=256", idx, 2, nullptr, "--hash", eq_val);
+    const auto eq_empty = consume_value_flag("--hash=", idx, 2, nullptr, "--hash", other_val);
+    const auto unmatched = consume_value_flag("--threads=4", idx, 2, nullptr, "--hash", other_val);
+    const auto missing = consume_value_flag("--hash", idx, 2, nullptr, "--hash", other_val);
+    return eq_ok == ValueFlagStatus::parsed && eq_val == "256" &&
+        eq_empty == ValueFlagStatus::missing_value &&
+        unmatched == ValueFlagStatus::not_matched &&
+        missing == ValueFlagStatus::missing_value;
+}());
+
 } // namespace koi::detail

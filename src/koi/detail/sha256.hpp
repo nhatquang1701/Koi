@@ -170,6 +170,29 @@ static_assert(
         0xa4U, 0x95U, 0x99U, 0x1bU, 0x78U, 0x52U, 0xb8U, 0x55U},
     "FIPS 180-4 empty SHA-256 vector must verify at compile time");
 
+static_assert([]() constexpr -> bool {
+    constexpr std::array<std::uint8_t, 3> kAbc{'a', 'b', 'c'};
+    constexpr std::array<std::uint8_t, 32> kAbcDigest{
+        0xbaU, 0x78U, 0x16U, 0xbfU, 0x8fU, 0x01U, 0xcfU, 0xeaU,
+        0x41U, 0x41U, 0x40U, 0xdeU, 0x5dU, 0xaeU, 0x22U, 0x23U,
+        0xb0U, 0x03U, 0x61U, 0xa3U, 0x96U, 0x17U, 0x7aU, 0x9cU,
+        0xb4U, 0x10U, 0xffU, 0x61U, 0xf2U, 0x00U, 0x15U, 0xadU};
+    if (sha256(kAbc) != kAbcDigest) {
+        return false;
+    }
+    Sha256 streamed;
+    std::array<std::uint8_t, 100> block{};
+    block.fill(static_cast<std::uint8_t>('A'));
+    streamed.update(std::span<const std::uint8_t>{block}.first(37));
+    streamed.update(std::span<const std::uint8_t>{block}.subspan(37));
+    constexpr std::array<std::uint8_t, 32> kHundredADigest{
+        0xd8U, 0x2cU, 0x6aU, 0xa1U, 0x33U, 0xa0U, 0xfcU, 0x25U,
+        0xb0U, 0x87U, 0xf4U, 0x6aU, 0xd7U, 0xedU, 0x2aU, 0x30U,
+        0x42U, 0x77U, 0x2eU, 0x61U, 0x2eU, 0x01U, 0x55U, 0x71U,
+        0xe6U, 0x17U, 0x53U, 0xffU, 0x55U, 0xbaU, 0x6dU, 0xa8U};
+    return streamed.finish() == kHundredADigest && sha256(block) == kHundredADigest;
+}(), "FIPS 180-4 single-block and multi-block streaming SHA-256 vectors must verify at compile time");
+
 [[nodiscard]] inline std::string sha256_hex(std::span<const std::uint8_t> bytes) {
     static constexpr std::string_view kHex = "0123456789abcdef";
     const std::array<std::uint8_t, 32> digest = sha256(bytes);

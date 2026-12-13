@@ -62,6 +62,17 @@ template <typename Integer>
     return true;
 }
 
+static_assert([]() constexpr -> bool {
+    constexpr std::array<std::uint8_t, 6> bytes{0x34U, 0x12U, 0xFEU, 0xFFU, 0x01U, 0x00U};
+    std::size_t offset = 0;
+    std::uint16_t u16 = 0;
+    std::int16_t i16 = 0;
+    std::uint32_t truncated = 0;
+    return read_little_endian(bytes, offset, u16) && u16 == 0x1234U && offset == 2U &&
+        read_little_endian(bytes, offset, i16) && i16 == -2 && offset == 4U &&
+        !read_little_endian(bytes, offset, truncated) && offset == 4U;
+}());
+
 template <typename Integer>
 void append_little_endian_span(std::vector<std::uint8_t>& output,
                                const std::span<const Integer> values) {

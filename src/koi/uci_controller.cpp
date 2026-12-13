@@ -91,7 +91,8 @@ bool parse_bounded_uint64(const std::string_view token, const std::uint64_t min_
     return parse_uint64(token, out) && out >= min_value && out <= max_value;
 }
 
-std::optional<UciController::ProtocolMode> parse_protocol_mode(std::string_view value) noexcept {
+std::optional<UciController::ProtocolMode> parse_protocol_mode(
+    std::string_view value) noexcept {
     if (equals_ignore_case(value, "uci")) {
         return UciController::ProtocolMode::uci;
     }
@@ -110,6 +111,9 @@ constexpr std::string_view protocol_mode_name(UciController::ProtocolMode mode) 
     }
     return "uci";
 }
+
+static_assert(protocol_mode_name(UciController::ProtocolMode::uci) == "uci");
+static_assert(protocol_mode_name(UciController::ProtocolMode::xboard) == "xboard");
 
 // Emits the terminal/no-move reply matching the active wire protocol.
 // Caller must hold output_mutex_.

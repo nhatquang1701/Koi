@@ -230,26 +230,6 @@ std::optional<std::size_t> payload_size_for(const NnueManifest& manifest) noexce
     return compute_tensor_layout(manifest).payload_bytes();
 }
 
-bool is_supported_container_version(const std::uint32_t version) noexcept {
-    switch (version) {
-        case kKoiNnueFormatVersion:
-        case kKoiNnuePerspectiveV3FormatVersion:
-        case kKoiNnueHalfkaKingBucketV1FormatVersion:
-        case kKoiNnueHalfkaThreatV5FormatVersion:
-        case kKoiNnueHalfkaThreatV6FormatVersion:
-        case kKoiNnueHalfkaThreatV8FormatVersion:
-        case kKoiNnueHalfkaHmV9FormatVersion:
-        case kKoiNnueHalfkaHmV10FormatVersion:
-        case kKoiNnueHalfkaHmV11FormatVersion:
-        case kKoiNnueHalfkaHmV12FormatVersion:
-        case kKoiNnueHalfkaHmV13FormatVersion:
-        case kKoiNnueHalfkaHm32V14FormatVersion:
-            return true;
-        default:
-            return false;
-    }
-}
-
 std::optional<NnueError> validate_nnue_manifest(const NnueManifest& manifest) {
     if (manifest.magic != kKoiNnueMagic) {
         return make_error(NnueErrorCode::bad_magic, "NNUE container magic is not KOI-NNUE");

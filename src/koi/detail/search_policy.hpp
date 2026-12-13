@@ -378,4 +378,36 @@ public:
     }
 };
 
+static_assert([]() constexpr -> bool {
+    if (kLmrBaseTable[1][1] != 0U) {
+        return false;
+    }
+    for (std::size_t d = 1; d < 64U; ++d) {
+        for (std::size_t m = 1; m < 64U; ++m) {
+            if (kLmrBaseTable[d][m] > 16U) {
+                return false;
+            }
+            if (d > 1U && kLmrBaseTable[d][m] < kLmrBaseTable[d - 1U][m]) {
+                return false;
+            }
+            if (m > 1U && kLmrBaseTable[d][m] < kLmrBaseTable[d][m - 1U]) {
+                return false;
+            }
+        }
+    }
+    const auto nm_pawn_eg = SearchPolicy::dynamic_null_move(6, 0, 1, 200, false, true, true);
+    const auto nm_ok = SearchPolicy::dynamic_null_move(6, 0, 1, 200, false, true, false);
+    const auto rfp_pv = SearchPolicy::reverse_futility(3, 100, 900, false, true, true, true, false);
+    const auto q_see = SearchPolicy::quiescence_capture(
+        false, true, false, false, kQuiescenceSeeThreshold - 1, 100, 0, 10);
+    const auto q_see_ok = SearchPolicy::quiescence_capture(
+        false, true, false, false, kQuiescenceSeeThreshold, 100, 0, 10);
+    const auto asp_mate = SearchPolicy::begin_aspiration(6, true, kMateThreshold, 0);
+    return !nm_pawn_eg.eligible && nm_ok.eligible && nm_ok.reduction < 6 &&
+        !rfp_pv.eligible &&
+        q_see == QuiescenceCapturePrune::static_exchange &&
+        q_see_ok == QuiescenceCapturePrune::none &&
+        !asp_mate.active;
+}());
+
 } // namespace koi::detail

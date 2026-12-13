@@ -180,7 +180,59 @@ struct NnueTensorLayout {
 
 [[nodiscard]] NnueTensorLayout compute_tensor_layout(const NnueManifest& manifest) noexcept;
 [[nodiscard]] std::optional<std::size_t> payload_size_for(const NnueManifest& manifest) noexcept;
-[[nodiscard]] bool is_supported_container_version(std::uint32_t version) noexcept;
+
+[[nodiscard]] constexpr bool is_supported_container_version(const std::uint32_t version) noexcept {
+    switch (version) {
+        case kKoiNnueFormatVersion:
+        case kKoiNnuePerspectiveV3FormatVersion:
+        case kKoiNnueHalfkaKingBucketV1FormatVersion:
+        case kKoiNnueHalfkaThreatV5FormatVersion:
+        case kKoiNnueHalfkaThreatV6FormatVersion:
+        case kKoiNnueHalfkaThreatV8FormatVersion:
+        case kKoiNnueHalfkaHmV9FormatVersion:
+        case kKoiNnueHalfkaHmV10FormatVersion:
+        case kKoiNnueHalfkaHmV11FormatVersion:
+        case kKoiNnueHalfkaHmV12FormatVersion:
+        case kKoiNnueHalfkaHmV13FormatVersion:
+        case kKoiNnueHalfkaHm32V14FormatVersion:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static_assert([]() constexpr -> bool {
+    if (!is_supported_container_version(kKoiNnueFormatVersion) ||
+        !is_supported_container_version(kKoiNnueHalfkaHm32V14FormatVersion) ||
+        is_supported_container_version(0U) ||
+        is_supported_container_version(1U) ||
+        is_supported_container_version(7U) ||
+        is_supported_container_version(15U)) {
+        return false;
+    }
+    const std::uint32_t packed = pack_halfka_v11_head_word(16U, 32U);
+    NnueManifest v11{};
+    v11.version = kKoiNnueHalfkaHmV11FormatVersion;
+    v11.layer_sizes = {kKoiNnueHalfkaHmV2FeatureCount, 256U, kKoiNnueOutputBucketCount, packed};
+    NnueManifest v8_halfka{};
+    v8_halfka.version = kKoiNnueHalfkaThreatV8FormatVersion;
+    v8_halfka.layer_sizes = {kKoiNnueHalfkaKingBucketV1FeatureCount, 128U, kKoiNnueOutputBucketCount, 2U};
+    NnueManifest v8_threat{};
+    v8_threat.version = kKoiNnueHalfkaThreatV8FormatVersion;
+    v8_threat.layer_sizes = {kKoiNnueHalfkaThreatV5FeatureCount, 128U, kKoiNnueOutputBucketCount, 16U};
+    NnueTensorLayout layout{};
+    layout.feature_weights = 10U;
+    layout.hidden_bias = 2U;
+    layout.has_output_bias = true;
+    return halfka_v11_l1_units(v11) == 16U &&
+        halfka_v11_l2_units(v11) == 32U &&
+        halfka_hm_l1_units(v11) == 16U &&
+        halfka_hm_head_inputs(v11) == 512U &&
+        is_halfka_king_bucket_v1(v8_halfka) && !is_halfka_threat_v8(v8_halfka) &&
+        is_halfka_dual_v4(v8_halfka) && halfka_v4_head_inputs(v8_halfka) == 128U &&
+        is_halfka_threat_v8(v8_threat) && !is_halfka_king_bucket_v1(v8_threat) &&
+        layout.payload_bytes() == 10U * 2U + 2U * 4U + 4U;
+}());
 
 [[nodiscard]] std::optional<NnueError> validate_nnue_manifest(const NnueManifest& manifest);
 [[nodiscard]] bool nnue_arrays_match_manifest(const NnueNetwork& network) noexcept;
