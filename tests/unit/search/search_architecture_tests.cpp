@@ -1,8 +1,10 @@
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -55,6 +57,29 @@ void test_root_ranking_is_score_then_stable_index() {
     const auto ranked = koi::detail::RootCoordinator::rank(lines);
     require(ranked == std::vector<std::size_t>{2, 1, 0},
             "root ranking must be deterministic for equal scores");
+
+    require(koi::detail::RootCoordinator::rank({}).empty(),
+            "empty root line span must rank empty");
+
+    std::array<koi::detail::RootLine, 4> mixed{};
+    mixed[0].completed = false;
+    mixed[0].score = 9999; // incomplete lines must be excluded even with a high score
+    mixed[0].stable_index = 0;
+    mixed[1].completed = true;
+    mixed[1].exact = false;
+    mixed[1].score = 50;
+    mixed[1].stable_index = 1;
+    mixed[2].completed = true;
+    mixed[2].exact = true;
+    mixed[2].score = 50;
+    mixed[2].stable_index = 2;
+    mixed[3].completed = true;
+    mixed[3].exact = true;
+    mixed[3].score = 50;
+    mixed[3].stable_index = 0;
+    const auto ranked_array = koi::detail::RootCoordinator::rank(mixed);
+    require(ranked_array == std::vector<std::size_t>{3, 2, 1},
+            "rank must skip incomplete lines and tie-break exactness before stable_index");
 }
 
 void test_root_ranking_prefers_higher_score_over_lower_exact_line() {

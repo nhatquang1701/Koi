@@ -4321,6 +4321,75 @@ void test_uci_support_helpers_direct() {
         const std::vector<koi::Move> prefix = legal_pv_prefix(start, mixed_pv);
         require(prefix.size() == 2 && prefix[0].uci() == "e2e4" && prefix[1].uci() == "e7e5",
                 "legal_pv_prefix must truncate cleanly at the first illegal move");
+        const std::vector<koi::Move> sub_prefix =
+            legal_pv_prefix(start, std::span<const koi::Move>{mixed_pv}.first(1));
+        require(sub_prefix.size() == 1 && sub_prefix[0].uci() == "e2e4",
+                "legal_pv_prefix must honor sub-span slices");
+
+        // Direct coverage for overflow-safe compute_nps, XBoard parsers, parse_setoption, and CLI positions.
+        constexpr std::uint64_t kMaxU64 = std::numeric_limits<std::uint64_t>::max();
+        require(koi::detail::compute_nps(42ULL, 0) == 42000ULL &&
+                    koi::detail::compute_nps(42ULL, -5) == 42000ULL &&
+                    koi::detail::compute_nps(0ULL, 100) == 0ULL &&
+                    koi::detail::compute_nps(123456ULL, 500) == 246912ULL &&
+                    koi::detail::compute_nps(kMaxU64, 1) == kMaxU64 &&
+                    koi::detail::compute_nps(kMaxU64, 1000) == kMaxU64 &&
+                    koi::detail::compute_nps(kMaxU64, 2000) == (kMaxU64 / 2ULL),
+                "compute_nps must clamp non-positive elapsed ms and avoid uint64 overflow");
+
+        std::chrono::milliseconds xb_ms{};
+        require(parse_xboard_seconds("1.2344", xb_ms) && xb_ms.count() == 1234 &&
+                    parse_xboard_seconds("1.2345", xb_ms) && xb_ms.count() == 1235 &&
+                    parse_xboard_seconds("0.9995", xb_ms) && xb_ms.count() == 1000 &&
+                    parse_xboard_seconds(".5", xb_ms) && xb_ms.count() == 500 &&
+                    parse_xboard_seconds("86400000", xb_ms) && xb_ms.count() == 86400000000LL,
+                "parse_xboard_seconds must parse fractional rounding and upper boundary");
+        for (const std::string_view bad :
+             {"", ".", "1.2.3", "-1", "1a", "86400001", "86400000.001"}) {
+            require(!parse_xboard_seconds(bad, xb_ms),
+                    "parse_xboard_seconds must reject malformed or out-of-range inputs");
+        }
+
+        require(parse_xboard_level_time("5", xb_ms) && xb_ms.count() == 300000 &&
+                    parse_xboard_level_time("0:30", xb_ms) && xb_ms.count() == 30000 &&
+                    parse_xboard_level_time("1440:59", xb_ms) && xb_ms.count() == 86459000,
+                "parse_xboard_level_time must accept mm and mm:ss within bounds");
+        for (const std::string_view bad : {"", "1441", "5:60", "5:", ":30", "1:2:3", "-1"}) {
+            require(!parse_xboard_level_time(bad, xb_ms),
+                    "parse_xboard_level_time must reject malformed or out-of-range inputs");
+        }
+
+        const auto opt_missing = parse_setoption(split_ascii_tokens("name"));
+        const auto opt_wrong = parse_setoption(split_ascii_tokens("option Hash value 64"));
+        const auto opt_button = parse_setoption(split_ascii_tokens("name Clear Hash"));
+        const auto opt_multi =
+            parse_setoption(split_ascii_tokens("name Eval File value C:/my nets/koi.nnue"));
+        const auto opt_empty_val = parse_setoption(split_ascii_tokens("name SyzygyPath value"));
+        require(!opt_missing.has_value() && !opt_wrong.has_value() &&
+                    opt_button.has_value() && opt_button->name == "Clear Hash" &&
+                    opt_button->value.empty() &&
+                    opt_multi.has_value() && opt_multi->name == "Eval File" &&
+                    opt_multi->value == "C:/my nets/koi.nnue" &&
+                    opt_empty_val.has_value() && opt_empty_val->name == "SyzygyPath" &&
+                    opt_empty_val->value.empty(),
+                "parse_setoption must handle buttons, multi-word names/values, and empty values");
+
+        std::string parse_err;
+        const auto empty_cli = parse_cli_position_with_history("", parse_err);
+        require(empty_cli.has_value() && empty_cli->moves.empty() && parse_err.empty(),
+                "empty CLI position spec must default to startpos");
+        const auto four_field_san = parse_cli_position_with_history(
+            "4k3/8/8/8/8/8/4P3/4K3 w - - moves e4 Ke7", parse_err);
+        require(four_field_san.has_value() && four_field_san->moves.size() == 2 &&
+                    four_field_san->moves[0].uci() == "e2e4" &&
+                    four_field_san->moves[1].uci() == "e8e7",
+                "parse_cli_position_with_history must accept 4-field FEN + SAN moves");
+        const auto illegal_cli = parse_cli_position_with_history("startpos moves e2e5", parse_err);
+        require(!illegal_cli.has_value() && parse_err.find("e2e5") != std::string::npos,
+                "illegal CLI move must report the offending move token");
+        const auto bad_fen_cli = parse_cli_position_with_history("fen invalid", parse_err);
+        require(!bad_fen_cli.has_value() && parse_err.find("invalid") != std::string::npos,
+                "invalid CLI FEN must report the offending FEN");
     }
 }
 

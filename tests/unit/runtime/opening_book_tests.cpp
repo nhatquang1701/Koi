@@ -510,6 +510,45 @@ void test_contains_move_is_usable_file_and_clear_cache() {
             "clear_cache must drop cached entries even when size and timestamp match");
 }
 
+void test_book_invalid_promotion_codes_all_promotions_and_terminal_safety() {
+    const koi::test::TempDirectory files;
+    const GameState promo = require_state("4k3/P7/8/8/8/8/8/4K3 w - - 0 1");
+    const std::filesystem::path promo_book = files.path() / "promos.bin";
+    write_book(promo_book, {
+        // Promotion codes 5..7 are invalid in Polyglot and must be ignored.
+        {promo.polyglot_key(), polyglot_move("a7", "a8", 5), 500, 0},
+        {promo.polyglot_key(), polyglot_move("a7", "a8", 6), 500, 0},
+        {promo.polyglot_key(), polyglot_move("a7", "a8", 7), 500, 0},
+        {promo.polyglot_key(), polyglot_move("a7", "a8", 3), 10, 0}, // rook
+        {promo.polyglot_key(), polyglot_move("a7", "a8", 4), 10, 0}, // queen
+        {promo.polyglot_key(), polyglot_move("a7", "a8", 1), 10, 0}, // knight
+        {promo.polyglot_key(), polyglot_move("a7", "a8", 2), 10, 0}, // bishop
+    });
+
+    OpeningBook book(files.path());
+    book.set_file(promo_book);
+    const std::vector<koi::BookChoice> entries = book.probe_all(promo);
+    require(entries.size() == 4,
+            "invalid Polyglot promotion codes 5..7 must be rejected while all 4 legal promotions decode");
+    require(entries[0].move == require_move("a7a8b") &&
+                entries[1].move == require_move("a7a8n") &&
+                entries[2].move == require_move("a7a8q") &&
+                entries[3].move == require_move("a7a8r"),
+            "equal-weight promotions must tie-break deterministically (bishop, knight, queen, rook)");
+
+    // A book move that delivers immediate checkmate must pass book safety even
+    // if the mating piece sits on a defended square.
+    const GameState mate_in_one = require_state("6k1/5ppp/8/8/8/8/8/3R2K1 w - - 0 1");
+    const std::filesystem::path mate_book = files.path() / "mate_safe.bin";
+    write_book(mate_book, {
+        {mate_in_one.polyglot_key(), polyglot_move("d1", "d8"), 100, 0},
+    });
+    book.set_file(mate_book);
+    const auto mate_choice = book.choose(mate_in_one, 0, true, 16, 1, false, true, 3);
+    require(mate_choice && mate_choice->move == require_move("d1d8"),
+            "book safety must allow terminal checkmate-delivering book moves");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -526,6 +565,8 @@ int main(int argc, char** argv) {
         {"probe_all weight-sorted legal entries", test_probe_all_returns_weight_sorted_legal_entries},
         {"discover_opening_book priority and validation", test_discover_opening_book_priority_and_validation},
         {"contains_move, is_usable_file, and clear_cache", test_contains_move_is_usable_file_and_clear_cache},
+        {"invalid promotion codes and terminal safety",
+         test_book_invalid_promotion_codes_all_promotions_and_terminal_safety},
         {"transient open failure retried", test_transient_open_failure_is_not_cached},
     };
 
