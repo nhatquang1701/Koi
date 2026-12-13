@@ -6,6 +6,7 @@ param(
 # GUI-disconnect robustness: a crashed GUI closes our stdout while the engine
 # is searching.  Protocol writes must fail silently (no SIGPIPE termination on
 # POSIX, no crash on Windows), and `stop`/`quit` must still drive a clean exit.
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $TimeoutMilliseconds = 15000
 $script:Processes = [System.Collections.Generic.List[System.Diagnostics.Process]]::new()

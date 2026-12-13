@@ -9,6 +9,7 @@ param(
 # writer, answer isready throughout, emit exactly one legal bestmove per search,
 # keep stderr empty, keep memory bounded, and shut down cleanly.  This covers the
 # resource-churn surface that the fast fuzz corpus intentionally does not.
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $TimeoutMilliseconds = if ($env:KOI_UCI_TIMEOUT_MS) {
     [int]$env:KOI_UCI_TIMEOUT_MS

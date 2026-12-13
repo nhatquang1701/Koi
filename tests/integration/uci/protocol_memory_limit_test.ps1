@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory = $true)][string]$EnginePath
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 if (-not $IsLinux) {

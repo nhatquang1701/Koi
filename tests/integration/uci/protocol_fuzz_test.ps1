@@ -13,6 +13,7 @@
 #     session keeps serving;
 #   * isready answers during an infinite search;
 #   * malformed commands never crash or hang the engine.
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 # ASan builds are roughly 2-3x slower and CI runners can be loaded; 45 s is
 # still a firm hang bound while keeping the deterministic corpus non-flaky.

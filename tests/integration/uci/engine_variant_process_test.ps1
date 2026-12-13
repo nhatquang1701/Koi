@@ -7,6 +7,7 @@ param(
     [string]$Avx512EnginePath
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $TimeoutMilliseconds = if ($env:KOI_UCI_TIMEOUT_MS) {
     [int]$env:KOI_UCI_TIMEOUT_MS

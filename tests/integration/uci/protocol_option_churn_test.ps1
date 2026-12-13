@@ -8,6 +8,7 @@ param(
 # running.  Each change must stop/join/suppress the old generation without
 # leaving a late bestmove, and the next search must still complete with exactly
 # one legal bestmove; a malformed asset swap must be rejected cleanly.
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $TimeoutMilliseconds = if ($env:KOI_UCI_TIMEOUT_MS) {
     [int]$env:KOI_UCI_TIMEOUT_MS
