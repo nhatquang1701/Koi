@@ -96,7 +96,7 @@ Inside a UCI session, Koi also accepts `d`, `fen`, `epd`, `key`, `moves [san]`, 
 | **[Lichess Bot](docs/lichess-bot.md)** | Running Koi on Lichess via `tools/bot/koi-bot.sh` with automated matchmaking and release updates. |
 | **[System Architecture](docs/ARCHITECTURE.md)** | Interactive module diagram, translation-unit responsibilities, threading model, and 1.0.0 architecture boundaries. |
 | **[Codebase Walkthrough](docs/CODEBASE_WALKTHROUGH.md)** | Step-by-step developer trace of the entire engine from CMake and boot through UCI, board rules, search, TT, time management, NNUE/HCE, assets, tooling, and modification checklists. |
-| **[Engine Specification](docs/ENGINE_SPEC.md)** | Complete technical specification of rules, search heuristics, NNUE v2–v12 containers, time formulas, and UCI contracts. |
+| **[Engine Specification](docs/ENGINE_SPEC.md)** | Complete technical specification of rules, search heuristics, NNUE v2–v14 containers, time formulas, and UCI contracts. |
 | **[NNUE Pipeline](docs/NNUE_PIPELINE.md)** | Self-play corpus generation, Bullet/PyTorch training, quantization, and equal-time SPRT promotion gates. |
 | **[Contributing](CONTRIBUTING.md) & [CLA](CLA.md)** | Prerequisites, CMake Presets, CTest matrix, engineering rules, pull-request standards, and the Contributor License Agreement. |
 | **[Developer Tools](tools/README.md) & [Test Suite](tests/README.md)** | `koi-bench`, `koi-perft`, `koi-replay`, PGO, Elo/SPRT harnesses, reliability fuzzers, and CTest labels. |

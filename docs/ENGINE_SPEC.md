@@ -1117,10 +1117,10 @@ and `KOI_TEST_SHARD`.
 | Suite group | Examples |
 | --- | --- |
 | Rules and state | `koi_core_tests`, `koi_rules_tests`, `native_rule_state_tests`, `perft_tests`, `koi_shadow_diff_tests` |
-| Evaluation | `evaluation_architecture_tests`, `nnue_boundary_tests`, `evaluation_features_tests` |
+| Evaluation | `evaluation_architecture_tests`, `nnue_boundary_tests`, `evaluation_features_tests`, `classical_evaluator_tests` |
 | Search | `koi_search_tests_1of4`..`4of4`, `search_ordering_tests`, `search_architecture_tests`, `search_policy_tests`, `search_runtime_tests`, `search_service_tests`, `static_exchange_tests`, `time_manager_tests`, `transposition_table_tests`, `completion_gate_tests`, `cli_support_tests`, `uci_controller_tests`, `koi_strength_tests`, `koi_soak_tests` |
 | Process (PowerShell) | `koi_engine_process`, `koi_protocol_fuzz_process` (deterministic adversarial UCI corpus), `koi_protocol_soak_process` (Threads/Hash churn soak with an RSS bound), `koi_protocol_option_churn_process` (option changes during an active search), `koi_protocol_broken_pipe_process` (GUI-disconnect/SIGPIPE shutdown), `koi_engine_perft_responsiveness`, `koi_engine_variant_process`, `koi_engine_en_croissant_process`, `koi_engine_time_safety_process`, `koi_benchmark_process`, `koi_uci_match_process`, `koi_uci_match_clock`, `koi_stockfish_strength_option`, `cutechess_stability_diagnostics`, `cutechess_stability_smoke`, `hash_memory_stability`, `windows_ci_configuration`, `install_book_script`, `package_release_layout` |
-| Python | `cli_subcommands_python`, `elo_*_python`, `release_*_python`, `strength_*_python`, `nnue_*_python`, `koi_*_python`, `measurement_*_python`, `bullet_*_python`, `tune_*_python` |
+| Python | `cli_subcommands_python`, `workflow_hygiene_python`, `koi_bot_script_python`, `fuzz_common_python`, `polyglot_python`, `build_verified_book_python`, `prepare_pages_python`, `book_audit_python`, `validate_corpus_perspective_python`, `elo_*_python`, `release_*_python`, `strength_*_python`, `nnue_*_python`, `koi_*_python`, `measurement_*_python`, `bullet_*_python`, `tune_*_python` |
 
 Labels: `unit`, `evaluation`, `search`, `runtime`, `rules`, `integration`,
 `tools`, `process`, `reliability`, `uci`, `matches`, `packaging`, `python`,
@@ -1132,7 +1132,7 @@ unit -LE heavy` is the fast unit set. Search shards, `koi_strength_tests`,
 
 The exact registered count depends on optional dependencies (`pwsh`, Python 3,
 Cute Chess, `KOI_BUILD_SHADOW_DIFF`, modules). The reference Windows Release +
-Python + Cute Chess configuration registers **88 tests** (`87` without
+Python + Cute Chess configuration registers **96 tests** (`95` without
 `cutechess_stability_smoke`); always treat `ctest -N` on the actual
 build as authoritative.
 
@@ -1140,11 +1140,12 @@ build as authoritative.
 
 | Leg | Configuration | Scope / gap |
 | --- | --- | --- |
-| Windows ASan | Debug, `KOI_SANITIZE=ON`, MSVC `/fsanitize=address`, dynamic CRT, no `/RTC`, no LTO | Fast subset (`-LE heavy`). Cross-platform ASan+UBSan (`KOI_SANITIZE=ON` on Clang/AppleClang/GCC via `linux-clang-asan` and `macos-arm64-asan` presets) is also available locally |
+| Windows ASan | Debug, `KOI_SANITIZE=ON`, MSVC `/fsanitize=address`, dynamic CRT, no `/RTC`, no LTO | Fast subset (`-LE heavy`). |
+| Linux ASan+UBSan | GCC 14, Debug (`-O1`), `KOI_SANITIZE=ON` (`-fsanitize=address,undefined -fno-omit-frame-pointer`), static runtime off, modules off | Fast unit subset (`-L unit -LE heavy`) in CI (`linux-asan-ubsan`); Clang/AppleClang presets (`linux-clang-asan`, `macos-arm64-asan`) also available locally |
 | Linux TSan | GCC 14, `-fsanitize=thread -fno-omit-frame-pointer -g`, `KOI_TSAN=ON`, static runtime off, modules off | Concurrency suites: TT, search service, controller, time manager, search shards; deadlock detection is disabled due to TSan's fixed detector table |
 | Shadow diff | `KOI_BUILD_SHADOW_DIFF=ON` builds `koi_shadow_diff_tests` | Compares native `Position` legality, keys, rule state, and FEN against the vendored chess-library mirror; also enabled at explicit diagnostics boundaries and completion validation |
 | Windows CI | Release full suite, Debug smoke (`-LE heavy`), ASan, shadow diff, package, flake repetitions | Six independent jobs |
-| Linux CI | GCC 14, Clang 18, modules-off, flake repetitions, Ubuntu 22.04 tarball, TSan | Full CTest suite per compiler; the tarball leg runs bounded UCI smokes with automatic and `KOI_CPU_VARIANT=generic` |
+| Linux CI | GCC 14, Clang 18, modules-off, flake repetitions, Ubuntu 22.04 tarball, ASan+UBSan, TSan | Seven independent jobs; full CTest suite per compiler, and the tarball leg runs bounded UCI smokes with automatic and `KOI_CPU_VARIANT=generic` |
 
 Determinism rules: `Threads=1` is the deterministic configuration; threaded tests
 assert legality, coverage, completed depth, ranked MultiPV lines, and coherent
@@ -1243,20 +1244,20 @@ name and version while the tag is the version alone.
   quiets, `max(0, base - 1)` for captures) refined by the contextual and history
   adjustments in `SearchPolicy::dynamic_late_move`.
 - **Platform feature gaps:** macOS arm64 ships no AVX2/AVX-512 siblings, uses
-  vectorized NEON fused inference for v4, v9, v10, v11, v12, and v13 and scalar NNUE for legacy
+  vectorized NEON fused inference for v4, v9, v10, v11, v12, v13, and v14 and scalar NNUE for legacy
   formats, disables named modules in the documented build, cannot use the
   static-runtime option, and has no CUDA path. Windows requires MSVC; Linux
   requires x86-64.
-- **Sanitizer coverage is partial:** CI runs ASan only on Windows (fast subset,
-  though `KOI_SANITIZE=ON` also supports Clang/AppleClang/GCC locally via
-  presets) and TSan only on Linux; macOS has no CI sanitizer leg.
+- **Sanitizer coverage is partial:** CI runs ASan on Windows (`sanitizer`),
+  ASan+UBSan (`linux-asan-ubsan`) and TSan (`linux-tsan`) on Linux (`KOI_SANITIZE=ON`
+  also supports Clang/AppleClang locally via presets); macOS has no CI sanitizer leg.
 - **Version readability.** `uci` reports `id name Koi <version>` (CMake pin) and
   `info string build <commit>`; commit-level build identity also lives in
   `--version`, benchmark JSON, and package provenance.
 - **NNUE v1 containers are not accepted** by the current loader (versions 2, 3,
-  4, 5, 6, 8, 9, 10, 11, and 12 are).
+  4, 5, 6, 8, 9, 10, 11, 12, 13, and 14 are).
 - **Test count depends on optional features:** `tests/README.md`,
-  `docs/USER_GUIDE.md`, and §9.1 document 88 registered tests in the reference
-  Windows Release + Python + Cute Chess configuration (`87` without
+  `docs/USER_GUIDE.md`, and §9.1 document 96 registered tests in the reference
+  Windows Release + Python + Cute Chess configuration (`95` without
   `cutechess_stability_smoke`), while `ctest -N` is authoritative for any
   specific build tree.

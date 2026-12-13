@@ -22,7 +22,7 @@ For concise architectural contracts and the module map, see [System Architecture
 
 ### CMake Configuration, Presets, and Targets
 
-[CMakeLists.txt](../CMakeLists.txt) requires CMake 3.31+, a 64-bit toolchain, and C++26 (`CMAKE_CXX_STANDARD 26`, `CMAKE_CXX_EXTENSIONS OFF`; MSVC uses `/std:c++latest` plus `/EHsc /permissive- /utf-8 /W4 /wd4324 /O2 /Ob3` and `/STACK:16777216`, with `third_party/` marked `SYSTEM PRIVATE`). Supported compilers are MSVC x64 on Windows, GCC 14+ or Clang 18+ on Linux x86-64, and AppleClang 18+ or Homebrew LLVM Clang 18+ on macOS arm64.
+[CMakeLists.txt](../CMakeLists.txt) requires CMake 3.31+, a 64-bit toolchain, and C++26 (`CMAKE_CXX_STANDARD 26`, `CMAKE_CXX_EXTENSIONS OFF`; MSVC uses `/std:c++latest` plus `/EHsc /permissive- /utf-8 /W4 /wd4324 /O2 /Ob3` and `/STACK:16777216`; GCC and Clang use `-Wall -Wextra`, with `third_party/` marked `SYSTEM PRIVATE` and vendored Fathom warnings suppressed). Supported compilers are MSVC x64 on Windows, GCC 14+ or Clang 18+ on Linux x86-64, and AppleClang 18+ or Homebrew LLVM Clang 18+ on macOS arm64.
 
 Standard configurations and one-command `workflowPresets` (`cmake --workflow --preset <name>`) live in [CMakePresets.json](../CMakePresets.json):
 
@@ -291,9 +291,9 @@ Both evaluators implement `koi::Evaluator` (`src/koi/evaluator.hpp`), which expo
 - **Discovery & hot-swap:** `discover_opening_book()` locates `book.bin` / `koi.bin` beside the executable using the exact same `OpeningBook::is_usable_file()` predicate used by the loader (`>= 16` bytes, multiple of 16, within size cap). `FileSignature` tracks canonical path, timestamp, and file size so replacing, truncating, or deleting the book between moves reloads cleanly without negative-cache lockouts.
 - **Selection & safety:** `choose()` respects `OwnBook`, `BookDepth` (default `16`), `BookRandom` / `RandomSeed`, and optional `BookSafety` (`BookSafetyDepth` default `2`) to filter out tactical blunders in third-party books. The repository ships a compact Stockfish-verified CC0 book at `assets/book/koi.bin`.
 
-### Syzygy Endgame Tablebases (`syzygy_tablebase.*` + `third_party/fathom/tbprobe.c`)
+### Syzygy Endgame Tablebases (`syzygy_tablebase.*` + `detail/syzygy_validation.cpp` + `third_party/fathom/tbprobe.c`)
 
-- **Fail-closed validation:** Because Fathom registers tables by filename alone and only fails with stderr prints during probing, `inspect_syzygy_path()` and `syzygy_directory_status()` validate every path component *before* calling `tb_init()`:
+- **Fail-closed validation (`detail/syzygy_validation.cpp`):** Because Fathom registers tables by filename alone and only fails with stderr prints during probing, `inspect_syzygy_path()` and `syzygy_directory_status()` live in a pure, Fathom-free validation unit and verify every path component *before* calling `tb_init()`:
   - Path lists (`;` on Windows, `:` on POSIX) are sanitized to drop empty entries (preventing out-of-bounds reads on separator-only strings).
   - Every `.rtbw` / `.rtbz` file is checked for valid Syzygy magic bytes (`71 E8 23 5D` for WDL, `D7 66 0C A5` for DTZ).
   - Standard 3–5 man tables are verified against a 290-entry canonical byte-size table (`expected_standard_syzygy_size()`) to reject truncated or oversized files.
@@ -330,7 +330,7 @@ Both evaluators implement `koi::Evaluator` (`src/koi/evaluator.hpp`), which expo
 - **`Threads = 1` determinism:** Single-threaded fixed-depth and fixed-node searches must remain strictly deterministic.
 - **Bit-identical `koi bench` for non-functional changes (NFCs):** Refactors, readability cleanups, and pure speedups must produce the exact same `Nodes searched` on `koi bench 10 16 1` and `koi bench 12 128 1`.
 - **Protocol purity & header hygiene:** Never emit `"bestmove "`, `"uciok"`, `"readyok"`, or `"info string"` outside `src/koi/uci_controller.cpp`; never include `<cctype>` or call raw `std::getenv` in `src/` or `tools/engine/` (use `koi/detail/env_var.hpp`); never include `<sstream>` or `<iomanip>` in `src/koi/`; never leak `detail/` or vendor headers into public `src/koi/*.hpp` headers.
-- **Strict warning and sanitizer hygiene:** Keep builds warning-free under MSVC `/W4 /wd4324`, Release + Debug, MSVC/Clang/GCC ASan, and Linux GCC TSan.
+- **Strict warning and sanitizer hygiene:** Keep builds warning-free under MSVC `/W4 /wd4324`, GCC/Clang `-Wall -Wextra`, Release + Debug, MSVC/Clang/GCC ASan(+UBSan), and Linux GCC TSan.
 
 ### Common Modification Checklists
 

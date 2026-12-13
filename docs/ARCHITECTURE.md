@@ -22,7 +22,7 @@ flowchart TD
     CONTEXT --> EVAL["Evaluator boundary<br/>NNUE (default) · Clean HCE (EvalMode=hce)"]
     EVAL --> NNUE["nnue.cpp · detail/nnue_kernels*.hpp<br/>detail/nnue_io.cpp · classical_evaluator.cpp<br/>HalfKA-HM v9–v14 SCReLU/Pairwise/PSQT · AVX2/NEON · HCE"]
     UCI --> BOOK["opening_book.cpp<br/>optional Polyglot book"]
-    UCI --> TB["syzygy_tablebase.cpp<br/>optional Syzygy probing"]
+    UCI --> TB["syzygy_tablebase.cpp · detail/syzygy_validation.cpp<br/>optional Syzygy probing & validation"]
 ```
 
 ## Components
@@ -60,7 +60,7 @@ flowchart TD
 | `detail/nnue_io.cpp`, `detail/nnue_manifest.hpp` | NNUE container serialization/deserialization, SHA-256 verification, manifest validation, and boot-time network discovery. |
 | `classical_evaluator.*` | Clean hand-crafted evaluator (HCE rewrite): stateless, tapered, selectable with `EvalMode=hce`/`KOI_EVALUATOR=hce`. |
 | `opening_book.cpp` | Optional Polyglot opening book and `discover_opening_book()` candidate lookup; the repository tracks the Stockfish-verified CC0 book at `assets/book/koi.bin`, which release packages bundle as `book.bin`. |
-| `syzygy_tablebase.cpp` | Optional Syzygy root and interior probing; no tablebase data is bundled. |
+| `syzygy_tablebase.cpp`, `detail/syzygy_validation.cpp` | Optional Syzygy root and interior probing (`syzygy_tablebase.cpp`) paired with pure Fathom-free path sanitization, magic-byte/canonical-size validation, and directory discovery (`detail/syzygy_validation.cpp`); no tablebase data is bundled. |
 | `time_manager.cpp` | Soft/hard time budgets, move-overhead subtraction, and flag-proof ceilings. |
 
 ## Optional layers
