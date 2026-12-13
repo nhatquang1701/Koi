@@ -454,7 +454,7 @@ function Read-KoiPackageBindingInput {
     $manifestPath = (Resolve-Path -LiteralPath $PackageManifestPath).Path
     $archivePath = (Resolve-Path -LiteralPath $PackageArchivePath).Path
     try {
-        $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+        $manifest = [System.IO.File]::ReadAllText($manifestPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
     } catch {
         throw "Package manifest is not valid JSON: $manifestPath"
     }
@@ -1692,10 +1692,23 @@ $report = [ordered]@{
     sprt = $sprtSummary
 }
 
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 $jsonPath = "$basePath.json"
 $pgnPath = "$basePath.pgn"
-$report | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $jsonPath -Encoding UTF8
-($pgnGames -join "`r`n") | Set-Content -LiteralPath $pgnPath -Encoding UTF8
+foreach ($artifact in @(
+    @{ Path = $jsonPath; Content = (($report | ConvertTo-Json -Depth 12) + "`n") },
+    @{ Path = $pgnPath; Content = (($pgnGames -join "`r`n") + "`r`n") }
+)) {
+    $stage = "$($artifact.Path).tmp.$PID.$([guid]::NewGuid().ToString('N'))"
+    try {
+        [System.IO.File]::WriteAllText($stage, $artifact.Content, $utf8NoBom)
+        Move-Item -LiteralPath $stage -Destination $artifact.Path -Force
+    } finally {
+        if (Test-Path -LiteralPath $stage -PathType Leaf) {
+            Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
 
 Write-Output "json $jsonPath"
 Write-Output "pgn $pgnPath"

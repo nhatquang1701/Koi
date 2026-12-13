@@ -34,12 +34,27 @@ if (Test-Path -LiteralPath $verificationRoot -PathType Leaf) {
 }
 New-Item -ItemType Directory -Path $verificationRoot -Force | Out-Null
 
-function Write-Log([string]$Path, [object[]]$Lines) {
-    if ($Lines.Count -eq 0) {
-        Set-Content -LiteralPath $Path -Value '' -Encoding UTF8
-    } else {
-        Set-Content -LiteralPath $Path -Value ($Lines | ForEach-Object { $_.ToString() }) -Encoding UTF8
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+
+function Write-Utf8Atomic([string]$Path, [string]$Content) {
+    $stage = "$Path.tmp.$PID.$([guid]::NewGuid().ToString('N'))"
+    try {
+        [System.IO.File]::WriteAllText($stage, $Content, $utf8NoBom)
+        Move-Item -LiteralPath $stage -Destination $Path -Force
+    } finally {
+        if (Test-Path -LiteralPath $stage -PathType Leaf) {
+            Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue
+        }
     }
+}
+
+function Write-Log([string]$Path, [object[]]$Lines) {
+    $text = if ($Lines.Count -eq 0) {
+        ''
+    } else {
+        (($Lines | ForEach-Object { $_.ToString() }) -join "`n") + "`n"
+    }
+    [System.IO.File]::WriteAllText($Path, $text, $utf8NoBom)
 }
 
 function Invoke-LoggedCommand([string]$FilePath, [string[]]$Arguments, [string]$LogPath) {
@@ -113,7 +128,7 @@ function Assert-Profile([string]$Path, [int]$Threads, [bool]$Timed) {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         throw "Missing benchmark profile: $Path"
     }
-    $profile = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+    $profile = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
     if ($profile.schema -cne 'koi-bench-profile-v1' -or $profile.threads -ne $Threads -or
         $profile.speed -ne 100 -or $profile.timed -ne $Timed -or
         $profile.hash_state -cne 'cold' -or $profile.positions.Count -ne 64) {
@@ -290,7 +305,7 @@ try {
     $optionalProfilePath = Join-Path $verificationRoot 'bench-optional.json'
     $optionalLines = Invoke-CapturedProcess $benchPath @('--optional', '--nnue', $NnuePath, '--profile-json', $optionalProfilePath) $optionalStdoutPath $optionalStderrPath
     $optionalRows = @($optionalLines | Where-Object { $_ -like 'position *' })
-    $optionalProfile = Get-Content -LiteralPath $optionalProfilePath -Raw | ConvertFrom-Json
+    $optionalProfile = [System.IO.File]::ReadAllText($optionalProfilePath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
     if ($optionalRows.Count -ne 128 -or $optionalProfile.positions.Count -ne 128 -or
         $optionalProfile.suite -cne 'optional_strength') {
         throw 'Optional benchmark did not produce its complete 128-position report'
@@ -334,8 +349,7 @@ try {
     $enCroissantDirectory = Join-Path $verificationRoot 'en-croissant-style-24ply'
     New-Item -ItemType Directory -Path $enCroissantDirectory -Force | Out-Null
     $enCroissantOpponentOptions = Join-Path $verificationRoot 'en-croissant-opponent-options.json'
-    ([ordered]@{ EvalFile = $NnuePath } | ConvertTo-Json -Compress) |
-        Set-Content -LiteralPath $enCroissantOpponentOptions -Encoding UTF8
+    Write-Utf8Atomic $enCroissantOpponentOptions (([ordered]@{ EvalFile = $NnuePath } | ConvertTo-Json -Compress) + "`n")
     $enCroissantThreads = if ($maximumThreads -ge 4) { 4 } else { $maximumThreads }
     $matchScript = Join-Path $repositoryRoot 'tools/stability/uci_match.ps1'
     # Use the current PowerShell host instead of a hardcoded powershell.exe so
@@ -351,7 +365,7 @@ try {
     if ($enCroissantJson.Count -ne 1 -or $enCroissantPgn.Count -ne 1) {
         throw 'En Croissant-style scenario did not produce exactly one JSON and PGN report'
     }
-    $enCroissantReport = Get-Content -LiteralPath $enCroissantJson[0].FullName -Raw | ConvertFrom-Json
+    $enCroissantReport = [System.IO.File]::ReadAllText($enCroissantJson[0].FullName, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
     $enCroissantGame = $enCroissantReport.games[0]
     if ($enCroissantReport.configuration.hash_mb -ne 512 -or $enCroissantReport.configuration.threads -ne $enCroissantThreads -or
         $enCroissantReport.configuration.speed -ne 100 -or $enCroissantGame.moves.Count -lt 20 -or

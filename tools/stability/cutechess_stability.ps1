@@ -34,6 +34,20 @@ $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'
 
 Import-Module (Join-Path $PSScriptRoot 'EtaSupport.psm1') -Force
 
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+
+function Write-Utf8Atomic([string]$Path, [string]$Content) {
+    $stage = "$Path.tmp.$PID.$([guid]::NewGuid().ToString('N'))"
+    try {
+        [System.IO.File]::WriteAllText($stage, $Content, $utf8NoBom)
+        Move-Item -LiteralPath $stage -Destination $Path -Force
+    } finally {
+        if (Test-Path -LiteralPath $stage -PathType Leaf) {
+            Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Get-ExecutableHash([string]$Path) {
     $sha256 = [System.Security.Cryptography.SHA256]::Create()
     $stream = $null
@@ -568,7 +582,7 @@ $commandArtifact = [ordered]@{
     global_debug = $false
     diagnostic_mode = if ($EnableDebug) { 'koi-file-only' } else { 'disabled' }
 }
-$commandArtifact | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $commandArtifactPath -Encoding UTF8
+Write-Utf8Atomic $commandArtifactPath (($commandArtifact | ConvertTo-Json -Depth 8) + "`n")
 $initialManifest = [ordered]@{
     schema = 'koi-cutechess-stability-manifest-v1'
     run_started_utc = $runStartedUtc
@@ -610,7 +624,7 @@ $initialManifest = [ordered]@{
         exit_status = $exitStatusPath
     }
 }
-$initialManifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+Write-Utf8Atomic $manifestPath (($initialManifest | ConvertTo-Json -Depth 12) + "`n")
 
 # Cutechess 1.5.1 exposes the manager stream and per-engine stderr, but not a
 # separate stdout file for each child unless its global -debug mode is used.
@@ -622,8 +636,8 @@ $stdoutCaptureNote = [ordered]@{
     reason = 'cutechess-child-stdout-is-multiplexed-without-global-debug'
     global_debug_used = $false
 }
-$stdoutCaptureNote | ConvertTo-Json -Compress | Set-Content -LiteralPath $koiStdoutPath -Encoding UTF8
-$stdoutCaptureNote | ConvertTo-Json -Compress | Set-Content -LiteralPath $opponentStdoutPath -Encoding UTF8
+Write-Utf8Atomic $koiStdoutPath (($stdoutCaptureNote | ConvertTo-Json -Compress) + "`n")
+Write-Utf8Atomic $opponentStdoutPath (($stdoutCaptureNote | ConvertTo-Json -Compress) + "`n")
 
 $run = Invoke-Cutechess $cutechess $arguments $transcriptPath $stdoutPath $stderrPath `
     $protocolEventsPath $TimeoutMilliseconds $Games
@@ -691,7 +705,7 @@ if (-not $run.timed_out) {
         $ErrorActionPreference = $previousVersionErrorAction
     }
 }
-$cutechessVersion | Set-Content -LiteralPath $cutechessVersionPath -Encoding UTF8
+Write-Utf8Atomic $cutechessVersionPath ($cutechessVersion + "`n")
 $koiDebugArtifact = if ($EnableDebug -and (Test-Path -LiteralPath $koiDebugPath -PathType Leaf)) {
     $koiDebugPath
 } else {
@@ -702,12 +716,14 @@ $koiDebugArtifact = if ($EnableDebug -and (Test-Path -LiteralPath $koiDebugPath 
 # stable per-ply artifact. Parsing is best effort so a malformed final line
 # never destroys the partial incident bundle.
 if (Test-Path -LiteralPath $koiDebugPath -PathType Leaf) {
-    foreach ($debugLine in Get-Content -LiteralPath $koiDebugPath) {
+    foreach ($debugLine in [System.IO.File]::ReadLines($koiDebugPath, [System.Text.Encoding]::UTF8)) {
         try {
             $debugRecord = $debugLine | ConvertFrom-Json
             if ($debugRecord.event -in @('position', 'go', 'completion_validation', 'move')) {
-                Add-Content -LiteralPath $perPlyPositionsPath `
-                    -Value ($debugRecord | ConvertTo-Json -Compress) -Encoding UTF8
+                [System.IO.File]::AppendAllText(
+                    $perPlyPositionsPath,
+                    ($debugRecord | ConvertTo-Json -Compress) + "`n",
+                    $utf8NoBom)
             }
         } catch {
             # Keep the raw Koi debug file for forensic inspection.
@@ -869,7 +885,7 @@ $failure = [ordered]@{
     }
     generated_utc = (Get-Date).ToUniversalTime().ToString('o')
 }
-$failure | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath $failurePath -Encoding UTF8
+Write-Utf8Atomic $failurePath (($failure | ConvertTo-Json -Depth 16) + "`n")
 
 $exitStatus = [ordered]@{
     schema = 'koi-cutechess-stability-exit-v1'
@@ -880,7 +896,7 @@ $exitStatus = [ordered]@{
     termination_classification = $terminationClassification
     generated_utc = (Get-Date).ToUniversalTime().ToString('o')
 }
-$exitStatus | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $exitStatusPath -Encoding UTF8
+Write-Utf8Atomic $exitStatusPath (($exitStatus | ConvertTo-Json -Depth 8) + "`n")
 
 $initialManifest.process.cutechess_pid = $run.process_id
 $initialManifest.process.exit_code = $exitCode
@@ -892,8 +908,8 @@ $initialManifest.results = [ordered]@{
     failures = $failureLines.Count
 }
 $initialManifest.generated_utc = (Get-Date).ToUniversalTime().ToString('o')
-$initialManifest | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
-$report | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $reportPath -Encoding UTF8
+Write-Utf8Atomic $manifestPath (($initialManifest | ConvertTo-Json -Depth 16) + "`n")
+Write-Utf8Atomic $reportPath (($report | ConvertTo-Json -Depth 10) + "`n")
 
 Write-Output "report $reportPath"
 Write-Output "games started=$($startedLines.Count) finished=$($finishedLines.Count) koi_white=$koiWhite koi_black=$koiBlack"

@@ -52,8 +52,16 @@ function Get-Hash([string]$Path) {
 }
 
 function Write-JsonFile([string]$Path, $Value) {
-    $json = $Value | ConvertTo-Json -Depth 24
-    [System.IO.File]::WriteAllText($Path, $json, [System.Text.UTF8Encoding]::new($false))
+    $json = ($Value | ConvertTo-Json -Depth 24) + "`n"
+    $stage = "$Path.tmp.$PID.$([guid]::NewGuid().ToString('N'))"
+    try {
+        [System.IO.File]::WriteAllText($stage, $json, [System.Text.UTF8Encoding]::new($false))
+        Move-Item -LiteralPath $stage -Destination $Path -Force
+    } finally {
+        if (Test-Path -LiteralPath $stage -PathType Leaf) {
+            Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 function Write-Utf8File([string]$Path, [string]$Text) {
@@ -371,7 +379,7 @@ if (-not $PlanOnly) {
         $gameReportPath = Join-Path $gameDirectory 'stability-report.json'
         $gameReport = $null
         if (Test-Path -LiteralPath $gameReportPath -PathType Leaf) {
-            try { $gameReport = Get-Content -LiteralPath $gameReportPath -Raw | ConvertFrom-Json } catch { }
+            try { $gameReport = [System.IO.File]::ReadAllText($gameReportPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json } catch { }
         }
 
         $diagnosticViolations = [System.Collections.Generic.List[string]]::new()
@@ -381,7 +389,7 @@ if (-not $PlanOnly) {
         )
         foreach ($debugSource in $debugSources) {
             if (Test-Path -LiteralPath $debugSource.path -PathType Leaf) {
-                foreach ($line in Get-Content -LiteralPath $debugSource.path) {
+                foreach ($line in [System.IO.File]::ReadLines($debugSource.path, [System.Text.Encoding]::UTF8)) {
                     try {
                         $record = $line | ConvertFrom-Json
                         $eventProp = $record.PSObject.Properties['event']

@@ -46,6 +46,29 @@ $archivePath = if ($isWindowsHost) {
     Join-Path $outputRoot "$packageName.tar.gz"
 }
 
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+
+function Read-Utf8Text {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    return [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
+}
+
+function Write-Utf8Atomic {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Content
+    )
+    $stage = "$Path.tmp.$PID.$([guid]::NewGuid().ToString('N'))"
+    try {
+        [System.IO.File]::WriteAllText($stage, $Content, $utf8NoBom)
+        Move-Item -LiteralPath $stage -Destination $Path -Force
+    } finally {
+        if (Test-Path -LiteralPath $stage -PathType Leaf) {
+            Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Get-Sha256Hex {
     param(
         [Parameter(Mandatory = $true)]
@@ -165,7 +188,7 @@ if (-not [string]::IsNullOrWhiteSpace($NnuePath)) {
             throw "NNUE gate report is missing: $resolvedGate"
         }
         try {
-            $gate = Get-Content -LiteralPath $resolvedGate -Raw | ConvertFrom-Json
+            $gate = Read-Utf8Text $resolvedGate | ConvertFrom-Json
         } catch {
             throw "NNUE gate report is not valid JSON: $resolvedGate"
         }
@@ -269,7 +292,7 @@ if ($isWindowsHost) {
     }
 }
 $archiveHash = Get-Sha256Hex -Path $archivePath
-Set-Content -LiteralPath "$archivePath.sha256" -Value "$archiveHash  $([System.IO.Path]::GetFileName($archivePath))" -Encoding ASCII
+Write-Utf8Atomic -Path "$archivePath.sha256" -Content "$archiveHash  $([System.IO.Path]::GetFileName($archivePath))`n"
 
 $manifest = [ordered]@{
     schema = 'koi-package-v1'
@@ -295,7 +318,7 @@ $manifest = [ordered]@{
         created_utc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
     }
 }
-$manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+Write-Utf8Atomic -Path $manifestPath -Content (($manifest | ConvertTo-Json -Depth 6) + "`n")
 
 Write-Output "package_directory=$packageDirectory"
 Write-Output "manifest=$manifestPath"

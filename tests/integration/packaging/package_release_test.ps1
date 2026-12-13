@@ -170,7 +170,12 @@ try {
         }
     }
 
-    $manifestText = Get-Content -LiteralPath $manifestPath -Raw
+    $manifestBytes = [System.IO.File]::ReadAllBytes($manifestPath)
+    Assert-True (-not ($manifestBytes.Length -ge 3 -and $manifestBytes[0] -eq 0xEF -and $manifestBytes[1] -eq 0xBB -and $manifestBytes[2] -eq 0xBF)) 'package manifest must be UTF-8 without BOM'
+    $sidecarBytes = [System.IO.File]::ReadAllBytes($archiveHashPath)
+    Assert-True (-not ($sidecarBytes.Length -ge 3 -and $sidecarBytes[0] -eq 0xEF -and $sidecarBytes[1] -eq 0xBB -and $sidecarBytes[2] -eq 0xBF)) 'archive SHA-256 sidecar must be UTF-8 without BOM'
+
+    $manifestText = [System.IO.File]::ReadAllText($manifestPath, [System.Text.Encoding]::UTF8)
     $manifest = $manifestText | ConvertFrom-Json
     Assert-True ($manifest.schema -ceq 'koi-package-v1') 'package manifest schema is incorrect'
     Assert-True ($manifest.version -ceq '1.2.0') 'package manifest version is not 1.2.0'

@@ -44,6 +44,19 @@ $ErrorActionPreference = 'Stop'
 # resolve there. Join-Path uses the host separator.
 $repoRoot = [System.IO.Path]::GetFullPath((Join-Path (Join-Path $PSScriptRoot '..') '..'))
 $verificationRoot = Join-Path (Join-Path $repoRoot 'artifacts') 'verification'
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+
+function Write-Utf8Atomic([string]$Path, [string]$Content) {
+    $stage = "$Path.tmp.$PID.$([guid]::NewGuid().ToString('N'))"
+    try {
+        [System.IO.File]::WriteAllText($stage, $Content, $utf8NoBom)
+        Move-Item -LiteralPath $stage -Destination $Path -Force
+    } finally {
+        if (Test-Path -LiteralPath $stage -PathType Leaf) {
+            Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
 
 function Resolve-RepoPath([string]$Path, [string]$Label) {
     $resolved = if ([System.IO.Path]::IsPathRooted($Path)) {
@@ -153,8 +166,8 @@ function Invoke-BenchRun([string]$Label, [string]$Executable, [string]$ReportPat
         $process.WaitForExit()
         $stdout = $stdoutTask.GetAwaiter().GetResult()
         $stderr = $stderrTask.GetAwaiter().GetResult()
-        [System.IO.File]::WriteAllText($StdoutPath, $stdout)
-        [System.IO.File]::WriteAllText($StderrPath, $stderr)
+        [System.IO.File]::WriteAllText($StdoutPath, $stdout, $utf8NoBom)
+        [System.IO.File]::WriteAllText($StderrPath, $stderr, $utf8NoBom)
         if ($process.ExitCode -ne 0) {
             throw "$Label exited with $($process.ExitCode): $stderr"
         }
@@ -178,7 +191,7 @@ function Invoke-BenchRun([string]$Label, [string]$Executable, [string]$ReportPat
     if (-not (Test-Path -LiteralPath $ReportPath -PathType Leaf)) {
         throw "$Label did not write its speed report: $ReportPath"
     }
-    return Get-Content -LiteralPath $ReportPath -Raw | ConvertFrom-Json
+    return [System.IO.File]::ReadAllText($ReportPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
 }
 
 function Assert-ReportParity($BaselineReport, $CandidateReport, [int]$Run) {
@@ -388,7 +401,7 @@ $summary = [pscustomobject]@{
     rows = $rows
 }
 $summaryPath = Join-Path $outputFull 'speed-gate.json'
-$summary | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $summaryPath -Encoding utf8
+Write-Utf8Atomic $summaryPath (($summary | ConvertTo-Json -Depth 6) + "`n")
 
 $failures = [System.Collections.Generic.List[string]]::new()
 if ($totalDelta * 100.0 -lt (-1.0 * $MaxNpsRegressionPercent)) {

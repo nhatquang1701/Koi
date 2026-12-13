@@ -414,8 +414,9 @@ function Invoke-NetLeg {
     # One game per opening: uci_match.ps1 plays -Games games per opening, so a
     # subset of exactly $LegGames openings with -Games 1 gives every game its
     # own opening, color, and RandomSeed.
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
     $legOpeningFile = Join-Path $legDirectory 'openings.txt'
-    Set-Content -LiteralPath $legOpeningFile -Encoding UTF8 -Value $script:openingLines[0..($LegGames - 1)]
+    [System.IO.File]::WriteAllText($legOpeningFile, (($script:openingLines[0..($LegGames - 1)] -join "`n") + "`n"), $utf8NoBom)
 
     $matchParams = @{
         KoiPath = $engine
@@ -454,7 +455,7 @@ function Invoke-NetLeg {
     if (-not (Test-Path -LiteralPath $reportFile -PathType Leaf)) {
         throw "uci_match.ps1 report is missing: $reportFile"
     }
-    $legReport = Get-Content -LiteralPath $reportFile -Raw | ConvertFrom-Json
+    $legReport = [System.IO.File]::ReadAllText($reportFile, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
     $legConfiguration = $legReport.configuration
     $legAttestation = $legConfiguration.koi_evaluator_attestation
     if ($legConfiguration.koi_evaluator_mode -cne $script:candidateEvaluatorMode -or
@@ -646,7 +647,16 @@ $reportParent = Split-Path -Parent $ReportPath
 if (-not [string]::IsNullOrWhiteSpace($reportParent)) {
     New-Item -ItemType Directory -Force -Path $reportParent | Out-Null
 }
-$report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $ReportPath -Encoding UTF8
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+$reportStage = "$ReportPath.tmp.$PID.$([guid]::NewGuid().ToString('N'))"
+try {
+    [System.IO.File]::WriteAllText($reportStage, (($report | ConvertTo-Json -Depth 8) + "`n"), $utf8NoBom)
+    Move-Item -LiteralPath $reportStage -Destination $ReportPath -Force
+} finally {
+    if (Test-Path -LiteralPath $reportStage -PathType Leaf) {
+        Remove-Item -LiteralPath $reportStage -Force -ErrorAction SilentlyContinue
+    }
+}
 Write-Output ("nnue net match {0}: +{1} ={2} -{3} ({4}%) {5} effective_games {6}/{7}" -f `
     ($decided + $aborted), $wins, $draws, $losses, $percent, $verdict, $effectiveGames, $Games)
 Write-Output ("nnue net match sprt: elo0 {0} elo1 {1} llr {2} decision {3} target {4} met {5}" -f `

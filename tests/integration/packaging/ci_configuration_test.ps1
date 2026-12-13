@@ -651,6 +651,31 @@ foreach ($psFile in $psFiles) {
     if ($ps7EncodingCommands.Count -gt 0) {
         throw "PowerShell script $relPath uses PS7-only -Encoding utf8NoBOM/utf8BOM; use [System.IO.File]::WriteAllText with UTF8Encoding(`$false) for PS 5.1 compatibility."
     }
+    if ($relPath.StartsWith('tools/', [System.StringComparison]::OrdinalIgnoreCase)) {
+        $bomUtf8Writers = @($ast.FindAll({
+            param($node)
+            if (-not ($node -is [System.Management.Automation.Language.CommandAst])) {
+                return $false
+            }
+            $cmdName = $node.GetCommandName()
+            if ($cmdName -notin @('Set-Content', 'Add-Content', 'Out-File')) {
+                return $false
+            }
+            $elements = $node.CommandElements
+            for ($i = 0; $i + 1 -lt $elements.Count; $i++) {
+                $paramAst = $elements[$i] -as [System.Management.Automation.Language.CommandParameterAst]
+                $valAst = $elements[$i + 1] -as [System.Management.Automation.Language.StringConstantExpressionAst]
+                if ($null -ne $paramAst -and $paramAst.ParameterName -ieq 'Encoding' -and
+                    $null -ne $valAst -and $valAst.Value -ieq 'utf8') {
+                    return $true
+                }
+            }
+            return $false
+        }, $true))
+        if ($bomUtf8Writers.Count -gt 0) {
+            throw "PowerShell tool script $relPath uses Set-Content/Add-Content/Out-File -Encoding UTF8 (emits UTF-8 BOM in Windows PowerShell 5.1); use [System.IO.File]::WriteAllText/AppendAllText with UTF8Encoding(`$false)."
+        }
+    }
     $progressCalls = @($ast.FindAll({
         param($node)
         $node -is [System.Management.Automation.Language.CommandAst] -and

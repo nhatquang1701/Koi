@@ -245,7 +245,16 @@ function Write-SideOptionsJson {
         }
         $optionsMap['EvalFile'] = $resolvedNnue
     }
-    ($optionsMap | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath $DestinationPath -Encoding UTF8
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+    $stage = "$DestinationPath.tmp.$PID.$([guid]::NewGuid().ToString('N'))"
+    try {
+        [System.IO.File]::WriteAllText($stage, (($optionsMap | ConvertTo-Json -Depth 5) + "`n"), $utf8NoBom)
+        Move-Item -LiteralPath $stage -Destination $DestinationPath -Force
+    } finally {
+        if (Test-Path -LiteralPath $stage -PathType Leaf) {
+            Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue
+        }
+    }
     return $DestinationPath
 }
 
@@ -322,7 +331,7 @@ function Read-ColorResult([string]$Color) {
     if ($null -eq $json) {
         throw "no SPRT result JSON was written for $Color in $colorDirectory"
     }
-    $parsed = Get-Content -LiteralPath $json.FullName -Raw | ConvertFrom-Json
+    $parsed = [System.IO.File]::ReadAllText($json.FullName, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
     if ($null -eq $parsed.sprt) {
         throw "SPRT result JSON for $Color has no sprt block: $($json.FullName)"
     }

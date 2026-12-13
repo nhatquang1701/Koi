@@ -185,8 +185,9 @@ function Invoke-HashProbe {
 
         $stdout = $stdoutTask.GetAwaiter().GetResult()
         $stderr = $stderrTask.GetAwaiter().GetResult()
-        Set-Content -LiteralPath $stdoutPath -Value $stdout -Encoding utf8
-        Set-Content -LiteralPath $stderrPath -Value $stderr -Encoding utf8
+        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+        [System.IO.File]::WriteAllText($stdoutPath, $stdout, $utf8NoBom)
+        [System.IO.File]::WriteAllText($stderrPath, $stderr, $utf8NoBom)
     } finally {
         if ($null -ne $writer) {
             try { $writer.Dispose() } catch {}
@@ -210,7 +211,7 @@ function Invoke-HashProbe {
 
     $resizeEvent = $null
     if (Test-Path -LiteralPath $debugPath -PathType Leaf) {
-        foreach ($line in Get-Content -LiteralPath $debugPath) {
+        foreach ($line in [System.IO.File]::ReadLines($debugPath, [System.Text.Encoding]::UTF8)) {
             try {
                 $event = $line | ConvertFrom-Json
                 if ($event.event -eq 'hash_resize') {
@@ -296,8 +297,18 @@ $manifest = [ordered]@{
     failures = @($failures)
     status = if ($failures.Count -eq 0) { 'pass' } else { 'fail' }
 }
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 $manifestPath = Join-Path $runDirectory 'manifest.json'
-$manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestPath -Encoding utf8
+$manifestJson = ($manifest | ConvertTo-Json -Depth 8) + "`n"
+$manifestStage = "$manifestPath.tmp.$PID.$([guid]::NewGuid().ToString('N'))"
+try {
+    [System.IO.File]::WriteAllText($manifestStage, $manifestJson, $utf8NoBom)
+    Move-Item -LiteralPath $manifestStage -Destination $manifestPath -Force
+} finally {
+    if (Test-Path -LiteralPath $manifestStage -PathType Leaf) {
+        Remove-Item -LiteralPath $manifestStage -Force -ErrorAction SilentlyContinue
+    }
+}
 Write-Output ($manifest | ConvertTo-Json -Depth 8)
 if ($failures.Count -ne 0) {
     exit 1
