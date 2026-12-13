@@ -1,6 +1,7 @@
 #include "koi/detail/feature_state.hpp"
 
 #include <algorithm>
+#include <mutex>
 
 namespace koi::detail {
 

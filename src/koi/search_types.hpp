@@ -1,6 +1,5 @@
 #pragma once
 
-#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -9,7 +8,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include "koi/move.hpp"
@@ -402,9 +400,6 @@ struct SearchOptions {
     std::chrono::steady_clock::time_point search_started{};
 };
 
-[[nodiscard]] inline std::size_t maximum_search_threads() noexcept {
-    const unsigned hardware = std::thread::hardware_concurrency();
-    return std::max<std::size_t>(1, std::min<std::size_t>(64, hardware == 0 ? 1 : hardware));
-}
+[[nodiscard]] std::size_t maximum_search_threads() noexcept;
 
 } // namespace koi
