@@ -1127,21 +1127,8 @@ if(TARGET koi_shadow_diff_tests)
 endif()
 
 if(Python3_Interpreter_FOUND)
-    set_tests_properties(
-        elo_estimate_python stockfish_match_python elo_openings_python
-        spsa_search_python nnue_training_python nnue_info_python nnue_wrapper_python
-        koi_dataset_python gen_training_data_python
-        koi_chess_python koi_chess_pgn_python koi_chess_engine_python
-        measurement_phase_python measurement_forensics_python strength_report_python
-        uci_benchmark_python
-        koi_trainer_python
-        bullet_data_python bullet_conversion_python validate_corpus_perspective_python
-        book_audit_python tune_eval_python polyglot_python build_verified_book_python
-        prepare_pages_python koi_bot_script_python workflow_hygiene_python
-        fuzz_common_python cli_subcommands_python release_candidate_games_python
-        release_strength_openings_python strength_bound_python
-        PROPERTIES LABELS "python"
-    )
+    # koi_add_python_unittest already tags every Python unittest with "python";
+    # only the measurement-specific sub-label overrides need explicit wiring.
     if(TEST elo_oracle_python)
         set_tests_properties(elo_oracle_python PROPERTIES LABELS "python;measurement")
     endif()

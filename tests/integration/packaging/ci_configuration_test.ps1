@@ -166,8 +166,10 @@ Require-WorkflowPattern '(?i)koi_protocol_mode_fuzz_process' 'multi-protocol ASa
 Require-WorkflowPattern '(?i)koi_protocol_fuzz_process\|koi_protocol_option_churn_process\|koi_protocol_broken_pipe_process\|koi_fen_fuzz_process\|koi_move_fuzz_process\|koi_option_fuzz_process\|koi_go_fuzz_process\|koi_command_fuzz_process\|koi_protocol_mode_fuzz_process' 'full 9-test ASan reliability sweep'
 Require-WorkflowPattern '(?i)-R "\^koi_replay_tests\$"' 'koi_replay_tests coverage under Windows ASan'
 Require-WorkflowPattern '(?i)--target\s+koi\s+koi_avx2\s+koi_avx512\s+koi_replay\s+koi_test_nnue_fixture' 'koi_replay in Windows packaging build targets'
-Require-CMakePattern '(?s)spsa_search_python.*nnue_info_python.*PROPERTIES LABELS "python"' 'Python label assignment for spsa_search_python and nnue_info_python'
+Require-CMakePattern '(?s)function\s*\(\s*koi_add_python_unittest\b.*?set_tests_properties\s*\(\s*\$\{test_name\}\s+PROPERTIES.*?LABELS\s+"python".*?endfunction\s*\(\s*\)' 'automatic python label assignment inside koi_add_python_unittest'
 foreach ($pySuite in @(
+    'spsa_search_python',
+    'nnue_info_python',
     'validate_corpus_perspective_python',
     'book_audit_python',
     'tune_eval_python',
@@ -177,7 +179,6 @@ foreach ($pySuite in @(
     'fuzz_common_python'
 )) {
     Require-CMakePattern "(?i)koi_add_python_unittest\s*\(\s*$([regex]::Escape($pySuite))\b" "registration of $pySuite"
-    Require-CMakePattern "(?s)$([regex]::Escape($pySuite)).*?PROPERTIES LABELS ""python""" "Python label assignment for $pySuite"
 }
 Require-CMakePattern '(?s)TEST\s+nnue_training_python.*?KOI_NNUE_BOUNDARY_EXE=\$<TARGET_FILE:nnue_boundary_tests>' 'C++ boundary executable wiring for nnue_training_python'
 Require-CMakePattern '(?i)add_custom_target\s*\(\s*koi_unit_tests\b' 'the koi_unit_tests aggregate target'
