@@ -3,11 +3,11 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests" / "support"))
+from temp_paths import external_temp_directory  # noqa: E402
 import unittest_progress  # noqa: E402,F401
 
 from tools.measurement import elo_estimate, elo_oracle, gigabase_extract
@@ -55,8 +55,7 @@ def _create_games_database(path: Path) -> None:
 
 class GigaBaseMeasurementTests(unittest.TestCase):
     def test_gigabase_decodes_deduplicates_stratifies_and_is_reproducible(self):
-        with tempfile.TemporaryDirectory(prefix="koi gigabase phase ") as temporary_directory:
-            directory = Path(temporary_directory)
+        with external_temp_directory(prefix="koi gigabase phase ") as directory:
             database = directory / "games.sqlite"
             _create_games_database(database)
 
@@ -90,8 +89,7 @@ class GigaBaseMeasurementTests(unittest.TestCase):
         )
 
     def test_gigabase_malformed_move_decoding_falls_back_without_breaking_caps(self):
-        with tempfile.TemporaryDirectory(prefix="koi gigabase malformed ") as temporary_directory:
-            directory = Path(temporary_directory)
+        with external_temp_directory(prefix="koi gigabase malformed ") as directory:
             database = directory / "games.sqlite"
             connection = sqlite3.connect(database)
             try:
@@ -117,8 +115,7 @@ class GigaBaseMeasurementTests(unittest.TestCase):
         self.assertLessEqual(sample["sampling"]["selected_legal_positions"], 10)
 
     def test_gigabase_caps_decoded_legal_positions_when_source_count_understates(self):
-        with tempfile.TemporaryDirectory(prefix="koi gigabase understated count ") as temporary_directory:
-            directory = Path(temporary_directory)
+        with external_temp_directory(prefix="koi gigabase understated count ") as directory:
             database = directory / "games.sqlite"
             connection = sqlite3.connect(database)
             try:
@@ -180,8 +177,8 @@ class EloScheduleMeasurementTests(unittest.TestCase):
             anchors, prior_elo=1500, target_games=320, opening_names=openings
         )
 
-        with tempfile.TemporaryDirectory(prefix="koi elo schedule ") as temporary_directory:
-            schedule_path = Path(temporary_directory) / "paired-schedule.json"
+        with external_temp_directory(prefix="koi elo schedule ") as directory:
+            schedule_path = directory / "paired-schedule.json"
             exported = elo_estimate.export_schedule(
                 schedule_path,
                 schedule,
@@ -217,8 +214,8 @@ class EloScheduleMeasurementTests(unittest.TestCase):
             anchors, prior_elo=1500, target_games=128, opening_names=openings
         )
 
-        with tempfile.TemporaryDirectory(prefix="koi elo schedule invalid ") as temporary_directory:
-            schedule_path = Path(temporary_directory) / "schedule.json"
+        with external_temp_directory(prefix="koi elo schedule invalid ") as directory:
+            schedule_path = directory / "schedule.json"
             elo_estimate.export_schedule(
                 schedule_path,
                 schedule,
@@ -249,7 +246,7 @@ class EloScheduleMeasurementTests(unittest.TestCase):
 
             tampered = json.loads(schedule_path.read_text(encoding="utf-8"))
             tampered["measurement"]["prior_elo"] = 1700
-            tampered_path = Path(temporary_directory) / "tampered.json"
+            tampered_path = directory / "tampered.json"
             tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
             with self.assertRaisesRegex(elo_estimate.EloEstimateError, "reproducibility hash"):
                 elo_estimate.import_schedule(tampered_path, anchors, expected_openings=openings, prior_elo=1700)

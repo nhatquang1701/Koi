@@ -992,6 +992,7 @@ if(Python3_Interpreter_FOUND)
     koi_add_python_unittest(prepare_pages_python tests/python/docs/prepare_pages_test.py)
     koi_add_python_unittest(koi_bot_script_python tests/python/runtime/koi_bot_script_test.py)
     koi_add_python_unittest(workflow_hygiene_python tests/python/ci/workflow_hygiene_test.py)
+    koi_add_python_unittest(test_support_python tests/python/ci/test_support_test.py)
     koi_add_python_unittest(fuzz_common_python tests/python/reliability/fuzz_common_test.py)
     koi_add_python_unittest(cli_subcommands_python tests/python/runtime/cli_subcommands_test.py)
     set_property(

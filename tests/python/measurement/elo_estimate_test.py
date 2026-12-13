@@ -6,12 +6,12 @@ import io
 import json
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests" / "support"))
+from temp_paths import external_temp_directory  # noqa: E402
 import unittest_progress  # noqa: E402,F401
 
 from tools.measurement import elo_estimate
@@ -124,8 +124,7 @@ def make_match_report(paths, anchor, color, *, result="1-0", own_book=False, eva
 
 class EloEstimateTests(unittest.TestCase):
     def test_anchor_manifest_requires_schema_matching_stockfish_and_lower_anchor_when_needed(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            directory = Path(temporary_directory)
+        with external_temp_directory() as directory:
             paths = make_paths(directory)
             manifest_path = write_anchor_manifest(directory, paths)
             manifest = elo_estimate.load_anchor_manifest(manifest_path, paths["stockfish.exe"], 1500)
@@ -176,8 +175,7 @@ class EloEstimateTests(unittest.TestCase):
             )
 
     def test_all_anchor_schedule_exports_and_imports_every_initial_anchor(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            directory = Path(temporary_directory)
+        with external_temp_directory() as directory:
             paths = make_paths(directory)
             manifest_path = write_anchor_manifest(directory, paths)
             manifest = elo_estimate.load_anchor_manifest(manifest_path, paths["stockfish.exe"], 1600)
@@ -207,8 +205,7 @@ class EloEstimateTests(unittest.TestCase):
             self.assertEqual([batch.anchor.rating for batch in restored], [1400, 1600, 1800])
 
     def test_all_anchor_dry_run_records_sweep_and_schedule_provenance(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            directory = Path(temporary_directory)
+        with external_temp_directory() as directory:
             paths = make_paths(directory)
             manifest_path = write_anchor_manifest(directory, paths)
             output_path = directory / "dry-run.json"
@@ -233,8 +230,7 @@ class EloEstimateTests(unittest.TestCase):
         self.assertEqual(elo_estimate.normalize_result("1-0", "white"), 1.0)
         self.assertEqual(elo_estimate.normalize_result("1-0", "black"), 0.0)
         self.assertEqual(elo_estimate.normalize_result("1/2-1/2", "black"), 0.5)
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            directory = Path(temporary_directory)
+        with external_temp_directory() as directory:
             paths = make_paths(directory)
             manifest = elo_estimate.load_anchor_manifest(write_anchor_manifest(directory, paths), paths["stockfish.exe"], 1500)
             anchor, options = manifest.anchors[1], elo_estimate.koi_option_set("no-book", None)
@@ -263,8 +259,7 @@ class EloEstimateTests(unittest.TestCase):
             self.assertEqual(elo_estimate.validate_match_manifest(adjudicated, opening_map(), "white", anchor, options, "1+0", None, paths["koi.exe"])[0].score, 0.5)
 
     def test_report_validation_rejects_conflicting_options_and_configuration_drift(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            directory = Path(temporary_directory)
+        with external_temp_directory() as directory:
             paths = make_paths(directory)
             manifest = elo_estimate.load_anchor_manifest(write_anchor_manifest(directory, paths), paths["stockfish.exe"], 1500)
             anchor, options = manifest.anchors[1], elo_estimate.koi_option_set("no-book", None)
@@ -288,8 +283,7 @@ class EloEstimateTests(unittest.TestCase):
                 elo_estimate.validate_match_manifest(book_report, opening_map(), "white", anchor, book_options, "1+0", None, paths["koi.exe"])
 
     def test_report_validation_binds_opening_positions_to_the_requested_sequences(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            directory = Path(temporary_directory)
+        with external_temp_directory() as directory:
             paths = make_paths(directory)
             manifest = elo_estimate.load_anchor_manifest(write_anchor_manifest(directory, paths), paths["stockfish.exe"], 1500)
             anchor, options = manifest.anchors[1], elo_estimate.koi_option_set("no-book", None)
@@ -342,8 +336,7 @@ class EloEstimateTests(unittest.TestCase):
         self.assertNotEqual(elo_estimate.reproducibility_hash(before), elo_estimate.reproducibility_hash(after))
 
     def test_dry_run_validates_and_writes_full_schedule_without_launching(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            directory = Path(temporary_directory)
+        with external_temp_directory() as directory:
             paths = make_paths(directory)
             output_path = directory / "external-report.json"
             arguments = requested_args(paths, write_anchor_manifest(directory, paths), output_path, "--max-games", "320", "--dry-run")
@@ -371,8 +364,7 @@ class EloEstimateTests(unittest.TestCase):
                     self.assertNotEqual(elo_estimate.reproducibility_hash(report), elo_estimate.reproducibility_hash(changed_schedule))
 
     def test_mocked_non_dry_run_invokes_powershell_harness_and_preserves_artifacts(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            directory = Path(temporary_directory)
+        with external_temp_directory() as directory:
             paths = make_paths(directory)
             output_path = directory / "external-report.json"
             calls = []
@@ -399,8 +391,7 @@ class EloEstimateTests(unittest.TestCase):
             self.assertIn("reproducibility_hash", report)
 
     def test_koi_eval_file_is_plumbed_to_the_match_command_and_option_allowlist(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            directory = Path(temporary_directory)
+        with external_temp_directory() as directory:
             paths = make_paths(directory)
             eval_file = make_eval_file(directory).resolve()
             evaluator = elo_estimate.load_koi_evaluator(eval_file)
@@ -462,8 +453,7 @@ class EloEstimateTests(unittest.TestCase):
             self.assertTrue(elo_estimate._same_path(Path(parsed["EvalFile"]), eval_file))
 
     def test_koi_eval_file_provenance_and_attestation_are_recorded(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            directory = Path(temporary_directory)
+        with external_temp_directory() as directory:
             paths = make_paths(directory)
             eval_file = make_eval_file(directory).resolve()
             output_path = directory / "external-report.json"
@@ -501,8 +491,7 @@ class EloEstimateTests(unittest.TestCase):
             self.assertNotIn("koi_options_json", report["configuration"])
 
     def test_koi_eval_file_dry_run_records_provenance_without_attestation(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            directory = Path(temporary_directory)
+        with external_temp_directory() as directory:
             paths = make_paths(directory)
             eval_file = make_eval_file(directory).resolve()
             output_path = directory / "external-report.json"
@@ -518,8 +507,7 @@ class EloEstimateTests(unittest.TestCase):
             self.assertIsNone(evaluator["attestation"])
 
     def test_missing_or_invalid_koi_eval_file_fails_loudly(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            directory = Path(temporary_directory)
+        with external_temp_directory() as directory:
             paths = make_paths(directory)
             missing = directory / "absent.nnue"
             with self.assertRaisesRegex(elo_estimate.EloEstimateError, "missing"):
@@ -538,8 +526,7 @@ class EloEstimateTests(unittest.TestCase):
             self.assertIn("Koi EvalFile is missing", stderr.getvalue())
 
     def test_report_validation_requires_a_matching_eval_file_attestation(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            directory = Path(temporary_directory)
+        with external_temp_directory() as directory:
             paths = make_paths(directory)
             eval_file = make_eval_file(directory).resolve()
             evaluator = elo_estimate.load_koi_evaluator(eval_file)
@@ -565,8 +552,7 @@ class EloEstimateTests(unittest.TestCase):
                     elo_estimate.validate_match_manifest(broken, opening_map(), "white", anchor, options, "1+0", None, paths["koi.exe"], evaluator)
 
     def test_koi_options_json_is_forwarded_with_provenance_and_rejects_pinned_options(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            directory = Path(temporary_directory)
+        with external_temp_directory() as directory:
             paths = make_paths(directory)
             options_path = directory / "koi-options.json"
             options_path.write_text(json.dumps({"Contempt": "0"}), encoding="utf-8")
@@ -606,8 +592,7 @@ class EloEstimateTests(unittest.TestCase):
                     elo_estimate.load_koi_options_json(broken_path)
 
     def test_classical_runs_do_not_gain_evaluator_or_options_json_provenance(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            directory = Path(temporary_directory)
+        with external_temp_directory() as directory:
             paths = make_paths(directory)
             output_path = directory / "external-report.json"
             arguments = requested_args(paths, write_anchor_manifest(directory, paths), output_path, "--dry-run")
@@ -620,8 +605,7 @@ class EloEstimateTests(unittest.TestCase):
             self.assertEqual(report["configuration"]["active_koi_options"], {"Hash": 512, "Threads": 4, "OwnBook": False})
 
     def test_low_confidence_non_dry_run_adds_an_adaptive_64_game_batch_up_to_maximum(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            directory = Path(temporary_directory)
+        with external_temp_directory() as directory:
             paths = make_paths(directory)
             output_path = directory / "external-report.json"
             calls = []
@@ -676,8 +660,8 @@ class EloEstimateTests(unittest.TestCase):
                 prior_elo=1500,
             )
 
-        with tempfile.TemporaryDirectory(prefix="koi invalid schedule ") as temporary_directory:
-            schedule_path = Path(temporary_directory) / "schedule.json"
+        with external_temp_directory(prefix="koi invalid schedule ") as directory:
+            schedule_path = directory / "schedule.json"
             elo_estimate.export_schedule(
                 schedule_path,
                 schedule,

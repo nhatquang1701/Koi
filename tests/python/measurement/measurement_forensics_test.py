@@ -5,12 +5,12 @@ import json
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY_ROOT / "tests" / "support"))
+from temp_paths import external_temp_directory  # noqa: E402
 import unittest_progress  # noqa: E402,F401
 sys.path.insert(0, str(REPOSITORY_ROOT / "tools" / "measurement"))
 
@@ -34,8 +34,7 @@ def run_script(script: Path, *arguments: str) -> subprocess.CompletedProcess[str
 class MeasurementForensicsTests(unittest.TestCase):
     def test_pgn_corpus_is_deterministic_and_preserves_schema(self):
         pgn = '[Event "Forensics"]\n[Result "*"]\n\n1. e4 $1 {[%eval +0.25] note} (1. d4 d5) e5 *\n'
-        with tempfile.TemporaryDirectory(prefix="koi pgn forensics ") as temporary_directory:
-            temporary_path = Path(temporary_directory)
+        with external_temp_directory(prefix="koi pgn forensics ") as temporary_path:
             pgn_directory = temporary_path / "inputs"
             pgn_directory.mkdir()
             (pgn_directory / "z game.pgn").write_text(pgn, encoding="utf-8")
@@ -70,8 +69,7 @@ class MeasurementForensicsTests(unittest.TestCase):
         self.assertEqual(position["annotations"]["eval"], "+0.25")
 
     def test_pgn_corpus_rejects_repository_local_output(self):
-        with tempfile.TemporaryDirectory(prefix="koi pgn forensics ") as temporary_directory:
-            pgn_directory = Path(temporary_directory)
+        with external_temp_directory(prefix="koi pgn forensics ") as pgn_directory:
             (pgn_directory / "fixture.pgn").write_text('[Result "*"]\n\n1. e4 *\n', encoding="utf-8")
             output_path = REPOSITORY_ROOT / "tests" / "data" / "forensics-report.json"
 
@@ -88,14 +86,14 @@ class MeasurementForensicsTests(unittest.TestCase):
         self.assertFalse(output_path.exists())
 
     def test_pgn_corpus_reports_clean_error_for_missing_directory(self):
-        with tempfile.TemporaryDirectory(prefix="koi pgn forensics ") as temporary_directory:
-            missing_dir = Path(temporary_directory) / "does-not-exist"
+        with external_temp_directory(prefix="koi pgn forensics ") as temporary_path:
+            missing_dir = temporary_path / "does-not-exist"
             completed = run_script(
                 PGN_FORENSICS_SCRIPT,
                 "--pgn-dir",
                 str(missing_dir),
                 "--output",
-                str(Path(temporary_directory) / "report.json"),
+                str(temporary_path / "report.json"),
             )
 
         self.assertEqual(completed.returncode, 2)
@@ -103,8 +101,7 @@ class MeasurementForensicsTests(unittest.TestCase):
         self.assertNotIn("Traceback", completed.stderr)
 
     def test_gigabase_sampling_is_read_only_deterministic_and_bounded(self):
-        with tempfile.TemporaryDirectory(prefix="koi gigabase ") as temporary_directory:
-            temporary_path = Path(temporary_directory)
+        with external_temp_directory(prefix="koi gigabase ") as temporary_path:
             database_path = temporary_path / "gigabase.sqlite"
             output_paths = [temporary_path / "run-one", temporary_path / "run-two"]
             connection = sqlite3.connect(database_path)
@@ -162,8 +159,8 @@ class MeasurementForensicsTests(unittest.TestCase):
         self.assertLessEqual(sum(record["position_count"] for record in records), 8)
 
     def test_gigabase_sampling_rejects_repository_local_output(self):
-        with tempfile.TemporaryDirectory(prefix="koi gigabase ") as temporary_directory:
-            database_path = Path(temporary_directory) / "gigabase.sqlite"
+        with external_temp_directory(prefix="koi gigabase ") as temporary_path:
+            database_path = temporary_path / "gigabase.sqlite"
             connection = sqlite3.connect(database_path)
             try:
                 connection.execute("CREATE TABLE games (id INTEGER PRIMARY KEY, pgn TEXT NOT NULL)")
@@ -186,8 +183,7 @@ class MeasurementForensicsTests(unittest.TestCase):
         self.assertFalse(output_path.exists())
 
     def test_pgn_forensics_rejects_file_path_and_empty_directory(self):
-        with tempfile.TemporaryDirectory(prefix="koi pgn empty ") as temporary_directory:
-            tmp = Path(temporary_directory)
+        with external_temp_directory(prefix="koi pgn empty ") as tmp:
             not_a_dir = tmp / "single.pgn"
             not_a_dir.write_text('[Result "*"]\n\n1. e4 *\n', encoding="utf-8")
             empty_dir = tmp / "empty"
@@ -222,8 +218,7 @@ class MeasurementForensicsTests(unittest.TestCase):
                 gigabase_extract._quote_identifier(bad)
 
     def test_gigabase_error_paths_fail_closed_without_tracebacks(self):
-        with tempfile.TemporaryDirectory(prefix="koi gigabase err ") as temporary_directory:
-            tmp = Path(temporary_directory)
+        with external_temp_directory(prefix="koi gigabase err ") as tmp:
             out_dir = tmp / "out"
 
             missing_res = run_script(

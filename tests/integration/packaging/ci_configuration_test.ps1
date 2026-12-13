@@ -177,6 +177,7 @@ foreach ($pySuite in @(
     'polyglot_python',
     'koi_bot_script_python',
     'workflow_hygiene_python',
+    'test_support_python',
     'fuzz_common_python'
 )) {
     Require-CMakePattern "(?i)koi_add_python_unittest\s*\(\s*$([regex]::Escape($pySuite))\b" "registration of $pySuite"
