@@ -144,7 +144,7 @@ try {
     # 9. Book/RandomSeed options during an active search.  Whether a given
     # option stops the search or only takes effect for the next one, no stray
     # completion is allowed and the replacement search must answer.
-    Write-TestProgress 9 9 'Book and RandomSeed options during active search'
+    Write-TestProgress 9 10 'Book and RandomSeed options during active search'
     Start-Search $session
     foreach ($bookOption in @(
             'setoption name OwnBook value true',
@@ -157,16 +157,41 @@ try {
     }
     [void](Search-Expect-Bestmove $session 'startpos moves g1f3 g8f6' 'post-book-option search')
 
+    # 10. EvalMode, Dynamic Overhead, Contempt, UCI_ShowWDL, and Syzygy50MoveRule
+    # churn during an active search.
+    Write-TestProgress 10 10 'EvalMode and analysis/time options during active search'
+    Start-Search $session
+    foreach ($modeOption in @(
+            'setoption name EvalMode value hce',
+            'setoption name Dynamic Overhead value true',
+            'setoption name Contempt value 15',
+            'setoption name UCI_ShowWDL value true',
+            'setoption name Syzygy50MoveRule value false',
+            'setoption name EvalMode value nnue',
+            'setoption name Dynamic Overhead value false',
+            'setoption name Contempt value 0',
+            'setoption name Syzygy50MoveRule value true')) {
+        Send-UciCommand $session $modeOption
+        Stop-Expect-Suppressed $session "mode-option readiness ($modeOption)"
+    }
+    [void](Search-Expect-Bestmove $session 'startpos moves c2c4 e7e5' 'post-evalmode-option search')
+
     Send-UciCommand $session 'quit'
     $transcript = Complete-UciSession $session $false
 
-    $expectedBestmoves = if (Test-Path -LiteralPath (Join-Path $scratchRoot 'valid-swap.nnue')) { 9 } else { 8 }
+    $hadValidSwap = Test-Path -LiteralPath (Join-Path $scratchRoot 'valid-swap.nnue')
+    $expectedBestmoves = if ($hadValidSwap) { 10 } else { 9 }
     $bestmoves = @($transcript | Where-Object { $_ -match '^bestmove ' })
     if ($bestmoves.Count -ne $expectedBestmoves) {
         throw "option churn must complete exactly its replacement searches, got $($bestmoves.Count) bestmoves (expected $expectedBestmoves)"
     }
-    if (@($transcript | Where-Object { $_ -match '^info string NNUE enabled from' }).Count -gt 1) {
-        throw 'a valid EvalFile swap must report NNUE installation at most once'
+    $maxNnueInstallAnnouncements = if ($hadValidSwap) { 2 } else { 1 }
+    if (@($transcript | Where-Object { $_ -match '^info string NNUE enabled from' }).Count -gt $maxNnueInstallAnnouncements) {
+        throw "EvalFile/EvalMode swaps emitted too many NNUE installation lines (max $maxNnueInstallAnnouncements)"
+    }
+    if (@($transcript | Where-Object { $_ -ceq 'info string evaluator hce' }).Count -lt 1 -or
+        @($transcript | Where-Object { $_ -ceq 'info string evaluator nnue' }).Count -lt 1) {
+        throw 'EvalMode churn must report both evaluator hce and evaluator nnue transitions'
     }
     $rejected = @($transcript | Where-Object { $_ -match '^info string EvalFile rejected' })
     if ($rejected.Count -ne 1) {

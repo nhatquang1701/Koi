@@ -12,48 +12,54 @@ $scratchDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ("koi-hce-bench-
 New-Item -ItemType Directory -Path $scratchDirectory -Force | Out-Null
 try {
 $profilePath = Join-Path $scratchDirectory 'hce-profile.json'
+$repeatProfilePath = Join-Path $scratchDirectory 'hce-profile-repeat.json'
 
-$startInfo = [System.Diagnostics.ProcessStartInfo]::new()
-Write-Output '[1/2] run koi-bench --hce --depth 3'
-$startInfo.FileName = $BenchPath
-$startInfo.UseShellExecute = $false
-$startInfo.CreateNoWindow = $true
-$startInfo.ArgumentList.Add('--hce')
-$startInfo.ArgumentList.Add('--depth')
-$startInfo.ArgumentList.Add('3')
-$startInfo.ArgumentList.Add('--profile-json')
-$startInfo.ArgumentList.Add($profilePath)
-$startInfo.RedirectStandardOutput = $true
-$startInfo.RedirectStandardError = $true
-$process = [System.Diagnostics.Process]::new()
-$process.StartInfo = $startInfo
-if (-not $process.Start()) {
-    throw 'Unable to start koi-bench --hce.'
+function Invoke-Bench([string[]]$Arguments, [int]$TimeoutMs = 180000) {
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $BenchPath
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    foreach ($arg in $Arguments) {
+        $startInfo.ArgumentList.Add($arg)
+    }
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $process = [System.Diagnostics.Process]::new()
+    $process.StartInfo = $startInfo
+    if (-not $process.Start()) {
+        throw 'Unable to start koi-bench.'
+    }
+    try {
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit($TimeoutMs)) {
+            try { $process.Kill($true) } catch { try { $process.Kill() } catch {} }
+            $null = $process.WaitForExit(2000)
+            throw "koi-bench did not exit within $TimeoutMs ms."
+        }
+        return [pscustomobject]@{
+            ExitCode = $process.ExitCode
+            Stdout = $stdoutTask.GetAwaiter().GetResult()
+            Stderr = $stderrTask.GetAwaiter().GetResult()
+        }
+    } finally {
+        $process.Dispose()
+    }
 }
-try {
-$stdoutTask = $process.StandardOutput.ReadToEndAsync()
-$stderrTask = $process.StandardError.ReadToEndAsync()
-if (-not $process.WaitForExit(180000)) {
-    try { $process.Kill($true) } catch { try { $process.Kill() } catch {} }
-    $null = $process.WaitForExit(2000)
-    throw 'koi-bench --hce --depth 3 did not exit within 180000 ms.'
+
+Write-Output '[1/4] run koi-bench --hce --depth 3'
+$run = Invoke-Bench @('--hce', '--depth', '3', '--profile-json', $profilePath)
+if ($run.ExitCode -ne 0) {
+    throw "koi-bench --hce exited with $($run.ExitCode): $($run.Stderr)"
 }
-$stdout = $stdoutTask.GetAwaiter().GetResult()
-$stderr = $stderrTask.GetAwaiter().GetResult()
-$exitCode = $process.ExitCode
-} finally {
-    $process.Dispose()
+if ($run.Stderr.Length -ne 0) {
+    throw "koi-bench --hce wrote stderr: $($run.Stderr)"
 }
-if ($exitCode -ne 0) {
-    throw "koi-bench --hce exited with $($exitCode): $stderr"
-}
-if ($stderr.Length -ne 0) {
-    throw "koi-bench --hce wrote stderr: $stderr"
-}
+$stdout = $run.Stdout
 
 # Every built-in position prints `match 0|1`; enforce a regression threshold on
 # the deterministic Threads=1 depth-3 suite rather than an exact count.
-Write-Output '[2/2] verify HCE tactical match rate and profile JSON'
+Write-Output '[2/4] verify HCE tactical match rate and profile JSON schema'
 $matchLines = @($stdout -split "`r?`n" | Where-Object { $_ -match ' match [01]$' })
 if ($matchLines.Count -lt 64) {
     throw "koi-bench --hce must report a match result for every suite position (got $($matchLines.Count))."
@@ -67,9 +73,53 @@ if (-not (Test-Path -LiteralPath $profilePath -PathType Leaf)) {
     throw 'koi-bench --hce did not write its profile JSON.'
 }
 $profile = Get-Content -LiteralPath $profilePath -Raw | ConvertFrom-Json
-if ($profile.evaluator -cne 'hce' -or $profile.hce.active -ne $true -or
+if ($profile.schema -cne 'koi-bench-profile-v1' -or
+    $profile.evaluator -cne 'hce' -or
+    $profile.hce.active -ne $true -or
+    $profile.threads -ne 1 -or
     $profile.positions.Count -ne 64) {
-    throw 'HCE profile must report evaluator=hce with 64 measured positions.'
+    throw 'HCE profile must report koi-bench-profile-v1, evaluator=hce, threads=1, and 64 measured positions.'
+}
+foreach ($pos in $profile.positions) {
+    if ([string]::IsNullOrWhiteSpace($pos.id) -or
+        [string]::IsNullOrWhiteSpace($pos.fen) -or
+        $pos.limits.depth -ne 3 -or
+        $pos.nodes -le 0 -or
+        $pos.pv.Count -lt 1 -or
+        $pos.pv[0] -notmatch '^[a-h][1-8][a-h][1-8][qrbn]?$') {
+        throw "Malformed profile position entry for '$($pos.id)'."
+    }
+}
+
+Write-Output '[3/4] verify Threads=1 determinism across a repeated subset run'
+$repeat = Invoke-Bench @('--hce', '--depth', '3', '--limit', '4', '--profile-json', $repeatProfilePath)
+if ($repeat.ExitCode -ne 0 -or $repeat.Stderr.Length -ne 0) {
+    throw "koi-bench --hce --limit 4 failed ($($repeat.ExitCode)): $($repeat.Stderr)"
+}
+$repeatProfile = Get-Content -LiteralPath $repeatProfilePath -Raw | ConvertFrom-Json
+if ($repeatProfile.positions.Count -ne 4) {
+    throw "Expected 4 positions with --limit 4, got $($repeatProfile.positions.Count)."
+}
+for ($i = 0; $i -lt 4; $i++) {
+    $a = $profile.positions[$i]
+    $b = $repeatProfile.positions[$i]
+    if ($a.id -cne $b.id -or
+        $a.nodes -ne $b.nodes -or
+        $a.qnodes -ne $b.qnodes -or
+        $a.score_cp -ne $b.score_cp -or
+        $a.pv[0] -cne $b.pv[0]) {
+        throw "HCE Threads=1 bench non-determinism on $($a.id): nodes $($a.nodes)/$($b.nodes), move $($a.pv[0])/$($b.pv[0])."
+    }
+}
+
+Write-Output '[4/4] verify invalid CLI flag rejection'
+$badDepth = Invoke-Bench @('--hce', '--depth', '0') 30000
+if ($badDepth.ExitCode -eq 0) {
+    throw 'koi-bench must reject --depth 0 with a non-zero exit code.'
+}
+$conflict = Invoke-Bench @('--hce', '--nnue', 'missing.nnue') 30000
+if ($conflict.ExitCode -eq 0) {
+    throw 'koi-bench must reject --hce together with --nnue.'
 }
 } finally {
     if (Test-Path -LiteralPath $scratchDirectory) {

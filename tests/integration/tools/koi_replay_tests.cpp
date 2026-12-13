@@ -198,6 +198,43 @@ void test_pgn_output_and_illegal_pgn_exit() {
     }
 }
 
+void test_queenside_castling_underpromotion_and_ep_pin() {
+    const auto queenside = run_replay(
+        replay_path, "fen \"r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1\" moves e1c1");
+    require_field(queenside, "legal", "1");
+    require_field(queenside, "fen", "r3k2r/8/8/8/8/8/8/2KR3R b kq - 1 1");
+
+    const auto knight_promo = run_replay(
+        replay_path, "fen \"4k3/P7/8/8/8/8/8/4K3 w - - 0 1\" moves a7a8n");
+    require_field(knight_promo, "legal", "1");
+    require_field(knight_promo, "fen", "N3k3/8/8/8/8/8/8/4K3 b - - 0 1");
+
+    // Horizontal en-passant pin: capturing c6 exposes White's king on a5 to Black's rook on h5.
+    // Canonical FEN serialization also clears uncapturable en-passant targets to '-'.
+    const auto ep_pin = run_replay(
+        replay_path, "fen \"8/8/8/KPp4r/8/8/8/7k w - c6 0 1\" moves b5c6");
+    require_field(ep_pin, "legal", "0");
+    require_field(ep_pin, "termination", "illegal move");
+    require_field(ep_pin, "fen", "8/8/8/KPp4r/8/8/8/7k w - - 0 1");
+}
+
+void test_cli_flags_and_invalid_fen_rejection() {
+    const std::string help = run_replay_raw(replay_path, "--help");
+    koi::test::require(help.find("usage: koi-replay") != std::string::npos,
+                       "koi-replay --help must print usage text");
+
+    const std::string version = run_replay_raw(replay_path, "--version");
+    koi::test::require(version.find("koi-replay ") != std::string::npos,
+                       "koi-replay --version must print version banner");
+
+    if (run_replay_exit_code(replay_path, "fen \"8/8/8/8/8/8/8/8 w - - 0 1\"") == 0) {
+        throw std::runtime_error("koi-replay must exit non-zero on a kingless invalid FEN");
+    }
+    if (run_replay_exit_code(replay_path, "fen \"not-a-fen\"") == 0) {
+        throw std::runtime_error("koi-replay must exit non-zero on a malformed FEN");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -220,6 +257,9 @@ int main(int argc, char** argv) {
         {"stray move rejection", test_stray_move_is_rejected_without_moves_marker},
         {"SAN moves replay", test_san_moves_replay},
         {"PGN output and illegal PGN exit", test_pgn_output_and_illegal_pgn_exit},
+        {"queenside castling underpromotion and EP pin",
+         test_queenside_castling_underpromotion_and_ep_pin},
+        {"CLI flags and invalid FEN rejection", test_cli_flags_and_invalid_fen_rejection},
     };
     return koi::test::run_tests(tests, argc, argv);
 }
