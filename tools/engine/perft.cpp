@@ -11,6 +11,7 @@
 #include <string_view>
 #include <system_error>
 
+#include "koi/detail/uci_format_helpers.hpp"
 #include "koi/detail/uci_support.hpp"
 #include "koi/game_state.hpp"
 #include "koi/perft.hpp"
@@ -142,7 +143,7 @@ int main(int argc, char* argv[]) {
         1, std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now() - started)
                .count());
-    const std::uint64_t nps = (total * 1000ULL) / static_cast<std::uint64_t>(elapsed_ms);
+    const std::uint64_t nps = koi::detail::compute_nps(total, elapsed_ms);
     std::cout << "\nnodes " << total << '\n'
               << "time_ms " << elapsed_ms << '\n'
               << "nps " << nps << '\n';

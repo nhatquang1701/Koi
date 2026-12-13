@@ -53,6 +53,37 @@ constexpr std::size_t kMaximumEmergencyRootEvasionReplies = 6;
         metadata.captured_piece != PieceType::none;
 }
 
+static_assert([]() constexpr -> bool {
+    MoveMetadata safe_knight_cap{};
+    safe_knight_cap.kind = MoveKind::capture;
+    safe_knight_cap.moving_piece = PieceType::knight;
+    safe_knight_cap.captured_piece = PieceType::knight;
+    safe_knight_cap.see_computed = true;
+    safe_knight_cap.see_score = 0;
+
+    MoveMetadata unsafe_cap = safe_knight_cap;
+    unsafe_cap.see_score = -50;
+
+    MoveMetadata uncomputed_cap = safe_knight_cap;
+    uncomputed_cap.see_computed = false;
+
+    MoveMetadata pawn_cap = safe_knight_cap;
+    pawn_cap.moving_piece = PieceType::pawn;
+    pawn_cap.captured_piece = PieceType::pawn;
+
+    MoveMetadata unequal_cap = safe_knight_cap;
+    unequal_cap.captured_piece = PieceType::rook;
+
+    return is_safe_short_capture(safe_knight_cap) &&
+        !is_safe_short_capture(unsafe_cap) &&
+        !is_safe_short_capture(uncomputed_cap) &&
+        is_safe_material_capture(safe_knight_cap) &&
+        !is_safe_material_capture(pawn_cap) &&
+        is_safe_equal_non_pawn_exchange(safe_knight_cap) &&
+        !is_safe_equal_non_pawn_exchange(pawn_cap) &&
+        !is_safe_equal_non_pawn_exchange(unequal_cap);
+}());
+
 [[nodiscard]] bool quiet_move_leaves_safe_capture(
     const MoveMetadata& candidate, const MoveMetadataList& opponent_moves) noexcept {
     if (!is_quiet_non_checking_move(candidate)) {

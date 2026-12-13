@@ -73,6 +73,22 @@ struct ShallowRootCandidate {
         candidate.move.to() == incumbent.move.to();
 }
 
+static_assert([]() constexpr -> bool {
+    MoveMetadata cap_d5{};
+    cap_d5.move = Move{Square::from_index(28), Square::from_index(35)};
+    cap_d5.kind = MoveKind::capture;
+    MoveMetadata alt_cap_d5{};
+    alt_cap_d5.move = Move{Square::from_index(21), Square::from_index(35)};
+    alt_cap_d5.kind = MoveKind::capture;
+    MoveMetadata quiet_d5 = alt_cap_d5;
+    quiet_d5.kind = MoveKind::quiet;
+    MoveMetadata cap_e5 = alt_cap_d5;
+    cap_e5.move = Move{Square::from_index(21), Square::from_index(36)};
+    return is_same_target_capture_move(cap_d5, alt_cap_d5) &&
+        !is_same_target_capture_move(cap_d5, quiet_d5) &&
+        !is_same_target_capture_move(cap_d5, cap_e5);
+}());
+
 [[nodiscard]] bool has_mixed_forcing_root_alternative(
     const SerialRootConfirmationState& state, const MoveMetadata& incumbent,
     const bool incumbent_forcing) noexcept {

@@ -201,12 +201,60 @@ constexpr bool split_fields(std::string_view fen, std::array<std::string_view, 6
     return count == fields.size();
 }
 
-static_assert([]() constexpr {
+static_assert([]() constexpr -> bool {
+    // Zobrist tables: non-zero entries across pieces, castling, en passant, and side.
+    for (std::size_t color = 0; color < 2; ++color) {
+        for (std::size_t piece = 1; piece < 7; ++piece) {
+            for (std::size_t sq = 0; sq < 64; ++sq) {
+                if (kZobristKeys.pieces[color][piece][sq] == 0ULL) {
+                    return false;
+                }
+            }
+        }
+    }
+    for (const std::uint64_t value : kZobristKeys.castling) {
+        if (value == 0ULL) {
+            return false;
+        }
+    }
+    for (const std::uint64_t value : kZobristKeys.en_passant) {
+        if (value == 0ULL) {
+            return false;
+        }
+    }
+
+    // Order-sensitive repetition fingerprint must stay odd (non-zero) and distinguish move orders.
+    const std::uint64_t fp_ab = extend_repetition_history_fingerprint(
+        extend_repetition_history_fingerprint(0ULL, 0x1111ULL), 0x2222ULL);
+    const std::uint64_t fp_ba = extend_repetition_history_fingerprint(
+        extend_repetition_history_fingerprint(0ULL, 0x2222ULL), 0x1111ULL);
+    if ((fp_ab & 1ULL) == 0ULL || (fp_ba & 1ULL) == 0ULL || fp_ab == fp_ba) {
+        return false;
+    }
+
+    // Piece character codec round-trip across all 12 symbols plus empty/invalid guards.
+    for (const char symbol : std::string_view("PNBRQKpnbrqk")) {
+        const Piece parsed = piece_from_char(symbol);
+        if (parsed.empty() || piece_to_char(parsed) != symbol) {
+            return false;
+        }
+    }
+    if (!piece_from_char('?').empty() || piece_to_char(Piece{}) != '1') {
+        return false;
+    }
+
+    // Square coordinate helpers and FEN field splitting.
+    if (!valid_square(0) || !valid_square(63) || valid_square(-1) || valid_square(64) ||
+        file_of(28) != 4 || rank_of(28) != 3) {
+        return false;
+    }
     std::array<std::string_view, 6> fields{};
     const bool ok = split_fields("8/8/8/8/8/8/8/4K2k w - - 0 1", fields);
     std::array<std::string_view, 6> short_fields{};
     const bool too_short = split_fields("8/8/8/8/8/8/8/4K2k w - - 0", short_fields);
-    return ok && fields[1] == "w" && fields[5] == "1" && !too_short;
+    std::array<std::string_view, 6> long_fields{};
+    const bool too_long = split_fields("8/8/8/8/8/8/8/4K2k w - - 0 1 extra", long_fields);
+    return ok && fields[1] == "w" && fields[5] == "1" && !too_short && !too_long;
 }());
 
 // Inverse-make undo record: one 64-byte cache line per make. The make paths

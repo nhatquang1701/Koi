@@ -150,6 +150,76 @@ build_passed_pawn_masks() noexcept {
 constexpr std::array<std::array<std::uint64_t, 64>, 2> kPassedPawnMask =
     build_passed_pawn_masks();
 
+static_assert([]() constexpr -> bool {
+    // Rank 7 white and rank 0 black have no squares ahead; interior pawns see 3 files, edges 2.
+    for (int file = 0; file < 8; ++file) {
+        if (kPassedPawnMask[0][static_cast<std::size_t>(56 + file)] != 0ULL ||
+            kPassedPawnMask[1][static_cast<std::size_t>(file)] != 0ULL) {
+            return false;
+        }
+    }
+    if (std::popcount(kPassedPawnMask[0][8]) != 12 ||
+        std::popcount(kPassedPawnMask[0][15]) != 12 ||
+        std::popcount(kPassedPawnMask[0][12]) != 18) {
+        return false;
+    }
+    for (int sq = 0; sq < 64; ++sq) {
+        const std::uint64_t w_mask = kPassedPawnMask[0][static_cast<std::size_t>(sq)];
+        const std::uint64_t b_mask = kPassedPawnMask[1][static_cast<std::size_t>(sq ^ 56)];
+        if ((w_mask & (std::uint64_t{1} << sq)) != 0ULL ||
+            std::popcount(w_mask) != std::popcount(b_mask)) {
+            return false;
+        }
+    }
+
+    // Fork trigger semantics: majors & central pawns trigger immediately; two minors pair; kings never.
+    int hits = 0;
+    if (!target_triggers_fork(Piece{PieceType::rook, Color::black}, 56, 1U, false, hits)) {
+        return false;
+    }
+    hits = 0;
+    if (!target_triggers_fork(Piece{PieceType::pawn, Color::black}, 36, 1U, false, hits) ||
+        target_triggers_fork(Piece{PieceType::king, Color::black}, 60, 1U, false, hits) ||
+        target_triggers_fork(Piece{PieceType::queen, Color::white}, 3, 1U, false, hits)) {
+        return false;
+    }
+    hits = 0;
+    if (target_triggers_fork(Piece{PieceType::pawn, Color::black}, 48, 1U, true, hits) ||
+        hits != 0) {
+        return false;
+    }
+    if (target_triggers_fork(Piece{PieceType::knight, Color::black}, 57, 1U, true, hits) ||
+        !target_triggers_fork(Piece{PieceType::bishop, Color::black}, 58, 1U, true, hits)) {
+        return false;
+    }
+
+    // Board-walk attack helper geometry (pawns, knights, blocked vs clear sliders).
+    PositionFeatures features{};
+    features.board[12] = Piece{PieceType::pawn, Color::white};   // e2
+    features.board[28] = Piece{PieceType::knight, Color::white}; // e4
+    features.board[0] = Piece{PieceType::rook, Color::white};    // a1
+    features.board[16] = Piece{PieceType::pawn, Color::black};   // a3 blocker
+    if (!piece_attacks_square(features, 12, 21) || piece_attacks_square(features, 12, 20) ||
+        !piece_attacks_square(features, 28, 45) || piece_attacks_square(features, 28, 28) ||
+        !piece_attacks_square(features, 0, 16) || piece_attacks_square(features, 0, 24) ||
+        piece_attacks_square(features, 64, 0)) {
+        return false;
+    }
+
+    // Deep quiet check predicate accepts pawn/minor quiet checks only.
+    MoveMetadata qcheck{};
+    qcheck.move = Move{Square::from_index(12), Square::from_index(28)};
+    qcheck.moving_piece = PieceType::knight;
+    qcheck.kind = MoveKind::quiet;
+    qcheck.gives_check = true;
+    MoveMetadata queen_check = qcheck;
+    queen_check.moving_piece = PieceType::queen;
+    MoveMetadata cap_check = qcheck;
+    cap_check.kind = MoveKind::capture;
+    return deep_quiet_check_candidate(qcheck) && !deep_quiet_check_candidate(queen_check) &&
+        !deep_quiet_check_candidate(cap_check);
+}());
+
 [[nodiscard]] std::uint64_t compact_king_zone_mask(const std::uint8_t square) noexcept {
     if (square >= Square::kInvalid) {
         return 0;
