@@ -164,12 +164,8 @@ try {
     }
     $null = Complete-UciSession $bookSession $true
 } finally {
-    if ($null -ne $bookSession -and -not $bookSession.Process.HasExited) {
-        $bookSession.Process.StandardInput.Close()
-        if (-not $bookSession.Process.WaitForExit($TimeoutMilliseconds)) {
-            $bookSession.Process.Kill()
-            $bookSession.Process.WaitForExit()
-        }
+    if ($null -ne $bookSession) {
+        Stop-UciSession $bookSession
     }
     $env:PATH = $originalPath
     if (Test-Path -LiteralPath $bookPath) {

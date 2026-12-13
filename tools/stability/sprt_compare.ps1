@@ -437,7 +437,13 @@ try {
         if ($null -ne $proc) {
             try {
                 if (-not $proc.HasExited) {
-                    try { $proc.Kill($true) } catch { try { $proc.Kill() } catch {} }
+                    if ($env:OS -eq 'Windows_NT') {
+                        & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null
+                    }
+                    if (-not $proc.HasExited) {
+                        try { $proc.Kill($true) } catch { try { $proc.Kill() } catch {} }
+                    }
+                    $null = $proc.WaitForExit(2000)
                 }
             } catch {}
             $proc.Dispose()

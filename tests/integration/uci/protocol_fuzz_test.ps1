@@ -2300,7 +2300,14 @@ function Invoke-BootFailureProbe([string]$Label, [string]$NetworkPath) {
     $errTask = $probe.StandardError.ReadToEndAsync()
     $probe.StandardInput.Close()
     if (-not $probe.WaitForExit(10000)) {
-        try { $probe.Kill() } catch {}
+        if ($env:OS -eq 'Windows_NT') {
+            & taskkill.exe /PID $probe.Id /T /F 2>$null | Out-Null
+        }
+        if (-not $probe.HasExited) {
+            try { $probe.Kill($true) } catch { try { $probe.Kill() } catch {} }
+        }
+        $null = $probe.WaitForExit(2000)
+        $probe.Dispose()
         throw "boot probe '$Label' hung instead of exiting"
     }
     $out = $outTask.GetAwaiter().GetResult()

@@ -17,12 +17,17 @@ function Stop-ProcessTreeSafely($Process) {
     }
     try {
         if (-not $Process.HasExited) {
-            try { $Process.Kill($true) } catch {
-                try { $Process.Kill() } catch {}
+            if ($env:OS -eq 'Windows_NT') {
+                & taskkill.exe /PID $Process.Id /T /F 2>$null | Out-Null
+            }
+            if (-not $Process.HasExited) {
+                try { $Process.Kill($true) } catch {
+                    try { $Process.Kill() } catch {}
+                }
             }
             $null = $Process.WaitForExit(2000)
         }
-    } catch [System.ObjectDisposedException] {
+    } catch [System.ObjectDisposedException], [System.InvalidOperationException] {
     }
 }
 

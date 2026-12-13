@@ -57,8 +57,13 @@ function Stop-ProcessTreeSafely {
     }
     try {
         if (-not $Process.HasExited) {
-            try { $Process.Kill($true) } catch {
-                try { $Process.Kill() } catch { }
+            if ($env:OS -eq 'Windows_NT') {
+                & taskkill.exe /PID $Process.Id /T /F 2>$null | Out-Null
+            }
+            if (-not $Process.HasExited) {
+                try { $Process.Kill($true) } catch {
+                    try { $Process.Kill() } catch { }
+                }
             }
             $null = $Process.WaitForExit(2000)
         }
@@ -304,24 +309,29 @@ function Complete-UciSession {
         [bool]$SendQuit
     )
 
-    $stdoutTailTask = $Session.Process.StandardOutput.ReadToEndAsync()
-    if ($SendQuit -and -not $Session.Process.HasExited) {
-        Send-UciCommand $Session 'quit'
-    }
-    $Session.Process.StandardInput.Close()
+    $exitCode = $null
+    $diagnostics = ''
+    try {
+        $stdoutTailTask = $Session.Process.StandardOutput.ReadToEndAsync()
+        if ($SendQuit -and -not $Session.Process.HasExited) {
+            Send-UciCommand $Session 'quit'
+        }
+        $Session.Process.StandardInput.Close()
 
-    if (-not $Session.Process.WaitForExit($script:UciTimeoutMilliseconds)) {
-        Stop-TimedOutSession $Session "koi did not exit within $($script:UciTimeoutMilliseconds) ms."
-    }
+        if (-not $Session.Process.WaitForExit($script:UciTimeoutMilliseconds)) {
+            Stop-TimedOutSession $Session "koi did not exit within $($script:UciTimeoutMilliseconds) ms."
+        }
 
-    $tail = $stdoutTailTask.GetAwaiter().GetResult()
-    foreach ($line in @($tail -split "`r?`n" | Where-Object { $_.Length -ne 0 })) {
-        $Session.Lines.Add($line)
+        $tail = $stdoutTailTask.GetAwaiter().GetResult()
+        foreach ($line in @($tail -split "`r?`n" | Where-Object { $_.Length -ne 0 })) {
+            $Session.Lines.Add($line)
+        }
+        $diagnostics = $Session.StderrTask.GetAwaiter().GetResult()
+        $exitCode = $Session.Process.ExitCode
+    } finally {
+        $null = $script:KoiSessions.Remove($Session.Process)
+        try { $Session.Process.Dispose() } catch { }
     }
-    $diagnostics = $Session.StderrTask.GetAwaiter().GetResult()
-
-    $exitCode = $Session.Process.ExitCode
-    $null = $script:KoiSessions.Remove($Session.Process)
     if ($exitCode -ne 0) {
         throw "koi exited with $($exitCode): $diagnostics"
     }
@@ -357,7 +367,7 @@ function Stop-UciSession {
                 Stop-ProcessTreeSafely $Session.Process
             }
         }
-    } catch [System.ObjectDisposedException] {
+    } catch [System.ObjectDisposedException], [System.InvalidOperationException] {
     }
     $null = $script:KoiSessions.Remove($Session.Process)
     try { $null = $Session.StderrTask.GetAwaiter().GetResult() } catch { }
