@@ -1,3 +1,4 @@
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -6,7 +7,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <utility>
 
 #include "koi/detail/cli_flag.hpp"
 #include "koi/nnue.hpp"
@@ -26,8 +26,13 @@ constexpr std::string_view kUsage =
 constexpr std::uint32_t kV5HiddenUnits = 1'536;
 constexpr std::uint32_t kV5L1Units = 32;
 
+struct FixtureArchSpec {
+    std::string_view name;
+    koi::NnueNetwork (*build)();
+};
+
 struct Arguments {
-    std::string_view arch;
+    const FixtureArchSpec* arch = nullptr;
     std::filesystem::path output;
 };
 
@@ -50,57 +55,88 @@ koi::NnueNetwork large_v5_fixture() {
     return network;
 }
 
-using koi::detail::ValueFlagStatus;
-using koi::detail::consume_value_flag;
+constexpr std::array<FixtureArchSpec, 8> kFixtureArches{{
+    {"v4", []() { return koi::test::synthetic_network_v4(); }},
+    {"v5", &large_v5_fixture},
+    {"v9", []() { return koi::test::synthetic_network_v9(); }},
+    {"v10", []() { return koi::test::synthetic_network_v10(); }},
+    {"v11", []() { return koi::test::synthetic_network_v11(); }},
+    {"v12", []() { return koi::test::synthetic_network_v12(); }},
+    {"v13", []() { return koi::test::synthetic_network_v13(); }},
+    {"v14", []() { return koi::test::synthetic_network_v14(); }},
+}};
+
+const FixtureArchSpec* find_fixture_arch(std::string_view name) noexcept {
+    for (const FixtureArchSpec& spec : kFixtureArches) {
+        if (spec.name == name) {
+            return &spec;
+        }
+    }
+    return nullptr;
+}
+
+enum class FlagMatch : std::uint8_t {
+    unmatched,
+    parsed,
+    failed,
+};
+
+FlagMatch consume_unique_value_flag(std::string_view argument, int& index, int argc, char** argv,
+                                    std::string_view flag, std::optional<std::string_view>& target,
+                                    std::string& error) {
+    std::string_view value;
+    const auto status = koi::detail::consume_value_flag(argument, index, argc, argv, flag, value);
+    if (status == koi::detail::ValueFlagStatus::not_matched) {
+        return FlagMatch::unmatched;
+    }
+    if (status == koi::detail::ValueFlagStatus::missing_value) {
+        error = "missing value for " + std::string(flag);
+        return FlagMatch::failed;
+    }
+    if (target.has_value()) {
+        error = "duplicate argument " + std::string(flag);
+        return FlagMatch::failed;
+    }
+    target = value;
+    return FlagMatch::parsed;
+}
 
 std::optional<Arguments> parse_arguments(int argc, char** argv, std::string& error) {
-    std::optional<std::string_view> arch;
-    std::optional<std::filesystem::path> output;
+    std::optional<std::string_view> arch_name;
+    std::optional<std::string_view> output_text;
     for (int index = 1; index < argc; ++index) {
         const std::string_view argument(argv[index]);
-        std::string_view value;
-        const auto arch_status = consume_value_flag(argument, index, argc, argv, "--arch", value);
-        if (arch_status == ValueFlagStatus::missing_value) {
-            error = "missing value for --arch";
+        const FlagMatch arch_match =
+            consume_unique_value_flag(argument, index, argc, argv, "--arch", arch_name, error);
+        if (arch_match == FlagMatch::failed) {
             return std::nullopt;
         }
-        if (arch_status == ValueFlagStatus::parsed) {
-            if (arch.has_value()) {
-                error = "duplicate argument --arch";
-                return std::nullopt;
-            }
-            arch = value;
+        if (arch_match == FlagMatch::parsed) {
             continue;
         }
-        const auto output_status =
-            consume_value_flag(argument, index, argc, argv, "--output", value);
-        if (output_status == ValueFlagStatus::missing_value) {
-            error = "missing value for --output";
+        const FlagMatch output_match =
+            consume_unique_value_flag(argument, index, argc, argv, "--output", output_text, error);
+        if (output_match == FlagMatch::failed) {
             return std::nullopt;
         }
-        if (output_status == ValueFlagStatus::parsed) {
-            if (output.has_value()) {
-                error = "duplicate argument --output";
-                return std::nullopt;
-            }
-            output = std::filesystem::path(value);
+        if (output_match == FlagMatch::parsed) {
             continue;
         }
         error = "unknown argument " + std::string(argument);
         return std::nullopt;
     }
 
-    if (!arch.has_value() || !output.has_value() || output->empty()) {
+    if (!arch_name.has_value() || !output_text.has_value() || output_text->empty()) {
         error = "--arch and --output are required";
         return std::nullopt;
     }
-    if (*arch != "v4" && *arch != "v5" && *arch != "v9" && *arch != "v10" &&
-        *arch != "v11" && *arch != "v12" && *arch != "v13" && *arch != "v14") {
-        error = "unsupported architecture '" + std::string(*arch) +
+    const FixtureArchSpec* arch = find_fixture_arch(*arch_name);
+    if (arch == nullptr) {
+        error = "unsupported architecture '" + std::string(*arch_name) +
                 "' (expected v4, v5, v9, v10, v11, v12, v13, or v14)";
         return std::nullopt;
     }
-    return Arguments{*arch, std::move(*output)};
+    return Arguments{arch, std::filesystem::path(*output_text)};
 }
 
 } // namespace
@@ -126,24 +162,7 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    koi::NnueNetwork network;
-    if (arguments->arch == "v4") {
-        network = koi::test::synthetic_network_v4();
-    } else if (arguments->arch == "v5") {
-        network = large_v5_fixture();
-    } else if (arguments->arch == "v9") {
-        network = koi::test::synthetic_network_v9();
-    } else if (arguments->arch == "v10") {
-        network = koi::test::synthetic_network_v10();
-    } else if (arguments->arch == "v11") {
-        network = koi::test::synthetic_network_v11();
-    } else if (arguments->arch == "v12") {
-        network = koi::test::synthetic_network_v12();
-    } else if (arguments->arch == "v13") {
-        network = koi::test::synthetic_network_v13();
-    } else {
-        network = koi::test::synthetic_network_v14();
-    }
+    const koi::NnueNetwork network = arguments->arch->build();
     const auto encoded = koi::NnueLoader::serialize(network);
     if (!encoded.has_value()) {
         std::cerr << "unable to serialize NNUE fixture: " << encoded.error().message << '\n';

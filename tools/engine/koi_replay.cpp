@@ -23,20 +23,6 @@ struct ReplayResult {
     std::string_view termination = "ongoing";
 };
 
-int fen_field_count(std::string_view fen) noexcept {
-    int count = 0;
-    bool in_token = false;
-    for (const char ch : fen) {
-        if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f') {
-            in_token = false;
-        } else if (!in_token) {
-            ++count;
-            in_token = true;
-        }
-    }
-    return count;
-}
-
 std::string join_arguments(int begin, int end, char* arguments[]) {
     std::string joined;
     for (int index = begin; index < end; ++index) {
@@ -120,7 +106,7 @@ int main(int argument_count, char* arguments[]) {
             return usage();
         }
         std::string fen = join_arguments(fen_start, move_start, arguments);
-        const int field_count = fen_field_count(fen);
+        const std::size_t field_count = koi::detail::split_ascii_tokens(fen).size();
         if (field_count != 4 && field_count != 6) {
             return usage();
         }

@@ -279,7 +279,7 @@ Both evaluators implement `koi::Evaluator` (`src/koi/evaluator.hpp`), which expo
 
 ### Clean Hand-Crafted Evaluator (`classical_evaluator.*`)
 
-`ClassicalEvaluator` (`src/koi/classical_evaluator.{hpp,cpp}`) is a stateless, thread-safe, tapered middlegame/endgame evaluator selectable via `--hce`, `EvalMode=hce`, or `KOI_EVALUATOR=hce`. It reads zero-copy bitboards directly from `GameState::exchange_snapshot()` and `detail/attack_tables.hpp` (never allocating `PositionFeatures`) and exposes `trace(state)` returning a structured `ClassicalEvalTrace` (`Material`, `PST`, `Mobility`, `Pawns`, `King safety`, `Threats`, `Pieces`, `Space & dev`, `Tempo`, game phase, and draw damping flags) rendered by `koi --hce eval`.
+`ClassicalEvaluator` (`src/koi/classical_evaluator.{hpp,cpp}`, backed by `constexpr` tapered weight/PST/pawn-mask tables in `src/koi/detail/classical_eval_tables.hpp`) is a stateless, thread-safe, tapered middlegame/endgame evaluator selectable via `--hce`, `EvalMode=hce`, or `KOI_EVALUATOR=hce`. It reads zero-copy bitboards directly from `GameState::exchange_snapshot()` and `detail/attack_tables.hpp` (never allocating `PositionFeatures`) and exposes `trace(state)` returning a structured `ClassicalEvalTrace` (`Material`, `PST`, `Mobility`, `Pawns`, `King safety`, `Threats`, `Pieces`, `Space & dev`, `Tempo`, game phase, and draw damping flags) rendered by `koi --hce eval`.
 
 ---
 
