@@ -2555,6 +2555,69 @@ void test_sudden_death_scramble_single_move_and_winning_mate_exit() {
             "incremental ponderhit with depth-5 winning mate must retain depth>=6 instant-exit gate");
 }
 
+void test_extreme_clock_movetime_slow_mover_and_overhead_boundaries() {
+    // 1. movetime = 0 ms must stop immediately without negative/wraparound budget.
+    {
+        SearchLimits zero_mt;
+        zero_mt.movetime = milliseconds{0};
+        TimeManager tm(zero_mt, koi::Color::white, kMoveOverheadMs, 100);
+        const auto budget = tm.time_budget();
+        require(budget.has_value() && *budget == milliseconds{0},
+                "movetime = 0 ms must allocate a zero budget");
+        require(tm.should_stop(0), "movetime = 0 ms must trigger immediate stop");
+    }
+
+    // 2. wtime = 0 with winc > 0 must clamp safely to 1 ms hard budget and never underflow.
+    {
+        SearchLimits zero_clock = clock_limits(milliseconds{0}, milliseconds{1'000});
+        TimeManager tm(zero_clock, koi::Color::white, kMoveOverheadMs, 100);
+        const auto budget = tm.time_budget();
+        const TimeManagementStats stats = tm.diagnostics();
+        require(budget.has_value() && *budget == milliseconds{1} &&
+                    stats.usable == milliseconds{0} && stats.reserve == milliseconds{0} &&
+                    stats.soft_budget <= stats.hard_budget,
+                "wtime = 0 with increment must stay safely clamped at 1 ms without underflow");
+    }
+
+    // 3. movestogo = 1 vs movestogo = 1000 must scale horizon and budget monotonically.
+    {
+        TimeManager mtg1 = make_clock_manager(milliseconds{60'000}, milliseconds{0}, 1U, false);
+        TimeManager mtg1000 =
+            make_clock_manager(milliseconds{60'000}, milliseconds{0}, 1000U, false);
+        require(mtg1.diagnostics().horizon == 1U && mtg1000.diagnostics().horizon == 1000U,
+                "explicit moves_to_go must populate exact horizon for 1 and 1000");
+        require(mtg1.diagnostics().soft_budget > mtg1000.diagnostics().soft_budget &&
+                    mtg1.diagnostics().hard_budget > mtg1000.diagnostics().hard_budget &&
+                    mtg1.diagnostics().hard_budget < milliseconds{60'000},
+                "movestogo = 1 must allocate strictly more than movestogo = 1000 while staying below clock");
+    }
+
+    // 4. Slow Mover scaling across [10, 100, 1000] must be monotonic and never exceed clock ceiling.
+    {
+        const SearchLimits limits = clock_limits(milliseconds{120'000}, milliseconds{0});
+        TimeManager slow10(limits, koi::Color::white, kMoveOverheadMs, 10, warm_context());
+        TimeManager slow100(limits, koi::Color::white, kMoveOverheadMs, 100, warm_context());
+        TimeManager slow1000(limits, koi::Color::white, kMoveOverheadMs, 1000, warm_context());
+        require(slow10.diagnostics().soft_budget < slow100.diagnostics().soft_budget &&
+                    slow100.diagnostics().soft_budget < slow1000.diagnostics().soft_budget,
+                "Slow Mover 10 < 100 < 1000 must increase soft budget monotonically");
+        require(slow1000.diagnostics().hard_budget <=
+                    expected_fraction_ceiling(slow1000.diagnostics().usable),
+                "Slow Mover 1000 must still obey the single-move flag-proof ceiling");
+    }
+
+    // 5. Move Overhead exceeding remaining clock must not underflow usable/reserve/hard_budget.
+    {
+        const SearchLimits tight = clock_limits(milliseconds{100}, milliseconds{0});
+        TimeManager tm(tight, koi::Color::white, 5'000, 100);
+        const TimeManagementStats stats = tm.diagnostics();
+        require(stats.reserve == milliseconds{100} && stats.usable == milliseconds{0} &&
+                    stats.hard_budget == milliseconds{1} &&
+                    stats.soft_budget <= stats.hard_budget,
+                "Move Overhead exceeding remaining clock must clamp reserve/usable/budget without underflow");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2663,6 +2726,8 @@ int main(int argc, char** argv) {
          test_decisive_loss_noise_immunity_preserves_defense_above_minus900},
         {"sudden death scramble single move and winning mate exit",
          test_sudden_death_scramble_single_move_and_winning_mate_exit},
+        {"extreme clock, movetime, Slow Mover, and overhead boundaries",
+         test_extreme_clock_movetime_slow_mover_and_overhead_boundaries},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

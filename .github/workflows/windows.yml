@@ -257,7 +257,7 @@ jobs:
           if errorlevel 1 exit /b 1
           cmake -S . -B build/ci-package -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl
           if errorlevel 1 exit /b 1
-          cmake --build build/ci-package --config Release --target koi koi_avx2 koi_avx512 koi_test_nnue_fixture
+          cmake --build build/ci-package --config Release --target koi koi_avx2 koi_avx512 koi_replay koi_test_nnue_fixture
           if errorlevel 1 exit /b 1
           pwsh -NoProfile -File tools/build/package_release.ps1 -BuildDirectory build/ci-package -OutputDirectory artifacts/packages
           if errorlevel 1 exit /b 1

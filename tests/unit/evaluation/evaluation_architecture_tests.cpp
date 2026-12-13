@@ -1,7 +1,10 @@
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "koi/detail/evaluation_context.hpp"
@@ -40,10 +43,15 @@ public:
         ++unmake_nulls;
     }
 
+    void prepare_new_search() noexcept override {
+        ++prepare_calls;
+    }
+
     int make_moves = 0;
     int unmake_moves = 0;
     int make_nulls = 0;
     int unmake_nulls = 0;
+    int prepare_calls = 0;
 
 private:
     int value_;
@@ -62,7 +70,7 @@ public:
         return worker;
     }
 
-    mutable int worker_creations = 0;
+    mutable std::atomic<int> worker_creations{0};
     mutable CountingWorker* last_worker = nullptr;
 };
 
@@ -132,6 +140,108 @@ void test_evaluation_context_forwards_advisory_notifications() {
     base_context.notify_unmake_null_move(2);
 }
 
+void test_evaluator_worker_pool_lifecycle_caps_and_concurrency() {
+    koi::detail::EvaluatorWorkerPool pool;
+    WorkerEvaluator eval_a;
+    WorkerEvaluator eval_b;
+    BaseOnlyEvaluator base_only;
+
+    // 1. Reuse across consecutive leases calls prepare_new_search() and avoids recreation.
+    koi::EvaluatorWorker* first_ptr = nullptr;
+    {
+        auto lease = pool.acquire(eval_a);
+        require(lease.worker != nullptr, "worker-capable evaluator must lease a worker");
+        first_ptr = lease.worker.get();
+    }
+    require(pool.cached_count() == 1U, "releasing a lease must cache the worker");
+    {
+        auto reused = pool.acquire(eval_a);
+        require(reused.worker.get() == first_ptr && eval_a.worker_creations == 1,
+                "subsequent acquire for the same owner must reuse the pooled worker");
+        auto* counting = static_cast<CountingWorker*>(reused.worker.get());
+        require(counting->prepare_calls == 1,
+                "reused worker must invoke prepare_new_search()");
+
+        // Move constructor and move assignment transfer ownership cleanly.
+        koi::detail::EvaluatorWorkerPool::Lease moved_ctor(std::move(reused));
+        require(reused.worker == nullptr && moved_ctor.worker.get() == first_ptr,
+                "Lease move constructor must transfer worker ownership");
+        koi::detail::EvaluatorWorkerPool::Lease moved_assign = pool.acquire(eval_a);
+        require(eval_a.worker_creations == 2,
+                "concurrent acquire while cached worker is leased must create a fresh worker");
+        moved_assign = std::move(moved_ctor);
+        require(moved_ctor.worker == nullptr && moved_assign.worker.get() == first_ptr &&
+                    pool.cached_count() == 1U,
+                "Lease move assignment must release previous worker and adopt the moved one");
+    }
+    require(pool.cached_count() == 2U, "both leases must return to the pool");
+
+    // 2. Owner mismatch discards workers owned by another evaluator.
+    {
+        auto b_lease = pool.acquire(eval_b);
+        require(b_lease.worker != nullptr && eval_b.worker_creations == 1 &&
+                    pool.cached_count() == 0U,
+                "acquiring for a different evaluator must discard mismatched pooled workers");
+    }
+    require(pool.cached_count() == 1U, "eval_b worker must now be cached");
+
+    // 3. Base-only evaluator (create_worker() == nullptr) leases safely without polluting pool.
+    {
+        auto null_lease = pool.acquire(base_only);
+        require(null_lease.worker == nullptr,
+                "base-only evaluator must return an empty worker lease");
+    }
+    require(pool.cached_count() == 0U, "releasing null worker must not inflate cached_count");
+
+    // 4. reset() invalidates in-flight epoch so stale leases are discarded on release.
+    {
+        auto stale = pool.acquire(eval_a);
+        pool.reset();
+        require(pool.cached_count() == 0U, "reset() must clear cached entries immediately");
+    }
+    require(pool.cached_count() == 0U,
+            "releasing a lease from a pre-reset epoch must discard it");
+
+    // 5. Capacity saturation (kMaxPooled == 64) and trim().
+    {
+        std::vector<koi::detail::EvaluatorWorkerPool::Lease> many;
+        many.reserve(koi::detail::EvaluatorWorkerPool::kMaxPooled + 4U);
+        for (std::size_t i = 0; i < koi::detail::EvaluatorWorkerPool::kMaxPooled + 4U; ++i) {
+            many.push_back(pool.acquire(eval_a));
+        }
+    }
+    require(pool.cached_count() == koi::detail::EvaluatorWorkerPool::kMaxPooled,
+            "pool must cap cached workers at kMaxPooled");
+    pool.trim(4U);
+    require(pool.cached_count() == 4U, "trim(4) must reduce cached_count to 4");
+    pool.trim(0U);
+    require(pool.cached_count() == 0U, "trim(0) must empty the pool");
+
+    // 6. Multi-threaded acquire/release/trim/reset stress (TSan surface).
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&pool, &eval_a, t] {
+            const koi::GameState start = koi::GameState::startpos();
+            for (int iter = 0; iter < 64; ++iter) {
+                auto lease = pool.acquire(eval_a);
+                require(lease.worker != nullptr &&
+                            lease.worker->evaluate(start, koi::Color::white) == 17,
+                        "concurrently leased worker must remain valid");
+                if (t == 0 && (iter % 16) == 0) {
+                    pool.trim(2U);
+                } else if (t == 1 && (iter % 23) == 0) {
+                    pool.reset();
+                }
+            }
+        });
+    }
+    for (std::thread& th : threads) {
+        th.join();
+    }
+    require(pool.cached_count() <= koi::detail::EvaluatorWorkerPool::kMaxPooled,
+            "pool count must remain bounded after concurrent stress");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -141,6 +251,8 @@ int main(int argc, char** argv) {
         {"search evaluation boundary", test_search_context_owns_evaluation_execution_boundary},
         {"advisory notification forwarding",
          test_evaluation_context_forwards_advisory_notifications},
+        {"evaluator worker pool lifecycle, caps, and concurrency",
+         test_evaluator_worker_pool_lifecycle_caps_and_concurrency},
     };
 
     return koi::test::run_tests(tests, argc, argv);

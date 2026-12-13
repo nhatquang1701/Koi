@@ -130,8 +130,8 @@ void test_resize_changes_the_reported_size() {
 
 void test_size_tracks_the_request() {
     // The allocation tracks the requested size; the reported size rounds to
-    // the nearest megabyte so it matches the request even though 24-byte
-    // entries never divide 1 MiB exactly.
+    // the nearest megabyte so it matches the request even when non-power-of-two
+    // 64-byte cluster counts land slightly under a whole megabyte.
     TranspositionTable table(3);
     require(table.size_mb() == 3, "a three megabyte request must be applied");
 
@@ -493,6 +493,220 @@ void test_clear_and_generation_wraparound_purge_stale_entries() {
             "clear must reset generation back to 1");
 }
 
+void test_packed_field_boundaries_and_clamping() {
+    TranspositionTable table(1);
+    constexpr int kMinScore = -(1 << 20);
+    constexpr int kMaxScore = (1 << 20) - 1;
+
+    // Move::no_move() (0xFFFF sentinel) and all four promotion encodings.
+    const std::array<Move, 5> moves{{
+        Move::no_move(),
+        parse_move("a7a8n"),
+        parse_move("a7a8b"),
+        parse_move("a7a8r"),
+        parse_move("a7a8q"),
+    }};
+    for (std::size_t idx = 0; idx < moves.size(); ++idx) {
+        const std::uint64_t key = 0x5000ULL + idx;
+        const TranspositionBound bound = idx % 3 == 0 ? TranspositionBound::exact :
+            (idx % 3 == 1 ? TranspositionBound::lower : TranspositionBound::upper);
+        const bool pv = (idx & 1U) != 0U;
+        table.store(key, 4, 17, bound, moves[idx], 0, pv, koi::kNoEvaluation);
+        const auto probed = koi::test::require_value(
+            table.probe(key, 0), "packed move/bound/pv boundary entry must probe");
+        require(probed.best_move == moves[idx], "packed move must round-trip losslessly");
+        require(probed.bound == bound, "packed TranspositionBound must round-trip losslessly");
+        require(probed.pv == pv, "packed PV flag must round-trip losslessly");
+        require(probed.eval == koi::kNoEvaluation,
+                "kNoEvaluation sentinel must round-trip losslessly");
+    }
+
+    // 21-bit signed score min/max and clamping at ply == 0.
+    table.store(0x5100ULL, 1, kMinScore, TranspositionBound::upper, Move::no_move(), 0, false,
+                -32'767);
+    table.store(0x5101ULL, 1, kMaxScore, TranspositionBound::lower, Move::no_move(), 0, true,
+                32'767);
+    table.store(0x5102ULL, 1, kMinScore - 500'000, TranspositionBound::upper, Move::no_move(), 0,
+                false, -40'000);
+    table.store(0x5103ULL, 1, kMaxScore + 500'000, TranspositionBound::lower, Move::no_move(), 0,
+                true, 40'000);
+    const auto s_min = koi::test::require_value(table.probe(0x5100ULL, 0), "min score must probe");
+    const auto s_max = koi::test::require_value(table.probe(0x5101ULL, 0), "max score must probe");
+    const auto s_low = koi::test::require_value(table.probe(0x5102ULL, 0), "clamped low score must probe");
+    const auto s_hi = koi::test::require_value(table.probe(0x5103ULL, 0), "clamped high score must probe");
+    require(s_min.score == kMinScore && s_min.eval == -32'767,
+            "minimum 21-bit score and -32767 eval must round-trip");
+    require(s_max.score == kMaxScore && s_max.eval == 32'767,
+            "maximum 21-bit score and +32767 eval must round-trip");
+    require(s_low.score == kMinScore && s_low.eval == -32'767,
+            "below-range score and eval must clamp instead of wrapping");
+    require(s_hi.score == kMaxScore && s_hi.eval == 32'767,
+            "above-range score and eval must clamp instead of wrapping");
+
+    // int8_t depth boundaries and clamping.
+    table.store(0x5200ULL, -128, 0, TranspositionBound::exact, Move::no_move());
+    table.store(0x5201ULL, 0, 0, TranspositionBound::exact, Move::no_move());
+    table.store(0x5202ULL, 127, 0, TranspositionBound::exact, Move::no_move());
+    table.store(0x5203ULL, -200, 0, TranspositionBound::exact, Move::no_move());
+    table.store(0x5204ULL, 200, 0, TranspositionBound::exact, Move::no_move());
+    require(koi::test::require_value(table.probe(0x5200ULL), "depth -128").depth == -128 &&
+                koi::test::require_value(table.probe(0x5201ULL), "depth 0").depth == 0 &&
+                koi::test::require_value(table.probe(0x5202ULL), "depth 127").depth == 127 &&
+                koi::test::require_value(table.probe(0x5203ULL), "depth -200").depth == -128 &&
+                koi::test::require_value(table.probe(0x5204ULL), "depth 200").depth == 127,
+            "packed depth must preserve [-128, 127] and clamp out-of-range values");
+}
+
+void test_same_key_replacement_and_cluster_eviction_policy() {
+    TranspositionTable table(1);
+    const Move e2e4 = parse_move("e2e4");
+    const Move d2d4 = parse_move("d2d4");
+
+    // Same-key equal-depth exact entry must survive lower/upper bounds while
+    // refreshing its generation age, whereas equal-depth exact must overwrite.
+    constexpr std::uint64_t exact_key = 0x7777ULL;
+    table.store(exact_key, 6, 100, TranspositionBound::exact, e2e4);
+    table.new_generation();
+    require(koi::test::require_value(table.probe(exact_key), "aged exact").generation_age == 1,
+            "entry must age after new_generation");
+
+    table.store(exact_key, 6, 200, TranspositionBound::lower, d2d4);
+    const auto after_lower = koi::test::require_value(table.probe(exact_key), "exact after lower");
+    require(after_lower.bound == TranspositionBound::exact && after_lower.score == 100 &&
+                after_lower.best_move == e2e4 && after_lower.generation_age == 0,
+            "equal-depth lower bound must preserve exact entry and refresh generation");
+
+    table.new_generation();
+    table.store(exact_key, 6, -200, TranspositionBound::upper, d2d4);
+    const auto after_upper = koi::test::require_value(table.probe(exact_key), "exact after upper");
+    require(after_upper.bound == TranspositionBound::exact && after_upper.score == 100 &&
+                after_upper.generation_age == 0,
+            "equal-depth upper bound must preserve exact entry and refresh generation");
+
+    table.store(exact_key, 6, 300, TranspositionBound::exact, d2d4);
+    const auto after_exact = koi::test::require_value(table.probe(exact_key), "exact overwrite");
+    require(after_exact.score == 300 && after_exact.best_move == d2d4,
+            "equal-depth exact store must replace prior exact entry");
+
+    // Keys with (lo32 ^ hi32) == 0 all hash to cluster 0 regardless of table
+    // size, while mix_key_for_tag produces distinct 47-bit tags.
+    const auto same_cluster_key = [](const std::uint64_t id) noexcept {
+        return (id << 32U) | id;
+    };
+    TranspositionTable cluster_table(1);
+    const std::uint64_t k1 = same_cluster_key(1);
+    const std::uint64_t k2 = same_cluster_key(2);
+    const std::uint64_t k3 = same_cluster_key(3);
+    const std::uint64_t k4 = same_cluster_key(4);
+    const std::uint64_t k5 = same_cluster_key(5);
+    const std::uint64_t k6 = same_cluster_key(6);
+    const std::uint64_t k7 = same_cluster_key(7);
+
+    // Fill all 4 cluster slots: k1 is deep (depth 8) from the prior epoch,
+    // k2/k3/k4 are current-epoch entries at depths 4/6/5.
+    cluster_table.store(k1, 8, 10, TranspositionBound::exact, e2e4);
+    cluster_table.new_generation();
+    cluster_table.store(k2, 4, 20, TranspositionBound::exact, e2e4);
+    cluster_table.store(k3, 6, 30, TranspositionBound::exact, e2e4);
+    cluster_table.store(k4, 5, 40, TranspositionBound::exact, e2e4);
+
+    // k5 (depth 2, current epoch) must evict stale k1 rather than any fresher entry.
+    cluster_table.store(k5, 2, 50, TranspositionBound::exact, e2e4);
+    require(!cluster_table.probe(k1).has_value(),
+            "cluster eviction must prefer a stale-generation slot over current-generation slots");
+    require(cluster_table.probe(k2).has_value() && cluster_table.probe(k3).has_value() &&
+                cluster_table.probe(k4).has_value() && cluster_table.probe(k5).has_value(),
+            "current-generation cluster entries must survive stale-slot eviction");
+
+    // All 4 slots are now current-epoch (depths 4, 6, 5, 2); k6 (depth 3) must
+    // evict the shallowest slot (k5, depth 2).
+    cluster_table.store(k6, 3, 60, TranspositionBound::exact, e2e4);
+    require(!cluster_table.probe(k5).has_value() && cluster_table.probe(k6).has_value() &&
+                cluster_table.probe(k2).has_value() && cluster_table.probe(k3).has_value() &&
+                cluster_table.probe(k4).has_value(),
+            "among current-generation slots, eviction must target the shallowest entry");
+
+    // Now all 4 slots are current-epoch with depths >= 3; a shallower depth-1
+    // store must be rejected without disturbing any existing slot.
+    cluster_table.store(k7, 1, 70, TranspositionBound::exact, e2e4);
+    require(!cluster_table.probe(k7).has_value() && cluster_table.probe(k2).has_value() &&
+                cluster_table.probe(k3).has_value() && cluster_table.probe(k4).has_value() &&
+                cluster_table.probe(k6).has_value(),
+            "a shallower current-generation store must not evict deeper current-generation entries");
+}
+
+void test_hash_memory_policy_caps_and_allocation_failures() {
+    constexpr std::uint64_t kMiB = 1024ULL * 1024ULL;
+    const Move e2e4 = parse_move("e2e4");
+
+    // Physical memory cap: total RAM = 16 MiB => 25% cap = 4 MiB.
+    {
+        koi::HashMemoryPolicy phys_policy;
+        phys_policy.memory_provider = [] {
+            return koi::HashMemorySnapshot{16ULL * kMiB, 16ULL * kMiB, 64ULL * kMiB};
+        };
+        TranspositionTable table(1, phys_policy);
+        const koi::HashResizeResult res = table.set_size_mb(16);
+        require(res.status == koi::HashResizeStatus::reduced &&
+                    res.reason == koi::HashResizeReason::physical_memory_cap &&
+                    res.effective_mb == 4 && table.size_mb() == 4,
+                "physical memory cap must reduce oversized resize to 25% of total RAM");
+    }
+
+    // Commit cap: available commit = 7 MiB with 1 MiB currently allocated =>
+    // (7 - 1) / 2 = 3 MiB cap.
+    {
+        koi::HashMemoryPolicy commit_policy;
+        commit_policy.memory_provider = [] {
+            return koi::HashMemorySnapshot{1024ULL * kMiB, 1024ULL * kMiB, 7ULL * kMiB};
+        };
+        TranspositionTable table(1, commit_policy);
+        const koi::HashResizeResult res = table.set_size_mb(16);
+        require(res.status == koi::HashResizeStatus::reduced &&
+                    res.reason == koi::HashResizeReason::commit_cap &&
+                    res.effective_mb == 3 && table.size_mb() == 3,
+                "commit cap must limit resize to half of remaining available commit");
+    }
+
+    // Allocation failure on resize preserves existing storage and entries.
+    {
+        bool fail_alloc = false;
+        koi::HashMemoryPolicy fail_policy;
+        fail_policy.memory_provider = [] {
+            return koi::HashMemorySnapshot{1024ULL * kMiB, 1024ULL * kMiB, 1024ULL * kMiB};
+        };
+        fail_policy.allocation_failure = [&fail_alloc](std::size_t) { return fail_alloc; };
+        TranspositionTable table(1, fail_policy);
+        table.store(0xA110CULL, 5, 42, TranspositionBound::exact, e2e4);
+        fail_alloc = true;
+        const koi::HashResizeResult res = table.set_size_mb(4);
+        require(res.status == koi::HashResizeStatus::unchanged &&
+                    res.reason == koi::HashResizeReason::allocation_failed &&
+                    res.effective_mb == 1 && table.size_mb() == 1,
+                "allocation failure during resize must report unchanged/allocation_failed");
+        const auto survived = table.probe(0xA110CULL);
+        require(survived.has_value() && survived->score == 42,
+                "allocation failure must preserve existing transposition entries");
+    }
+
+    // Startup allocation failure leaves table safely disabled.
+    {
+        koi::HashMemoryPolicy startup_fail;
+        startup_fail.memory_provider = [] {
+            return koi::HashMemorySnapshot{1024ULL * kMiB, 1024ULL * kMiB, 1024ULL * kMiB};
+        };
+        startup_fail.allocation_failure = [](std::size_t) { return true; };
+        TranspositionTable table(2, startup_fail);
+        require(table.size_mb() == 0 && table.hashfull_permill() == 0 &&
+                    !table.probe(0x1ULL).has_value(),
+                "startup allocation failure must leave table cleanly disabled");
+        const koi::HashResizeResult res = table.set_size_mb(2);
+        require(res.status == koi::HashResizeStatus::disabled &&
+                    res.reason == koi::HashResizeReason::allocation_failed,
+                "subsequent failing resize on a disabled table must report disabled/allocation_failed");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -516,6 +730,12 @@ int main(int argc, char** argv) {
          test_scoped_session_pin_refreshes_across_concurrent_resize},
         {"transposition clear and generation wraparound",
          test_clear_and_generation_wraparound_purge_stale_entries},
+        {"transposition packed field boundaries and clamping",
+         test_packed_field_boundaries_and_clamping},
+        {"transposition same-key replacement and cluster eviction",
+         test_same_key_replacement_and_cluster_eviction_policy},
+        {"transposition HashMemoryPolicy caps and allocation failures",
+         test_hash_memory_policy_caps_and_allocation_failures},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

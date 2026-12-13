@@ -651,13 +651,19 @@ void test_bounded_legal_move_count_and_checking_move_probe() {
                 "has_legal_tactical_or_checking_move must match exhaustive tactical/check scan");
     }
 
-    const std::array<std::string_view, 6> extra_tactical_fens{{
+    const std::array<std::string_view, 12> extra_tactical_fens{{
         "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",     // en-passant capture only
         "7k/P7/8/8/8/8/8/4K3 w - - 0 1",         // quiet promotion only (non-checking)
         "4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1",     // capture only (non-checking)
         "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1",        // stalemate (no legal moves)
         "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1",        // checkmate (in check, no legal moves)
         "4k3/8/8/8/8/8/4p3/4K3 w - - 0 1",       // in check with legal king capture evasion
+        "4k3/8/8/8/4B3/8/4R3/4K3 w - - 0 1",     // discovered check by bishop moving off e-file
+        "5k2/8/8/8/8/8/8/4K2R w K - 0 1",        // kingside castling gives check on f1
+        "4k3/8/8/3pP3/8/8/4R3/4K3 w - d6 0 1",   // en-passant discovered check along e-file
+        "8/8/8/3pP2k/8/8/8/4K3 w - d6 0 1",      // en-passant evades nothing, non-checking EP
+        "3k4/4P3/8/8/8/8/8/4K3 w - - 0 1",       // quiet promotion (incl. knight underpromotion check)
+        "4k3/8/8/8/4r3/8/4N3/4K3 w - - 0 1",     // pinned knight unable to give check (only quiet king moves)
     }};
     for (const std::string_view fen : extra_tactical_fens) {
         const GameState state = require_state(fen);

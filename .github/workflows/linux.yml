@@ -739,19 +739,18 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: tools/measurement/requirements.txt
-      - name: Install the Clang 18 toolchain
+      - name: Install the GCC 14 toolchain
         run: |
           sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends clang-18 clang-tools-18 libclang-rt-18-dev libc++-18-dev libc++abi-18-dev ninja-build
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends g++-14 ninja-build
           python -m pip install --disable-pip-version-check --quiet --upgrade cmake -r tools/measurement/requirements.txt
       - name: Relax ASLR entropy for ASan
         run: sudo sysctl -w vm.mmap_rnd_bits=28 || true
-      - name: Configure and build with Clang 18 + ASan/UBSan
+      - name: Configure and build with GCC 14 + ASan/UBSan
         run: |
           cmake -S . -B build/ci-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
-            -DCMAKE_CXX_FLAGS="-O1 -stdlib=libc++ -D_LIBCPP_ENABLE_EXPERIMENTAL" \
-            -DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++ \
+            -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 \
+            -DCMAKE_CXX_FLAGS="-O1" \
             -DKOI_SANITIZE=ON -DKOI_STATIC_RUNTIME=OFF -DKOI_BUILD_MODULES=OFF \
             -DPython3_EXECUTABLE="$(command -v python)"
           cmake --build build/ci-asan --config Debug --target koi_unit_tests koi koi_test_nnue_fixture -j 4

@@ -4,6 +4,7 @@ import koi;
 #include <iostream>
 #include <stdexcept>
 
+#include "koi/move.hpp"
 #include "koi/search_types.hpp"
 #include "koi_test_support.hpp"
 
@@ -29,6 +30,12 @@ void test_module_contracts() {
                 "module move_overhead_ms default drifted");
         require(contract.slow_mover_percent == native.slow_mover_percent,
                 "module slow_mover_percent default drifted");
+        require(koi::module_api::PackedMove::kNoMove == koi::Move::no_move().raw(),
+                "module PackedMove::kNoMove sentinel drifted from koi::Move::no_move()");
+        const koi::module_api::PackedMove empty_move{};
+        const koi::module_api::PackedMove valid_move{0U};
+        require(empty_move.is_null() && !valid_move.is_null(),
+                "PackedMove::is_null() must distinguish sentinel from zero move encoding");
     }
     require(koi::module_api::architecture_version == 1,
             "module architecture version must be stable");

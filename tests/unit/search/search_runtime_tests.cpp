@@ -1,8 +1,11 @@
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -191,6 +194,149 @@ void test_root_worker_pool_single_pv_aspiration_handles_selective_bounds() {
     }
 }
 
+void test_lazy_smp_pool_live_counters_stop_and_exception_containment() {
+    koi::GameState root = koi::GameState::startpos();
+    root.detach_mirror();
+    koi::MoveMetadataList root_moves;
+    root.legal_search_moves_with_metadata(root_moves);
+
+    // 1. Normal LazySmpPool execution populates live_nodes, live_seldepth, stats, and stops cleanly.
+    {
+        koi::test::MaterialEvaluator evaluator;
+        koi::TranspositionTable table(4);
+        koi::SearchLimits limits;
+        limits.infinite = true;
+        koi::TimeManager time_manager(limits, koi::Color::white);
+        std::atomic_bool stop_requested = false;
+        koi::detail::SearchOrderingPool ordering_pool;
+        koi::detail::EvaluatorWorkerPool eval_pool;
+
+        koi::detail::LazySmpPool pool(
+            2, root, root_moves, evaluator, table, time_manager, stop_requested, nullptr,
+            true, {}, {}, koi::Color::white, 0, &ordering_pool, &eval_pool);
+        pool.publish_depth(3);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (pool.live_nodes() == 0 && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        pool.stop();
+        const koi::SearchStats merged = pool.stats();
+        require(!pool.failed(), "healthy LazySmpPool helpers must not report failure");
+        require(pool.live_nodes() > 0 && pool.live_seldepth() > 0,
+                "LazySmpPool helpers must publish live_nodes and live_seldepth");
+        require(merged.nodes > 0, "LazySmpPool::stats() must merge helper node counts");
+        require(ordering_pool.cached_count() == 2U,
+                "stopped LazySmpPool must return both ordering leases to the pool");
+    }
+
+    // 2. Throwing evaluator inside LazySmpPool helper is contained cleanly via failed().
+    {
+        class ThrowingEvaluator final : public koi::Evaluator {
+        public:
+            int evaluate(const koi::GameState&, koi::Color) const override {
+                throw std::runtime_error("injected helper failure");
+            }
+            bool supports_concurrent_evaluation() const noexcept override { return true; }
+        };
+        ThrowingEvaluator throwing_eval;
+        koi::TranspositionTable table(1);
+        koi::SearchLimits limits;
+        limits.infinite = true;
+        koi::TimeManager time_manager(limits, koi::Color::white);
+        std::atomic_bool stop_requested = false;
+
+        koi::detail::LazySmpPool pool(
+            2, root, root_moves, throwing_eval, table, time_manager, stop_requested, nullptr,
+            true, {});
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!pool.failed() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        pool.stop();
+        require(pool.failed(),
+                "an exception thrown inside a LazySmpPool helper must set failed() without terminating");
+    }
+}
+
+void test_root_worker_pool_progress_tick_leader_pv_and_exception_containment() {
+    koi::GameState root = koi::GameState::startpos();
+    root.detach_mirror();
+    koi::MoveMetadataList root_moves;
+    root.legal_search_moves_with_metadata(root_moves);
+    std::vector<std::size_t> stable_indices(root_moves.size());
+    for (std::size_t i = 0; i < root_moves.size(); ++i) {
+        stable_indices[i] = i;
+    }
+    const std::vector<int> prev_scores(root_moves.size(), 0);
+    const std::vector<bool> has_prev(root_moves.size(), false);
+
+    // 1. Progress tick (even if throwing) + leader_pv_copy + live_visited.
+    {
+        koi::test::MaterialEvaluator evaluator;
+        koi::TranspositionTable table(4);
+        koi::SearchLimits limits;
+        limits.depth = 5;
+        koi::TimeManager time_manager(limits, koi::Color::white);
+        std::atomic_bool stop_requested = false;
+
+        koi::detail::RootWorkerPool pool(
+            2, evaluator, table, time_manager, stop_requested, nullptr, nullptr, true);
+        int tick_calls = 0;
+        pool.progress_tick_interval = std::chrono::milliseconds{1};
+        pool.progress_tick = [&tick_calls] {
+            ++tick_calls;
+            throw std::runtime_error("benign tick exception must be swallowed");
+        };
+
+        std::vector<koi::detail::RootLine> lines(root_moves.size());
+        koi::SearchStats stats{};
+        bool aborted = false;
+        bool failed_low = false;
+        bool failed_high = false;
+        pool.run(root, root_moves, 5, false, stable_indices, lines, true, 0,
+                 -koi::detail::kInfinity, koi::detail::kInfinity, stats, aborted,
+                 failed_low, failed_high, prev_scores, has_prev, false);
+        require(!aborted && !pool.failed(),
+                "a throwing progress_tick must not abort or fail RootWorkerPool::run");
+        require(pool.live_visited() > 0 && pool.live_visited() == stats.nodes + stats.qnodes,
+                "RootWorkerPool::live_visited must match merged worker visited nodes");
+        const koi::detail::PrincipalVariation leader = pool.leader_pv_copy();
+        require(leader.length > 0 && root.is_legal(leader.moves[0]),
+                "RootWorkerPool::leader_pv_copy must publish a legal root principal variation");
+        (void)tick_calls;
+    }
+
+    // 2. Throwing evaluator inside a root worker sets failed() and aborts cleanly.
+    {
+        class ThrowingEvaluator final : public koi::Evaluator {
+        public:
+            int evaluate(const koi::GameState&, koi::Color) const override {
+                throw std::runtime_error("injected root worker failure");
+            }
+            bool supports_concurrent_evaluation() const noexcept override { return true; }
+        };
+        ThrowingEvaluator throwing_eval;
+        koi::TranspositionTable table(1);
+        koi::SearchLimits limits;
+        limits.depth = 3;
+        koi::TimeManager time_manager(limits, koi::Color::white);
+        std::atomic_bool stop_requested = false;
+
+        koi::detail::RootWorkerPool pool(
+            2, throwing_eval, table, time_manager, stop_requested, nullptr, nullptr, true);
+        std::vector<koi::detail::RootLine> lines(root_moves.size());
+        koi::SearchStats stats{};
+        bool aborted = false;
+        bool failed_low = false;
+        bool failed_high = false;
+        pool.run(root, root_moves, 3, false, stable_indices, lines, true, 0,
+                 -koi::detail::kInfinity, koi::detail::kInfinity, stats, aborted,
+                 failed_low, failed_high, prev_scores, has_prev, false);
+        require(pool.failed() && aborted,
+                "an exception thrown inside RootWorkerPool must set failed() and aborted");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -202,6 +348,10 @@ int main(int argc, char** argv) {
         {"shared node budget", test_shared_budget_reservation_is_capped_by_the_global_limit},
         {"RootWorkerPool selective single-PV aspiration",
          test_root_worker_pool_single_pv_aspiration_handles_selective_bounds},
+        {"LazySmpPool live counters, stop, and exception containment",
+         test_lazy_smp_pool_live_counters_stop_and_exception_containment},
+        {"RootWorkerPool progress_tick, leader_pv, and exception containment",
+         test_root_worker_pool_progress_tick_leader_pv_and_exception_containment},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

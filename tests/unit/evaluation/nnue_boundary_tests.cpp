@@ -3115,6 +3115,45 @@ void test_v11_container_round_trip_and_validation() {
     require(!crc_res.has_value() && crc_res.error().code == koi::NnueErrorCode::checksum_mismatch,
             "v11 must reject checksum mismatch");
 
+    // Negative container corruption matrix for v11: truncated payload, flipped
+    // SHA-256 digest byte, wrong feature-set string, and invalid packed L1/L2 word.
+    {
+        std::vector<std::uint8_t> truncated = *encoded;
+        truncated.pop_back();
+        const auto res = koi::NnueLoader::load(truncated);
+        require(!res.has_value() && res.error().code == koi::NnueErrorCode::invalid_file_size,
+                "v11 must reject truncated payload");
+    }
+    {
+        // Header layout: magic(8) + version(4) + layers(16) + scales(4) +
+        // strlens(4) + payload_size(8) = 44 bytes; sha256(32) sits at [44..75].
+        std::vector<std::uint8_t> bad_sha = *encoded;
+        bad_sha[44] ^= 0xFFU;
+        const auto res = koi::NnueLoader::load(bad_sha);
+        require(!res.has_value() && res.error().code == koi::NnueErrorCode::checksum_mismatch,
+                "v11 must reject flipped SHA-256 digest byte");
+    }
+    {
+        std::vector<std::uint8_t> bad_fs_bytes = *encoded;
+        const std::string needle = "halfka-hm-v2";
+        const auto it = std::search(bad_fs_bytes.begin(), bad_fs_bytes.end(),
+                                    needle.begin(), needle.end());
+        require(it != bad_fs_bytes.end(), "v11 container must contain halfka-hm-v2 feature string");
+        *it = 'X';
+        const auto res = koi::NnueLoader::load(bad_fs_bytes);
+        require(!res.has_value() &&
+                    res.error().code == koi::NnueErrorCode::unsupported_feature_set,
+                "v11 must reject corrupted feature-set string");
+    }
+    {
+        // layer_sizes[3] lives at header bytes [24..27] (little-endian (L2<<16)|L1).
+        std::vector<std::uint8_t> bad_l1l2 = *encoded;
+        bad_l1l2[24] = 3U; // L1=3 (below minimum 8 and not divisible by 4)
+        const auto res = koi::NnueLoader::load(bad_l1l2);
+        require(!res.has_value() && res.error().code == koi::NnueErrorCode::invalid_dimensions,
+                "v11 must reject invalid packed L1/L2 header word");
+    }
+
     koi::NnueNetwork v10_with_l2 = koi::test::synthetic_network_v10(64U, 16U);
     v10_with_l2.l2_weights.push_back(1);
     require(!koi::NnueLoader::serialize(v10_with_l2).has_value(),
@@ -3767,6 +3806,42 @@ void test_v14_container_round_trip_and_validation() {
     const auto crc_res = koi::NnueLoader::load(corrupt_crc);
     require(!crc_res.has_value() && crc_res.error().code == koi::NnueErrorCode::checksum_mismatch,
             "v14 must reject checksum mismatch");
+
+    // Negative container corruption matrix for v14: truncated payload, flipped
+    // SHA-256 digest byte, wrong feature-set string, and invalid packed L1/L2 word.
+    {
+        std::vector<std::uint8_t> truncated = *encoded;
+        truncated.pop_back();
+        const auto res = koi::NnueLoader::load(truncated);
+        require(!res.has_value() && res.error().code == koi::NnueErrorCode::invalid_file_size,
+                "v14 must reject truncated payload");
+    }
+    {
+        std::vector<std::uint8_t> bad_sha = *encoded;
+        bad_sha[44] ^= 0x80U;
+        const auto res = koi::NnueLoader::load(bad_sha);
+        require(!res.has_value() && res.error().code == koi::NnueErrorCode::checksum_mismatch,
+                "v14 must reject flipped SHA-256 digest byte");
+    }
+    {
+        std::vector<std::uint8_t> bad_fs_bytes = *encoded;
+        const std::string needle = "halfka-hm32-v1";
+        const auto it = std::search(bad_fs_bytes.begin(), bad_fs_bytes.end(),
+                                    needle.begin(), needle.end());
+        require(it != bad_fs_bytes.end(), "v14 container must contain halfka-hm32-v1 feature string");
+        *it = 'Z';
+        const auto res = koi::NnueLoader::load(bad_fs_bytes);
+        require(!res.has_value() &&
+                    res.error().code == koi::NnueErrorCode::unsupported_feature_set,
+                "v14 must reject corrupted feature-set string");
+    }
+    {
+        std::vector<std::uint8_t> bad_l1l2 = *encoded;
+        bad_l1l2[26] = 200U; // L2=200 (above maximum 128)
+        const auto res = koi::NnueLoader::load(bad_l1l2);
+        require(!res.has_value() && res.error().code == koi::NnueErrorCode::invalid_dimensions,
+                "v14 must reject invalid packed L1/L2 header word");
+    }
 }
 
 void test_v14_hm10_warmstart_identity_and_mirror_invariance() {

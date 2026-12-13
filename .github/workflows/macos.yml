@@ -210,7 +210,7 @@ jobs:
             -DCMAKE_C_COMPILER="$LLVM_PREFIX/bin/clang" \
             -DCMAKE_CXX_COMPILER="$LLVM_PREFIX/bin/clang++" \
             -DKOI_BUILD_MODULES=OFF -DKOI_STATIC_RUNTIME=OFF
-          cmake --build build/ci-package --config Release --target koi koi_test_nnue_fixture -j 4
+          cmake --build build/ci-package --config Release --target koi koi_replay koi_test_nnue_fixture -j 4
       - name: Package and verify the release tarball
         run: |
           pwsh -NoProfile -File tools/build/package_release.ps1 -BuildDirectory build/ci-package -OutputDirectory artifacts/packages

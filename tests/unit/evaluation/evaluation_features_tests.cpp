@@ -420,6 +420,104 @@ void test_v5_sparse_merges_halfka_and_threats() {
     }
 }
 
+void test_halfka_hm_v2_and_hm32_v1_buckets_finny_slots_and_symmetry() {
+    // Verify all 64 squares for both perspectives on halfka-hm-v2 (10 buckets,
+    // 20 Finny slots) and halfka-hm32-v1 (32 buckets, 64 Finny slots), plus
+    // horizontal (sq ^ 7) and vertical (sq ^ 56) mirror symmetry.
+    for (std::uint8_t sq_idx = 0; sq_idx < 64U; ++sq_idx) {
+        const koi::Square sq = koi::Square::from_index(sq_idx);
+        const koi::Square h_mirror = koi::Square::from_index(sq_idx ^ 7U);
+        const koi::Square v_mirror = koi::Square::from_index(sq_idx ^ 56U);
+
+        const std::size_t b10_w =
+            EvaluationFeatureExtractor::halfka_hm_v2_king_bucket_for_square(sq, Color::white);
+        const std::size_t b10_w_hm =
+            EvaluationFeatureExtractor::halfka_hm_v2_king_bucket_for_square(h_mirror, Color::white);
+        const std::size_t b10_b_vm =
+            EvaluationFeatureExtractor::halfka_hm_v2_king_bucket_for_square(v_mirror, Color::black);
+        require(b10_w < koi::kNnueHalfkaHmV2KingBucketCount,
+                "halfka-hm-v2 bucket must be in [0, 10)");
+        require(b10_w == b10_w_hm,
+                "halfka-hm-v2 bucket must be invariant under horizontal mirror (sq ^ 7)");
+        require(b10_w == b10_b_vm,
+                "halfka-hm-v2 bucket must match across white/black vertical mirror (sq ^ 56)");
+
+        const std::size_t f10_w =
+            EvaluationFeatureExtractor::halfka_hm_v2_finny_slot_for_square(sq, Color::white);
+        const std::size_t f10_w_hm =
+            EvaluationFeatureExtractor::halfka_hm_v2_finny_slot_for_square(h_mirror, Color::white);
+        require(f10_w < koi::kNnueHalfkaHmV2FinnyBucketCount &&
+                    (f10_w ^ f10_w_hm) == 1U,
+                "halfka-hm-v2 Finny slots must stay in [0, 20) and flip mirror bit on sq ^ 7");
+
+        const std::size_t b32_w =
+            EvaluationFeatureExtractor::halfka_hm32_v1_king_bucket_for_square(sq, Color::white);
+        const std::size_t b32_w_hm =
+            EvaluationFeatureExtractor::halfka_hm32_v1_king_bucket_for_square(h_mirror, Color::white);
+        const std::size_t b32_b_vm =
+            EvaluationFeatureExtractor::halfka_hm32_v1_king_bucket_for_square(v_mirror, Color::black);
+        require(b32_w < koi::kNnueHalfkaHm32V1KingBucketCount,
+                "halfka-hm32-v1 bucket must be in [0, 32)");
+        require(b32_w == b32_w_hm,
+                "halfka-hm32-v1 bucket must be invariant under horizontal mirror (sq ^ 7)");
+        require(b32_w == b32_b_vm,
+                "halfka-hm32-v1 bucket must match across white/black vertical mirror (sq ^ 56)");
+
+        const std::size_t f32_w =
+            EvaluationFeatureExtractor::halfka_hm32_v1_finny_slot_for_square(sq, Color::white);
+        const std::size_t f32_w_hm =
+            EvaluationFeatureExtractor::halfka_hm32_v1_finny_slot_for_square(h_mirror, Color::white);
+        require(f32_w < koi::kNnueHalfkaHm32V1FinnyBucketCount &&
+                    (f32_w ^ f32_w_hm) == 1U,
+                "halfka-hm32-v1 Finny slots must stay in [0, 64) and flip mirror bit on sq ^ 7");
+    }
+
+    // Invalid king square falls back safely to 0.
+    require(EvaluationFeatureExtractor::halfka_hm_v2_king_bucket_for_square(
+                koi::Square{}, Color::white) == 0U &&
+                EvaluationFeatureExtractor::halfka_hm32_v1_king_bucket_for_square(
+                    koi::Square{}, Color::black) == 0U,
+            "invalid king squares must safely return bucket 0");
+
+    // Sparse v9 (HM10) and v14 (HM32) encoders: strictly increasing, in-bounds,
+    // exact piece count, and horizontal-mirror invariant.
+    const std::array<std::pair<std::string_view, std::string_view>, 3> mirror_pairs{{
+        {"r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+         "1kr4r/pppq1pp1/2n1pn1p/1B1p1b2/1b1P1B2/2N1PN1P/PPPQ1PP1/1KR4R w - - 0 10"},
+        {"6k1/5ppp/8/8/8/8/5PPP/2Q3K1 w - - 0 40",
+         "1k6/ppp5/8/8/8/8/PPP5/1K3Q2 w - - 0 40"},
+        {"8/1k6/8/3P4/4K3/8/8/8 b - - 0 1",
+         "8/6k1/8/4P3/3K4/8/8/8 b - - 0 1"},
+    }};
+    for (const auto& [fen_a, fen_b] : mirror_pairs) {
+        const EvaluationFeatures fa = features_from(fen_a);
+        const EvaluationFeatures fb = features_from(fen_b);
+        for (const Color perspective : {Color::white, Color::black}) {
+            const auto s9_a = EvaluationFeatureExtractor::encode_sparse_v9(fa, perspective);
+            const auto s9_b = EvaluationFeatureExtractor::encode_sparse_v9(fb, perspective);
+            const auto v9_a = sparse_indices(s9_a);
+            const auto v9_b = sparse_indices(s9_b);
+            require(v9_a == v9_b && !v9_a.empty(),
+                    "encode_sparse_v9 must be invariant under horizontal board mirroring");
+            for (const std::size_t idx : v9_a) {
+                require(idx < koi::kNnueHalfkaHmV2FeatureCount,
+                        "encode_sparse_v9 indices must stay within 7680 inputs");
+            }
+
+            const auto s14_a = EvaluationFeatureExtractor::encode_sparse_v14(fa, perspective);
+            const auto s14_b = EvaluationFeatureExtractor::encode_sparse_v14(fb, perspective);
+            const auto v14_a = sparse_indices(s14_a);
+            const auto v14_b = sparse_indices(s14_b);
+            require(v14_a == v14_b && v14_a.size() == v9_a.size(),
+                    "encode_sparse_v14 must be invariant under horizontal board mirroring");
+            for (const std::size_t idx : v14_a) {
+                require(idx < koi::kNnueHalfkaHm32V1FeatureCount,
+                        "encode_sparse_v14 indices must stay within 24576 inputs");
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -439,6 +537,8 @@ int main(int argc, char** argv) {
         {"evaluation features threat dedupe", test_threat_v1_deduplicates_shared_attackers},
         {"evaluation features threat families", test_threat_v1_covers_every_attack_family},
         {"evaluation features v5 merge", test_v5_sparse_merges_halfka_and_threats},
+        {"evaluation features halfka-hm-v2 and halfka-hm32-v1",
+         test_halfka_hm_v2_and_hm32_v1_buckets_finny_slots_and_symmetry},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

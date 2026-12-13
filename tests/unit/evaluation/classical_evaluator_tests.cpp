@@ -274,6 +274,64 @@ void test_trace_matches_evaluate_across_positions() {
             "KN vs KN must not be treated as insufficient material");
 }
 
+void test_opposite_bishops_damping_seventh_rank_rook_and_passer_king_proximity() {
+    const ClassicalEvaluator evaluator;
+
+    // 1. Opposite-colored bishop damping: score must be divided by 4 relative to
+    // the raw tapered total when each side has only an opposite-colored bishop.
+    {
+        const GameState opp = state_from_fen("8/8/4k3/8/3B4/8/4K3/3b4 w - - 0 1");
+        const koi::ClassicalEvalTrace tr = evaluator.trace(opp);
+        require(tr.opposite_bishop_draw && !tr.insufficient_material,
+                "opposite-colored bishops must flag opposite_bishop_draw");
+        // Verify exact quarter-damping against the tapered total (phase == 2 for two bishops).
+        const int tapered_raw =
+            (tr.total.mg * tr.phase + tr.total.eg * (24 - tr.phase)) / 24;
+        require(tr.total_white_cp == tapered_raw / 4,
+                "opposite-colored bishop damping must quarter the tapered total");
+    }
+
+    // 2. 7th-rank rook bonus activates when enemy king is on the back rank (or
+    // enemy pawns sit on the 7th) vs when enemy king has escaped off the 8th rank.
+    {
+        const GameState king_back_rank =
+            state_from_fen("4k3/R7/8/8/8/8/8/4K3 w - - 0 1");
+        const GameState king_seventh_rank =
+            state_from_fen("8/R3k3/8/8/8/8/8/4K3 w - - 0 1");
+        const koi::ClassicalEvalTrace tr_back = evaluator.trace(king_back_rank);
+        const koi::ClassicalEvalTrace tr_escaped = evaluator.trace(king_seventh_rank);
+        require(tr_back.piece_terms.eg > tr_escaped.piece_terms.eg,
+                "7th-rank rook must earn its endgame bonus when enemy king is trapped on the back rank");
+    }
+
+    // 3. Passed-pawn king proximity: own king closer to the passer's advance
+    // square helps in the endgame, while enemy king further away also helps,
+    // and colour-swapped positions stay exact negations.
+    {
+        const GameState own_king_near =
+            state_from_fen("7k/8/4P3/4K3/8/8/8/8 w - - 0 1");
+        const GameState own_king_far =
+            state_from_fen("7k/8/4P3/8/8/8/8/K7 w - - 0 1");
+        require(evaluator.evaluate(own_king_near, Color::white) >
+                    evaluator.evaluate(own_king_far, Color::white),
+                "an own king supporting its passed pawn must outscore a distant own king");
+
+        const GameState enemy_king_far =
+            state_from_fen("7k/8/2P5/2K5/8/8/8/8 w - - 0 1");
+        const GameState enemy_king_near =
+            state_from_fen("2k5/8/2P5/2K5/8/8/8/8 w - - 0 1");
+        require(evaluator.evaluate(enemy_king_far, Color::white) >
+                    evaluator.evaluate(enemy_king_near, Color::white),
+                "a distant enemy king must score higher for the passed pawn than a blockading king");
+
+        const GameState mirror_black =
+            state_from_fen("8/8/8/8/4k3/4p3/8/7K b - - 0 1");
+        require(evaluator.evaluate(own_king_near, Color::white) ==
+                    evaluator.evaluate(mirror_black, Color::black),
+                "passed-pawn king proximity must remain colour-symmetric");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -289,6 +347,8 @@ int main(int argc, char** argv) {
         {"pawn/king/piece directions", test_pawn_king_and_piece_terms_are_directional},
         {"concurrent evaluation", test_concurrent_evaluation_is_safe_and_stable},
         {"trace matches evaluate", test_trace_matches_evaluate_across_positions},
+        {"opposite bishops, 7th-rank rook, and passer king proximity",
+         test_opposite_bishops_damping_seventh_rank_rook_and_passer_king_proximity},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

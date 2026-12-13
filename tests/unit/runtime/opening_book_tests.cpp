@@ -16,6 +16,9 @@
 #include <io.h>
 #include <share.h>
 #include <sys/stat.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #ifdef CHESS_HPP
@@ -296,6 +299,28 @@ void test_transient_open_failure_is_not_cached() {
     require(retried && retried->move == require_move("e2e4"),
             "after the lock is released the next probe must retry the load");
 }
+#else
+void test_transient_open_failure_is_not_cached() {
+    if (::geteuid() == 0) {
+        return; // root bypasses chmod 0000 read permissions
+    }
+    koi::test::TempDirectory files;
+    const std::filesystem::path book_path = files.path() / "unreadable.bin";
+    const GameState start = GameState::startpos();
+    write_book(book_path, {{start.polyglot_key(), polyglot_move("e2", "e4"), 1, 0}});
+
+    OpeningBook book(files.path());
+    book.set_file(book_path);
+    require(::chmod(book_path.c_str(), 0) == 0, "chmod 0000 must succeed on test fixture");
+    const auto failed = book.choose(start, 0, true, 16, 1);
+    require(::chmod(book_path.c_str(), 0644) == 0, "chmod 0644 must restore fixture permissions");
+    require(!failed.has_value(),
+            "an unreadable book must fail closed without caching the failure");
+
+    const auto retried = book.choose(start, 0, true, 16, 1);
+    require(retried && retried->move == require_move("e2e4"),
+            "after permissions are restored the next probe must retry the load");
+}
 #endif
 
 void test_same_timestamp_size_change_invalidates_book_cache() {
@@ -408,9 +433,7 @@ int main(int argc, char** argv) {
         {"same-timestamp book replacement invalidated", test_same_timestamp_size_change_invalidates_book_cache},
         {"probe_all weight-sorted legal entries", test_probe_all_returns_weight_sorted_legal_entries},
         {"discover_opening_book priority and validation", test_discover_opening_book_priority_and_validation},
-#if defined(_WIN32)
         {"transient open failure retried", test_transient_open_failure_is_not_cached},
-#endif
     };
 
     return koi::test::run_tests(tests, argc, argv);

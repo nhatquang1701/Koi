@@ -1,3 +1,4 @@
+#include <cmath>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -344,6 +345,128 @@ void test_selective_root_mate_estimate_is_not_a_proven_loss() {
             "an ordinary negative score is not a proven mate loss");
 }
 
+void test_lmr_constexpr_ln_and_dynamic_modifier_matrix() {
+    using koi::detail::SearchPolicy;
+
+    // 1. lmr_constexpr_ln(1..63) accuracy vs std::log.
+    for (int x = 1; x <= 63; ++x) {
+        const double approx = koi::detail::lmr_constexpr_ln(static_cast<double>(x));
+        const double exact = std::log(static_cast<double>(x));
+        require(std::abs(approx - exact) < 1e-6,
+                "lmr_constexpr_ln must agree with std::log within 1e-6 for x=" +
+                    std::to_string(x));
+    }
+
+    // 2. Capture-vs-quiet differential: captures start at max(0, base - 1).
+    const auto quiet_base = SearchPolicy::dynamic_late_move(
+        10, 10, 9, 0, 0, 0, false, false, false, false, false, false, false, true, false,
+        false, false, true, false, 0, true, false);
+    const auto cap_base = SearchPolicy::dynamic_late_move(
+        10, 10, 9, 0, 0, 0, false, false, false, true, false, false, false, true, false,
+        false, false, true, false, 0, true, false);
+    require(cap_base.reduction == std::max(0, quiet_base.reduction - 1),
+            "capture LMR base must start at max(0, quiet_base - 1)");
+
+    // 3. Out-of-bounds depth/move clamping (>63) matches 63 and caps at full_child_depth.
+    const auto at_63 = SearchPolicy::dynamic_late_move(
+        63, 63, 62, 0, 0, 0, false, false, false, false, false, false, false, true, false,
+        false, false, true, false, 0, true, false);
+    const auto over_63 = SearchPolicy::dynamic_late_move(
+        96, 128, 62, 0, 0, 0, false, false, false, false, false, false, false, true, false,
+        false, false, true, false, 0, true, false);
+    require(over_63.reduction == at_63.reduction,
+            "depth and move_number above 63 must clamp to table entry [63][63]");
+    const auto capped_child = SearchPolicy::dynamic_late_move(
+        63, 63, 2, 0, 0, 0, false, false, false, false, false, false, false, true, false,
+        false, true, false, true, 3, false, false);
+    require(capped_child.reduction == 2,
+            "dynamic_late_move reduction must clamp to full_child_depth");
+
+    // 4. Individual modifier matrix against baseline quiet_base (reduction >= 2).
+    const int base_r = quiet_base.reduction;
+    require(base_r >= 2, "baseline fixture (d=10, m=10) must have base reduction >= 2");
+    const auto call = [](bool cut_node, bool tt_pv, bool improving, bool pv_node,
+                         bool has_tt_move, int next_cutoffs, bool prior_fail_high,
+                         int hist, int cont, int cap_hist, bool capture,
+                         bool reducible_quiet, bool quiet_forcing) {
+        return SearchPolicy::dynamic_late_move(
+            10, 10, 9, hist, cont, cap_hist, false, false, false, capture, false, false, false,
+            reducible_quiet, quiet_forcing, pv_node, cut_node, improving, prior_fail_high,
+            next_cutoffs, has_tt_move, tt_pv);
+    };
+    require(call(true, false, true, false, true, 0, false, 0, 0, 0, false, true, false).reduction == base_r + 1,
+            "cut_node must add +1 reduction");
+    require(call(false, true, true, false, true, 0, false, 0, 0, 0, false, true, false).reduction == base_r - 1,
+            "tt_pv must subtract 1 reduction");
+    require(call(false, false, false, false, true, 0, false, 0, 0, 0, false, true, false).reduction == base_r + 1,
+            "!improving must add +1 reduction");
+    require(call(false, false, true, true, true, 0, false, 0, 0, 0, false, true, false).reduction == base_r - 1,
+            "pv_node must subtract 1 reduction");
+    require(call(false, false, true, false, false, 0, false, 0, 0, 0, false, true, false).reduction == base_r + 1,
+            "!has_tt_move must add +1 reduction");
+    require(call(false, false, true, false, true, 1, false, 0, 0, 0, false, true, false).reduction == base_r,
+            "next_cutoff_count == 1 without prior_fail_high must keep base reduction");
+    require(call(false, false, true, false, true, 1, true, 0, 0, 0, false, true, false).reduction == base_r + 1,
+            "prior_fail_high must add +1 reduction when next_cutoff_count <= 1");
+    require(call(false, false, true, false, true, 2, false, 0, 0, 0, false, true, false).reduction == base_r + 1,
+            "next_cutoff_count == 2 must add +1 reduction");
+    require(call(false, false, true, false, true, 3, false, 0, 0, 0, false, true, false).reduction == base_r + 2,
+            "next_cutoff_count == 3 must add +2 reduction");
+    const int step = koi::detail::kLmrHistoryStepThreshold + 1;
+    require(call(false, false, true, false, true, 0, false, -step, 0, 0, false, true, false).reduction == base_r + 1,
+            "negative history below -threshold must add +1 reduction");
+    require(call(false, false, true, false, true, 0, false, 0, step, 0, false, true, false).reduction == base_r - 1,
+            "positive continuation history above +threshold must subtract 1 reduction");
+    require(call(false, false, true, false, true, 0, false, 0, -step, 0, false, true, false).reduction == base_r + 1,
+            "negative continuation history below -threshold must add +1 reduction");
+    require(call(false, false, true, false, true, 0, false, 0, 0, -step, true, true, false).reduction == cap_base.reduction + 1,
+            "negative capture history below -threshold must add +1 reduction");
+    require(call(false, false, true, false, true, 0, false, 0, 0, step, true, true, false).reduction == std::max(0, cap_base.reduction - 1),
+            "positive capture history above +threshold on captures must subtract 1 reduction");
+    require(!call(false, false, true, false, true, 0, false, 0, 0, 0, false, false, false).reduced,
+            "reducible_quiet == false must suppress reduction");
+    require(!call(false, false, true, false, true, 0, false, 0, 0, 0, false, true, true).reduced,
+            "quiet_forcing == true must suppress reduction");
+
+    // 5. reverse_futility rejection paths and quiescence_capture promotion/boundary checks.
+    require(!SearchPolicy::reverse_futility(0, 100, 1'000, false, false, true, false, false).eligible,
+            "reverse_futility must reject depth 0");
+    require(!SearchPolicy::reverse_futility(
+                koi::detail::kReverseFutilityMaximumDepth + 1, 100, 10'000,
+                false, false, true, false, false).eligible,
+            "reverse_futility must reject depth above maximum");
+    require(!SearchPolicy::reverse_futility(4, 100, 1'000, true, false, true, false, false).eligible,
+            "reverse_futility must reject checked nodes");
+    require(!SearchPolicy::reverse_futility(4, 100, 1'000, false, true, true, false, false).eligible,
+            "reverse_futility must reject PV nodes");
+    require(!SearchPolicy::reverse_futility(4, 100, 1'000, false, false, false, false, false).eligible,
+            "reverse_futility must reject when allowed == false");
+    require(!SearchPolicy::reverse_futility(4, koi::detail::kMateThreshold, koi::detail::kMateThreshold + 100,
+                                            false, false, true, false, false).eligible,
+            "reverse_futility must reject mate-band beta");
+
+    using Prune = koi::detail::QuiescenceCapturePrune;
+    require(SearchPolicy::quiescence_capture(false, true, false, true, -900, 100, -1'000, 0) == Prune::none,
+            "quiescence_capture must exempt promotions from SEE and delta pruning");
+    require(SearchPolicy::quiescence_capture(false, false, false, false, -900, 100, -1'000, 0) == Prune::none,
+            "quiescence_capture must not prune non-captures");
+    require(SearchPolicy::quiescence_capture(
+                false, true, false, false, koi::detail::kQuiescenceSeeThreshold, 500, 0, 0) == Prune::none,
+            "quiescence_capture SEE score exactly at threshold must not prune");
+    require(SearchPolicy::quiescence_capture(
+                false, true, false, false, koi::detail::kQuiescenceSeeThreshold - 1, 500, 0, 0) ==
+                Prune::static_exchange,
+            "quiescence_capture SEE score 1 cp below threshold must SEE-prune");
+    require(SearchPolicy::quiescence_capture(
+                false, true, false, false, 0, 300, -300 - koi::detail::kQuiescenceDeltaMargin, 0) ==
+                Prune::none,
+            "quiescence_capture exactly at delta boundary (== alpha) must not prune");
+    require(SearchPolicy::quiescence_capture(
+                false, true, false, false, 0, 300, -300 - koi::detail::kQuiescenceDeltaMargin - 1, 0) ==
+                Prune::delta,
+            "quiescence_capture 1 cp below delta boundary (< alpha) must delta-prune");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -361,6 +484,8 @@ int main(int argc, char** argv) {
         {"ordering table ownership", test_ordering_tables_own_mutation_and_reset},
         {"root verification mate provenance", test_selective_root_mate_estimate_is_not_a_proven_loss},
         {"dynamic aspiration policy", test_dynamic_aspiration_policy_scales_and_widens_cleanly},
+        {"LMR constexpr ln, modifier matrix, RF/qsearch boundaries",
+         test_lmr_constexpr_ln_and_dynamic_modifier_matrix},
     };
 
     return koi::test::run_tests(tests, argc, argv);

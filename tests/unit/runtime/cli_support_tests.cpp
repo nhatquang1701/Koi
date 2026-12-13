@@ -768,6 +768,109 @@ void test_long_and_short_cli_flag_aliases() {
     }
 }
 
+void test_zero_network_cli_error_paths_and_env_commands() {
+    ScopedCliEnvGuard env;
+    koi::test::TempDirectory scratch;
+    const std::string fake_exe = (scratch.path() / "koi").string();
+    std::array<std::string, 1> storage{{fake_exe}};
+    std::array<char*, 1> argv{{storage[0].data()}};
+
+    const auto run_zero = [&](const koi::cli::CliOptions& opts) {
+        return koi::cli::run_zero_network_cli_command(
+            opts, static_cast<int>(argv.size()), argv.data(), "1.2.0", "testsha");
+    };
+
+    // Invalid FEN in inspect / see / book / tb / perft must exit 2 with stderr.
+    {
+        koi::cli::CliOptions bad_fen;
+        bad_fen.fen = true;
+        bad_fen.inspect_fen = "not-a-valid-fen";
+        ScopedStreamCapture err(std::cerr);
+        koi::test::require(run_zero(bad_fen) == std::optional<int>(2) && !err.str().empty(),
+                           "invalid FEN in zero-network fen command must exit 2 with diagnostic");
+    }
+    {
+        koi::cli::CliOptions bad_flip;
+        bad_flip.flip = true;
+        // White king is in check; flipping side to move is illegal.
+        bad_flip.inspect_fen = "4k3/8/8/8/8/8/4r3/4K3 w - - 0 1";
+        ScopedStreamCapture err(std::cerr);
+        koi::test::require(run_zero(bad_flip) == std::optional<int>(2) &&
+                               err.str().find("flip rejected") != std::string::npos,
+                           "flip on a checked position must exit 2 with flip rejected diagnostic");
+    }
+    {
+        koi::cli::CliOptions bad_see;
+        bad_see.see_move = "e2e5";
+        ScopedStreamCapture err(std::cerr);
+        koi::test::require(run_zero(bad_see) == std::optional<int>(2) &&
+                               err.str().find("illegal move") != std::string::npos,
+                           "illegal move in see command must exit 2 with diagnostic");
+    }
+    {
+        koi::cli::CliOptions missing_book;
+        missing_book.book = true;
+        missing_book.book_path = (scratch.path() / "absent.bin").string();
+        ScopedStreamCapture out(std::cout);
+        koi::test::require(run_zero(missing_book) == std::optional<int>(0) &&
+                               out.str().find("unavailable") != std::string::npos,
+                           "book command with missing file must exit 0 and report unavailable");
+    }
+    {
+        koi::cli::CliOptions missing_tb;
+        missing_tb.tb = true;
+        missing_tb.syzygy_path = (scratch.path() / "absent-tb").string();
+        ScopedStreamCapture out(std::cout);
+        koi::test::require(run_zero(missing_tb) == std::optional<int>(0) &&
+                               !out.str().empty(),
+                           "tb command with missing directory must exit 0 with status output");
+    }
+    {
+        env.clear_all();
+        set_or_unset_env("KOI_NNUE_AUTODETECT", "0");
+        koi::cli::CliOptions missing_nnue;
+        missing_nnue.nnue_info = true;
+        missing_nnue.nnue_info_path = (scratch.path() / "absent.nnue").string();
+        ScopedStreamCapture err(std::cerr);
+        koi::test::require(run_zero(missing_nnue) == std::optional<int>(2) &&
+                               err.str().find("invalid NNUE network") != std::string::npos,
+                           "nnue command with missing file must exit 2 with diagnostic");
+    }
+    {
+        env.clear_all();
+        set_or_unset_env("KOI_NNUE_AUTODETECT", "0");
+        koi::cli::CliOptions no_nnue;
+        no_nnue.nnue_info = true;
+        ScopedStreamCapture err(std::cerr);
+        koi::test::require(run_zero(no_nnue) == std::optional<int>(2) &&
+                               err.str().find("no NNUE network found") != std::string::npos,
+                           "nnue command with discovery disabled and no path must exit 2");
+    }
+
+    // KOI_CLI_COMMANDS edge cases: leading/trailing empty lines and CRLF batch normalization.
+    {
+        env.clear_all();
+        set_or_unset_env("KOI_CLI_COMMANDS", "\n\n  uci  \r\n\nisready\n");
+        koi::cli::CliOptions restored;
+        koi::test::require(!invoke_parse({}, restored).has_value() &&
+                               restored.commands.size() == 2 &&
+                               restored.commands[1] == "isready",
+                           "KOI_CLI_COMMANDS must skip empty newline segments");
+        const std::string script = koi::cli::build_command_batch_script(restored.commands);
+        koi::test::require(script == "  uci  \nisready\nwait\nquit\n",
+                           "batch script builder must strip CR and append wait/quit cleanly");
+    }
+    {
+        env.clear_all();
+        ScopedStreamCapture err(std::cerr);
+        koi::cli::CliOptions conflict;
+        koi::test::require(invoke_parse({"--nnue", "/tmp/x.nnue", "--hce"}, conflict) ==
+                               std::optional<int>(2) &&
+                               err.str().find("cannot be combined") != std::string::npos,
+                           "--nnue followed by --hce must also reject the conflicting flags");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -779,6 +882,8 @@ int main(int argc, char** argv) {
         {"Bench and protocol bounds", test_bench_and_protocol_bounds},
         {"Boot NNUE path resolution", test_boot_nnue_path_resolution},
         {"Long and short CLI flag aliases", test_long_and_short_cli_flag_aliases},
+        {"Zero-network CLI error paths and KOI_CLI_COMMANDS",
+         test_zero_network_cli_error_paths_and_env_commands},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

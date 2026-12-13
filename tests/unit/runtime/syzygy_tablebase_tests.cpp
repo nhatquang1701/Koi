@@ -715,6 +715,57 @@ void test_expected_standard_syzygy_size_case_insensitive_lookup() {
             "expected_standard_syzygy_size must return nullopt for unknown or empty names");
 }
 
+void test_no_tables_path_conflict_and_root_probe_filtering() {
+    const koi::test::TempDirectory root;
+    const std::filesystem::path empty_dir = root.file("empty");
+    const std::filesystem::path dir_a = root.file("tables-a");
+    const std::filesystem::path dir_b = root.file("tables-b");
+    std::filesystem::create_directories(empty_dir);
+    std::filesystem::create_directories(dir_a);
+    std::filesystem::create_directories(dir_b);
+    write_dummy_kqvk(dir_a);
+    write_dummy_kqvk(dir_b);
+
+    // Existing empty directory must report no_tables.
+    const koi::SyzygyTablebase empty_tb(empty_dir, 5, 1, true);
+    require(!empty_tb.enabled() && empty_tb.load_status() == koi::SyzygyLoadStatus::no_tables,
+            "an existing directory without table files must report SyzygyLoadStatus::no_tables");
+
+    // Two concurrent instances targeting distinct valid directories must report
+    // path_conflict on the second without disturbing the first.
+    {
+        const koi::SyzygyTablebase first(dir_a, 5, 2, true);
+        require(first.enabled() && first.load_status() == koi::SyzygyLoadStatus::loaded,
+                "first valid directory must acquire Fathom cleanly");
+        require(first.probe_depth() == 2 && !first.allows_depth(1) && first.allows_depth(2),
+                "SyzygyProbeDepth > 1 must reject depths below the threshold");
+
+        const koi::SyzygyTablebase conflicting(dir_b, 5, 1, true);
+        require(!conflicting.enabled() &&
+                    conflicting.load_status() == koi::SyzygyLoadStatus::path_conflict,
+                "a second distinct valid SyzygyPath must report path_conflict");
+        require(first.enabled() && first.large_table_limit() > 0,
+                "a path_conflict must leave the active Fathom owner intact");
+
+        // probe_root with empty vs excluding allowed_moves must never crash or
+        // accept a filtered-out move.
+        const koi::GameState kqvk = state_from_fen("4k3/8/8/8/8/8/8/3QK3 w - - 0 1");
+        const auto unrestricted = first.probe_root(kqvk);
+        const auto excluded = first.probe_root(
+            kqvk, {*koi::Move::parse_uci("e1e2")});
+        require(!excluded.has_value() ||
+                    std::all_of(excluded->moves.begin(), excluded->moves.end(),
+                                [](const koi::Move& m) { return m == *koi::Move::parse_uci("e1e2"); }),
+                "probe_root with allowed_moves must only return moves inside the filter");
+        (void)unrestricted;
+    }
+
+    // Once the first instance releases Fathom, dir_b can be acquired cleanly.
+    const koi::SyzygyTablebase after_release(dir_b, 5, 1, true);
+    require(after_release.enabled() && after_release.load_status() == koi::SyzygyLoadStatus::loaded,
+            "after releasing the prior owner, a distinct directory must load cleanly");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -760,6 +811,8 @@ int main(int argc, char** argv) {
          test_syzygy_case_insensitive_extensions_and_non_table_files},
         {"Unicode Syzygy directories and path lists do not throw",
          test_unicode_syzygy_directory_does_not_throw},
+        {"no_tables, path_conflict, depth gate, and root filter",
+         test_no_tables_path_conflict_and_root_probe_filtering},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

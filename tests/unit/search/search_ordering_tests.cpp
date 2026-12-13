@@ -4,6 +4,8 @@
 #include <random>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "koi/detail/search_ordering.hpp"
@@ -1456,6 +1458,59 @@ void test_ordering_pool_persists_histories_and_resets_on_epoch() {
     pool.trim(1U);
     require(pool.cached_count() == 1U,
             "trim(1) must discard excess idle ordering tables");
+
+    // Lease move constructor and move assignment transfer ownership without leaking.
+    {
+        pool.reset();
+        auto src = pool.acquire();
+        auto* raw_src = src.tables.get();
+        koi::detail::SearchOrderingPool::Lease moved_ctor(std::move(src));
+        require(src.tables == nullptr && moved_ctor.tables.get() == raw_src,
+                "SearchOrderingPool::Lease move ctor must transfer ownership");
+        auto dst = pool.acquire();
+        dst = std::move(moved_ctor);
+        require(moved_ctor.tables == nullptr && dst.tables.get() == raw_src &&
+                    pool.cached_count() == 1U,
+                "SearchOrderingPool::Lease move assignment must release old table and adopt new one");
+    }
+    require(pool.cached_count() == 2U, "both moved leases must return to the pool");
+
+    // Capacity-64 saturation must drop excess returned tables instead of overflowing.
+    {
+        pool.reset();
+        std::vector<koi::detail::SearchOrderingPool::Lease> many;
+        many.reserve(koi::detail::SearchOrderingPool::kMaxPooled + 4U);
+        for (std::size_t i = 0; i < koi::detail::SearchOrderingPool::kMaxPooled + 4U; ++i) {
+            many.push_back(pool.acquire());
+        }
+    }
+    require(pool.cached_count() == koi::detail::SearchOrderingPool::kMaxPooled,
+            "SearchOrderingPool must saturate at kMaxPooled without overflow");
+    pool.trim(0U);
+    require(pool.cached_count() == 0U, "trim(0) must drain all idle ordering tables");
+
+    // Multi-threaded acquire/release/trim/reset stress (TSan surface).
+    {
+        std::vector<std::thread> workers;
+        for (int t = 0; t < 4; ++t) {
+            workers.emplace_back([&pool, &meta, &ctx, t] {
+                for (int iter = 0; iter < 48; ++iter) {
+                    auto lease = pool.acquire();
+                    lease.tables->record_quiet_cutoff(Color::white, meta, 4, ctx);
+                    if (t == 0 && (iter % 12) == 0) {
+                        pool.trim(2U);
+                    } else if (t == 1 && (iter % 17) == 0) {
+                        pool.reset();
+                    }
+                }
+            });
+        }
+        for (std::thread& w : workers) {
+            w.join();
+        }
+        require(pool.cached_count() <= koi::detail::SearchOrderingPool::kMaxPooled,
+                "concurrent ordering pool stress must preserve capacity invariant");
+    }
 }
 
 void test_picker_lazy_history_and_quiet_move_piece_fast_paths() {

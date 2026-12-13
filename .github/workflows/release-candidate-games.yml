@@ -61,7 +61,7 @@ jobs:
           apt_retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends g++-14 powershell
           python3 -m pip install --disable-pip-version-check --quiet --upgrade cmake ninja
           cmake -S . -B build/ci-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DKOI_BUILD_MODULES=OFF
-          cmake --build build/ci-release --config Release --target koi koi_avx2 koi_avx512 koi_test_nnue_fixture -j 4
+          cmake --build build/ci-release --config Release --target koi koi_avx2 koi_avx512 koi_replay koi_test_nnue_fixture -j 4
           pwsh -NoProfile -File tools/build/package_release.ps1 -BuildDirectory build/ci-release -OutputDirectory artifacts/packages -NnuePath artifacts/release-nnue/koi.nnue
           pwsh -NoProfile -File tests/integration/packaging/package_release_test.ps1 -BuildDirectory build/ci-release -PackageScript tools/build/package_release.ps1
           (cd artifacts/packages && sha256sum -c koi-v1.2.0-linux-x86_64.tar.gz.sha256)

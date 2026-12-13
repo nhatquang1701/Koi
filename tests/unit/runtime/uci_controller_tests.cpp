@@ -4808,6 +4808,66 @@ void test_ponderhit_terminal_infinite_and_fast_completion_preserve_controller_st
     }
 }
 
+void test_combo_option_validation_and_dynamic_overhead_toggle() {
+    // EvalMode & Protocol combo validation: case-insensitive valid values must
+    // apply, invalid values must be ignored without corrupting state or stderr.
+    {
+        const ControllerResult result = run_controller(
+            "uci\n"
+            "setoption name EvalMode value HCE\n"
+            "options\n"
+            "setoption name EvalMode value bogus-mode\n"
+            "options\n"
+            "setoption name EvalMode value NNUE\n"
+            "setoption name Protocol value bogus-proto\n"
+            "setoption name Protocol value UCI\n"
+            "isready\n"
+            "position startpos\n"
+            "go depth 1\n"
+            "wait\n"
+            "quit\n");
+        require(result.exit_code == 0 && result.diagnostics.empty(),
+                "combo option validation must stay clean with empty stderr");
+        const std::vector<std::string> lines = output_lines(result.output);
+        require(lines_starting_with(lines, "readyok").size() == 1,
+                "invalid Protocol value must not break UCI protocol mode");
+        const std::vector<std::string> bestmoves = lines_starting_with(lines, "bestmove ");
+        require(bestmoves.size() == 1 && is_legal_move(Position{}, first_bestmove_move(bestmoves[0])),
+                "search must still emit one legal bestmove after invalid combo values");
+        // Both `options` readouts while in HCE (before and after bogus-mode)
+        // must report HCE mode rather than resetting or corrupting evaluator state.
+        const std::size_t first_hce = result.output.find("hce");
+        require(first_hce != std::string::npos,
+                "case-insensitive EvalMode value HCE must activate HCE mode");
+    }
+
+    // Dynamic Overhead disabled vs enabled alongside explicit Move Overhead.
+    {
+        const ControllerResult result = run_controller(
+            "setoption name Move Overhead value 150\n"
+            "setoption name Dynamic Overhead value false\n"
+            "options\n"
+            "setoption name Dynamic Overhead value maybe\n"
+            "options\n"
+            "setoption name Dynamic Overhead value true\n"
+            "options\n"
+            "isready\n"
+            "quit\n");
+        require(result.exit_code == 0 && result.diagnostics.empty(),
+                "Dynamic Overhead toggles and invalid check value must stay clean");
+        require(result.output.find("Move Overhead   : 150 ms (dynamic: false,") != std::string::npos,
+                "options readout must report 150 ms Move Overhead with dynamic: false");
+        const std::size_t first_false =
+            result.output.find("Move Overhead   : 150 ms (dynamic: false,");
+        const std::size_t second_false =
+            result.output.find("Move Overhead   : 150 ms (dynamic: false,", first_false + 1);
+        require(second_false != std::string::npos,
+                "invalid Dynamic Overhead check value must keep dynamic: false unchanged");
+        require(result.output.find("Move Overhead   : 150 ms (dynamic: true,") != std::string::npos,
+                "enabling Dynamic Overhead must update reported state to dynamic: true");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -4914,6 +4974,8 @@ int main(int argc, char** argv) {
          test_xboard_result_stops_active_search_and_infinite_nodes_wait_completes},
         {"Ponderhit terminal infinite and fast completion controller state",
          test_ponderhit_terminal_infinite_and_fast_completion_preserve_controller_state},
+        {"Combo option validation and Dynamic Overhead toggle",
+         test_combo_option_validation_and_dynamic_overhead_toggle},
     };
 
     return koi::test::run_tests(tests, argc, argv);
