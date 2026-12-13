@@ -11,10 +11,6 @@
 
 namespace koi::detail {
 
-// Position-invariant inputs of the per-move check probe.  A legal move list is
-// probed against one unchanged board, so the enemy king bitboard, the combined
-// occupancy, and the mover's slider bitboards are read once per list instead of
-// once per move.
 struct NativeCheckProbe {
     std::uint64_t enemy_king = 0;
     std::uint64_t occupied = 0;

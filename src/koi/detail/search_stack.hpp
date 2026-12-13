@@ -93,18 +93,18 @@ public:
         return kCapacity;
     }
 
-    [[nodiscard]] SearchFrame& frame(const std::size_t ply) noexcept {
+    [[nodiscard]] constexpr SearchFrame& frame(const std::size_t ply) noexcept {
         // Search bounds make this defensive clamp unreachable in a normal
         // search. It keeps diagnostic callers from producing undefined
         // behavior if they inspect a pathological ply value.
         return frames_[std::min(ply, kCapacity - 1)];
     }
 
-    [[nodiscard]] const SearchFrame& frame(const std::size_t ply) const noexcept {
+    [[nodiscard]] constexpr const SearchFrame& frame(const std::size_t ply) const noexcept {
         return frames_[std::min(ply, kCapacity - 1)];
     }
 
-    void reset() noexcept {
+    constexpr void reset() noexcept {
         frames_ = {};
     }
 

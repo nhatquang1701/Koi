@@ -18,7 +18,7 @@ namespace koi::detail {
 // distinct for 50/75-move draw accuracy, and isolate suppressed null-branch
 // history in the private search key without changing the public TT format or
 // the identity key used by UCI/search-session cancellation.
-[[nodiscard]] inline std::uint64_t search_transposition_key(
+[[nodiscard]] constexpr std::uint64_t search_transposition_key(
     const std::uint64_t position_key, const int halfmove_clock,
     const bool repetition_history_suppressed) noexcept {
     // Position::position_key() is already generated from full 64-bit SplitMix64
@@ -42,6 +42,14 @@ namespace koi::detail {
     }
     return key;
 }
+
+static_assert(search_transposition_key(0x1234ULL, 0, false) == 0x1234ULL &&
+              search_transposition_key(0x1234ULL, 79, false) == 0x1234ULL &&
+              search_transposition_key(0x1234ULL, 80, false) != 0x1234ULL &&
+              search_transposition_key(0x1234ULL, 80, false) !=
+                  search_transposition_key(0x1234ULL, 81, false) &&
+              search_transposition_key(0x1234ULL, 0, true) != 0x1234ULL,
+              "search_transposition_key must keep <80 pass-through and separate >=80/null domains");
 
 [[nodiscard]] inline std::uint64_t search_transposition_key(
     const GameState& state) noexcept {

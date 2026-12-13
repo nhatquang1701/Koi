@@ -23,15 +23,15 @@ std::size_t normalized_threads(std::size_t threads) noexcept {
     return std::clamp(threads, std::size_t{1}, maximum_search_threads());
 }
 
-std::size_t normalized_multi_pv(std::size_t multi_pv) noexcept {
+constexpr std::size_t normalized_multi_pv(std::size_t multi_pv) noexcept {
     return std::clamp(multi_pv, kMinimumMultiPv, kMaximumMultiPv);
 }
 
-std::uint32_t normalized_move_overhead(std::uint32_t move_overhead_ms) noexcept {
+constexpr std::uint32_t normalized_move_overhead(std::uint32_t move_overhead_ms) noexcept {
     return std::min(move_overhead_ms, kMaximumMoveOverheadMs);
 }
 
-std::uint32_t normalized_slow_mover(std::uint32_t slow_mover_percent) noexcept {
+constexpr std::uint32_t normalized_slow_mover(std::uint32_t slow_mover_percent) noexcept {
     return std::clamp(slow_mover_percent, kMinimumSlowMoverPercent, kMaximumSlowMoverPercent);
 }
 

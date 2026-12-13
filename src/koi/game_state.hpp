@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
@@ -202,9 +203,7 @@ public:
 private:
     void copy_from(const MoveMetadataList& other) noexcept {
         size_ = other.size_;
-        for (std::size_t index = 0; index < size_; ++index) {
-            storage_[index] = other.storage_[index];
-        }
+        std::copy_n(other.storage_.data(), size_, storage_.data());
     }
 
     detail::NoInitArray<MoveMetadata, kMaximumLegalMoves> storage_;

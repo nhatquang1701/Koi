@@ -19,12 +19,12 @@ namespace koi::detail {
     return move.has_value() ? find_legal_move(legal_moves, *move) : nullptr;
 }
 
-[[nodiscard]] inline bool is_forcing_move(const MoveMetadata& metadata) noexcept {
+[[nodiscard]] constexpr bool is_forcing_move(const MoveMetadata& metadata) noexcept {
     return metadata.is_capture() || metadata.gives_check ||
         metadata.move.promotion() != Promotion::none;
 }
 
-[[nodiscard]] inline bool is_quiet_non_checking_move(const MoveMetadata& metadata) noexcept {
+[[nodiscard]] constexpr bool is_quiet_non_checking_move(const MoveMetadata& metadata) noexcept {
     return !metadata.is_capture() && !metadata.gives_check &&
         metadata.move.promotion() == Promotion::none;
 }

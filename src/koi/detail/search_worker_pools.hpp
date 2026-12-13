@@ -178,7 +178,7 @@ private:
         }
     }
 
-    [[nodiscard]] static int next_helper_depth(
+    [[nodiscard]] static constexpr int next_helper_depth(
         int depth, const int published, const std::size_t helper_index) noexcept {
         // Stagger depths across helpers so threads diversify across d, d+1, and
         // d+2 instead of colliding at full bounds in lockstep.
@@ -203,7 +203,7 @@ private:
         return depth;
     }
 
-    [[nodiscard]] static AspirationState build_helper_aspiration(
+    [[nodiscard]] static constexpr AspirationState build_helper_aspiration(
         const int depth, const std::size_t helper_index,
         const std::optional<int>& previous_score,
         const std::int64_t mean_squared_score) noexcept {
@@ -752,7 +752,7 @@ private:
         return outcome;
     }
 
-    [[nodiscard]] static bool root_line_outranks(
+    [[nodiscard]] static constexpr bool root_line_outranks(
         const RootLine& candidate, const RootLine& incumbent) noexcept {
         if (candidate.completed != incumbent.completed) {
             return candidate.completed;

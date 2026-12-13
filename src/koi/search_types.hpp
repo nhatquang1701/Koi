@@ -290,7 +290,7 @@ enum class SearchFailureReason : std::uint8_t {
     internal_error,
 };
 
-[[nodiscard]] inline const char* search_failure_reason_name(
+[[nodiscard]] constexpr const char* search_failure_reason_name(
     const SearchFailureReason reason) noexcept {
     switch (reason) {
     case SearchFailureReason::none: return "none";

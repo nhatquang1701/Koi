@@ -621,7 +621,7 @@ int root_evasion_fallback_score(
     return apply_claimable_draw_option(after_evasion, root_color, score);
 }
 
-int overdue_evasion_priority(const MoveMetadata& move) noexcept {
+[[nodiscard]] constexpr int overdue_evasion_priority(const MoveMetadata& move) noexcept {
     if (move.is_capture()) {
         return 0;
     }
@@ -969,7 +969,7 @@ struct FallbackSelectionState {
     std::optional<Move> best_safe_pawn_capture;
     int best_safe_pawn_capture_score = -kInfinity;
 
-    [[nodiscard]] std::optional<ShortFallbackChoice> finalize_choice() const noexcept {
+    [[nodiscard]] constexpr std::optional<ShortFallbackChoice> finalize_choice() const noexcept {
         if (best_quiet_forcing_move.has_value() &&
             !best_is_safe_capture &&
             (!best_is_safe_equal_non_pawn_exchange ||
@@ -1280,7 +1280,7 @@ struct FallbackTieDecision {
 
 // Compute tie-break predicates before any quiet-forcing consequence update so
 // relative margins stay anchored to the candidate's base fallback score.
-[[nodiscard]] FallbackTieDecision evaluate_fallback_tie_rules(
+[[nodiscard]] constexpr FallbackTieDecision evaluate_fallback_tie_rules(
     const FallbackScanContext& ctx, const MoveMetadata& metadata,
     const FallbackCandidateTraits& traits, const int base_score,
     const FallbackSelectionState& state) noexcept {
@@ -1332,7 +1332,7 @@ struct FallbackTieDecision {
     };
 }
 
-void record_deferred_unsafe_candidate(
+constexpr void record_deferred_unsafe_candidate(
     const MoveMetadata& metadata, const int base_score,
     FallbackSelectionState& state) noexcept {
     const int unsafe_score = base_score -
