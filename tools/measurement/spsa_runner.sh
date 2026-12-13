@@ -87,6 +87,7 @@ import sys
 pathlib.Path(sys.argv[2]).write_text(
     json.dumps({"EvalFile": sys.argv[1]}) + "\n",
     encoding="utf-8",
+    newline="\n",
 )
 PY
     match_args+=(-KoiEvalFile "$eval_file" -OpponentOptionsJsonPath "$dir/opponent-options.json")
@@ -133,7 +134,7 @@ if count == 0:
 out_path = pathlib.Path(sys.argv[3])
 fd, tmp_name = tempfile.mkstemp(prefix=".score.", suffix=".tmp", dir=str(out_path.parent))
 try:
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(json.dumps({"score": total / count, "games": count}))
     os.replace(tmp_name, out_path)
 except BaseException:

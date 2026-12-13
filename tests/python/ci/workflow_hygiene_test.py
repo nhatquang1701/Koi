@@ -350,6 +350,32 @@ class WorkflowAndDocsHygieneTests(unittest.TestCase):
                                     kw,
                                     f"{rel}:{node.lineno}: text-mode NamedTemporaryFile() must specify newline='\\n' for cross-platform LF",
                                 )
+                        elif (
+                            rel.startswith("tools/")
+                            and isinstance(node.func, ast.Attribute)
+                            and node.func.attr == "fdopen"
+                        ):
+                            mode_node = kw.get("mode")
+                            if mode_node is None and len(node.args) >= 2:
+                                mode_node = node.args[1]
+                            mode = (
+                                mode_node.value
+                                if isinstance(mode_node, ast.Constant)
+                                and isinstance(mode_node.value, str)
+                                else "r"
+                            )
+                            if "b" not in mode:
+                                self.assertIn(
+                                    "encoding",
+                                    kw,
+                                    f"{rel}:{node.lineno}: text-mode os.fdopen({mode!r}) must specify encoding=",
+                                )
+                                if any(c in mode for c in ("w", "a", "x")):
+                                    self.assertIn(
+                                        "newline",
+                                        kw,
+                                        f"{rel}:{node.lineno}: text-mode writer os.fdopen({mode!r}) must specify newline='\\n' for cross-platform LF",
+                                    )
                         elif (isinstance(node.func, ast.Name) and node.func.id == "open") or (
                             isinstance(node.func, ast.Attribute) and node.func.attr == "open"
                         ):
