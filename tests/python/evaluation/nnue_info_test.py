@@ -373,6 +373,40 @@ class NnueInfoTest(unittest.TestCase):
             with self.assertRaises(self.info.NnueInfoError):
                 self.info.read_container(trunc_strings)
 
+    def test_reads_v5_v6_containers_and_human_readable_cli_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            for version, shifts in ((5, bytes([7, 12, 6, 0])), (6, bytes([7, 11, 6, 5]))):
+                path = root / f"v{version}.nnue"
+                path.write_bytes(
+                    _build_container(
+                        version,
+                        (36864, 128, 8, 16),
+                        shifts,
+                        b"halfka-king-bucket-v1+threat-pairs-v1",
+                        f"payload-v{version}".encode("ascii"),
+                    )
+                )
+                parsed = self.info.read_container(path)
+                self.assertEqual(parsed["version"], version)
+                self.assertEqual(parsed["input_units"], 36864)
+                self.assertEqual(parsed["l1"], 16)
+                self.assertEqual(parsed["hidden_shift"], shifts[0])
+                self.assertEqual(parsed["output_shift"], shifts[1])
+                self.assertEqual(parsed["l1_shift"], shifts[2])
+                self.assertEqual(parsed["l1_diff_shift"], shifts[3])
+                self.assertNotIn("perspective_mode", parsed)
+                self.assertTrue(parsed["checksum_valid"])
+
+            human_out = io.StringIO()
+            with contextlib.redirect_stdout(human_out):
+                rc = self.info.main([str(root / "v6.nnue")])
+            self.assertEqual(rc, 0)
+            text = human_out.getvalue()
+            self.assertIn("version: 6", text)
+            self.assertIn("l1_diff_shift: 5", text)
+            self.assertIn("checksum_valid: True", text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -380,6 +380,31 @@ class KoiDatasetTest(unittest.TestCase):
                     result = run_tool("encode", "--input", str(corpus), "--output", str(out), flag, "-1")
                     self.assertEqual(result.returncode, 2)
 
+    def test_info_reports_incomplete_checkpoint_and_rejects_missing_or_corrupt_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            corpus = directory / "labels.txt"
+            write_corpus(corpus, ROWS)
+            partial = directory / "partial.bin"
+            enc = run_tool("encode", "--input", str(corpus), "--output", str(partial), "--resume", "--limit", "1")
+            self.assertEqual(enc.returncode, 0, enc.stderr)
+
+            info_res = run_tool("info", "--input", str(partial))
+            self.assertEqual(info_res.returncode, 0, info_res.stderr)
+            info = json.loads(info_res.stdout)
+            self.assertEqual(info["records"], 0)
+            self.assertFalse(info["complete"])
+            state = json.loads(Path(str(partial) + ".state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["records"], 1)
+
+            bad_file = directory / "corrupt.bin"
+            bad_file.write_bytes(b"not-a-koi-dataset")
+            bad_res = run_tool("info", "--input", str(bad_file))
+            self.assertNotEqual(bad_res.returncode, 0)
+
+            missing_res = run_tool("info", "--input", str(directory / "missing.bin"))
+            self.assertNotEqual(missing_res.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

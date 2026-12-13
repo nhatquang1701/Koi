@@ -367,6 +367,46 @@ class VerifiedBookBuilderTest(unittest.TestCase):
             self.assertEqual(root_edges["e2e4"].count, 2)
             self.assertEqual(root_edges["d2d4"].count, 2)
 
+    def test_header_qualification_base_seconds_and_mate_info_parsing(self):
+        self.assertEqual(builder._parse_base_seconds(""), 0)
+        self.assertEqual(builder._parse_base_seconds("-"), 0)
+        self.assertEqual(builder._parse_base_seconds("bad"), 0)
+        self.assertEqual(builder._parse_base_seconds("300+2"), 300)
+        self.assertEqual(builder._parse_base_seconds("40/1800"), 1800)
+        self.assertEqual(builder._parse_base_seconds("40/1800+30"), 1800)
+
+        base_headers = {
+            "Result": "1-0",
+            "WhiteElo": "2200",
+            "BlackElo": "2100",
+            "TimeControl": "300+0",
+            "Variant": "Standard",
+        }
+        self.assertEqual(builder.qualify_headers(base_headers, 2000.0, 1800, 180), 2)
+        self.assertEqual(builder.qualify_headers({**base_headers, "Result": "1/2-1/2"}, 2000.0, 1800, 180), 1)
+        self.assertEqual(builder.qualify_headers({**base_headers, "Result": "0-1"}, 2000.0, 1800, 180), 0)
+        for bad_override in (
+            {"Result": "*"},
+            {"WhiteElo": "1750"},
+            {"WhiteElo": "1900", "BlackElo": "1950"},
+            {"WhiteElo": "?"},
+            {"TimeControl": "60+0"},
+            {"TimeControl": "-"},
+            {"Variant": "Chess960"},
+        ):
+            with self.subTest(bad_override=bad_override):
+                self.assertIsNone(builder.qualify_headers({**base_headers, **bad_override}, 2000.0, 1800, 180))
+
+        self.assertEqual(
+            builder._parse_scored_info("info depth 10 score mate 3 pv e2e4 e7e5"),
+            (9997, "e2e4", False),
+        )
+        self.assertEqual(
+            builder._parse_scored_info("info depth 10 score mate -2 lowerbound pv 0000"),
+            (-9998, None, True),
+        )
+        self.assertIsNone(builder._parse_scored_info("info depth 10 score cp notanint pv e2e4"))
+
 
 if __name__ == "__main__":
     unittest.main()
