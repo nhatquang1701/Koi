@@ -1698,18 +1698,26 @@ class CliSubcommandsTest(unittest.TestCase):
             )
 
             nested_csv = root / "nested" / "csv" / "out.csv"
-            csv_proc = subprocess.run(
-                [str(eval_features_exe), "--hce", "--output", str(nested_csv)],
-                input="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1\n",
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                timeout=15,
-                check=False,
-            )
-            self.assertEqual(csv_proc.returncode, 0, csv_proc.stderr)
-            self.assertTrue(nested_csv.is_file())
-            self.assertNotIn(b"\r\n", nested_csv.read_bytes())
+            for fen_line in (
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1\n",
+                "4k3/8/8/8/8/8/4Q3/4K3 w - - 0 1\n",
+            ):
+                csv_proc = subprocess.run(
+                    [str(eval_features_exe), "--hce", "--output", str(nested_csv)],
+                    input=fen_line,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=15,
+                    check=False,
+                )
+                self.assertEqual(csv_proc.returncode, 0, csv_proc.stderr)
+                self.assertTrue(nested_csv.is_file())
+                self.assertNotIn(b"\r\n", nested_csv.read_bytes())
+                self.assertEqual(
+                    [p.name for p in nested_csv.parent.iterdir() if ".tmp." in p.name], []
+                )
+            self.assertIn("4k3/8/8/8/8/8/4Q3/4K3 w - - 0 1", nested_csv.read_text(encoding="utf-8"))
 
             nested_profile = root / "nested" / "bench" / "profile.json"
             bench_proc = subprocess.run(
