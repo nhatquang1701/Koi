@@ -208,6 +208,9 @@ void write_iteration_entry_json(std::ostream& output,
 
 template <typename Item, typename Projection>
 [[nodiscard]] const Item& median_by(const std::span<const Item> items, Projection projection) {
+    if (items.empty()) {
+        throw std::invalid_argument("cannot compute median of empty benchmark sample set");
+    }
     std::vector<std::size_t> order(items.size());
     std::iota(order.begin(), order.end(), std::size_t{0});
     std::ranges::sort(order, [&](const std::size_t left, const std::size_t right) {
@@ -327,6 +330,9 @@ void write_iteration_profile_json(const std::string& path,
     output << ",\n  \"positions\": [\n";
     for (std::size_t position_index = 0; position_index < profiles.size(); ++position_index) {
         const PositionProfile& position = profiles[position_index];
+        if (position.runs.empty()) {
+            throw std::invalid_argument("iteration profile position has no recorded runs");
+        }
         const BenchmarkRun& run = position.runs.front();
         output << "    {\"id\": ";
         write_json_string(output, position.benchmark.name);

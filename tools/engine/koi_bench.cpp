@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -13,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -858,6 +860,91 @@ koi::EvaluatorSelection create_bench_evaluator(BenchmarkConfig& config) {
     return selection;
 }
 
+[[nodiscard]] bool paths_alias(const std::filesystem::path& left,
+                               const std::filesystem::path& right) {
+    std::error_code ec;
+    if (std::filesystem::exists(left, ec) && !ec &&
+        std::filesystem::exists(right, ec) && !ec) {
+        const bool same = std::filesystem::equivalent(left, right, ec);
+        if (!ec) {
+            return same;
+        }
+    }
+    ec.clear();
+    std::filesystem::path norm_left = std::filesystem::weakly_canonical(left, ec);
+    if (ec) {
+        ec.clear();
+        norm_left = std::filesystem::absolute(left, ec).lexically_normal();
+    }
+    ec.clear();
+    std::filesystem::path norm_right = std::filesystem::weakly_canonical(right, ec);
+    if (ec) {
+        ec.clear();
+        norm_right = std::filesystem::absolute(right, ec).lexically_normal();
+    }
+#ifdef _WIN32
+    return koi::detail::equals_ignore_case(
+        koi::detail::path_to_utf8(norm_left), koi::detail::path_to_utf8(norm_right));
+#else
+    return norm_left == norm_right;
+#endif
+}
+
+[[nodiscard]] bool validate_io_paths(const BenchmarkConfig& config, std::string& error) {
+    if (config.fen_file_path.has_value()) {
+        std::error_code ec;
+        const std::filesystem::path fen_path = koi::detail::path_from_utf8(*config.fen_file_path);
+        if (std::filesystem::is_directory(fen_path, ec) && !ec) {
+            error = "--fen-file must be a regular file, not a directory: " + *config.fen_file_path;
+            return false;
+        }
+    }
+    struct OutputSpec {
+        std::string_view flag;
+        const std::string* raw;
+        std::filesystem::path path;
+    };
+    std::vector<OutputSpec> outputs;
+    const auto add_output = [&](const std::string_view flag,
+                                const std::optional<std::string>& value) {
+        if (value.has_value()) {
+            outputs.push_back(OutputSpec{flag, &*value, koi::detail::path_from_utf8(*value)});
+        }
+    };
+    add_output("--profile-json", config.profile_json_path);
+    add_output("--iteration-profile-json", config.iteration_profile_json_path);
+    add_output("--report", config.report_json_path);
+
+    for (std::size_t i = 0; i < outputs.size(); ++i) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(outputs[i].path, ec) && !ec) {
+            error = std::string(outputs[i].flag) +
+                " must be a file path, not a directory: " + *outputs[i].raw;
+            return false;
+        }
+        if (config.fen_file_path.has_value() &&
+            paths_alias(outputs[i].path, koi::detail::path_from_utf8(*config.fen_file_path))) {
+            error = std::string(outputs[i].flag) +
+                " must not overwrite --fen-file in place: " + *outputs[i].raw;
+            return false;
+        }
+        if (config.nnue_path.has_value() &&
+            paths_alias(outputs[i].path, koi::detail::path_from_utf8(*config.nnue_path))) {
+            error = std::string(outputs[i].flag) +
+                " must not overwrite --nnue in place: " + *outputs[i].raw;
+            return false;
+        }
+        for (std::size_t j = i + 1; j < outputs.size(); ++j) {
+            if (paths_alias(outputs[i].path, outputs[j].path)) {
+                error = std::string(outputs[i].flag) + " and " + std::string(outputs[j].flag) +
+                    " must target distinct files: " + *outputs[i].raw;
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -887,6 +974,11 @@ int main(int argc, char** argv) {
     }
     if (config->hce && config->nnue_path.has_value()) {
         std::cerr << "koi-bench: --hce and --nnue are mutually exclusive\n";
+        return 2;
+    }
+    std::string io_error;
+    if (!validate_io_paths(*config, io_error)) {
+        std::cerr << "koi-bench: " << io_error << '\n';
         return 2;
     }
     config->evaluator = config->hce ? "hce" : "nnue";

@@ -141,6 +141,25 @@ $conflict = Invoke-Bench @('--hce', '--nnue', 'missing.nnue') 30000
 if ($conflict.ExitCode -eq 0) {
     throw 'koi-bench must reject --hce together with --nnue.'
 }
+$dirReport = Invoke-Bench @('--hce', '--depth', '1', '--limit', '1', '--report', $scratchDirectory) 30000
+if ($dirReport.ExitCode -ne 2 -or $dirReport.Stderr -notmatch 'not a directory') {
+    throw "koi-bench must reject directory --report before running (exit=$($dirReport.ExitCode) stderr=$($dirReport.Stderr))."
+}
+$collidingPath = Join-Path $scratchDirectory 'collide.json'
+$sameOutputs = Invoke-Bench @('--hce', '--depth', '1', '--limit', '1', '--profile-json', $collidingPath, '--report', $collidingPath) 30000
+if ($sameOutputs.ExitCode -ne 2 -or $sameOutputs.Stderr -notmatch 'distinct files') {
+    throw "koi-bench must reject colliding --profile-json/--report paths (exit=$($sameOutputs.ExitCode) stderr=$($sameOutputs.Stderr))."
+}
+$fenFixture = Join-Path $scratchDirectory 'input.fen'
+$fenText = "start | rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1`n"
+Set-Content -LiteralPath $fenFixture -Value $fenText -NoNewline -Encoding utf8
+$overwriteFen = Invoke-Bench @('--hce', '--depth', '1', '--fen-file', $fenFixture, '--report', $fenFixture) 30000
+if ($overwriteFen.ExitCode -ne 2 -or $overwriteFen.Stderr -notmatch 'overwrite --fen-file') {
+    throw "koi-bench must reject --report aliasing --fen-file (exit=$($overwriteFen.ExitCode) stderr=$($overwriteFen.Stderr))."
+}
+if ((Get-Content -LiteralPath $fenFixture -Raw) -cne $fenText) {
+    throw 'koi-bench modified --fen-file when rejecting in-place --report overwrite.'
+}
 } finally {
     if (Test-Path -LiteralPath $scratchDirectory) {
         Remove-Item -LiteralPath $scratchDirectory -Recurse -Force -ErrorAction SilentlyContinue
