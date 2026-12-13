@@ -344,10 +344,7 @@ struct SearchContext {
         // complete score set plus a PV whose first move belongs to that set
         // establishes coverage; callers may then apply the provenance rule
         // appropriate to publication versus strict root authority.
-        return std::any_of(
-            root_moves->begin(), root_moves->end(), [&pv](const MoveMetadata& metadata) {
-                return metadata.move == pv.moves[0];
-            });
+        return std::ranges::contains(*root_moves, pv.moves[0], &MoveMetadata::move);
     }
 
     [[nodiscard]] std::optional<RootMoveScore> best_completed_root_move(
@@ -359,10 +356,7 @@ struct SearchContext {
             if (root_moves == nullptr) {
                 return nullptr;
             }
-            const auto match = std::find_if(root_moves->begin(), root_moves->end(),
-                                            [move](const MoveMetadata& metadata) {
-                                                return metadata.move == move;
-                                            });
+            const auto match = std::ranges::find(*root_moves, move, &MoveMetadata::move);
             return match == root_moves->end() ? nullptr : &*match;
         };
         const auto is_losing_capture = [&metadata_for, &root](const Move move) {

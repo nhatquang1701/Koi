@@ -514,8 +514,8 @@ public:
         window_failed_high = job->window_failed_high.load(std::memory_order_relaxed);
         window_failed_low = false;
         if (!aborted && !window_failed_high && window_alpha > -kInfinity) {
-            const bool has_completed_score_above_alpha = std::any_of(
-                lines.begin(), lines.end(), [window_alpha](const RootLine& line) {
+            const bool has_completed_score_above_alpha = std::ranges::any_of(
+                lines, [window_alpha](const RootLine& line) {
                     return line.completed && line.score > window_alpha;
                 });
             // Match the serial and Lazy SMP drivers: any completed in-window

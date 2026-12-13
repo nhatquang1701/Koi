@@ -34,9 +34,7 @@ inline constexpr int kRootShallowConfirmationDepth = 2;
 
 [[nodiscard]] inline const MoveMetadata* find_legal_move(
     const MoveMetadataList& legal_moves, const Move move) noexcept {
-    const auto it = std::find_if(
-        legal_moves.begin(), legal_moves.end(),
-        [move](const MoveMetadata& metadata) { return metadata.move == move; });
+    const auto it = std::ranges::find(legal_moves, move, &MoveMetadata::move);
     return it != legal_moves.end() ? &*it : nullptr;
 }
 

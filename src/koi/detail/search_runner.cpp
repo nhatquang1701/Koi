@@ -121,8 +121,8 @@ struct ShortSearchBudgetPolicy {
         const PositionFeatures root_features = root.position_features();
         const MoveMetadataList& forcing_root_moves =
             unfiltered_legal_moves.has_value() ? *unfiltered_legal_moves : legal_moves;
-        policy.ultra_short_nonchecked_forcing_root = std::any_of(
-            forcing_root_moves.begin(), forcing_root_moves.end(),
+        policy.ultra_short_nonchecked_forcing_root = std::ranges::any_of(
+            forcing_root_moves,
             [&root_features](const MoveMetadata& metadata) {
                 return quiet_move_has_direct_forcing_target(root_features, metadata);
             });
@@ -386,8 +386,8 @@ struct RunnerContext {
     root.legal_moves_with_metadata(
         legal_moves, true, true, CheckFlagMode::quiet_moves_only);
     timing_context.legal_move_count = static_cast<std::uint32_t>(legal_moves.size());
-    timing_context.forcing_move_count = static_cast<std::uint32_t>(std::count_if(
-        legal_moves.begin(), legal_moves.end(), is_forcing_move));
+    timing_context.forcing_move_count = static_cast<std::uint32_t>(
+        std::ranges::count_if(legal_moves, is_forcing_move));
     timing_context.in_check = root.in_check();
     timing_context.game_phase = root.game_phase();
     timing_context.fullmove_number = root.fullmove_number();
@@ -1051,9 +1051,7 @@ void run_serial_driver(RunnerContext& ctx) {
 
 [[nodiscard]] RootScheduleRecord* find_schedule_record(
     std::vector<RootScheduleRecord>& schedule, const Move move) noexcept {
-    const auto it = std::find_if(
-        schedule.begin(), schedule.end(),
-        [move](const RootScheduleRecord& candidate) { return candidate.move == move; });
+    const auto it = std::ranges::find(schedule, move, &RootScheduleRecord::move);
     return it == schedule.end() ? nullptr : &*it;
 }
 
@@ -1159,8 +1157,8 @@ void schedule_parallel_root_moves(
         for (std::size_t index = 0; index < parallel_moves.size(); ++index) {
             schedule_indices[index] = index;
         }
-        std::stable_sort(
-            schedule_indices.begin(), schedule_indices.end(),
+        std::ranges::stable_sort(
+            schedule_indices,
             [&parallel_moves, &tt_move, &move_records](
                 const std::size_t left, const std::size_t right) {
                 const bool left_tt =
@@ -1242,8 +1240,8 @@ void apply_parallel_abort_fallback(
         RootCoordinator::rank(lines);
     const auto safe_partial = used_short_fallback ?
         partial_ranked_indices.end() :
-        std::find_if(
-            partial_ranked_indices.begin(), partial_ranked_indices.end(),
+        std::ranges::find_if(
+            partial_ranked_indices,
             [&lines, &parallel_moves, &ctx](const std::size_t index) {
                 return index < parallel_moves.size() && lines[index].exact &&
                     !root_move_exposes_immediate_check(ctx.root, parallel_moves[index]) &&

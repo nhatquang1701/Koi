@@ -177,10 +177,7 @@ KOI_CTX_NOINLINE void SearchContext::reinforce_tt_lower_quiet(
     MoveMetadata quiet_metadata{};
     const MoveMetadata* target = nullptr;
     if (moves != nullptr) {
-        const auto tt_metadata = std::find_if(
-            moves->begin(), moves->end(), [tt_best_move](const MoveMetadata& metadata) {
-                return metadata.move == tt_best_move;
-            });
+        const auto tt_metadata = std::ranges::find(*moves, tt_best_move, &MoveMetadata::move);
         if (tt_metadata != moves->end() && !tt_metadata->is_capture() &&
             tt_metadata->move.promotion() == Promotion::none) {
             target = &*tt_metadata;
@@ -1367,8 +1364,8 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                 if (checked) {
                     tactical_position_value = true;
                 } else if (moves_generated) {
-                    tactical_position_value = std::any_of(
-                        moves_ptr->begin(), moves_ptr->end(),
+                    tactical_position_value = std::ranges::any_of(
+                        *moves_ptr,
                         [](const MoveMetadata& metadata) {
                             return metadata.is_capture() || metadata.gives_check ||
                                 metadata.move.promotion() != Promotion::none;
@@ -1458,9 +1455,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             }
         }
         if (ply == 0 && !excluded_search && root_move_hint.has_value() &&
-            std::find_if(moves_ptr->begin(), moves_ptr->end(), [this](const MoveMetadata& metadata) {
-                return metadata.move == *root_move_hint;
-            }) != moves_ptr->end()) {
+            std::ranges::contains(*moves_ptr, *root_move_hint, &MoveMetadata::move)) {
             tt_move = root_move_hint;
         }
         // The child uses this to tell whether the first searched move here was
@@ -2579,10 +2574,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                     fallback = &root_move_scores[index];
                 }
             }
-            const auto metadata = std::find_if(
-                moves_ptr->begin(), moves_ptr->end(), [&fallback](const MoveMetadata& candidate) {
-                    return candidate.move == fallback->move;
-                });
+            const auto metadata = std::ranges::find(*moves_ptr, fallback->move, &MoveMetadata::move);
             if (metadata != moves_ptr->end()) {
                 best_move = fallback->move;
                 best_metadata = *metadata;

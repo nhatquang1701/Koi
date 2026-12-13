@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <span>
 #include <utility>
 
 #include "koi/detail/no_init_array.hpp"
@@ -295,11 +296,11 @@ void SearchMoveOrdering::order_with_priority(const GameState& state,
             scored_metadata, score, move_tie_break_key(metadata.move)};
     }
 
-    std::sort(scored_moves, scored_moves + moves.size(),
-              [](const ScoredMove& lhs, const ScoredMove& rhs) {
-                  return lhs.priority != rhs.priority ? lhs.priority > rhs.priority :
-                      lhs.tie_break < rhs.tie_break;
-              });
+    std::ranges::sort(std::span{scored_moves, moves.size()},
+                      [](const ScoredMove& lhs, const ScoredMove& rhs) {
+                          return lhs.priority != rhs.priority ? lhs.priority > rhs.priority :
+                              lhs.tie_break < rhs.tie_break;
+                      });
 
     for (std::size_t index = 0; index < moves.size(); ++index) {
         moves[index] = scored_moves[index].metadata;
@@ -370,11 +371,11 @@ void SearchMoveOrdering::order_tactical(
         scored_moves[index] = ScoredMove{
             scored_metadata, score, move_tie_break_key(metadata.move)};
     }
-    std::sort(scored_moves.data(), scored_moves.data() + moves.size(),
-              [](const ScoredMove& lhs, const ScoredMove& rhs) {
-                  return lhs.priority != rhs.priority ? lhs.priority > rhs.priority :
-                      lhs.tie_break < rhs.tie_break;
-              });
+    std::ranges::sort(std::span{scored_moves.data(), moves.size()},
+                      [](const ScoredMove& lhs, const ScoredMove& rhs) {
+                          return lhs.priority != rhs.priority ? lhs.priority > rhs.priority :
+                              lhs.tie_break < rhs.tie_break;
+                      });
     for (std::size_t index = 0; index < moves.size(); ++index) {
         moves[index] = scored_moves[index].metadata;
     }
@@ -766,10 +767,10 @@ void SearchMovePicker::sort_stage_tail(const std::size_t rank) noexcept {
             staged_[j] = value;
         }
     } else {
-        std::sort(staged_.begin() + cursor, staged_.begin() + end,
-                  [](const Candidate lhs, const Candidate rhs) {
-                      return lhs < rhs;
-                  });
+        std::ranges::sort(std::span{staged_}.subspan(cursor, remaining),
+                          [](const Candidate lhs, const Candidate rhs) {
+                              return lhs < rhs;
+                          });
     }
 }
 

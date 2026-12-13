@@ -40,9 +40,7 @@ constexpr std::size_t kMaximumEmergencyRootEvasionReplies = 6;
 
 [[nodiscard]] const MoveMetadata* find_move_metadata(
     const MoveMetadataList& legal_moves, const Move target) noexcept {
-    const auto it = std::find_if(
-        legal_moves.begin(), legal_moves.end(),
-        [target](const MoveMetadata& move) { return move.move == target; });
+    const auto it = std::ranges::find(legal_moves, target, &MoveMetadata::move);
     return it != legal_moves.end() ? &*it : nullptr;
 }
 
@@ -673,8 +671,8 @@ int apply_overdue_major_capture_reply(
     int evasion_score) {
     MoveMetadataList replies;
     after_evasion.legal_moves_with_metadata(replies, false, false);
-    const auto major_capture = std::find_if(
-        replies.begin(), replies.end(), [](const MoveMetadata& move) {
+    const auto major_capture = std::ranges::find_if(
+        replies, [](const MoveMetadata& move) {
             return move.is_capture() &&
                 (move.captured_piece == PieceType::queen ||
                  move.captured_piece == PieceType::rook);
@@ -1173,20 +1171,20 @@ void scan_deep_fallback_consequences(
             &move);
     };
     const auto has_check_from_source = [&](const Square from) noexcept {
-        return std::any_of(selected_replies.begin(),
-                           selected_replies.begin() + selected_count,
-                           [from](const MoveMetadata* prior) noexcept {
-                               return prior != nullptr && prior->gives_check &&
-                                   prior->move.from() == from;
-                           });
+        return std::ranges::any_of(
+            std::span{selected_replies}.first(selected_count),
+            [from](const MoveMetadata* prior) noexcept {
+                return prior != nullptr && prior->gives_check &&
+                    prior->move.from() == from;
+            });
     };
     const auto append_reply = [&](const auto& predicate,
                                   const bool prefer_distinct_source = false) {
         if (selected_count >= selected_replies.size()) {
             return;
         }
-        auto selected = std::find_if(
-            opponent_moves.begin(), opponent_moves.end(),
+        auto selected = std::ranges::find_if(
+            opponent_moves,
             [&](const MoveMetadata& move) {
                 if (already_selected(move)) {
                     return false;
@@ -1199,8 +1197,8 @@ void scan_deep_fallback_consequences(
         if (selected == opponent_moves.end() && prefer_distinct_source) {
             // If all checks come from one source, retain the bounded probe
             // rather than dropping it.
-            selected = std::find_if(
-                opponent_moves.begin(), opponent_moves.end(),
+            selected = std::ranges::find_if(
+                opponent_moves,
                 [&](const MoveMetadata& move) {
                     return !already_selected(move) && predicate(move);
                 });

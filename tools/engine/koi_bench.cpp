@@ -601,8 +601,7 @@ BenchmarkRun run_position(const BenchPosition& benchmark, const BenchmarkConfig&
              // later line for the same depth carries the next iteration's
              // wall time and node totals, not this depth's.  Picking the
              // first line keeps every sweep sample a completed iteration.
-             const auto existing = std::find_if(samples.begin(), samples.end(),
-                 [&sample](const DepthSample& candidate) { return candidate.depth == sample.depth; });
+             const auto existing = std::ranges::find(samples, sample.depth, &DepthSample::depth);
              if (existing == samples.end()) {
                  samples.push_back(std::move(sample));
              }
@@ -629,8 +628,7 @@ BenchmarkRun run_position(const BenchPosition& benchmark, const BenchmarkConfig&
     if (!sweep ||
         (completed.depth >= config.depth_sweep->first &&
          completed.depth <= config.depth_sweep->second)) {
-        const auto existing = std::find_if(samples.begin(), samples.end(),
-            [&completed](const DepthSample& candidate) { return candidate.depth == completed.depth; });
+        const auto existing = std::ranges::find(samples, completed.depth, &DepthSample::depth);
         if (existing == samples.end()) {
             samples.push_back(completed);
         } else {
@@ -755,7 +753,7 @@ void print_position_run(
         if (!record) {
             continue;
         }
-        auto existing = std::find_if(collected.begin(), collected.end(),
+        auto existing = std::ranges::find_if(collected,
             [&benchmark](const PositionProfile& profile) {
                 return profile.benchmark.name == benchmark.name &&
                     profile.measured_depth == benchmark.depth;
@@ -773,7 +771,7 @@ void print_position_run(
 void merge_repeat_profiles(std::vector<PositionProfile>& destination,
                            const std::vector<PositionProfile>& pass_profiles) {
     for (const PositionProfile& profile : pass_profiles) {
-        auto existing = std::find_if(destination.begin(), destination.end(),
+        auto existing = std::ranges::find_if(destination,
             [&profile](const PositionProfile& candidate) {
                 return candidate.benchmark.name == profile.benchmark.name &&
                     candidate.measured_depth == profile.measured_depth;

@@ -75,8 +75,8 @@ struct ShallowRootCandidate {
 [[nodiscard]] bool has_mixed_forcing_root_alternative(
     const SerialRootConfirmationState& state, const MoveMetadata& incumbent,
     const bool incumbent_forcing) noexcept {
-    return std::any_of(
-        state.root_score_snapshot.begin(), state.root_score_snapshot.end(),
+    return std::ranges::any_of(
+        state.root_score_snapshot,
         [&state, &incumbent, incumbent_forcing](
             const SearchContext::RootMoveScore& root_score) {
             if (root_score.move == *state.result.best_move) {
@@ -120,8 +120,8 @@ struct ShallowRootCandidate {
         }
         alternatives.push_back(ShallowRootCandidate{*metadata, root_score.score, forcing});
     }
-    std::stable_sort(
-        alternatives.begin(), alternatives.end(),
+    std::ranges::stable_sort(
+        alternatives,
         [](const ShallowRootCandidate& left, const ShallowRootCandidate& right) {
             if (left.forcing != right.forcing) {
                 return left.forcing;
@@ -533,8 +533,8 @@ void confirm_shallow_quiet_check_root(SerialRootConfirmationState& state) {
         }
         alternatives.emplace_back(root_score.score, *metadata);
     }
-    std::stable_sort(
-        alternatives.begin(), alternatives.end(),
+    std::ranges::stable_sort(
+        alternatives,
         [](const auto& left, const auto& right) {
             if (left.first != right.first) {
                 return left.first > right.first;
@@ -617,8 +617,8 @@ void confirm_shallow_quiet_check_root(SerialRootConfirmationState& state) {
             candidates.emplace_back(root_score.score, *metadata);
         }
     }
-    std::stable_sort(
-        candidates.begin(), candidates.end(),
+    std::ranges::stable_sort(
+        candidates,
         [](const auto& left, const auto& right) { return left.first > right.first; });
     if (candidates.size() > kMaximumRootKingSafetyCandidates) {
         candidates.resize(kMaximumRootKingSafetyCandidates);
