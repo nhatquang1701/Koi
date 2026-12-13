@@ -706,6 +706,60 @@ class ReleaseCandidateGamesTest(unittest.TestCase):
         )
         self.assertTrue(any("must not claim an evalfile sha-256" in err.lower() for err in errors), errors)
 
+    def test_rejects_directory_inputs_and_nonpositive_cli_bounds(self):
+        subdir = self.directory / "subdir"
+        subdir.mkdir()
+
+        dir_errors = validate_match_artifacts(
+            subdir,
+            subdir,
+            subdir,
+            expected_games=1,
+            expected_color="white",
+            expected_time_control="1+0",
+            expected_threads=1,
+            expected_max_moves=60,
+            expected_opening_count=1,
+        )
+        self.assertTrue(any("stability report must be a regular file" in err for err in dir_errors), dir_errors)
+        self.assertTrue(any("opening file must be a regular file" in err for err in dir_errors), dir_errors)
+        self.assertTrue(any("PGN must be a regular file" in err for err in dir_errors), dir_errors)
+
+        self.write_uci_match()
+        uci_dir_errors = validate_match_artifacts(
+            subdir,
+            self.report,
+            self.openings,
+            expected_games=1,
+            expected_color="white",
+            expected_time_control="1+0",
+            expected_threads=1,
+            expected_max_moves=1,
+            expected_opening_count=0,
+        )
+        self.assertTrue(any("PGN must be a regular file" in err for err in uci_dir_errors), uci_dir_errors)
+
+        base_cli = [
+            "--pgn", str(self.pgn), "--report", str(self.report),
+            "--openings", str(self.openings), "--expected-games", "1",
+            "--expected-color", "white", "--expected-time-control", "1+0",
+            "--expected-threads", "1", "--expected-max-moves", "1",
+            "--expected-opening-count", "0",
+        ]
+        for flag, bad_value in (
+            ("--expected-games", "0"),
+            ("--expected-threads", "0"),
+            ("--expected-max-moves", "0"),
+            ("--expected-opening-count", "-1"),
+            ("--expected-time-control", "   "),
+        ):
+            with self.subTest(flag=flag, bad_value=bad_value):
+                argv = list(base_cli)
+                argv[argv.index(flag) + 1] = bad_value
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
+                    main(argv)
+                self.assertEqual(ctx.exception.code, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

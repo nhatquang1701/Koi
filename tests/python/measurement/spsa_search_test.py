@@ -355,6 +355,65 @@ class DryRunTest(unittest.TestCase):
             self.assertEqual(rc_theta, 1)
             self.assertIn("must be an integer", theta_err.getvalue())
 
+    def test_run_and_stage_final_guard_existing_file_or_dir_paths_and_shell_scripts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            existing_file = tmp / "existing-file"
+            existing_file.write_text("occupied", encoding="utf-8")
+            existing_dir = tmp / "existing-dir"
+            existing_dir.mkdir()
+
+            with self.assertRaises(spsa_search.TuningError) as staging_err:
+                spsa_search.run(
+                    root=ROOT,
+                    parameters=list(spsa_search.DEFAULT_PARAMETERS[:1]),
+                    staging_root=existing_file,
+                    runner="",
+                    iterations=1,
+                    games=2,
+                    seed=1,
+                    a0=2.0,
+                    alpha=0.602,
+                    a_bar=10.0,
+                    report_path=tmp / "report.json",
+                    dry_run=True,
+                )
+            self.assertIn("regular file", str(staging_err.exception))
+
+            with self.assertRaises(spsa_search.TuningError) as report_err:
+                spsa_search.run(
+                    root=ROOT,
+                    parameters=list(spsa_search.DEFAULT_PARAMETERS[:1]),
+                    staging_root=tmp / "staging",
+                    runner="",
+                    iterations=1,
+                    games=2,
+                    seed=1,
+                    a0=2.0,
+                    alpha=0.602,
+                    a_bar=10.0,
+                    report_path=existing_dir,
+                    dry_run=True,
+                )
+            self.assertIn("existing directory", str(report_err.exception))
+
+            with self.assertRaises(spsa_search.TuningError) as final_err:
+                spsa_search.stage_final(
+                    ROOT,
+                    list(spsa_search.DEFAULT_PARAMETERS[:1]),
+                    {"final": {"razor_margin_per_depth_squared": 120}},
+                    existing_file,
+                )
+            self.assertIn("regular file", str(final_err.exception))
+
+        # Shell helper scripts must retain LF endings, bash shebang, and strict mode.
+        for rel_script in ("tools/measurement/spsa_runner.sh", "tools/build/launch_gate_macos.sh"):
+            script_path = ROOT / rel_script
+            raw = script_path.read_bytes()
+            self.assertTrue(raw.startswith(b"#!/usr/bin/env bash\n"), rel_script)
+            self.assertNotIn(b"\r\n", raw, f"{rel_script} must use LF line endings")
+            self.assertIn("set -euo pipefail", raw.decode("utf-8"))
+
 
 class EtaSupportTest(unittest.TestCase):
     def test_duration_and_linear_eta_formatting(self):

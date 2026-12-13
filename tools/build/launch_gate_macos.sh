@@ -43,11 +43,17 @@ if ! command -v caffeinate >/dev/null 2>&1; then
     exit 2
 fi
 
+if [[ ! -f "$gate_script" ]]; then
+    echo "error: speed gate script is missing: $gate_script" >&2
+    exit 2
+fi
+
 output_dir=""
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
-    case "${args[$i]}" in
-        -OutputDirectory | -outputdirectory)
+    arg_lower="$(printf '%s' "${args[$i]}" | tr '[:upper:]' '[:lower:]')"
+    case "$arg_lower" in
+        -outputdirectory)
             output_dir="${args[$((i + 1))]:-}"
             ;;
     esac
@@ -58,6 +64,10 @@ if [[ -z "$output_dir" ]]; then
 fi
 if [[ "$output_dir" != /* ]]; then
     output_dir="$repo_root/$output_dir"
+fi
+if [[ -e "$output_dir" && ! -d "$output_dir" ]]; then
+    echo "error: -OutputDirectory points to an existing regular file: $output_dir" >&2
+    exit 2
 fi
 mkdir -p "$output_dir"
 

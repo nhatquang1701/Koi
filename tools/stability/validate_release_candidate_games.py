@@ -50,6 +50,9 @@ def _opening_fens(openings: dict[str, tuple[str, ...]]) -> dict[str, str]:
 
 def _read_openings(path: pathlib.Path, errors: list[str]) -> dict[str, tuple[str, ...]]:
     openings: dict[str, tuple[str, ...]] = {}
+    if path.is_dir():
+        errors.append(f"opening file must be a regular file, not a directory: {path}")
+        return openings
     try:
         lines = path.read_text(encoding="utf-8-sig").splitlines()
     except OSError as error:
@@ -91,6 +94,9 @@ def _read_openings(path: pathlib.Path, errors: list[str]) -> dict[str, tuple[str
 
 
 def _load_json(path: pathlib.Path, description: str, errors: list[str]):
+    if path.is_dir():
+        errors.append(f"{description} must be a regular file, not a directory: {path}")
+        return None
     try:
         return json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as error:
@@ -100,6 +106,9 @@ def _load_json(path: pathlib.Path, description: str, errors: list[str]):
 
 def _pgn_games(path: pathlib.Path, errors: list[str]):
     games = []
+    if path.is_dir():
+        errors.append(f"PGN must be a regular file, not a directory: {path}")
+        return games
     try:
         with path.open("r", encoding="utf-8-sig") as stream:
             while game := chess.pgn.read_game(stream):
@@ -110,6 +119,9 @@ def _pgn_games(path: pathlib.Path, errors: list[str]):
 
 
 def _uci_pgn_games(path: pathlib.Path, errors: list[str]):
+    if path.is_dir():
+        errors.append(f"PGN must be a regular file, not a directory: {path}")
+        return []
     try:
         text = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError) as error:
@@ -778,6 +790,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.expected_games < 1:
+        parser.error("--expected-games must be a positive integer")
+    if args.expected_threads < 1:
+        parser.error("--expected-threads must be a positive integer")
+    if args.expected_max_moves < 1:
+        parser.error("--expected-max-moves must be a positive integer")
+    if args.expected_opening_count < 0:
+        parser.error("--expected-opening-count must be non-negative")
+    if not args.expected_time_control.strip():
+        parser.error("--expected-time-control must not be empty")
     if args.expected_evalfile_sha256 is not None and not SHA256_HEX.fullmatch(args.expected_evalfile_sha256):
         parser.error("--expected-evalfile-sha256 must contain 64 hexadecimal characters")
     if args.expected_evaluator_mode in NNUE_EVALUATOR_MODES and args.expected_evalfile_sha256 is None:

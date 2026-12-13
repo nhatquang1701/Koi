@@ -29,11 +29,13 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import pathlib
 import random
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import asdict, dataclass
 
@@ -366,6 +368,24 @@ def _evaluate_variant(
     return score
 
 
+def _atomic_write_text(path: pathlib.Path, content: str) -> None:
+    if path.is_dir():
+        raise TuningError(f"output path points to an existing directory: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = pathlib.Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def _write_report(
     report_path: pathlib.Path,
     parameters: list[Parameter],
@@ -378,8 +398,7 @@ def _write_report(
         "iterations": history,
         "final": dict(values),
     }
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    _atomic_write_text(report_path, json.dumps(report, indent=2))
     return report
 
 
@@ -398,6 +417,10 @@ def run(
     dry_run: bool,
 ) -> dict[str, object]:
     _validate_run_options(iterations, games, a0, alpha, a_bar)
+    if staging_root.exists() and not staging_root.is_dir():
+        raise TuningError(f"staging root points to an existing regular file: {staging_root}")
+    if report_path.is_dir():
+        raise TuningError(f"report path points to an existing directory: {report_path}")
     rng = random.Random(seed)
     values = {parameter.name: parameter.value for parameter in parameters}
     history: list[dict[str, object]] = []
@@ -451,6 +474,8 @@ def run(
 def stage_final(root: pathlib.Path, parameters: list[Parameter],
                 report: dict[str, object], out_dir: pathlib.Path) -> pathlib.Path:
     """Stage the report's final theta as a buildable candidate tree."""
+    if out_dir.exists() and not out_dir.is_dir():
+        raise TuningError(f"output directory points to an existing regular file: {out_dir}")
     values = report.get("final")
     if not isinstance(values, dict):
         raise TuningError("report has no final theta to stage")
@@ -500,10 +525,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if arguments.emit_default_manifest:
         try:
-            arguments.emit_default_manifest.parent.mkdir(parents=True, exist_ok=True)
-            arguments.emit_default_manifest.write_text(
-                json.dumps(default_manifest(), indent=2), encoding="utf-8")
-        except OSError as error:
+            _atomic_write_text(
+                arguments.emit_default_manifest,
+                json.dumps(default_manifest(), indent=2),
+            )
+        except (OSError, TuningError) as error:
             print(f"spsa emit-default-manifest failed: {error}", file=sys.stderr)
             return 1
         print(f"wrote {arguments.emit_default_manifest}")
