@@ -1,5 +1,4 @@
 module;
-#include <array>
 #include <cstdint>
 
 export module koi:types;
@@ -34,6 +33,10 @@ struct SearchOptionsContract {
     bool show_wdl = false;
     std::uint32_t move_overhead_ms = 30;
     std::uint32_t slow_mover_percent = 100;
+    bool dynamic_move_overhead = false;
+    std::int32_t contempt_cp = 0;
+    std::uint32_t random_seed = 0;
+    std::uint8_t syzygy_interior_depth = 0;
 };
 
 struct SearchLimitsContract {

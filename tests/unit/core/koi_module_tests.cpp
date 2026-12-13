@@ -30,6 +30,14 @@ void test_module_contracts() {
                 "module move_overhead_ms default drifted");
         require(contract.slow_mover_percent == native.slow_mover_percent,
                 "module slow_mover_percent default drifted");
+        require(contract.dynamic_move_overhead == native.dynamic_move_overhead,
+                "module dynamic_move_overhead default drifted");
+        require(contract.contempt_cp == native.contempt_cp,
+                "module contempt_cp default drifted");
+        require(contract.random_seed == native.random_seed,
+                "module random_seed default drifted");
+        require(contract.syzygy_interior_depth == native.syzygy_interior_depth,
+                "module syzygy_interior_depth default drifted");
         require(koi::module_api::PackedMove::kNoMove == koi::Move::no_move().raw(),
                 "module PackedMove::kNoMove sentinel drifted from koi::Move::no_move()");
         const koi::module_api::PackedMove empty_move{};
@@ -39,6 +47,25 @@ void test_module_contracts() {
     }
     require(koi::module_api::architecture_version == 1,
             "module architecture version must be stable");
+    require(koi::module_api::types_boundary_version == 1 &&
+                koi::module_api::position_boundary_version == 1 &&
+                koi::module_api::evaluation_boundary_version == 1 &&
+                koi::module_api::tablebase_boundary_version == 2 &&
+                koi::module_api::search_boundary_version == 1 &&
+                koi::module_api::runtime_boundary_version == 1,
+            "all partition boundary versions must remain stable");
+    const koi::module_api::TablebaseContract tb{};
+    require(tb.probe_limit == 7 && tb.probe_depth == 1 && tb.interior_depth == 0 &&
+                !tb.enabled && tb.fifty_move_rule,
+            "tablebase contract defaults must stay aligned with Syzygy policy");
+    const koi::module_api::EvaluationContract eval_contract{};
+    require(eval_contract.score_cp == 0 && !eval_contract.insufficient_material,
+            "evaluation contract must default-initialize cleanly");
+    const koi::module_api::UciRuntimeContract runtime_contract{};
+    require(runtime_contract.protocol_clean && runtime_contract.single_completion &&
+                runtime_contract.supports_ponder && runtime_contract.supports_multi_pv &&
+                runtime_contract.diagnostics_are_out_of_band,
+            "runtime contract invariants must hold");
     koi::module_api::PositionContract position{};
     position.zobrist_key = 0x1234;
     position.piece_count = 32;
