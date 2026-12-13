@@ -5,7 +5,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
+#include <numeric>
 #include <ostream>
 #include <stdexcept>
 #include <string>
@@ -13,6 +15,7 @@
 #include <system_error>
 #include <vector>
 
+#include "koi/detail/path_utf8.hpp"
 #include "koi/detail/uci_support.hpp"
 
 #ifndef KOI_ENGINE_BUILD_VERSION
@@ -203,6 +206,16 @@ void write_iteration_entry_json(std::ostream& output,
     output << "]}";
 }
 
+template <typename Item, typename Projection>
+[[nodiscard]] const Item& median_by(const std::vector<Item>& items, Projection projection) {
+    std::vector<std::size_t> order(items.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    std::ranges::sort(order, [&](const std::size_t left, const std::size_t right) {
+        return projection(items[left]) < projection(items[right]);
+    });
+    return items[order[order.size() / 2]];
+}
+
 } // namespace
 
 std::string suite_name(const BenchmarkConfig& config) {
@@ -213,34 +226,36 @@ std::string suite_name(const BenchmarkConfig& config) {
 }
 
 std::uint64_t compute_nps(const std::uint64_t visited, const std::uint64_t elapsed_ms) noexcept {
-    return elapsed_ms > 0 ? visited * 1000 / elapsed_ms : visited;
+    if (elapsed_ms == 0) {
+        return visited;
+    }
+    const std::uint64_t q = visited / elapsed_ms;
+    const std::uint64_t r = visited % elapsed_ms;
+    if (q > std::numeric_limits<std::uint64_t>::max() / 1000ULL) {
+        return std::numeric_limits<std::uint64_t>::max();
+    }
+    const std::uint64_t hi = q * 1000ULL;
+    const std::uint64_t lo =
+        r <= std::numeric_limits<std::uint64_t>::max() / 1000ULL
+            ? (r * 1000ULL) / elapsed_ms
+            : static_cast<std::uint64_t>((static_cast<double>(r) * 1000.0) /
+                                         static_cast<double>(elapsed_ms));
+    return hi > std::numeric_limits<std::uint64_t>::max() - lo
+        ? std::numeric_limits<std::uint64_t>::max()
+        : hi + lo;
 }
 
 const BenchmarkRun& median_run(const std::vector<BenchmarkRun>& runs) {
-    std::vector<std::size_t> order(runs.size());
-    for (std::size_t index = 0; index < runs.size(); ++index) {
-        order[index] = index;
-    }
-    std::ranges::sort(order, [&runs](std::size_t left, std::size_t right) {
-        return runs[left].wall_time < runs[right].wall_time;
-    });
-    return runs[order[order.size() / 2]];
+    return median_by(runs, [](const BenchmarkRun& run) { return run.wall_time; });
 }
 
 DepthSample median_sample(const std::vector<DepthSample>& samples) {
-    std::vector<std::size_t> order(samples.size());
-    for (std::size_t index = 0; index < samples.size(); ++index) {
-        order[index] = index;
-    }
-    std::ranges::sort(order, [&samples](std::size_t left, std::size_t right) {
-        return samples[left].elapsed_ms < samples[right].elapsed_ms;
-    });
-    return samples[order[order.size() / 2]];
+    return median_by(samples, [](const DepthSample& sample) { return sample.elapsed_ms; });
 }
 
 void write_profile_json(const std::string& path, const BenchmarkConfig& config,
                         const std::vector<PositionProfile>& profiles) {
-    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    std::ofstream output(koi::detail::path_from_utf8(path), std::ios::binary | std::ios::trunc);
     if (!output) {
         throw std::runtime_error("unable to write benchmark profile JSON");
     }
@@ -266,7 +281,8 @@ void write_profile_json(const std::string& path, const BenchmarkConfig& config,
     }
     if (config.nnue_path) {
         std::error_code file_error;
-        const auto network_bytes = std::filesystem::file_size(*config.nnue_path, file_error);
+        const auto network_bytes =
+            std::filesystem::file_size(koi::detail::path_from_utf8(*config.nnue_path), file_error);
         output << "  \"nnue\": {\"path\": ";
         write_json_string(output, *config.nnue_path);
         output << ", \"bytes\": " << (file_error ? 0 : network_bytes)
@@ -291,7 +307,7 @@ void write_profile_json(const std::string& path, const BenchmarkConfig& config,
 void write_iteration_profile_json(const std::string& path,
                                   const BenchmarkConfig& config,
                                   const std::vector<PositionProfile>& profiles) {
-    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    std::ofstream output(koi::detail::path_from_utf8(path), std::ios::binary | std::ios::trunc);
     if (!output) {
         throw std::runtime_error("unable to write iteration profile JSON");
     }
@@ -350,8 +366,9 @@ void write_speed_json(const std::string& path, const BenchmarkConfig& config,
                 grouped[sample.depth].push_back(sample);
             }
         }
-        for (const auto& entry : grouped) {
-            rows.push_back(ReportRow{&profile.benchmark, median_sample(entry.second)});
+        for (const auto& [depth, depth_samples] : grouped) {
+            (void)depth;
+            rows.push_back(ReportRow{&profile.benchmark, median_sample(depth_samples)});
         }
     }
 
@@ -364,7 +381,7 @@ void write_speed_json(const std::string& path, const BenchmarkConfig& config,
         total_elapsed += row.sample.elapsed_ms;
     }
 
-    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    std::ofstream output(koi::detail::path_from_utf8(path), std::ios::binary | std::ios::trunc);
     if (!output) {
         throw std::runtime_error("unable to write speed report JSON");
     }

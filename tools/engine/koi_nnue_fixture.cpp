@@ -134,7 +134,7 @@ std::optional<Arguments> parse_arguments(int argc, char** argv, std::string& err
                 "' (expected v4, v5, v9, v10, v11, v12, v13, or v14)";
         return std::nullopt;
     }
-    return Arguments{arch, std::filesystem::path(*output_text)};
+    return Arguments{arch, koi::detail::path_from_utf8(*output_text)};
 }
 
 } // namespace

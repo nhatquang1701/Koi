@@ -20,6 +20,7 @@
 
 #include "koi/classical_evaluator.hpp"
 #include "koi/detail/cli_flag.hpp"
+#include "koi/detail/path_utf8.hpp"
 #include "koi/detail/uci_support.hpp"
 #include "koi/game_state.hpp"
 #include "koi/nnue.hpp"
@@ -500,7 +501,7 @@ void apply_epd_operations(
 }
 
 std::vector<BenchPosition> load_fen_positions(const std::string& path) {
-    std::ifstream input(path, std::ios::binary);
+    std::ifstream input(koi::detail::path_from_utf8(path), std::ios::binary);
     if (!input) {
         throw std::runtime_error("unable to open FEN file: " + path);
     }
@@ -795,8 +796,9 @@ void print_repeat_median_summary(const std::vector<PositionProfile>& profile_run
                     grouped[sample.depth].push_back(sample);
                 }
             }
-            for (const auto& entry : grouped) {
-                const DepthSample& sample = median_sample(entry.second);
+            for (const auto& [depth, depth_samples] : grouped) {
+                (void)depth;
+                const DepthSample& sample = median_sample(depth_samples);
                 std::cout << "position " << profile.benchmark.name
                           << " depth " << static_cast<unsigned>(sample.depth)
                           << " nodes " << sample.nodes
@@ -845,7 +847,7 @@ koi::EvaluatorSelection create_bench_evaluator(BenchmarkConfig& config) {
         selection.evaluator = std::make_shared<koi::ClassicalEvaluator>();
         config.nnue_active = false;
     } else {
-        selection = koi::make_evaluator(std::filesystem::path{*config.nnue_path});
+        selection = koi::make_evaluator(koi::detail::path_from_utf8(*config.nnue_path));
         config.nnue_active = selection.nnue_enabled;
     }
     if (!selection.evaluator && selection.nnue_error.has_value()) {

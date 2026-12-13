@@ -10,6 +10,7 @@
 
 #include "koi/classical_evaluator.hpp"
 #include "koi/detail/cli_flag.hpp"
+#include "koi/detail/path_utf8.hpp"
 #include "koi/detail/uci_support.hpp"
 #include "koi/game_state.hpp"
 #include "koi/nnue.hpp"
@@ -166,7 +167,7 @@ struct EvalFeaturesConfig {
         return selection;
     }
     try {
-        selection = koi::make_evaluator(std::optional<std::filesystem::path>(config.nnue_path));
+        selection = koi::make_evaluator(koi::detail::path_from_utf8(config.nnue_path));
     } catch (const std::exception& error) {
         std::cerr << "koi-eval-features: cannot load network: " << error.what() << '\n';
         return std::nullopt;
@@ -239,7 +240,7 @@ int main(int argc, char** argv) {
 
     std::ifstream file_input;
     if (!config.input_path.empty()) {
-        file_input.open(config.input_path);
+        file_input.open(koi::detail::path_from_utf8(config.input_path));
         if (!file_input) {
             std::cerr << "koi-eval-features: cannot open " << config.input_path << '\n';
             return 2;
@@ -249,7 +250,7 @@ int main(int argc, char** argv) {
 
     std::ofstream file_output;
     if (!config.output_path.empty()) {
-        file_output.open(config.output_path, std::ios::trunc);
+        file_output.open(koi::detail::path_from_utf8(config.output_path), std::ios::trunc);
         if (!file_output) {
             std::cerr << "koi-eval-features: cannot write " << config.output_path << '\n';
             return 2;

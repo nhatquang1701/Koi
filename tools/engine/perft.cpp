@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <iostream>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -125,8 +126,7 @@ int main(int argc, char* argv[]) {
         const std::size_t move_count =
             std::min(state.legal_moves_into(moves), moves.size());
         std::array<char, 5> move_buf{};
-        for (std::size_t move_index = 0; move_index < move_count; ++move_index) {
-            const koi::Move& move = moves[move_index];
+        for (const koi::Move move : std::span{moves}.first(move_count)) {
             koi::GameState child = state;
             if (!child.make_move(move)) {
                 continue;
