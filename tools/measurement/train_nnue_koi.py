@@ -71,7 +71,9 @@ The trainer prints structured epoch and quantization progress lines:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -954,18 +956,137 @@ def _prepack_padded(indices: np.ndarray, offsets: np.ndarray,
     return flat, weights
 
 
+def _prepack_padded_idx(indices: np.ndarray, offsets: np.ndarray,
+                        pad_length: int, pad_idx: int) -> np.ndarray:
+    """Compact int32 CSR -> (N, pad_length) packing using ``pad_idx`` for padding.
+
+    Uses 4 bytes per slot (vs 12 bytes for int64 + float32 weight masks),
+    cutting Apple Silicon unified-memory footprint and gather bandwidth by 3x.
+    """
+    count = offsets.size - 1
+    flat = np.full((count, pad_length), pad_idx, dtype=np.int32)
+    if count == 0 or indices.size == 0:
+        return flat
+    lengths = (offsets[1:] - offsets[:-1]).astype(np.int64)
+    row_idx = np.repeat(np.arange(count, dtype=np.int64), lengths)
+    col_idx = np.arange(indices.size, dtype=np.int64) - np.repeat(offsets[:-1], lengths)
+    valid = col_idx < pad_length
+    if not np.all(valid):
+        flat[row_idx[valid], col_idx[valid]] = indices[valid].astype(np.int32, copy=False)
+    else:
+        flat[row_idx, col_idx] = indices.astype(np.int32, copy=False)
+    return flat
+
+
+class TensorBatcher:
+    """Zero-copy device-resident batcher for Apple Silicon MPS unified memory / CUDA.
+
+    Stages compact ``int32`` padded feature arrays, ``int32`` buckets, and
+    ``float32`` targets on ``device`` once when they fit inside
+    ``device_cache_mb``, eliminating per-batch CPU indexing and host-to-device
+    transfers.  Falls back transparently to streaming host batches otherwise.
+    """
+
+    def __init__(
+        self,
+        *,
+        own_flat: np.ndarray | None,
+        opp_flat: np.ndarray | None,
+        buckets: np.ndarray,
+        targets: np.ndarray,
+        device: "torch.device",
+        device_cache_mb: int = 1536,
+    ) -> None:
+        self.device = device
+        self.dual = opp_flat is not None
+        self.resident = False
+        self._own_dev = None
+        self._opp_dev = None
+        self._buckets_dev = None
+        self._targets_dev = None
+        if own_flat is None or device.type not in ("mps", "cuda") or device_cache_mb <= 0:
+            return
+        buckets_i32 = np.asarray(buckets, dtype=np.int32)
+        targets_f32 = np.asarray(targets, dtype=np.float32)
+        total_bytes = own_flat.nbytes + buckets_i32.nbytes + targets_f32.nbytes
+        if opp_flat is not None:
+            total_bytes += opp_flat.nbytes
+        if total_bytes > device_cache_mb * 1024 * 1024:
+            return
+        self._own_dev = torch.from_numpy(np.ascontiguousarray(own_flat)).to(device)
+        if opp_flat is not None:
+            self._opp_dev = torch.from_numpy(np.ascontiguousarray(opp_flat)).to(device)
+        self._buckets_dev = torch.from_numpy(np.ascontiguousarray(buckets_i32)).to(device)
+        self._targets_dev = torch.from_numpy(np.ascontiguousarray(targets_f32)).to(device)
+        self.resident = True
+        log(f"staged {total_bytes / (1024.0 * 1024.0):.1f} MiB of int32 tensors on {device}")
+
+    def iter_single(self, order: np.ndarray, batch_size: int):
+        assert self.resident and not self.dual
+        order_t = torch.from_numpy(np.ascontiguousarray(order, dtype=np.int64)).to(self.device)
+        for start in range(0, order_t.numel(), batch_size):
+            idx = order_t[start : start + batch_size]
+            yield (
+                self._own_dev.index_select(0, idx),
+                None,
+                self._buckets_dev.index_select(0, idx),
+                self._targets_dev.index_select(0, idx),
+            )
+
+    def iter_dual(self, order: np.ndarray, batch_size: int):
+        assert self.resident and self.dual
+        order_t = torch.from_numpy(np.ascontiguousarray(order, dtype=np.int64)).to(self.device)
+        for start in range(0, order_t.numel(), batch_size):
+            idx = order_t[start : start + batch_size]
+            yield (
+                self._own_dev.index_select(0, idx),
+                None,
+                self._opp_dev.index_select(0, idx),
+                None,
+                self._buckets_dev.index_select(0, idx),
+                self._targets_dev.index_select(0, idx),
+            )
+
+
+def _autocast_context(device: "torch.device", enabled: bool):
+    if enabled and device.type in ("mps", "cuda"):
+        return torch.autocast(device_type=device.type, dtype=torch.bfloat16)
+    return contextlib.nullcontext()
+
+
+def _build_adamw(params, *, lr: float, weight_decay: float, device: "torch.device"):
+    kwargs: dict = {"lr": lr, "weight_decay": weight_decay}
+    if device.type in ("cuda", "mps") and "fused" in inspect.signature(torch.optim.AdamW).parameters:
+        try:
+            return torch.optim.AdamW(params, fused=True, **kwargs)
+        except (RuntimeError, ValueError):
+            pass
+    return torch.optim.AdamW(params, **kwargs)
+
+
 def batches(indices: np.ndarray, offsets: np.ndarray, buckets: np.ndarray,
             targets: np.ndarray, order: np.ndarray, batch_size: int, pad_length: int,
-            prepacked: tuple[np.ndarray, np.ndarray] | None = None):
+            prepacked: np.ndarray | tuple[np.ndarray, np.ndarray] | None = None):
     if prepacked is not None:
-        all_flat, all_weights = prepacked
         targets_f32 = np.asarray(targets, dtype=np.float32)
+        buckets_i32 = np.asarray(buckets, dtype=np.int32)
+        if isinstance(prepacked, np.ndarray):
+            for start in range(0, order.size, batch_size):
+                rows = order[start : start + batch_size]
+                yield (
+                    torch.from_numpy(prepacked[rows]),
+                    None,
+                    torch.from_numpy(buckets_i32[rows]),
+                    torch.from_numpy(targets_f32[rows]),
+                )
+            return
+        all_flat, all_weights = prepacked
         for start in range(0, order.size, batch_size):
             rows = order[start : start + batch_size]
             yield (
                 torch.from_numpy(all_flat[rows]),
                 torch.from_numpy(all_weights[rows]),
-                torch.from_numpy(buckets[rows]),
+                torch.from_numpy(buckets_i32[rows]),
                 torch.from_numpy(targets_f32[rows]),
             )
         return
@@ -990,32 +1111,55 @@ def batches(indices: np.ndarray, offsets: np.ndarray, buckets: np.ndarray,
 def validate(model: "KoiNet", indices: np.ndarray, offsets: np.ndarray,
              buckets: np.ndarray, scores: np.ndarray, order: np.ndarray,
              batch_size: int, pad_length: int, device=None,
-             prepacked: tuple[np.ndarray, np.ndarray] | None = None) -> np.ndarray:
+             prepacked: np.ndarray | tuple[np.ndarray, np.ndarray] | None = None,
+             batcher: TensorBatcher | None = None) -> np.ndarray:
     model.eval()
     prediction = np.empty(order.size, dtype=np.float64)
     position = 0
+    iterator = (
+        batcher.iter_single(order, batch_size)
+        if batcher is not None and batcher.resident and device is not None and device == batcher.device
+        else batches(indices, offsets, buckets, scores, order, batch_size, pad_length,
+                     prepacked=prepacked)
+    )
+    use_resident = batcher is not None and batcher.resident and device is not None and device == batcher.device
     with torch.no_grad():
-        for flat, weights, batch_buckets, _ in batches(
-            indices, offsets, buckets, scores, order, batch_size, pad_length,
-            prepacked=prepacked
-        ):
-            if device is not None:
+        for flat, weights, batch_buckets, _ in iterator:
+            if device is not None and not use_resident:
                 flat = flat.to(device)
                 if weights is not None:
                     weights = weights.to(device)
                 batch_buckets = batch_buckets.to(device)
             value = model(flat, weights, batch_buckets)
-            prediction[position : position + flat.shape[0]] = value.cpu().numpy()
+            prediction[position : position + flat.shape[0]] = value.detach().float().cpu().numpy()
             position += flat.shape[0]
     return prediction * TARGET_SCALE
 
 
 def batches_dual(own_indices, own_offsets, opp_indices, opp_offsets, buckets, targets,
                  order, batch_size, pad_length,
-                 prepacked_dual: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None):
+                 prepacked_dual: (
+                     tuple[np.ndarray, np.ndarray]
+                     | tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+                     | None
+                 ) = None):
     if prepacked_dual is not None:
-        all_own_flat, all_own_w, all_opp_flat, all_opp_w = prepacked_dual
         targets_f32 = np.asarray(targets, dtype=np.float32)
+        buckets_i32 = np.asarray(buckets, dtype=np.int32)
+        if len(prepacked_dual) == 2:
+            all_own_flat, all_opp_flat = prepacked_dual
+            for start in range(0, order.size, batch_size):
+                rows = order[start : start + batch_size]
+                yield (
+                    torch.from_numpy(all_own_flat[rows]),
+                    None,
+                    torch.from_numpy(all_opp_flat[rows]),
+                    None,
+                    torch.from_numpy(buckets_i32[rows]),
+                    torch.from_numpy(targets_f32[rows]),
+                )
+            return
+        all_own_flat, all_own_w, all_opp_flat, all_opp_w = prepacked_dual
         for start in range(0, order.size, batch_size):
             rows = order[start : start + batch_size]
             yield (
@@ -1023,7 +1167,7 @@ def batches_dual(own_indices, own_offsets, opp_indices, opp_offsets, buckets, ta
                 torch.from_numpy(all_own_w[rows]),
                 torch.from_numpy(all_opp_flat[rows]),
                 torch.from_numpy(all_opp_w[rows]),
-                torch.from_numpy(buckets[rows]),
+                torch.from_numpy(buckets_i32[rows]),
                 torch.from_numpy(targets_f32[rows]),
             )
         return
@@ -1048,16 +1192,20 @@ def batches_dual(own_indices, own_offsets, opp_indices, opp_offsets, buckets, ta
 
 def validate_v5(model, own_indices, own_offsets, opp_indices, opp_offsets, buckets,
                 scores, order, batch_size, pad_length, device=None,
-                prepacked_dual=None) -> np.ndarray:
+                prepacked_dual=None, batcher: TensorBatcher | None = None) -> np.ndarray:
     model.eval()
     prediction = np.empty(order.size, dtype=np.float64)
     position = 0
+    use_resident = batcher is not None and batcher.resident and device is not None and device == batcher.device
+    iterator = (
+        batcher.iter_dual(order, batch_size)
+        if use_resident
+        else batches_dual(own_indices, own_offsets, opp_indices, opp_offsets, buckets, scores,
+                          order, batch_size, pad_length, prepacked_dual=prepacked_dual)
+    )
     with torch.no_grad():
-        for own_flat, own_weights, opp_flat, opp_weights, batch_buckets, _ in batches_dual(
-            own_indices, own_offsets, opp_indices, opp_offsets, buckets, scores,
-            order, batch_size, pad_length, prepacked_dual=prepacked_dual
-        ):
-            if device is not None:
+        for own_flat, own_weights, opp_flat, opp_weights, batch_buckets, _ in iterator:
+            if device is not None and not use_resident:
                 own_flat = own_flat.to(device)
                 if own_weights is not None:
                     own_weights = own_weights.to(device)
@@ -1066,7 +1214,7 @@ def validate_v5(model, own_indices, own_offsets, opp_indices, opp_offsets, bucke
                     opp_weights = opp_weights.to(device)
                 batch_buckets = batch_buckets.to(device)
             value = model(own_flat, own_weights, opp_flat, opp_weights, batch_buckets)
-            prediction[position : position + own_flat.shape[0]] = value.cpu().numpy()
+            prediction[position : position + own_flat.shape[0]] = value.detach().float().cpu().numpy()
             position += own_flat.shape[0]
     return prediction * TARGET_SCALE
 
@@ -1563,6 +1711,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help="v5/v6 hidden L1 width (8..128)")
     parser.add_argument("--l1-shifts", type=int, nargs="+", default=[6, 7, 8],
                         help="v5/v6 quantized L1 shift candidates")
+    parser.add_argument("--device", choices=["auto", "cpu", "cuda", "mps"], default="auto",
+                        help="training device override (default: auto / KOI_NNUE_DEVICE)")
+    parser.add_argument("--amp", action="store_true",
+                        help="use bfloat16 autocast during forward pass on MPS/CUDA (fp32 master weights)")
+    parser.add_argument("--device-cache-mb", type=int, default=1536,
+                        help="max MiB of compact int32 features staged on MPS/CUDA memory (0 = stream)")
     return parser
 
 
@@ -1710,6 +1864,7 @@ def _load_dual_training_corpus(
     range_label: str | None = None,
     limit: int | None = None,
     prepack: bool = False,
+    pad_idx: int = INPUT_UNITS,
 ):
     started = time.perf_counter()
     row_limit = args.rows if limit is None else limit
@@ -1732,9 +1887,9 @@ def _load_dual_training_corpus(
     pad_length = max(own_active, opp_active, 1)
     prepacked_dual = None
     if prepack:
-        all_own_flat, all_own_w = _prepack_padded(own_indices, own_offsets, pad_length)
-        all_opp_flat, all_opp_w = _prepack_padded(opp_indices, opp_offsets, pad_length)
-        prepacked_dual = (all_own_flat, all_own_w, all_opp_flat, all_opp_w)
+        all_own_flat = _prepack_padded_idx(own_indices, own_offsets, pad_length, pad_idx)
+        all_opp_flat = _prepack_padded_idx(opp_indices, opp_offsets, pad_length, pad_idx)
+        prepacked_dual = (all_own_flat, all_opp_flat)
     log(f"loaded {rows} rows ({own_active} own, {opp_active} opp, pad {pad_length}) "
         f"in {time.perf_counter() - started:.2f}s")
     return (
@@ -1764,16 +1919,32 @@ def _train_dual_smooth_l1(
     pad_length: int,
     args,
     device,
+    prepacked_dual=None,
 ) -> tuple[BestCheckpointTracker, int]:
     if args.float_in:
         model.load_state_dict(torch.load(args.float_in, map_location="cpu"))
         log(f"loaded float checkpoint from {args.float_in}")
     model.to(device)
     epochs = 0 if args.float_in else max(1, args.epochs)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate,
-                                  weight_decay=args.weight_decay)
+    optimizer = _build_adamw(
+        model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay, device=device
+    )
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))
     loss_fn = torch.nn.SmoothL1Loss(reduction="sum")
+    use_amp = bool(getattr(args, "amp", False))
+    cache_mb = int(getattr(args, "device_cache_mb", 1536))
+    batcher = (
+        TensorBatcher(
+            own_flat=prepacked_dual[0],
+            opp_flat=prepacked_dual[1],
+            buckets=buckets,
+            targets=targets,
+            device=device,
+            device_cache_mb=cache_mb,
+        )
+        if prepacked_dual is not None and len(prepacked_dual) == 2
+        else None
+    )
     tracker = BestCheckpointTracker()
     epochs_run = 0
     for epoch in range(1, epochs + 1):
@@ -1781,21 +1952,29 @@ def _train_dual_smooth_l1(
         epoch_started = time.perf_counter()
         loss_acc = torch.zeros((), dtype=torch.float32, device=device)
         seen = 0
-        for (own_flat, own_weights, opp_flat, opp_weights, batch_buckets,
-             batch_targets) in batches_dual(
+        iterator = (
+            batcher.iter_dual(train_order, args.batch_size)
+            if batcher is not None and batcher.resident
+            else batches_dual(
                 own_indices, own_offsets, opp_indices, opp_offsets, buckets, targets,
-                train_order, args.batch_size, pad_length):
-            own_flat = own_flat.to(device)
-            if own_weights is not None:
-                own_weights = own_weights.to(device)
-            opp_flat = opp_flat.to(device)
-            if opp_weights is not None:
-                opp_weights = opp_weights.to(device)
-            batch_buckets = batch_buckets.to(device)
-            batch_targets = batch_targets.to(device)
+                train_order, args.batch_size, pad_length, prepacked_dual=prepacked_dual)
+        )
+        is_resident = batcher is not None and batcher.resident
+        for (own_flat, own_weights, opp_flat, opp_weights, batch_buckets,
+             batch_targets) in iterator:
+            if not is_resident:
+                own_flat = own_flat.to(device)
+                if own_weights is not None:
+                    own_weights = own_weights.to(device)
+                opp_flat = opp_flat.to(device)
+                if opp_weights is not None:
+                    opp_weights = opp_weights.to(device)
+                batch_buckets = batch_buckets.to(device)
+                batch_targets = batch_targets.to(device)
             optimizer.zero_grad(set_to_none=True)
-            prediction = model(own_flat, own_weights, opp_flat, opp_weights, batch_buckets)
-            loss = loss_fn(prediction, batch_targets)
+            with _autocast_context(device, use_amp):
+                prediction = model(own_flat, own_weights, opp_flat, opp_weights, batch_buckets)
+            loss = loss_fn(prediction.float(), batch_targets)
             loss.backward()
             optimizer.step()
             loss_acc = loss_acc + loss.detach().to(torch.float32)
@@ -1805,7 +1984,8 @@ def _train_dual_smooth_l1(
         train_loss = float(loss_acc.item()) / max(1, seen)
         val_prediction = validate_v5(model, own_indices, own_offsets, opp_indices,
                                      opp_offsets, buckets, targets, val_order,
-                                     args.batch_size, pad_length, device)
+                                     args.batch_size, pad_length, device,
+                                     prepacked_dual=prepacked_dual, batcher=batcher)
         val_loss = float(np.mean(np.abs(val_prediction / TARGET_SCALE - targets[val_order])))
         val_mae = float(np.mean(np.abs(val_prediction - scores[val_order])))
         elapsed = time.perf_counter() - epoch_started
@@ -1994,14 +2174,16 @@ def main_v5(args, rng) -> int:
     """Train, quantize, and export a v5 network (threats + dual-perspective head)."""
     device, hidden_units, l1_units = prepare_dual_training(args, check_l1=True)
     (own_indices, own_offsets, opp_indices, opp_offsets, scores, buckets,
-     rows, pad_length, _) = _load_dual_training_corpus(
-        args, load_binary_dataset_v2, load_text_corpus_v5, range_label="v5"
+     rows, pad_length, prepacked_dual) = _load_dual_training_corpus(
+        args, load_binary_dataset_v2, load_text_corpus_v5,
+        range_label="v5", prepack=True, pad_idx=V5_INPUT_UNITS,
     )
     val_order, train_order, targets = split_train_val(rows, args.val_fraction, rng, scores)
     model = KoiNetV5(hidden_units, l1_units)
     _train_dual_smooth_l1(
         model, own_indices, own_offsets, opp_indices, opp_offsets, scores,
         buckets, targets, train_order, val_order, pad_length, args, device,
+        prepacked_dual=prepacked_dual,
     )
 
     tune_order = val_order
@@ -2017,7 +2199,8 @@ def main_v5(args, rng) -> int:
         f"val_mae_cp {best_mae:.2f}")
 
     float_prediction = validate_v5(model, own_indices, own_offsets, opp_indices, opp_offsets,
-                                   buckets, targets, val_order, args.batch_size, pad_length)
+                                   buckets, targets, val_order, args.batch_size, pad_length,
+                                   prepacked_dual=prepacked_dual)
     float_mae = float(np.mean(np.abs(float_prediction - scores[val_order])))
     w1_saturation, l1_saturation, w2_saturation = saturation_fractions_v5(best_params)
     payload = nnue_payload_v5(best_params, hidden_units, l1_units)
@@ -2072,14 +2255,16 @@ def main_v6(args, rng, *, format_version: int = V6_VERSION,
     """Train, quantize, and export a v6 network (v5 head plus the diff channel)."""
     device, hidden_units, l1_units = prepare_dual_training(args, check_l1=True)
     (own_indices, own_offsets, opp_indices, opp_offsets, scores, buckets,
-     rows, pad_length, _) = _load_dual_training_corpus(
-        args, load_binary_dataset_v2, load_text_corpus_v5, range_label="v6"
+     rows, pad_length, prepacked_dual) = _load_dual_training_corpus(
+        args, load_binary_dataset_v2, load_text_corpus_v5,
+        range_label="v6", prepack=True, pad_idx=V5_INPUT_UNITS,
     )
     val_order, train_order, targets = split_train_val(rows, args.val_fraction, rng, scores)
     model = KoiNetV6(hidden_units, l1_units)
     tracker, epochs_run = _train_dual_smooth_l1(
         model, own_indices, own_offsets, opp_indices, opp_offsets, scores,
         buckets, targets, train_order, val_order, pad_length, args, device,
+        prepacked_dual=prepacked_dual,
     )
 
     tune_order = val_order
@@ -2094,7 +2279,8 @@ def main_v6(args, rng, *, format_version: int = V6_VERSION,
         f"sd={best_l1_diff_shift} k3={best_output_shift} val_mae_cp {best_mae:.2f}")
 
     float_prediction = validate_v5(model, own_indices, own_offsets, opp_indices, opp_offsets,
-                                   buckets, targets, val_order, args.batch_size, pad_length)
+                                   buckets, targets, val_order, args.batch_size, pad_length,
+                                   prepacked_dual=prepacked_dual)
     float_mae = float(np.mean(np.abs(float_prediction - scores[val_order])))
     (w1_saturation, l1_saturation, l1_diff_saturation, w2_saturation,
      pair_zero_saturation) = saturation_fractions_v6(best_params)
@@ -2178,10 +2364,25 @@ def _train_v4_dual_model(
     param_groups = build_feature_head_param_groups(
         model, args.learning_rate, args.feature_lr_scale
     )
-    optimizer = torch.optim.AdamW(param_groups, lr=args.learning_rate,
-                                  weight_decay=args.weight_decay)
+    optimizer = _build_adamw(
+        param_groups, lr=args.learning_rate, weight_decay=args.weight_decay, device=device
+    )
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))
     smooth_l1_fn = torch.nn.SmoothL1Loss()
+    use_amp = bool(getattr(args, "amp", False))
+    cache_mb = int(getattr(args, "device_cache_mb", 1536))
+    batcher = (
+        TensorBatcher(
+            own_flat=prepacked_dual[0],
+            opp_flat=prepacked_dual[1],
+            buckets=buckets,
+            targets=targets,
+            device=device,
+            device_cache_mb=cache_mb,
+        )
+        if prepacked_dual is not None and len(prepacked_dual) == 2
+        else None
+    )
     tracker = BestCheckpointTracker()
     for epoch in range(1, epochs + 1):
         model.train()
@@ -2189,22 +2390,30 @@ def _train_v4_dual_model(
         loss_acc = torch.zeros((), dtype=torch.float32, device=device)
         seen = 0
         permutation = rng.permutation(train_order)
-        for (own_flat, own_weights, opp_flat, opp_weights, batch_buckets,
-             batch_targets) in batches_dual(
+        is_resident = batcher is not None and batcher.resident
+        iterator = (
+            batcher.iter_dual(permutation, args.batch_size)
+            if is_resident
+            else batches_dual(
                 own_indices, own_offsets, opp_indices, opp_offsets, buckets, targets,
-                permutation, args.batch_size, pad_length, prepacked_dual=prepacked_dual):
-            own_flat = own_flat.to(device)
-            if own_weights is not None:
-                own_weights = own_weights.to(device)
-            opp_flat = opp_flat.to(device)
-            if opp_weights is not None:
-                opp_weights = opp_weights.to(device)
-            batch_buckets = batch_buckets.to(device)
-            batch_targets = batch_targets.to(device)
+                permutation, args.batch_size, pad_length, prepacked_dual=prepacked_dual)
+        )
+        for (own_flat, own_weights, opp_flat, opp_weights, batch_buckets,
+             batch_targets) in iterator:
+            if not is_resident:
+                own_flat = own_flat.to(device)
+                if own_weights is not None:
+                    own_weights = own_weights.to(device)
+                opp_flat = opp_flat.to(device)
+                if opp_weights is not None:
+                    opp_weights = opp_weights.to(device)
+                batch_buckets = batch_buckets.to(device)
+                batch_targets = batch_targets.to(device)
             optimizer.zero_grad(set_to_none=True)
-            prediction = model(own_flat, own_weights, opp_flat, opp_weights, batch_buckets)
+            with _autocast_context(device, use_amp):
+                prediction = model(own_flat, own_weights, opp_flat, opp_weights, batch_buckets)
             loss = compute_training_loss(
-                prediction, batch_targets, args.loss, args.wdl_scale,
+                prediction.float(), batch_targets, args.loss, args.wdl_scale,
                 args.wdl_power, smooth_l1_fn
             )
             loss.backward()
@@ -2219,7 +2428,7 @@ def _train_v4_dual_model(
         val_prediction = validate_v5(
             model, own_indices, own_offsets, opp_indices, opp_offsets, buckets,
             targets, val_order, args.batch_size, pad_length, device,
-            prepacked_dual=prepacked_dual
+            prepacked_dual=prepacked_dual, batcher=batcher
         )
         val_loss = float(np.mean(np.abs(val_prediction / TARGET_SCALE - targets[val_order])))
         val_mae = float(np.mean(np.abs(val_prediction - scores[val_order])))
@@ -2380,13 +2589,27 @@ def _train_v4_model(
     v4_param_groups = build_feature_head_param_groups(
         model, args.learning_rate, args.feature_lr_scale
     )
-    optimizer = torch.optim.AdamW(
-        v4_param_groups, lr=args.learning_rate, weight_decay=args.weight_decay
+    optimizer = _build_adamw(
+        v4_param_groups, lr=args.learning_rate, weight_decay=args.weight_decay, device=device
     )
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
         optimizer, T_max=max(1, args.epochs)
     )
     loss_fn = nn.SmoothL1Loss()
+    use_amp = bool(getattr(args, "amp", False))
+    cache_mb = int(getattr(args, "device_cache_mb", 1536))
+    batcher = (
+        TensorBatcher(
+            own_flat=prepacked,
+            opp_flat=None,
+            buckets=buckets,
+            targets=targets,
+            device=device,
+            device_cache_mb=cache_mb,
+        )
+        if isinstance(prepacked, np.ndarray)
+        else None
+    )
     epochs = args.epochs if args.float_in is None else 0
     tracker = BestCheckpointTracker()
     for epoch in range(epochs):
@@ -2395,19 +2618,27 @@ def _train_v4_model(
         loss_acc = torch.zeros((), dtype=torch.float32, device=device)
         seen = 0
         permutation = rng.permutation(train_order)
-        for flat, weights, batch_buckets, batch_targets in batches(
-            indices, offsets, buckets, targets, permutation, args.batch_size, pad_length,
-            prepacked=prepacked
-        ):
-            flat = flat.to(device)
-            if weights is not None:
-                weights = weights.to(device)
-            batch_buckets = batch_buckets.to(device)
-            batch_targets = batch_targets.to(device)
+        is_resident = batcher is not None and batcher.resident
+        iterator = (
+            batcher.iter_single(permutation, args.batch_size)
+            if is_resident
+            else batches(
+                indices, offsets, buckets, targets, permutation, args.batch_size, pad_length,
+                prepacked=prepacked
+            )
+        )
+        for flat, weights, batch_buckets, batch_targets in iterator:
+            if not is_resident:
+                flat = flat.to(device)
+                if weights is not None:
+                    weights = weights.to(device)
+                batch_buckets = batch_buckets.to(device)
+                batch_targets = batch_targets.to(device)
             optimizer.zero_grad(set_to_none=True)
-            prediction = model(flat, weights, batch_buckets)
+            with _autocast_context(device, use_amp):
+                prediction = model(flat, weights, batch_buckets)
             loss = compute_training_loss(
-                prediction, batch_targets, args.loss, args.wdl_scale,
+                prediction.float(), batch_targets, args.loss, args.wdl_scale,
                 args.wdl_power, loss_fn
             )
             loss.backward()
@@ -2418,7 +2649,8 @@ def _train_v4_model(
             loss_acc = loss_acc + loss.detach().to(torch.float32) * float(batch_n)
             seen += batch_n
         prediction = validate(model, indices, offsets, buckets, scores, val_order,
-                              args.batch_size, pad_length, device=device, prepacked=prepacked)
+                              args.batch_size, pad_length, device=device, prepacked=prepacked,
+                              batcher=batcher)
         val_mae = float(np.mean(np.abs(prediction - scores[val_order])))
         val_loss = float(np.mean(np.abs(prediction / TARGET_SCALE -
                                         scores[val_order] / TARGET_SCALE)))
@@ -2471,7 +2703,7 @@ def _select_v4_quantization(model, indices, offsets, buckets, scores, tune_order
 
 
 def _load_v4_training_corpus(args):
-    started = time.time()
+    started = time.perf_counter()
     limit = args.rows if args.rows > 0 else 0
     if args.dataset is not None:
         indices, offsets, scores = load_binary_dataset(args.dataset, limit)
@@ -2480,11 +2712,11 @@ def _load_v4_training_corpus(args):
     if offsets.size <= 1:
         raise TrainerError("dataset has no usable rows")
     buckets = piece_count_buckets(offsets)
-    pad_length = int((offsets[1:] - offsets[:-1]).max())
-    prepacked = _prepack_padded(indices, offsets, pad_length)
+    pad_length = max(1, int((offsets[1:] - offsets[:-1]).max()))
+    prepacked = _prepack_padded_idx(indices, offsets, pad_length, INPUT_UNITS)
     log(
         f"loaded {offsets.size - 1} rows ({indices.size / max(offsets.size - 1, 1):.1f} "
-        f"active, pad {pad_length}) in {time.time() - started:.1f}s"
+        f"active, pad {pad_length}) in {time.perf_counter() - started:.2f}s"
     )
     return indices, offsets, scores, buckets, pad_length, prepacked
 
@@ -2557,6 +2789,8 @@ def validate_cli_args(args: argparse.Namespace) -> None:
         raise TrainerError("--threads must be >= 1")
     if args.tune_samples < 0:
         raise TrainerError("--tune-samples must be >= 0")
+    if getattr(args, "device_cache_mb", 0) < 0:
+        raise TrainerError("--device-cache-mb must be >= 0")
     if not math.isfinite(args.val_fraction) or not (0.0 < args.val_fraction < 1.0):
         raise TrainerError("--val-fraction must be finite and strictly between 0 and 1")
     if not math.isfinite(args.learning_rate) or args.learning_rate <= 0.0:
