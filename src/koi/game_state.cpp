@@ -45,6 +45,81 @@ constexpr std::uint64_t metadata_validation_token(const std::uint64_t key,
     return value ^ (value >> 31U);
 }
 
+static_assert([]() constexpr noexcept {
+    constexpr Move e2e4{Square::from_index(12), Square::from_index(28)};
+    constexpr Move e2e5{Square::from_index(12), Square::from_index(36)};
+    constexpr Move d2e4{Square::from_index(11), Square::from_index(28)};
+    constexpr Move e7e8q{Square::from_index(52), Square::from_index(60), Promotion::queen};
+    constexpr Move e7e8n{Square::from_index(52), Square::from_index(60), Promotion::knight};
+
+    MoveMetadata base{};
+    base.move = e2e4;
+    base.moving_piece = PieceType::pawn;
+    base.captured_piece = PieceType::none;
+    base.kind = MoveKind::quiet;
+    base.gives_check = false;
+
+    const std::uint64_t key = 0x123456789ABCDEF0ULL;
+    const std::uint64_t token = metadata_validation_token(key, base);
+    if (token == 0 || token != metadata_validation_token(key, base)) {
+        return false;
+    }
+
+    // Search-mutable annotations must not perturb the structural provenance token.
+    MoveMetadata annotated = base;
+    annotated.see_computed = true;
+    annotated.see_score = 320;
+    annotated.ordering_score = 9999;
+    annotated.position_key = 0xDEADBEEFCAFECAFEULL;
+    annotated.validation_token = 0x1111222233334444ULL;
+    if (metadata_validation_token(key, annotated) != token) {
+        return false;
+    }
+
+    if (metadata_validation_token(key ^ 1ULL, base) == token) {
+        return false;
+    }
+    auto diff_from = base;
+    diff_from.move = d2e4;
+    if (metadata_validation_token(key, diff_from) == token) {
+        return false;
+    }
+    auto diff_to = base;
+    diff_to.move = e2e5;
+    if (metadata_validation_token(key, diff_to) == token) {
+        return false;
+    }
+    auto promo_q = base;
+    promo_q.move = e7e8q;
+    promo_q.kind = MoveKind::promotion;
+    auto promo_n = promo_q;
+    promo_n.move = e7e8n;
+    if (metadata_validation_token(key, promo_q) == metadata_validation_token(key, promo_n)) {
+        return false;
+    }
+    auto diff_moving = base;
+    diff_moving.moving_piece = PieceType::knight;
+    if (metadata_validation_token(key, diff_moving) == token) {
+        return false;
+    }
+    auto diff_captured = base;
+    diff_captured.captured_piece = PieceType::pawn;
+    if (metadata_validation_token(key, diff_captured) == token) {
+        return false;
+    }
+    auto diff_kind = base;
+    diff_kind.kind = MoveKind::capture;
+    if (metadata_validation_token(key, diff_kind) == token) {
+        return false;
+    }
+    auto diff_check = base;
+    diff_check.gives_check = true;
+    if (metadata_validation_token(key, diff_check) == token) {
+        return false;
+    }
+    return true;
+}(), "metadata_validation_token invariants failed");
+
 constexpr std::uint64_t kCoreCenterMask =
     (std::uint64_t{1} << 27) | (std::uint64_t{1} << 28) |
     (std::uint64_t{1} << 35) | (std::uint64_t{1} << 36);
@@ -150,6 +225,75 @@ void ensure_native_check_probe(const Position& position,
     facts.en_passant_target = destination == ep_sq;
     return facts;
 }
+
+static_assert([]() constexpr noexcept {
+    std::array<Piece, 64> board{};
+    // e5 (36) = white pawn, d5 (35) = black pawn, d6 (43) = empty EP target,
+    // f6 (45) = black knight, g5 (38) = white knight, c3 (18) = white bishop
+    board[36] = Piece{PieceType::pawn, Color::white};
+    board[35] = Piece{PieceType::pawn, Color::black};
+    board[45] = Piece{PieceType::knight, Color::black};
+    board[38] = Piece{PieceType::knight, Color::white};
+    board[18] = Piece{PieceType::bishop, Color::white};
+    constexpr std::uint8_t ep_d6 = 43;
+
+    const auto invalid = move_facts_from_snapshot(board, Color::white, ep_d6, Move::no_move());
+    if (invalid.valid || invalid.is_capture()) {
+        return false;
+    }
+
+    const auto empty_from = move_facts_from_snapshot(
+        board, Color::white, ep_d6, Move{Square::from_index(0), Square::from_index(8)});
+    if (!empty_from.valid || empty_from.occupied_from || empty_from.own_piece_on_from ||
+        empty_from.is_capture()) {
+        return false;
+    }
+
+    const auto enemy_from = move_facts_from_snapshot(
+        board, Color::white, ep_d6, Move{Square::from_index(35), Square::from_index(27)});
+    if (!enemy_from.valid || !enemy_from.occupied_from || enemy_from.own_piece_on_from ||
+        enemy_from.is_capture()) {
+        return false;
+    }
+
+    const auto quiet = move_facts_from_snapshot(
+        board, Color::white, ep_d6, Move{Square::from_index(36), Square::from_index(44)});
+    if (!quiet.valid || !quiet.own_piece_on_from || quiet.occupied_to ||
+        quiet.en_passant_target || quiet.is_capture()) {
+        return false;
+    }
+
+    const auto friendly_dest = move_facts_from_snapshot(
+        board, Color::white, ep_d6, Move{Square::from_index(36), Square::from_index(38)});
+    if (!friendly_dest.valid || !friendly_dest.own_piece_on_from || !friendly_dest.occupied_to ||
+        friendly_dest.is_capture()) {
+        return false;
+    }
+
+    const auto capture = move_facts_from_snapshot(
+        board, Color::white, ep_d6, Move{Square::from_index(36), Square::from_index(45)});
+    if (!capture.valid || !capture.own_piece_on_from || !capture.occupied_to ||
+        !capture.is_capture()) {
+        return false;
+    }
+
+    const auto en_passant = move_facts_from_snapshot(
+        board, Color::white, ep_d6, Move{Square::from_index(36), Square::from_index(ep_d6)});
+    if (!en_passant.valid || !en_passant.own_piece_on_from || en_passant.occupied_to ||
+        !en_passant.en_passant_target || !en_passant.is_capture()) {
+        return false;
+    }
+
+    const auto non_pawn_to_ep = move_facts_from_snapshot(
+        board, Color::white, ep_d6, Move{Square::from_index(18), Square::from_index(ep_d6)});
+    if (!non_pawn_to_ep.valid || !non_pawn_to_ep.own_piece_on_from ||
+        non_pawn_to_ep.occupied_to || !non_pawn_to_ep.en_passant_target ||
+        non_pawn_to_ep.is_capture()) {
+        return false;
+    }
+
+    return true;
+}(), "move_facts_from_snapshot invariants failed");
 
 // `facts` must have been resolved from the same position as `probe`;
 // `castling` reports whether the move has the castling shape.
