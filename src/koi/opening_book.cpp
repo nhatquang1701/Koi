@@ -446,8 +446,8 @@ std::optional<BookChoice> OpeningBook::choose(
 
     std::optional<BookChoice> selected;
     if (!random_selection) {
-        const auto best = std::max_element(
-            choices.begin(), choices.end(), [](const BookChoice& left, const BookChoice& right) {
+        const auto best = std::ranges::max_element(
+            choices, [](const BookChoice& left, const BookChoice& right) {
                 if (left.weight != right.weight) {
                     return left.weight < right.weight;
                 }

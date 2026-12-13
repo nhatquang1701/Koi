@@ -4,6 +4,7 @@
 #include <array>
 #include <bit>
 #include <cstdlib>
+#include <span>
 
 #include "koi/detail/attack_tables.hpp"
 
@@ -152,7 +153,7 @@ struct PawnFileState {
             output[count++] = static_cast<std::uint16_t>(index);
         }
     }
-    std::sort(output, output + count);
+    std::ranges::sort(std::span{output, count});
     return count;
 }
 
@@ -292,14 +293,32 @@ constexpr std::size_t kThreatSliderStride = 384;
         }
     }
 
-    std::sort(scratch.begin(), scratch.begin() + static_cast<std::ptrdiff_t>(scratch_count));
-    const auto unique_end =
-        std::unique(scratch.begin(), scratch.begin() + static_cast<std::ptrdiff_t>(scratch_count));
-    const std::size_t unique_count =
-        static_cast<std::size_t>(std::distance(scratch.begin(), unique_end));
+    const auto used = std::span{scratch}.first(scratch_count);
+    std::ranges::sort(used);
+    const auto unique_end = std::ranges::unique(used).begin();
+    const std::size_t unique_count = static_cast<std::size_t>(unique_end - used.begin());
     const std::size_t count = std::min(unique_count, capacity);
-    std::copy_n(scratch.begin(), count, output);
+    std::ranges::copy_n(used.begin(), static_cast<std::ptrdiff_t>(count), output);
     return count;
+}
+
+[[nodiscard]] NnueSparseFeaturesV4 encode_sparse_halfka_hm(
+    const EvaluationFeatures& features, const Color perspective,
+    const std::size_t finny_slot) noexcept {
+    NnueSparseFeaturesV4 sparse;
+    for (std::size_t square = 0; square < features.position.board.size(); ++square) {
+        const Piece piece = features.position.board[square];
+        if (piece.empty()) {
+            continue;
+        }
+        if (sparse.count < sparse.indices.size()) {
+            sparse.indices[sparse.count++] = EvaluationFeatureExtractor::halfka_hm_v2_feature_index(
+                finny_slot, perspective, piece,
+                Square::from_index(static_cast<std::uint8_t>(square)));
+        }
+    }
+    std::ranges::sort(std::span{sparse.indices}.first(sparse.count));
+    return sparse;
 }
 
 } // namespace
@@ -325,7 +344,7 @@ NnueFeatureVectorV2 EvaluationFeatureExtractor::encode_piece_square_king_pawn_v2
     const EvaluationFeatures& features) noexcept {
     NnueFeatureVectorV2 encoded{};
     const NnueFeatureVectorV1 piece_square = encode_piece_square(features);
-    std::copy(piece_square.begin(), piece_square.end(), encoded.begin());
+    std::ranges::copy(piece_square, encoded.begin());
 
     for (std::size_t color = 0; color < 2; ++color) {
         const Color king_color = color == kWhite ? features.position.side_to_move :
@@ -394,21 +413,9 @@ NnueSparseFeaturesV4 EvaluationFeatureExtractor::encode_sparse_v4(
 
 NnueSparseFeaturesV4 EvaluationFeatureExtractor::encode_sparse_v9(
     const EvaluationFeatures& features, const Color perspective) noexcept {
-    NnueSparseFeaturesV4 sparse;
     const std::size_t finny_slot = halfka_hm_v2_finny_slot_for_square(
         features.position.king_squares[color_index(perspective)], perspective);
-    for (std::size_t square = 0; square < features.position.board.size(); ++square) {
-        const Piece piece = features.position.board[square];
-        if (piece.empty()) {
-            continue;
-        }
-        if (sparse.count < sparse.indices.size()) {
-            sparse.indices[sparse.count++] = halfka_hm_v2_feature_index(
-                finny_slot, perspective, piece, Square::from_index(static_cast<std::uint8_t>(square)));
-        }
-    }
-    std::sort(sparse.indices.data(), sparse.indices.data() + sparse.count);
-    return sparse;
+    return encode_sparse_halfka_hm(features, perspective, finny_slot);
 }
 
 NnueSparseFeaturesV4 EvaluationFeatureExtractor::encode_sparse_v9(
@@ -418,21 +425,9 @@ NnueSparseFeaturesV4 EvaluationFeatureExtractor::encode_sparse_v9(
 
 NnueSparseFeaturesV4 EvaluationFeatureExtractor::encode_sparse_v14(
     const EvaluationFeatures& features, const Color perspective) noexcept {
-    NnueSparseFeaturesV4 sparse;
     const std::size_t finny_slot = halfka_hm32_v1_finny_slot_for_square(
         features.position.king_squares[color_index(perspective)], perspective);
-    for (std::size_t square = 0; square < features.position.board.size(); ++square) {
-        const Piece piece = features.position.board[square];
-        if (piece.empty()) {
-            continue;
-        }
-        if (sparse.count < sparse.indices.size()) {
-            sparse.indices[sparse.count++] = halfka_hm_v2_feature_index(
-                finny_slot, perspective, piece, Square::from_index(static_cast<std::uint8_t>(square)));
-        }
-    }
-    std::sort(sparse.indices.data(), sparse.indices.data() + sparse.count);
-    return sparse;
+    return encode_sparse_halfka_hm(features, perspective, finny_slot);
 }
 
 NnueSparseFeaturesV4 EvaluationFeatureExtractor::encode_sparse_v14(
@@ -461,13 +456,11 @@ NnueSparseFeaturesV5 EvaluationFeatureExtractor::encode_sparse_v5(
     for (std::size_t i = 0; i < group_b.count && count < sparse.indices.size(); ++i) {
         sparse.indices[count++] = group_b.indices[i];
     }
-    std::sort(sparse.indices.begin(),
-              sparse.indices.begin() + static_cast<std::ptrdiff_t>(count));
-    const auto unique_end =
-        std::unique(sparse.indices.begin(),
-                    sparse.indices.begin() + static_cast<std::ptrdiff_t>(count));
+    const auto used = std::span{sparse.indices}.first(count);
+    std::ranges::sort(used);
+    const auto unique_end = std::ranges::unique(used).begin();
     sparse.count = std::min<std::size_t>(
-        static_cast<std::size_t>(std::distance(sparse.indices.begin(), unique_end)),
+        static_cast<std::size_t>(unique_end - used.begin()),
         sparse.indices.size());
     return sparse;
 }

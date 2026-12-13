@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <span>
 #include <string_view>
 
 namespace koi {
@@ -25,7 +26,7 @@ bool CompletionGate::contains_uci(const std::vector<std::string>& moves,
                                   const Move& move) noexcept {
     std::array<char, 5> buffer{};
     const std::string_view target = move.format_uci(buffer);
-    return std::binary_search(moves.begin(), moves.end(), target);
+    return std::ranges::binary_search(moves, target);
 }
 
 bool CompletionGate::legal_pv(const GameState& root,
@@ -52,14 +53,13 @@ std::optional<Move> CompletionGate::common_fallback(
     const PositionConsistencySnapshot& snapshot) {
     std::array<Move, kMaximumLegalMoves> legal{};
     const std::size_t move_count = std::min(root.legal_moves_into(legal), legal.size());
-    const auto legal_end = legal.begin() + static_cast<std::ptrdiff_t>(move_count);
-    std::sort(legal.begin(), legal_end, [](const Move& left, const Move& right) {
+    const auto legal_moves = std::span{legal}.first(move_count);
+    std::ranges::sort(legal_moves, [](const Move& left, const Move& right) {
         std::array<char, 5> left_buf{};
         std::array<char, 5> right_buf{};
         return left.format_uci(left_buf) < right.format_uci(right_buf);
     });
-    for (std::size_t index = 0; index < move_count; ++index) {
-        const Move& move = legal[index];
+    for (const Move& move : legal_moves) {
         if (!allowed_root_move(limits, move) ||
             !contains_uci(snapshot.shadow_legal_moves, move)) {
             continue;

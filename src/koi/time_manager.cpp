@@ -1,6 +1,7 @@
 #include "koi/time_manager.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <limits>
 
@@ -14,8 +15,8 @@ std::chrono::milliseconds with_safety_margin(std::chrono::milliseconds duration)
         return std::chrono::milliseconds::zero();
     }
 
-    const auto base_margin = std::min(std::chrono::milliseconds{50},
-                                      std::max(std::chrono::milliseconds{1}, duration / 20));
+    const auto base_margin = std::clamp(
+        duration / 20, std::chrono::milliseconds{1}, std::chrono::milliseconds{50});
     // Longer explicit requests (such as 1000 ms GUI moves) reserve up to an
     // extra 50 ms for thread-pool teardown, validation, and pipe round-trip
     // jitter without altering short <= 500 ms allocations.
@@ -128,8 +129,7 @@ void scale_permille_by(std::uint64_t& scale_permille,
     const std::chrono::milliseconds soft_budget) noexcept {
     return std::min(
         soft_budget,
-        std::min(kSingleMoveOptimumCap,
-                 std::max(std::chrono::milliseconds{2}, soft_budget / 8)));
+        std::clamp(soft_budget / 8, std::chrono::milliseconds{2}, kSingleMoveOptimumCap));
 }
 
 [[nodiscard]] std::chrono::milliseconds predicted_next_iteration(
@@ -170,9 +170,9 @@ void scale_permille_by(std::uint64_t& scale_permille,
     // 750 ms proportional reserve cap) so high-latency network links keep a
     // real buffer before flagging.
     const auto two_overheads = saturating_add(overhead, overhead);
-    const auto proportional_reserve = std::min(
-        std::chrono::milliseconds{750},
-        std::max(std::chrono::milliseconds{50}, scale_duration(remaining, 3)));
+    const auto proportional_reserve = std::clamp(
+        scale_duration(remaining, 3), std::chrono::milliseconds{50},
+        std::chrono::milliseconds{750});
     return std::min(remaining, std::max(proportional_reserve, two_overheads));
 }
 
@@ -349,8 +349,7 @@ void apply_flag_proof_ceiling(
     const auto fraction_ceiling = std::max(
         std::chrono::milliseconds{5},
         scale_fraction(timing.usable, max_fraction_num, max_fraction_den));
-    const auto capped_hard = std::min(
-        std::min(timing.hard_budget, fraction_ceiling), usable_ceiling);
+    const auto capped_hard = std::min({timing.hard_budget, fraction_ceiling, usable_ceiling});
     // A one-millisecond floor keeps the deadline comparable and still fires on
     // the first stop check rather than never.
     timing.hard_budget = std::max(std::chrono::milliseconds{1}, capped_hard);
@@ -816,7 +815,7 @@ void TimeManager::apply_stability_and_effort_scaling(
     std::uint64_t& scale_permille) const noexcept {
     const PacingRegime regime = classify_regime(emergency_pacing_, is_sudden_death_scramble());
     if (last_observed_depth_ >= 4) {
-        static constexpr std::uint32_t kStabilityPermille[6] = {
+        static constexpr std::array<std::uint32_t, 6> kStabilityPermille{
             1200, 1040, 960, 880, 800, 720
         };
         const std::size_t stability_idx =
@@ -928,8 +927,7 @@ void TimeManager::update_optimum_budget() noexcept {
             std::chrono::milliseconds{20});
         timing_.optimum_budget = std::min(
             timing_.soft_budget,
-            std::min(kConfirmedMateOptimumCap,
-                     std::max(min_mate_budget, timing_.soft_budget / 6)));
+            std::clamp(timing_.soft_budget / 6, min_mate_budget, kConfirmedMateOptimumCap));
         return;
     }
 

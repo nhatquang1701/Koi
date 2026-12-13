@@ -323,7 +323,7 @@ public:
     HazardSlotPool() noexcept { words_.fill(~std::uint64_t{0}); }
 
     [[nodiscard]] std::size_t acquire() noexcept {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::lock_guard lock(mutex_);
         for (std::size_t word = 0; word < words_.size(); ++word) {
             if (words_[word] == 0) {
                 continue;
@@ -339,7 +339,7 @@ public:
         if (index >= kTranspositionHazardSlots) {
             return;
         }
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::lock_guard lock(mutex_);
         words_[index / 64] |= std::uint64_t{1} << (index % 64);
     }
 
@@ -514,7 +514,7 @@ void TranspositionTable::assert_exclusive_session_owner() const noexcept {
 #endif
 
 void TranspositionTable::Lease::adopt_snapshot(const TranspositionTable& table) noexcept {
-    std::lock_guard<std::mutex> lock(table.maintenance_mutex_);
+    std::lock_guard lock(table.maintenance_mutex_);
     fallback_ = table.storage_;
     storage_ = fallback_.get();
 }
@@ -524,12 +524,9 @@ namespace {
 template <typename HazardArray, typename StoragePtr>
 [[nodiscard]] bool has_hazard_reference(const HazardArray& hazards,
                                         const StoragePtr* target) noexcept {
-    for (const auto& hazard : hazards) {
-        if (hazard.storage.load(std::memory_order_seq_cst) == target) {
-            return true;
-        }
-    }
-    return false;
+    return std::ranges::any_of(hazards, [target](const auto& hazard) noexcept {
+        return hazard.storage.load(std::memory_order_seq_cst) == target;
+    });
 }
 
 template <typename HazardArray, typename StoragePtr>

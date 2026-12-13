@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -419,25 +420,24 @@ SyzygyDirectoryStatus validate_table_file_header(const std::filesystem::path& fi
                 static_cast<std::streamsize>(header.size()));
     const std::streamsize count = stream.gcount();
     if (count <= 4 ||
-        !std::equal(expected->begin(), expected->end(), header.begin())) {
+        !std::ranges::equal(*expected, std::span{header}.first<4>())) {
         return SyzygyDirectoryStatus::corrupt;
     }
-    for (std::streamsize i = 4; i < count; ++i) {
-        if (header[static_cast<std::size_t>(i)] != 0) {
-            return SyzygyDirectoryStatus::usable;
-        }
-    }
-    return SyzygyDirectoryStatus::corrupt;
+    const auto payload = std::span{header}.subspan(4, static_cast<std::size_t>(count - 4));
+    return std::ranges::any_of(payload, [](const unsigned char byte) noexcept { return byte != 0; })
+        ? SyzygyDirectoryStatus::usable
+        : SyzygyDirectoryStatus::corrupt;
 }
 
 } // namespace
 
 std::optional<std::uint64_t> expected_standard_syzygy_size(std::string_view filename) {
-    const auto it = std::lower_bound(
-        kStandardSyzygyFiles.begin(), kStandardSyzygyFiles.end(), filename,
-        [](const StandardSyzygyFile& entry, std::string_view target) noexcept {
-            return ascii_compare_ignore_case(entry.name, target) < 0;
-        });
+    const auto it = std::ranges::lower_bound(
+        kStandardSyzygyFiles, filename,
+        [](const std::string_view entry, const std::string_view target) noexcept {
+            return ascii_compare_ignore_case(entry, target) < 0;
+        },
+        &StandardSyzygyFile::name);
     if (it != kStandardSyzygyFiles.end() && ascii_equals_ignore_case(it->name, filename)) {
         return it->size;
     }
