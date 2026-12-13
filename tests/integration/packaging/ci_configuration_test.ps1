@@ -521,4 +521,7 @@ foreach ($psFile in $psFiles) {
     if ($psText -match 'github\.(com|io)/nhatquang1701/Koi-engine') {
         throw "PowerShell file $relPath contains a stale Koi-engine URL."
     }
+    if ($relPath.StartsWith('tools/') -and $psText -match '\$(?:IsWindows|IsLinux|IsMacOS)\b') {
+        throw "PowerShell tool $relPath uses PS7-only automatic OS variable (`$IsWindows/`$IsLinux/`$IsMacOS); use `$env:OS or RuntimeInformation for PS 5.1 compatibility."
+    }
 }

@@ -169,7 +169,10 @@ try {
         $ctestPath = 'ctest'
     }
 
-    $binarySuffix = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }
+    $isWindowsHost = $env:OS -eq 'Windows_NT'
+    $isMacOSHost = -not $isWindowsHost -and
+        [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::OSX)
+    $binarySuffix = if ($isWindowsHost) { '.exe' } else { '' }
     $debugBuild = Join-Path (Join-Path $repositoryRoot 'build') 'debug'
     $releaseBuild = Join-Path (Join-Path $repositoryRoot 'build') 'release'
     foreach ($configuration in @('Debug', 'Release')) {
@@ -185,7 +188,7 @@ try {
             if (-not [string]::IsNullOrWhiteSpace($CxxCompiler)) {
                 $configureArguments += "-DCMAKE_CXX_COMPILER=$CxxCompiler"
             }
-            if ($IsMacOS) {
+            if ($isMacOSHost) {
                 $configureArguments += @('-DKOI_BUILD_MODULES=OFF', '-DKOI_STATIC_RUNTIME=OFF')
             }
         }
