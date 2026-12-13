@@ -69,14 +69,6 @@ using detail::finish_inference_v4_neon;
 using detail::finish_inference_v4_neon_t;
 #endif
 
-[[nodiscard]] std::optional<NnueError> validate_manifest(const NnueManifest& manifest) {
-    return detail::validate_nnue_manifest(manifest);
-}
-
-[[nodiscard]] bool arrays_match_manifest(const NnueNetwork& network) noexcept {
-    return detail::nnue_arrays_match_manifest(network);
-}
-
 void apply_finny_diffs_s16(
     const std::int16_t* base,
     std::size_t count,
@@ -110,8 +102,7 @@ NnueWorker::NnueWorker(std::shared_ptr<const NnueNetwork> weights,
       int16_safe_(precomputed_int16_safe) {
     network_usable_ = prevalidated_usable ?
         static_cast<bool>(weights_) :
-        (weights_ && !validate_manifest(weights_->manifest).has_value() &&
-         arrays_match_manifest(*weights_));
+        (weights_ && detail::nnue_network_is_usable(*weights_));
     if (network_usable_) {
         const bool threat = uses_halfka_threat_features(weights_->manifest);
         const bool halfka_v4 = is_halfka_king_bucket_v1(weights_->manifest);

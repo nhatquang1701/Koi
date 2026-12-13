@@ -32,16 +32,16 @@ int piece_value(const PieceType type) noexcept {
     return type == PieceType::king ? 0 : piece_material_value(type);
 }
 
-int promotion_value(const Promotion promotion) noexcept {
+constexpr int promotion_value(const Promotion promotion) noexcept {
     switch (promotion) {
     case Promotion::queen:
-        return 900;
+        return kQueenMaterialValue;
     case Promotion::rook:
-        return 500;
+        return kRookMaterialValue;
     case Promotion::bishop:
-        return 330;
+        return kBishopMaterialValue;
     case Promotion::knight:
-        return 320;
+        return kKnightMaterialValue;
     case Promotion::none:
         return 0;
     }
