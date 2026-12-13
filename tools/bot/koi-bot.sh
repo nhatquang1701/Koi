@@ -47,7 +47,9 @@ SPRT_HOLD_FILE="$BOT_HOME/sprt-hold"
 THREADS="${KOI_BOT_THREADS:-4}"
 HASH_MB="${KOI_BOT_HASH:-512}"
 MATCHMAKING="${KOI_BOT_MATCHMAKING:-true}"
-MATCHMAKING_TIMEOUT="${KOI_BOT_MATCHMAKING_TIMEOUT:-5}"
+MATCHMAKING_TIMEOUT="${KOI_BOT_MATCHMAKING_TIMEOUT:-2}"
+MATCHMAKING_RATING_DIFF="${KOI_BOT_RATING_DIFF:-200}"
+MATCHMAKING_RATING_PREF="${KOI_BOT_RATING_PREFERENCE:-none}"
 PYTHON_PIN_FILE="$BOT_HOME/python-bin"
 WORK_TMP=""
 cleanup() { if [ -n "$WORK_TMP" ]; then rm -rf "$WORK_TMP"; fi; }
@@ -239,10 +241,10 @@ matchmaking:
     - 0
     - 1
     - 2
-  opponent_rating_difference: 400
-  rating_preference: "none"
+  opponent_rating_difference: $MATCHMAKING_RATING_DIFF
+  rating_preference: "$MATCHMAKING_RATING_PREF"
   challenge_mode: "rated"
-  challenge_filter: "coarse"
+  challenge_filter: "fine"
   include_challenge_block_list: false
 YAML
     chmod 600 "$CONFIG"

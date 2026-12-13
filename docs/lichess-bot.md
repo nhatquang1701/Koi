@@ -46,7 +46,8 @@ chmod 600 ~/koi-bot/token
 `koi` plus the shipped `.nnue` under `~/koi-bot/engines`, and writes
 `~/koi-bot/config.yml` (mode 600) pointing `EvalFile` at that net with rated
 bot-vs-bot matchmaking enabled (`KOI_BOT_MATCHMAKING=true` by default,
-`KOI_BOT_MATCHMAKING_TIMEOUT=5` minutes).
+`KOI_BOT_MATCHMAKING_TIMEOUT=2` minutes idle, `KOI_BOT_RATING_DIFF=200` Elo
+around Koi's live rating in each time control, `challenge_filter: fine`).
 
 ## Commands
 
