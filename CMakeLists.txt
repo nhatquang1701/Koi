@@ -709,6 +709,7 @@ set_target_properties(koi_perft PROPERTIES OUTPUT_NAME "koi-perft")
 
 add_executable(koi_bench
     tools/engine/koi_bench.cpp
+    tools/engine/koi_bench_report.cpp
 )
 
 target_link_libraries(koi_bench PRIVATE koi_core koi_strength_suite)

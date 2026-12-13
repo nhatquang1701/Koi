@@ -9,6 +9,7 @@
 // comma, so the output is plain CSV with the FEN first.
 
 #include "koi/classical_evaluator.hpp"
+#include "koi/detail/cli_flag.hpp"
 #include "koi/detail/uci_support.hpp"
 #include "koi/game_state.hpp"
 #include "koi/nnue.hpp"
@@ -67,25 +68,18 @@ std::optional<ParsedEvalInput> parse_fen_or_epd_line(std::string_view line) {
 bool consume_value_flag(const std::string_view argument, const std::string_view flag,
                         int& index, const int argc, char** argv, std::string& destination,
                         std::string& error) {
-    if (argument == flag) {
-        if (index + 1 >= argc || argv[index + 1] == nullptr || argv[index + 1][0] == '\0') {
-            error = "missing value for " + std::string(flag);
-            return true;
-        }
-        destination = argv[++index];
+    std::string_view value;
+    const auto status =
+        koi::detail::consume_value_flag(argument, index, argc, argv, flag, value);
+    if (status == koi::detail::ValueFlagStatus::not_matched) {
+        return false;
+    }
+    if (status == koi::detail::ValueFlagStatus::missing_value) {
+        error = "missing value for " + std::string(flag);
         return true;
     }
-    if (argument.size() > flag.size() && argument.starts_with(flag) &&
-        argument[flag.size()] == '=') {
-        const std::string_view value = argument.substr(flag.size() + 1);
-        if (value.empty()) {
-            error = "missing value for " + std::string(flag);
-            return true;
-        }
-        destination = std::string(value);
-        return true;
-    }
-    return false;
+    destination = std::string(value);
+    return true;
 }
 
 struct EvalFeaturesConfig {

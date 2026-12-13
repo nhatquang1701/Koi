@@ -8,6 +8,7 @@
 #include <string_view>
 #include <utility>
 
+#include "koi/detail/cli_flag.hpp"
 #include "koi/nnue.hpp"
 #include "../../tests/support/nnue_synthetic.hpp"
 
@@ -49,33 +50,8 @@ koi::NnueNetwork large_v5_fixture() {
     return network;
 }
 
-enum class ValueFlagStatus {
-    not_matched,
-    matched,
-    missing_value,
-};
-
-ValueFlagStatus consume_value_flag(const std::string_view argument, const std::string_view flag,
-                                   int& index, const int argc, char** argv,
-                                   std::string_view& destination) {
-    if (argument == flag) {
-        if (index + 1 >= argc || argv[index + 1] == nullptr || argv[index + 1][0] == '\0') {
-            return ValueFlagStatus::missing_value;
-        }
-        destination = argv[++index];
-        return ValueFlagStatus::matched;
-    }
-    if (argument.size() > flag.size() && argument.starts_with(flag) &&
-        argument[flag.size()] == '=') {
-        const std::string_view value = argument.substr(flag.size() + 1);
-        if (value.empty()) {
-            return ValueFlagStatus::missing_value;
-        }
-        destination = value;
-        return ValueFlagStatus::matched;
-    }
-    return ValueFlagStatus::not_matched;
-}
+using koi::detail::ValueFlagStatus;
+using koi::detail::consume_value_flag;
 
 std::optional<Arguments> parse_arguments(int argc, char** argv, std::string& error) {
     std::optional<std::string_view> arch;
@@ -83,12 +59,12 @@ std::optional<Arguments> parse_arguments(int argc, char** argv, std::string& err
     for (int index = 1; index < argc; ++index) {
         const std::string_view argument(argv[index]);
         std::string_view value;
-        const auto arch_status = consume_value_flag(argument, "--arch", index, argc, argv, value);
+        const auto arch_status = consume_value_flag(argument, index, argc, argv, "--arch", value);
         if (arch_status == ValueFlagStatus::missing_value) {
             error = "missing value for --arch";
             return std::nullopt;
         }
-        if (arch_status == ValueFlagStatus::matched) {
+        if (arch_status == ValueFlagStatus::parsed) {
             if (arch.has_value()) {
                 error = "duplicate argument --arch";
                 return std::nullopt;
@@ -97,12 +73,12 @@ std::optional<Arguments> parse_arguments(int argc, char** argv, std::string& err
             continue;
         }
         const auto output_status =
-            consume_value_flag(argument, "--output", index, argc, argv, value);
+            consume_value_flag(argument, index, argc, argv, "--output", value);
         if (output_status == ValueFlagStatus::missing_value) {
             error = "missing value for --output";
             return std::nullopt;
         }
-        if (output_status == ValueFlagStatus::matched) {
+        if (output_status == ValueFlagStatus::parsed) {
             if (output.has_value()) {
                 error = "duplicate argument --output";
                 return std::nullopt;

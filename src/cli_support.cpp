@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "koi/detail/cli_flag.hpp"
 #include "koi/detail/env_var.hpp"
 #include "koi/detail/static_exchange.hpp"
 #include "koi/detail/uci_support.hpp"
@@ -141,28 +142,8 @@ bool parse_bounded_uint(std::string_view token, std::size_t minimum, std::size_t
     return true;
 }
 
-enum class ValueFlagStatus { kNotMatched, kParsed, kMissing };
-
-ValueFlagStatus consume_value_flag(std::string_view arg, int& index, int argc, char* argv[],
-                                     std::string_view long_flag, std::string_view short_flag,
-                                     std::string_view& value_out) noexcept {
-    if (arg == long_flag || (!short_flag.empty() && arg == short_flag)) {
-        if (index + 1 >= argc || *argv[index + 1] == '\0') {
-            return ValueFlagStatus::kMissing;
-        }
-        value_out = std::string_view(argv[++index]);
-        return ValueFlagStatus::kParsed;
-    }
-    if (arg.starts_with(long_flag) && arg.size() > long_flag.size() &&
-        arg[long_flag.size()] == '=') {
-        value_out = arg.substr(long_flag.size() + 1);
-        if (value_out.empty()) {
-            return ValueFlagStatus::kMissing;
-        }
-        return ValueFlagStatus::kParsed;
-    }
-    return ValueFlagStatus::kNotMatched;
-}
+using detail::ValueFlagStatus;
+using detail::consume_value_flag;
 
 void restore_env_flag(bool& field, const char* name) noexcept {
     if (!field) {
@@ -471,7 +452,7 @@ constexpr std::array<InspectCommandSpec, 9> kInspectCommands{{
     const std::string_view flag = is_hash ? "--hash" : "--threads";
     std::string_view flag_value;
     if (consume_value_flag(arg, index, argc, argv, flag, "", flag_value) ==
-        ValueFlagStatus::kMissing) {
+        ValueFlagStatus::missing_value) {
         std::cerr << "koi: missing value for " << flag << ".\n";
         return 2;
     }
@@ -857,8 +838,8 @@ struct CliArgResult {
     std::string_view flag_value;
     if (const auto status =
             consume_value_flag(arg, index, argc, argv, "--nnue", "", flag_value);
-        status != ValueFlagStatus::kNotMatched) {
-        if (status == ValueFlagStatus::kMissing) {
+        status != ValueFlagStatus::not_matched) {
+        if (status == ValueFlagStatus::missing_value) {
             std::cerr << "koi: missing path for --nnue.\n";
             return {true, 2};
         }
@@ -869,8 +850,8 @@ struct CliArgResult {
     }
     if (const auto status =
             consume_value_flag(arg, index, argc, argv, "--book", "", flag_value);
-        status != ValueFlagStatus::kNotMatched) {
-        if (status == ValueFlagStatus::kMissing) {
+        status != ValueFlagStatus::not_matched) {
+        if (status == ValueFlagStatus::missing_value) {
             std::cerr << "koi: missing path for --book.\n";
             return {true, 2};
         }
@@ -880,8 +861,8 @@ struct CliArgResult {
     }
     if (const auto status =
             consume_value_flag(arg, index, argc, argv, "--syzygy", "", flag_value);
-        status != ValueFlagStatus::kNotMatched) {
-        if (status == ValueFlagStatus::kMissing) {
+        status != ValueFlagStatus::not_matched) {
+        if (status == ValueFlagStatus::missing_value) {
             std::cerr << "koi: missing path for --syzygy.\n";
             return {true, 2};
         }
@@ -891,8 +872,8 @@ struct CliArgResult {
     }
     if (const auto status =
             consume_value_flag(arg, index, argc, argv, "--cmd", "-c", flag_value);
-        status != ValueFlagStatus::kNotMatched) {
-        if (status == ValueFlagStatus::kMissing) {
+        status != ValueFlagStatus::not_matched) {
+        if (status == ValueFlagStatus::missing_value) {
             std::cerr << "koi: missing command for --cmd.\n";
             return {true, 2};
         }
@@ -901,8 +882,8 @@ struct CliArgResult {
     }
     if (const auto status =
             consume_value_flag(arg, index, argc, argv, "--protocol", "", flag_value);
-        status != ValueFlagStatus::kNotMatched) {
-        if (status == ValueFlagStatus::kMissing) {
+        status != ValueFlagStatus::not_matched) {
+        if (status == ValueFlagStatus::missing_value) {
             std::cerr << "koi: missing argument for --protocol (expected uci or xboard).\n";
             return {true, 2};
         }
