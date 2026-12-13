@@ -162,6 +162,8 @@ class WorkflowAndDocsHygieneTests(unittest.TestCase):
                 cwd=str(REPO_ROOT),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, f"cmake --list-presets=all failed:\n{proc.stderr}")
@@ -170,6 +172,7 @@ class WorkflowAndDocsHygieneTests(unittest.TestCase):
     def test_all_python_sources_compile_and_declare_future_annotations(self) -> None:
         import ast
 
+        legacy_typing = {"List", "Dict", "Tuple", "Set", "FrozenSet", "Optional", "Union"}
         roots = (REPO_ROOT / "tools", REPO_ROOT / "tests")
         py_files = sorted(
             p
@@ -180,9 +183,44 @@ class WorkflowAndDocsHygieneTests(unittest.TestCase):
         self.assertGreaterEqual(len(py_files), 60)
         for path in py_files:
             text = path.read_text(encoding="utf-8")
-            with self.subTest(file=path.relative_to(REPO_ROOT).as_posix()):
-                ast.parse(text, filename=str(path))
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            is_tool = rel.startswith("tools/")
+            with self.subTest(file=rel):
+                tree = ast.parse(text, filename=str(path))
                 self.assertIn("from __future__ import annotations", text)
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.ExceptHandler):
+                        self.assertIsNotNone(
+                            node.type, f"{rel}:{node.lineno}: bare except: is forbidden"
+                        )
+                    elif isinstance(node, ast.ImportFrom) and node.module == "typing":
+                        bad = [a.name for a in node.names if a.name in legacy_typing]
+                        self.assertEqual(
+                            bad,
+                            [],
+                            f"{rel}:{node.lineno}: use PEP 585/604 built-in types instead of typing.{bad}",
+                        )
+                    elif is_tool and isinstance(node, ast.Call):
+                        kw = {k.arg: k.value for k in node.keywords if k.arg}
+                        if (
+                            isinstance(node.func, ast.Attribute)
+                            and node.func.attr in ("run", "check_output", "check_call", "Popen")
+                            and ("text" in kw or "universal_newlines" in kw)
+                        ):
+                            self.assertIn(
+                                "encoding",
+                                kw,
+                                f"{rel}:{node.lineno}: subprocess.{node.func.attr}(text=True) must specify encoding=",
+                            )
+                        elif isinstance(node.func, ast.Attribute) and node.func.attr in (
+                            "read_text",
+                            "write_text",
+                        ):
+                            self.assertIn(
+                                "encoding",
+                                kw,
+                                f"{rel}:{node.lineno}: {node.func.attr}() must specify encoding=",
+                            )
 
 
 if __name__ == "__main__":

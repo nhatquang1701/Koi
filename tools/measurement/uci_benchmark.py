@@ -74,6 +74,8 @@ def _ram_bytes() -> int | None:
                 ["sysctl", "-n", "hw.memsize"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=1,
                 check=False,
             )
@@ -150,6 +152,8 @@ class _PeakRss:
                     ["ps", "-o", "rss=", "-p", str(self.pid)],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=1,
                     check=False,
                 )

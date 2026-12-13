@@ -212,7 +212,14 @@ def measure_val_mae(raw_path: Path, validation: Path, hidden: int, limit: int = 
 
 def _stream(command: list[str], env: dict[str, str]) -> int:
     with subprocess.Popen(
-        command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, bufsize=1
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        bufsize=1,
     ) as process:
         assert process.stdout is not None
         for line in process.stdout:
@@ -242,7 +249,14 @@ def _stream_bullet_training(
     latest_raw: Path | None = None
     last_superbatch: dict | None = None
     with subprocess.Popen(
-        train_command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, bufsize=1
+        train_command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        bufsize=1,
     ) as process:
         assert process.stdout is not None
         for line in process.stdout:

@@ -1105,7 +1105,14 @@ def _run_color_batch(
         options_json,
     )
     try:
-        completed = subprocess.run(command, capture_output=True, text=True, check=False)
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
     except OSError as error:
         raise EloEstimateError(f"unable to launch match harness: {error}") from error
     if completed.returncode != 0:

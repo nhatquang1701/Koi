@@ -162,6 +162,8 @@ def run_converter(convert_exe: Path, text_path: Path, data_path: Path, log=print
         [str(convert_exe), str(text_path), str(data_path)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if result.returncode != 0:
