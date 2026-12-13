@@ -35,6 +35,19 @@ Import-Module ([System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../sup
 
 $PowerShellExecutable = Get-PowerShellExecutable
 
+function Invoke-CapturedPowerShell([string[]]$Arguments) {
+    $previousErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = @(& $PowerShellExecutable @Arguments 2>&1 | ForEach-Object { $_.ToString() })
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorAction
+    }
+    return [pscustomobject]@{ exit_code = $exitCode; output = $output }
+}
+
 function Invoke-ScriptedMatch([string]$KoiPath, [string]$OpponentPath, [string]$OutputDirectory,
                                [int]$Games, [int]$MaxPlies, [int]$TimeoutMilliseconds = 5000,
                                [string]$OpeningFile = '', [string]$TimeControl = '',
@@ -78,14 +91,17 @@ function Invoke-ScriptedMatch([string]$KoiPath, [string]$OpponentPath, [string]$
     if ($CompactSearchInfo) {
         $optionalArguments += '-CompactSearchInfo'
     }
-    $output = & $PowerShellExecutable -NoProfile -ExecutionPolicy Bypass -File $matchScript `
-        -KoiPath $KoiPath -OpponentPath $OpponentPath -ReplayPath $replayPath `
-        -KoiColor $KoiColor -Depth 1 -Games $Games -MaxPlies $MaxPlies `
-        -TimeoutMilliseconds $TimeoutMilliseconds -OutputDirectory $OutputDirectory `
-        -KoiRandomSeed $KoiRandomSeed -KoiOwnBook $KoiOwnBook.ToString().ToLowerInvariant() `
-        -KoiBookFile $KoiBookFile -KoiBookDepth $KoiBookDepth @optionalArguments 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        throw "scripted UCI match exited with ${LASTEXITCODE}: $($output -join ' | ')"
+    $matchArgs = @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $matchScript,
+        '-KoiPath', $KoiPath, '-OpponentPath', $OpponentPath, '-ReplayPath', $replayPath,
+        '-KoiColor', $KoiColor, '-Depth', '1', '-Games', "$Games", '-MaxPlies', "$MaxPlies",
+        '-TimeoutMilliseconds', "$TimeoutMilliseconds", '-OutputDirectory', $OutputDirectory,
+        '-KoiRandomSeed', "$KoiRandomSeed", '-KoiOwnBook', $KoiOwnBook.ToString().ToLowerInvariant(),
+        '-KoiBookFile', $KoiBookFile, '-KoiBookDepth', "$KoiBookDepth"
+    ) + @($optionalArguments | ForEach-Object { "$_" })
+    $captured = Invoke-CapturedPowerShell $matchArgs
+    if ($captured.exit_code -ne 0) {
+        throw "scripted UCI match exited with $($captured.exit_code): $($captured.output -join ' | ')"
     }
     $jsonFiles = @(Get-ChildItem -LiteralPath $OutputDirectory -Filter '*.json' -File)
     $pgnFiles = @(Get-ChildItem -LiteralPath $OutputDirectory -Filter '*.pgn' -File)
@@ -133,8 +149,9 @@ function Invoke-EvaluatorMatch([string]$Mode, [string]$EvalFile, [string]$Output
     if (-not [string]::IsNullOrWhiteSpace($EvalFile)) {
         $arguments += @('-KoiEvalFile', $EvalFile)
     }
-    $output = @(& $PowerShellExecutable @arguments 2>&1 | ForEach-Object { $_.ToString() })
-    $exitCode = $LASTEXITCODE
+    $captured = Invoke-CapturedPowerShell $arguments
+    $output = $captured.output
+    $exitCode = $captured.exit_code
     $reports = @(Get-ChildItem -LiteralPath $OutputDirectory -Filter '*.json' -File -ErrorAction SilentlyContinue)
     $report = if ($reports.Count -eq 1) {
         Get-Content -LiteralPath $reports[0].FullName -Raw | ConvertFrom-Json
@@ -291,15 +308,17 @@ try {
     [System.IO.File]::WriteAllText(
         $sprtOpeningPath, "sprt-smoke | e2e4`n", [System.Text.UTF8Encoding]::new($false))
     $sprtOutputDirectory = Join-Path $outputDirectory 'sprt-json-options'
-    $sprtCompareOutput = @(& $PowerShellExecutable -NoProfile -ExecutionPolicy Bypass `
-        -File $sprtCompareScript `
-        -CandidatePath $EnginePath -BaselinePath $EnginePath -ReplayPath $replayPath `
-        -OpeningFile $sprtOpeningPath -Nodes 1 -Games 1 -MinGames 2 -MaxGames 2 `
-        -MaxPlies 2 -Elo0 0 -Elo1 10 -Threads 1 -Hash 16 `
-        -CandidateOptionsJsonPath $koiOptionsJsonPath `
-        -BaselineOptionsJsonPath $opponentOptionsJsonPath `
-        -OutputDirectory $sprtOutputDirectory -Label 'options-smoke' 2>&1)
-    $sprtCompareExitCode = $LASTEXITCODE
+    $sprtCompareRun = Invoke-CapturedPowerShell @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $sprtCompareScript,
+        '-CandidatePath', $EnginePath, '-BaselinePath', $EnginePath, '-ReplayPath', $replayPath,
+        '-OpeningFile', $sprtOpeningPath, '-Nodes', '1', '-Games', '1', '-MinGames', '2', '-MaxGames', '2',
+        '-MaxPlies', '2', '-Elo0', '0', '-Elo1', '10', '-Threads', '1', '-Hash', '16',
+        '-CandidateOptionsJsonPath', $koiOptionsJsonPath,
+        '-BaselineOptionsJsonPath', $opponentOptionsJsonPath,
+        '-OutputDirectory', $sprtOutputDirectory, '-Label', 'options-smoke'
+    )
+    $sprtCompareOutput = $sprtCompareRun.output
+    $sprtCompareExitCode = $sprtCompareRun.exit_code
     if ($sprtCompareExitCode -ne 2) {
         throw "A one-opening SPRT smoke must be inconclusive (exit 2), got ${sprtCompareExitCode}: $($sprtCompareOutput -join ' | ')"
     }
@@ -780,12 +799,15 @@ try {
         "fool-mate-a | f2f3 e7e5 g2g4 d8h4`nfool-mate-b | f2f3 e7e5 g2g4 d8h4`n",
         [System.Text.UTF8Encoding]::new($false))
 
-    $cleanNetMatchOutput = @(& $PowerShellExecutable -NoProfile -ExecutionPolicy Bypass -File $netMatchScript `
-        -NnueNet $netNetPath -OpponentNet $netNetPath -EnginePath $EnginePath `
-        -Games 4 -Nodes 1 -OpeningFile $terminalOpeningFile `
-        -OutputDirectory (Join-Path $netMatchDirectory 'clean') 2>&1)
-    if ($LASTEXITCODE -ne 0) {
-        throw "net_match.ps1 clean run exited with ${LASTEXITCODE}: $($cleanNetMatchOutput -join ' | ')"
+    $cleanNetMatchRun = Invoke-CapturedPowerShell @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $netMatchScript,
+        '-NnueNet', $netNetPath, '-OpponentNet', $netNetPath, '-EnginePath', $EnginePath,
+        '-Games', '4', '-Nodes', '1', '-OpeningFile', $terminalOpeningFile,
+        '-OutputDirectory', (Join-Path $netMatchDirectory 'clean')
+    )
+    $cleanNetMatchOutput = $cleanNetMatchRun.output
+    if ($cleanNetMatchRun.exit_code -ne 0) {
+        throw "net_match.ps1 clean run exited with $($cleanNetMatchRun.exit_code): $($cleanNetMatchOutput -join ' | ')"
     }
     $cleanNetReport = Get-Content -LiteralPath (Join-Path (Join-Path $netMatchDirectory 'clean') 'net-match.json') `
         -Raw | ConvertFrom-Json
@@ -808,12 +830,15 @@ try {
         throw 'net_match.ps1 must print the opening file it used.'
     }
 
-    $duplicateNetMatchOutput = @(& $PowerShellExecutable -NoProfile -ExecutionPolicy Bypass -File $netMatchScript `
-        -NnueNet $netNetPath -OpponentNet $netNetPath -EnginePath $EnginePath `
-        -Games 4 -Nodes 1 -OpeningFile $duplicateOpeningFile `
-        -OutputDirectory (Join-Path $netMatchDirectory 'duplicate') 2>&1)
-    if ($LASTEXITCODE -ne 0) {
-        throw "net_match.ps1 duplicate run exited with ${LASTEXITCODE}: $($duplicateNetMatchOutput -join ' | ')"
+    $duplicateNetMatchRun = Invoke-CapturedPowerShell @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $netMatchScript,
+        '-NnueNet', $netNetPath, '-OpponentNet', $netNetPath, '-EnginePath', $EnginePath,
+        '-Games', '4', '-Nodes', '1', '-OpeningFile', $duplicateOpeningFile,
+        '-OutputDirectory', (Join-Path $netMatchDirectory 'duplicate')
+    )
+    $duplicateNetMatchOutput = $duplicateNetMatchRun.output
+    if ($duplicateNetMatchRun.exit_code -ne 0) {
+        throw "net_match.ps1 duplicate run exited with $($duplicateNetMatchRun.exit_code): $($duplicateNetMatchOutput -join ' | ')"
     }
     $duplicateNetReport = Get-Content -LiteralPath (Join-Path (Join-Path $netMatchDirectory 'duplicate') 'net-match.json') `
         -Raw | ConvertFrom-Json
@@ -919,13 +944,16 @@ try {
     $duplicateBaseline = New-ScriptedUciEngine -FixturePath $fixturePath -Directory $sprtDuplicateDirectory 'passive-black'
     $sprtDuplicateOpeningPath = Join-Path $sprtDuplicateDirectory 'openings.txt'
     [System.IO.File]::WriteAllText($sprtDuplicateOpeningPath, "duplicate | e2e4`n", [System.Text.UTF8Encoding]::new($false))
-    $sprtDuplicateOutput = @(& $PowerShellExecutable -NoProfile -ExecutionPolicy Bypass -File $sprtCompareScript `
-        -CandidatePath $duplicateCandidate.path -BaselinePath $duplicateBaseline.path -ReplayPath $replayPath `
-        -OpeningFile $sprtDuplicateOpeningPath -Nodes 1 -Games 2 -MinGames 4 -MaxGames 4 `
-        -MaxPlies 8 -Elo0 0 -Elo1 10 -Threads 1 -Hash 16 `
-        -OutputDirectory $sprtDuplicateDirectory -Label 'duplicate-smoke' 2>&1)
-    if ($LASTEXITCODE -ne 2) {
-        throw "A duplicated-game SPRT comparison must stay inconclusive (exit 2), got ${LASTEXITCODE}: $($sprtDuplicateOutput -join ' | ')"
+    $sprtDuplicateRun = Invoke-CapturedPowerShell @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $sprtCompareScript,
+        '-CandidatePath', $duplicateCandidate.path, '-BaselinePath', $duplicateBaseline.path, '-ReplayPath', $replayPath,
+        '-OpeningFile', $sprtDuplicateOpeningPath, '-Nodes', '1', '-Games', '2', '-MinGames', '4', '-MaxGames', '4',
+        '-MaxPlies', '8', '-Elo0', '0', '-Elo1', '10', '-Threads', '1', '-Hash', '16',
+        '-OutputDirectory', $sprtDuplicateDirectory, '-Label', 'duplicate-smoke'
+    )
+    $sprtDuplicateOutput = $sprtDuplicateRun.output
+    if ($sprtDuplicateRun.exit_code -ne 2) {
+        throw "A duplicated-game SPRT comparison must stay inconclusive (exit 2), got $($sprtDuplicateRun.exit_code): $($sprtDuplicateOutput -join ' | ')"
     }
     if (($sprtDuplicateOutput -join ' ') -notmatch 'effective_games 2' -or
         ($sprtDuplicateOutput -join ' ') -notmatch 'requested 2 game\(s\) per opening and color' -or
