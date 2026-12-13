@@ -130,8 +130,8 @@ struct PawnFileState {
 // the sparse capacity.  When `dense` is non-null the same indices are also
 // marked in the dense vector, so both encoders are guaranteed to agree.
 [[nodiscard]] std::size_t halfka_king_bucket_indices(
-    const EvaluationFeatures& features, const Color perspective, std::uint16_t* output,
-    const std::size_t capacity, NnueFeatureVectorV4* dense = nullptr) noexcept {
+    const EvaluationFeatures& features, const Color perspective,
+    const std::span<std::uint16_t> output, NnueFeatureVectorV4* dense = nullptr) noexcept {
     const std::size_t bucket = EvaluationFeatureExtractor::halfka_king_bucket_for_square(
         features.position.king_squares[color_index(perspective)], perspective);
     const std::size_t base = bucket * kNnuePieceSquareV1FeatureCount;
@@ -149,11 +149,11 @@ struct PawnFileState {
         if (dense != nullptr) {
             (*dense)[index] = 1;
         }
-        if (count < capacity) {
+        if (count < output.size()) {
             output[count++] = static_cast<std::uint16_t>(index);
         }
     }
-    std::ranges::sort(std::span{output, count});
+    std::ranges::sort(output.first(count));
     return count;
 }
 
@@ -162,7 +162,7 @@ struct PawnFileState {
     NnueFeatureVectorV4 encoded{};
     std::array<std::uint16_t, kNnueSparseFeatureCapacityV4> scratch{};
     (void)halfka_king_bucket_indices(features, features.position.side_to_move,
-                                     scratch.data(), scratch.size(), &encoded);
+                                     scratch, &encoded);
     return encoded;
 }
 
@@ -180,7 +180,7 @@ constexpr std::size_t kThreatSliderStride = 384;
 // non-slider type can produce the same feature.
 [[nodiscard]] std::size_t threat_pairs_indices(
     const EvaluationFeatures& features, const Color perspective,
-    std::uint16_t* output, const std::size_t capacity,
+    const std::span<std::uint16_t> output,
     NnueFeatureVectorV5* dense = nullptr) noexcept {
     const auto& position = features.position;
     const std::size_t bucket =
@@ -297,8 +297,8 @@ constexpr std::size_t kThreatSliderStride = 384;
     std::ranges::sort(used);
     const auto unique_end = std::ranges::unique(used).begin();
     const std::size_t unique_count = static_cast<std::size_t>(unique_end - used.begin());
-    const std::size_t count = std::min(unique_count, capacity);
-    std::ranges::copy_n(used.begin(), static_cast<std::ptrdiff_t>(count), output);
+    const std::size_t count = std::min(unique_count, output.size());
+    std::ranges::copy_n(used.begin(), static_cast<std::ptrdiff_t>(count), output.begin());
     return count;
 }
 
@@ -406,8 +406,7 @@ NnueSparseFeaturesV4 EvaluationFeatureExtractor::encode_sparse_v4(
 NnueSparseFeaturesV4 EvaluationFeatureExtractor::encode_sparse_v4(
     const EvaluationFeatures& features, const Color perspective) noexcept {
     NnueSparseFeaturesV4 sparse;
-    sparse.count = halfka_king_bucket_indices(
-        features, perspective, sparse.indices.data(), sparse.indices.size());
+    sparse.count = halfka_king_bucket_indices(features, perspective, sparse.indices);
     return sparse;
 }
 
@@ -438,8 +437,7 @@ NnueSparseFeaturesV4 EvaluationFeatureExtractor::encode_sparse_v14(
 NnueSparseFeaturesThreatV1 EvaluationFeatureExtractor::encode_sparse_threat_v1(
     const EvaluationFeatures& features, const Color perspective) noexcept {
     NnueSparseFeaturesThreatV1 sparse;
-    sparse.count = threat_pairs_indices(
-        features, perspective, sparse.indices.data(), sparse.indices.size());
+    sparse.count = threat_pairs_indices(features, perspective, sparse.indices);
     return sparse;
 }
 
@@ -478,8 +476,7 @@ NnueFeatureVectorV5 EvaluationFeatureExtractor::encode_halfka_threat_v5(
         encoded[group_a.indices[i]] = 1;
     }
     std::array<std::uint16_t, kNnueSparseFeatureCapacityThreatV1> scratch{};
-    (void)threat_pairs_indices(features, perspective, scratch.data(), scratch.size(),
-                               &encoded);
+    (void)threat_pairs_indices(features, perspective, scratch, &encoded);
     return encoded;
 }
 

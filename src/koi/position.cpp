@@ -91,7 +91,7 @@ struct ZobristKeys {
     std::uint64_t black_to_move = 0;
 };
 
-std::uint64_t splitmix64(std::uint64_t& state) noexcept {
+constexpr std::uint64_t splitmix64(std::uint64_t& state) noexcept {
     state += 0x9e3779b97f4a7c15ULL;
     std::uint64_t value = state;
     value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ULL;
@@ -99,7 +99,7 @@ std::uint64_t splitmix64(std::uint64_t& state) noexcept {
     return value ^ (value >> 31);
 }
 
-std::uint64_t extend_repetition_history_fingerprint(
+constexpr std::uint64_t extend_repetition_history_fingerprint(
     const std::uint64_t fingerprint, const std::uint64_t ancestor_key) noexcept {
     // This is an order-sensitive incremental combiner. The order is not
     // needed by repetition itself, but distinguishing different reversible
@@ -130,15 +130,15 @@ const ZobristKeys& zobrist() noexcept {
     return keys;
 }
 
-bool valid_square(int square) noexcept { return square >= 0 && square < 64; }
-int file_of(int square) noexcept { return square & 7; }
-int rank_of(int square) noexcept { return square >> 3; }
+constexpr bool valid_square(int square) noexcept { return square >= 0 && square < 64; }
+constexpr int file_of(int square) noexcept { return square & 7; }
+constexpr int rank_of(int square) noexcept { return square >> 3; }
 
 [[nodiscard]] constexpr bool is_ascii_space(const char ch) noexcept {
     return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f';
 }
 
-Piece piece_from_char(char value) noexcept {
+constexpr Piece piece_from_char(char value) noexcept {
     const bool upper = (value >= 'A' && value <= 'Z');
     const Color color = upper ? Color::white : Color::black;
     const char lower = upper ? static_cast<char>(value - 'A' + 'a') : value;
@@ -153,7 +153,7 @@ Piece piece_from_char(char value) noexcept {
     }
 }
 
-char piece_to_char(Piece piece) noexcept {
+constexpr char piece_to_char(Piece piece) noexcept {
     char value = '?';
     switch (piece.type) {
     case PieceType::pawn: value = 'p'; break;

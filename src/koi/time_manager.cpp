@@ -10,7 +10,7 @@
 namespace koi {
 namespace {
 
-std::chrono::milliseconds with_safety_margin(std::chrono::milliseconds duration) noexcept {
+constexpr std::chrono::milliseconds with_safety_margin(std::chrono::milliseconds duration) noexcept {
     if (duration <= std::chrono::milliseconds::zero()) {
         return std::chrono::milliseconds::zero();
     }
@@ -28,9 +28,9 @@ std::chrono::milliseconds with_safety_margin(std::chrono::milliseconds duration)
     return duration > margin ? duration - margin : std::chrono::milliseconds{1};
 }
 
-std::chrono::milliseconds scale_duration(std::chrono::milliseconds duration,
-                                         std::uint32_t percent,
-                                         std::uint32_t denominator = 100) noexcept {
+constexpr std::chrono::milliseconds scale_duration(std::chrono::milliseconds duration,
+                                                   std::uint32_t percent,
+                                                   std::uint32_t denominator = 100) noexcept {
     if (duration <= std::chrono::milliseconds::zero()) {
         return duration;
     }
@@ -50,9 +50,9 @@ std::chrono::milliseconds scale_duration(std::chrono::milliseconds duration,
     return std::chrono::milliseconds{static_cast<Rep>(scaled)};
 }
 
-std::chrono::milliseconds scale_fraction(std::chrono::milliseconds duration,
-                                         std::uint64_t numerator,
-                                         std::uint64_t denominator) noexcept {
+constexpr std::chrono::milliseconds scale_fraction(std::chrono::milliseconds duration,
+                                                   std::uint64_t numerator,
+                                                   std::uint64_t denominator) noexcept {
     if (duration <= std::chrono::milliseconds::zero() || numerator == 0) {
         return std::chrono::milliseconds::zero();
     }
@@ -65,12 +65,12 @@ std::chrono::milliseconds scale_fraction(std::chrono::milliseconds duration,
     return std::chrono::milliseconds{static_cast<Rep>((count * numerator) / denominator)};
 }
 
-std::chrono::milliseconds three_quarters(std::chrono::milliseconds duration) noexcept {
+constexpr std::chrono::milliseconds three_quarters(std::chrono::milliseconds duration) noexcept {
     return scale_fraction(duration, 3, 4);
 }
 
-std::chrono::milliseconds saturating_add(std::chrono::milliseconds left,
-                                         std::chrono::milliseconds right) noexcept {
+constexpr std::chrono::milliseconds saturating_add(std::chrono::milliseconds left,
+                                                   std::chrono::milliseconds right) noexcept {
     using Rep = std::chrono::milliseconds::rep;
     const Rep left_count = left.count();
     const Rep right_count = right.count();
@@ -86,8 +86,8 @@ std::chrono::milliseconds saturating_add(std::chrono::milliseconds left,
     return std::chrono::milliseconds{left_count + right_count};
 }
 
-std::chrono::milliseconds nonnegative_difference(std::chrono::milliseconds left,
-                                                 std::chrono::milliseconds right) noexcept {
+constexpr std::chrono::milliseconds nonnegative_difference(std::chrono::milliseconds left,
+                                                           std::chrono::milliseconds right) noexcept {
     return left > right ? left - right : std::chrono::milliseconds::zero();
 }
 
@@ -120,25 +120,25 @@ template <typename T>
     return normal_val;
 }
 
-void scale_permille_by(std::uint64_t& scale_permille,
-                       const std::uint64_t factor_permille) noexcept {
+constexpr void scale_permille_by(std::uint64_t& scale_permille,
+                                 const std::uint64_t factor_permille) noexcept {
     scale_permille = (scale_permille * factor_permille) / 1000ULL;
 }
 
-[[nodiscard]] std::chrono::milliseconds single_move_optimum_budget(
+[[nodiscard]] constexpr std::chrono::milliseconds single_move_optimum_budget(
     const std::chrono::milliseconds soft_budget) noexcept {
     return std::min(
         soft_budget,
         std::clamp(soft_budget / 8, std::chrono::milliseconds{2}, kSingleMoveOptimumCap));
 }
 
-[[nodiscard]] std::chrono::milliseconds predicted_next_iteration(
+[[nodiscard]] constexpr std::chrono::milliseconds predicted_next_iteration(
     const std::chrono::milliseconds last_iteration_elapsed,
     const std::uint32_t branching_permille) noexcept {
     return scale_fraction(last_iteration_elapsed, branching_permille, 1000);
 }
 
-[[nodiscard]] std::chrono::milliseconds compute_effective_overhead(
+[[nodiscard]] constexpr std::chrono::milliseconds compute_effective_overhead(
     const std::chrono::milliseconds remaining,
     const std::uint32_t move_overhead_ms,
     const std::uint32_t observed_overhead_ms,
@@ -163,7 +163,7 @@ void scale_permille_by(std::uint64_t& scale_permille,
                 std::numeric_limits<std::chrono::milliseconds::rep>::max())))};
 }
 
-[[nodiscard]] std::chrono::milliseconds compute_clock_reserve(
+[[nodiscard]] constexpr std::chrono::milliseconds compute_clock_reserve(
     const std::chrono::milliseconds remaining,
     const std::chrono::milliseconds overhead) noexcept {
     // Always protect at least two effective move overheads (unbounded by the
@@ -176,8 +176,8 @@ void scale_permille_by(std::uint64_t& scale_permille,
     return std::min(remaining, std::max(proportional_reserve, two_overheads));
 }
 
-std::uint32_t continuous_horizon(const bool has_increment, const int game_phase,
-                                   const std::uint16_t fullmove) noexcept {
+constexpr std::uint32_t continuous_horizon(const bool has_increment, const int game_phase,
+                                             const std::uint16_t fullmove) noexcept {
     if (game_phase < 0 || fullmove == 0) {
         return has_increment ? 28U : 50U;
     }

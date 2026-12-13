@@ -1,6 +1,7 @@
 #include "koi/detail/root_confirmation.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <optional>
 #include <vector>
