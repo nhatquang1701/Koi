@@ -6,6 +6,7 @@
 
 #include "koi/detail/search_constants.hpp"
 #include "koi/detail/search_context.hpp"
+#include "koi/detail/search_context_support.hpp"
 #include "koi/detail/search_stack.hpp"
 #include "koi/game_state.hpp"
 #include "koi/search_types.hpp"
@@ -30,22 +31,6 @@ inline constexpr int kRootShallowConfirmationDepth = 2;
         return -((kMateScore + score + 1) / 2);
     }
     return std::nullopt;
-}
-
-[[nodiscard]] inline const MoveMetadata* find_legal_move(
-    const MoveMetadataList& legal_moves, const Move move) noexcept {
-    const auto it = std::ranges::find(legal_moves, move, &MoveMetadata::move);
-    return it != legal_moves.end() ? &*it : nullptr;
-}
-
-[[nodiscard]] inline bool is_forcing_move(const MoveMetadata& metadata) noexcept {
-    return metadata.is_capture() || metadata.gives_check ||
-        metadata.move.promotion() != Promotion::none;
-}
-
-[[nodiscard]] inline bool is_quiet_non_checking_move(const MoveMetadata& metadata) noexcept {
-    return !metadata.is_capture() && !metadata.gives_check &&
-        metadata.move.promotion() == Promotion::none;
 }
 
 struct SerialRootConfirmationState {

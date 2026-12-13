@@ -1,10 +1,33 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <optional>
 
 #include "koi/game_state.hpp"
 
 namespace koi::detail {
+
+[[nodiscard]] inline const MoveMetadata* find_legal_move(
+    const MoveMetadataList& legal_moves, const Move move) noexcept {
+    const auto it = std::ranges::find(legal_moves, move, &MoveMetadata::move);
+    return it != legal_moves.end() ? &*it : nullptr;
+}
+
+[[nodiscard]] inline const MoveMetadata* find_legal_move(
+    const MoveMetadataList& legal_moves, const std::optional<Move>& move) noexcept {
+    return move.has_value() ? find_legal_move(legal_moves, *move) : nullptr;
+}
+
+[[nodiscard]] inline bool is_forcing_move(const MoveMetadata& metadata) noexcept {
+    return metadata.is_capture() || metadata.gives_check ||
+        metadata.move.promotion() != Promotion::none;
+}
+
+[[nodiscard]] inline bool is_quiet_non_checking_move(const MoveMetadata& metadata) noexcept {
+    return !metadata.is_capture() && !metadata.gives_check &&
+        metadata.move.promotion() == Promotion::none;
+}
 
 [[nodiscard]] int piece_value(PieceType type) noexcept;
 

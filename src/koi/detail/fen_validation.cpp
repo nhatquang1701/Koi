@@ -25,7 +25,7 @@ struct FenLayout {
     return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f';
 }
 
-bool split_fen_fields(std::string_view fen, std::array<std::string_view, 6>& fields) {
+bool split_fen_fields(std::string_view fen, std::array<std::string_view, 6>& fields) noexcept {
     std::size_t offset = 0;
     std::size_t count = 0;
     while (offset < fen.size()) {
@@ -48,7 +48,7 @@ bool split_fen_fields(std::string_view fen, std::array<std::string_view, 6>& fie
     return count == fields.size();
 }
 
-bool valid_piece_placement(std::string_view placement, FenLayout& layout) {
+bool valid_piece_placement(std::string_view placement, FenLayout& layout) noexcept {
     layout = {};
     int rank = 7;
     int width = 0;
@@ -110,7 +110,7 @@ bool valid_piece_placement(std::string_view placement, FenLayout& layout) {
     return !adjacent_kings;
 }
 
-bool valid_castling(std::string_view castling, const FenLayout& layout) {
+bool valid_castling(std::string_view castling, const FenLayout& layout) noexcept {
     if (castling == "-") {
         return true;
     }
@@ -132,7 +132,7 @@ bool valid_castling(std::string_view castling, const FenLayout& layout) {
 }
 
 bool valid_en_passant(std::string_view en_passant, std::string_view side_to_move,
-                      std::string_view halfmove_clock, const FenLayout& layout) {
+                      std::string_view halfmove_clock, const FenLayout& layout) noexcept {
     if (en_passant == "-") {
         return true;
     }
@@ -153,7 +153,7 @@ bool valid_en_passant(std::string_view en_passant, std::string_view side_to_move
            layout.squares[static_cast<std::size_t>(origin_square)] == '\0';
 }
 
-bool valid_counter(std::string_view counter, bool allow_zero, std::uint32_t maximum) {
+bool valid_counter(std::string_view counter, bool allow_zero, std::uint32_t maximum) noexcept {
     std::uint32_t value = 0;
     const auto [end, error] = std::from_chars(counter.data(), counter.data() + counter.size(), value);
     return error == std::errc{} && end == counter.data() + counter.size() && (allow_zero || value > 0) &&
@@ -162,7 +162,7 @@ bool valid_counter(std::string_view counter, bool allow_zero, std::uint32_t maxi
 
 } // namespace
 
-bool valid_fen_syntax(std::string_view fen) {
+bool valid_fen_syntax(std::string_view fen) noexcept {
     std::array<std::string_view, 6> fields{};
     FenLayout layout;
     return split_fen_fields(fen, fields) && valid_piece_placement(fields[0], layout) &&

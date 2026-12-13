@@ -9,6 +9,6 @@
 
 namespace koi::detail {
 
-[[nodiscard]] bool valid_fen_syntax(std::string_view fen);
+[[nodiscard]] bool valid_fen_syntax(std::string_view fen) noexcept;
 
 } // namespace koi::detail

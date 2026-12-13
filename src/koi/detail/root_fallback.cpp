@@ -38,28 +38,6 @@ constexpr std::size_t kMaximumEmergencyForcingCheckEvasions = 3;
 constexpr std::size_t kMaximumEmergencyQuietForcingResearches = 16;
 constexpr std::size_t kMaximumEmergencyRootEvasionReplies = 6;
 
-[[nodiscard]] const MoveMetadata* find_move_metadata(
-    const MoveMetadataList& legal_moves, const Move target) noexcept {
-    const auto it = std::ranges::find(legal_moves, target, &MoveMetadata::move);
-    return it != legal_moves.end() ? &*it : nullptr;
-}
-
-[[nodiscard]] const MoveMetadata* find_move_metadata(
-    const MoveMetadataList& legal_moves,
-    const std::optional<Move>& candidate) noexcept {
-    return candidate.has_value() ? find_move_metadata(legal_moves, *candidate) : nullptr;
-}
-
-[[nodiscard]] bool is_forcing_move(const MoveMetadata& metadata) noexcept {
-    return metadata.is_capture() || metadata.gives_check ||
-        metadata.move.promotion() != Promotion::none;
-}
-
-[[nodiscard]] bool is_quiet_non_checking_move(const MoveMetadata& metadata) noexcept {
-    return !metadata.is_capture() && !metadata.gives_check &&
-        metadata.move.promotion() == Promotion::none;
-}
-
 [[nodiscard]] bool is_safe_short_capture(const MoveMetadata& metadata) noexcept {
     return metadata.is_capture() && metadata.see_computed && metadata.see_score >= 0;
 }
@@ -439,10 +417,7 @@ int king_evasion_fallback_score(
     after_evasion.legal_moves_with_metadata(
         opponent_moves, true, false, CheckFlagMode::all_moves);
     for (const MoveMetadata& opponent_move : opponent_moves) {
-        const bool forcing_reply = opponent_move.gives_check ||
-            opponent_move.is_capture() ||
-            opponent_move.move.promotion() != Promotion::none;
-        if (!forcing_reply) {
+        if (!is_forcing_move(opponent_move)) {
             continue;
         }
         if (control != nullptr && control->interrupted()) {
@@ -562,10 +537,7 @@ int checked_reply_fallback_score(const GameState& after_check, const Color root_
                 if (control != nullptr && control->interrupted()) {
                     return -kInfinity;
                 }
-                const bool forcing_reply = opponent_move.gives_check ||
-                    opponent_move.is_capture() ||
-                    opponent_move.move.promotion() != Promotion::none;
-                if (!forcing_reply) {
+                if (!is_forcing_move(opponent_move)) {
                     continue;
                 }
                 GameState after_forcing_reply = after_evasion;
@@ -614,10 +586,7 @@ int root_evasion_fallback_score(
         evaluator, after_evasion, root_color, evaluator_mutex);
     std::size_t examined_forcing_replies = 0;
     for (const MoveMetadata& opponent_move : opponent_moves) {
-        const bool forcing = opponent_move.gives_check ||
-            opponent_move.is_capture() ||
-            opponent_move.move.promotion() != Promotion::none;
-        if (!forcing) {
+        if (!is_forcing_move(opponent_move)) {
             continue;
         }
         if (control == nullptr && examined_forcing_replies++ >=
@@ -1599,7 +1568,7 @@ bool short_fallback_should_replace_completed_root(
     const std::optional<Move>& current_move, const Move fallback_move) noexcept {
     try {
         const MoveMetadata* fallback_metadata =
-            find_move_metadata(legal_moves, fallback_move);
+            find_legal_move(legal_moves, fallback_move);
         if (fallback_metadata == nullptr) {
             return false;
         }
@@ -1618,7 +1587,7 @@ bool short_fallback_should_replace_completed_root(
             return true;
         }
         const MoveMetadata* current_metadata =
-            find_move_metadata(legal_moves, *current_move);
+            find_legal_move(legal_moves, *current_move);
         if (current_metadata == nullptr) {
             return false;
         }
@@ -1653,13 +1622,13 @@ bool short_fallback_should_replace_completed_root(
 
 bool short_capture_needs_fallback(const MoveMetadataList& legal_moves,
                                   const std::optional<Move>& candidate) noexcept {
-    const MoveMetadata* metadata = find_move_metadata(legal_moves, candidate);
+    const MoveMetadata* metadata = find_legal_move(legal_moves, candidate);
     return metadata != nullptr && metadata->is_capture() && !metadata->gives_check;
 }
 
 bool short_check_needs_fallback(const MoveMetadataList& legal_moves,
                                 const std::optional<Move>& candidate) noexcept {
-    const MoveMetadata* metadata = find_move_metadata(legal_moves, candidate);
+    const MoveMetadata* metadata = find_legal_move(legal_moves, candidate);
     if (metadata == nullptr || metadata->is_capture() ||
         !metadata->gives_check || metadata->move.promotion() != Promotion::none) {
         return false;
@@ -1676,7 +1645,7 @@ bool short_check_needs_fallback(const MoveMetadataList& legal_moves,
 bool short_quiet_needs_fallback(
     const GameState& root, const MoveMetadataList& legal_moves,
     const std::optional<Move>& candidate) noexcept {
-    const MoveMetadata* candidate_metadata = find_move_metadata(legal_moves, candidate);
+    const MoveMetadata* candidate_metadata = find_legal_move(legal_moves, candidate);
     if (candidate_metadata == nullptr ||
         !is_quiet_non_checking_move(*candidate_metadata)) {
         return false;
@@ -1694,7 +1663,7 @@ bool short_quiet_needs_fallback(
 bool short_quiet_exposes_immediate_check(
     const GameState& root, const MoveMetadataList& legal_moves,
     const std::optional<Move>& candidate) noexcept {
-    const MoveMetadata* metadata = find_move_metadata(legal_moves, candidate);
+    const MoveMetadata* metadata = find_legal_move(legal_moves, candidate);
     if (metadata == nullptr || !is_quiet_non_checking_move(*metadata)) {
         return false;
     }
@@ -1707,7 +1676,7 @@ bool short_checked_root_king_evasion_needs_fallback(
     if (!root.in_check()) {
         return false;
     }
-    const MoveMetadata* metadata = find_move_metadata(legal_moves, candidate);
+    const MoveMetadata* metadata = find_legal_move(legal_moves, candidate);
     return metadata != nullptr && metadata->moving_piece == PieceType::king;
 }
 
