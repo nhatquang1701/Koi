@@ -76,17 +76,17 @@ template <typename SumT, bool WriteAccumulator = true>
 // products p[j] = a_own[j] * a_opp[j], then one CReLU hidden layer and a
 // linear head selected by the piece-count bucket.  The scalar path is the
 // correctness boundary; the AVX2 helpers below must agree with it exactly.
-inline void fill_v5_activations(std::span<const std::int32_t> hidden_sums,
-                         std::span<std::int16_t> values) noexcept {
+constexpr void fill_v5_activations(std::span<const std::int32_t> hidden_sums,
+                                   std::span<std::int16_t> values) noexcept {
     for (std::size_t hidden = 0; hidden < hidden_sums.size(); ++hidden) {
         values[hidden] = static_cast<std::int16_t>(std::clamp<std::int32_t>(
             hidden_sums[hidden], 0, kKoiNnueClippedReluMaximum));
     }
 }
 
-inline void compute_cross_pair_products(std::span<const std::int16_t> own,
-                                 std::span<const std::int16_t> opp,
-                                 std::span<std::int16_t> pairs) noexcept {
+constexpr void compute_cross_pair_products(std::span<const std::int16_t> own,
+                                           std::span<const std::int16_t> opp,
+                                           std::span<std::int16_t> pairs) noexcept {
     for (std::size_t pair = 0; pair < pairs.size(); ++pair) {
         pairs[pair] = static_cast<std::int16_t>(own[pair] * opp[pair]);
     }
@@ -94,9 +94,9 @@ inline void compute_cross_pair_products(std::span<const std::int16_t> own,
 
 // v6 antisymmetric channel: both activations are clipped to [0, 127], so the
 // difference fits int16 (-127..127) without saturation.
-inline void compute_activation_diff(std::span<const std::int16_t> own,
-                             std::span<const std::int16_t> opp,
-                             std::span<std::int16_t> diff) noexcept {
+constexpr void compute_activation_diff(std::span<const std::int16_t> own,
+                                       std::span<const std::int16_t> opp,
+                                       std::span<std::int16_t> diff) noexcept {
     for (std::size_t index = 0; index < diff.size(); ++index) {
         diff[index] = static_cast<std::int16_t>(own[index] - opp[index]);
     }

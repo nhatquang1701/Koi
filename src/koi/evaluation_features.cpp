@@ -3,7 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cstdlib>
+#include <cstddef>
+#include <cstdint>
 #include <span>
 
 #include "koi/detail/attack_tables.hpp"
@@ -37,7 +38,8 @@ constexpr std::size_t kPassedPawnFlag = 3;
     return color == side ? kWhite : kBlack;
 }
 
-[[nodiscard]] NnueFeatureVectorV1 encode_piece_square(const EvaluationFeatures& features) noexcept {
+[[nodiscard]] constexpr NnueFeatureVectorV1 encode_piece_square(
+    const EvaluationFeatures& features) noexcept {
     NnueFeatureVectorV1 encoded{};
     const Color mover = features.position.side_to_move;
     for (std::size_t square = 0; square < features.position.board.size(); ++square) {
@@ -58,7 +60,8 @@ struct PawnFileState {
     std::array<std::array<bool, 8>, 2> passed{};
 };
 
-[[nodiscard]] PawnFileState pawn_file_state(const EvaluationFeatures& features) noexcept {
+[[nodiscard]] constexpr PawnFileState pawn_file_state(
+    const EvaluationFeatures& features) noexcept {
     PawnFileState result;
     const Color mover = features.position.side_to_move;
     for (std::size_t square = 0; square < features.position.board.size(); ++square) {
@@ -109,7 +112,8 @@ struct PawnFileState {
                     const int enemy_rank = static_cast<int>(enemy_square / 8U);
                     const bool ahead = own_color == Color::white ? enemy_rank > rank :
                                                                    enemy_rank < rank;
-                    if (ahead && std::abs(enemy_file - static_cast<int>(file)) <= 1) {
+                    const int file_diff = enemy_file - static_cast<int>(file);
+                    if (ahead && file_diff >= -1 && file_diff <= 1) {
                         enemy_ahead = true;
                         break;
                     }
@@ -129,7 +133,7 @@ struct PawnFileState {
 // explicit real-color perspective into a strictly increasing list capped at
 // the sparse capacity.  When `dense` is non-null the same indices are also
 // marked in the dense vector, so both encoders are guaranteed to agree.
-[[nodiscard]] std::size_t halfka_king_bucket_indices(
+[[nodiscard]] constexpr std::size_t halfka_king_bucket_indices(
     const EvaluationFeatures& features, const Color perspective,
     const std::span<std::uint16_t> output, NnueFeatureVectorV4* dense = nullptr) noexcept {
     const std::size_t bucket = EvaluationFeatureExtractor::halfka_king_bucket_for_square(
@@ -157,7 +161,7 @@ struct PawnFileState {
     return count;
 }
 
-[[nodiscard]] NnueFeatureVectorV4 encode_halfka_king_bucket(
+[[nodiscard]] constexpr NnueFeatureVectorV4 encode_halfka_king_bucket(
     const EvaluationFeatures& features) noexcept {
     NnueFeatureVectorV4 encoded{};
     std::array<std::uint16_t, kNnueSparseFeatureCapacityV4> scratch{};
@@ -302,7 +306,7 @@ constexpr std::size_t kThreatSliderStride = 384;
     return count;
 }
 
-[[nodiscard]] NnueSparseFeaturesV4 encode_sparse_halfka_hm(
+[[nodiscard]] constexpr NnueSparseFeaturesV4 encode_sparse_halfka_hm(
     const EvaluationFeatures& features, const Color perspective,
     const std::size_t finny_slot) noexcept {
     NnueSparseFeaturesV4 sparse;

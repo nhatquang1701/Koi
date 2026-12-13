@@ -1,6 +1,8 @@
 #include "koi/strength_suite.hpp"
 
 #include <array>
+#include <cstddef>
+#include <string_view>
 
 namespace koi {
 namespace {
@@ -212,6 +214,36 @@ constexpr std::array<StrengthPosition, 128> kOptionalStrengthPositions{{
     {"endgame_41", "4k3/8/1P6/1P6/3P4/8/8/4K3 w - - 0 1", "b6b7", 1, {"b6b7", {}, {}}, "endgame", {}, 127},
     {"endgame_42", "4k3/8/8/4p3/6p1/8/8/4K3 b - - 0 1", "g4g3", 1, {"g4g3", {}, {}}, "endgame", {}, 128},
 }};
+
+[[nodiscard]] constexpr bool validate_strength_positions(
+    const std::span<const StrengthPosition> positions) noexcept {
+    for (std::size_t index = 0; index < positions.size(); ++index) {
+        const auto& pos = positions[index];
+        if (pos.id != index + 1U || pos.name.empty() || pos.fen.empty() ||
+            pos.expected_move.empty() || pos.category.empty() || pos.depth < 1U) {
+            return false;
+        }
+        bool expected_listed = false;
+        for (const std::string_view accepted : pos.accepted_moves) {
+            if (accepted == pos.expected_move) {
+                expected_listed = true;
+                break;
+            }
+        }
+        if (!expected_listed) {
+            return false;
+        }
+        for (std::size_t prev = 0; prev < index; ++prev) {
+            if (positions[prev].name == pos.name) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static_assert(validate_strength_positions(kStrengthPositions));
+static_assert(validate_strength_positions(kOptionalStrengthPositions));
 
 } // namespace
 

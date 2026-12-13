@@ -49,20 +49,20 @@ inline void accumulate_psqt_sparse(const NnueNetwork& network,
     }
 }
 
-[[nodiscard]] inline int apply_psqt_score(const int nn_score,
-                                          const std::int32_t* const own_psqt,
-                                          const std::int32_t* const opp_psqt,
-                                          const std::size_t bucket) noexcept {
+[[nodiscard]] constexpr int apply_psqt_score(const int nn_score,
+                                             const std::int32_t* const own_psqt,
+                                             const std::int32_t* const opp_psqt,
+                                             const std::size_t bucket) noexcept {
     const std::int64_t diff =
         static_cast<std::int64_t>(own_psqt[bucket]) - static_cast<std::int64_t>(opp_psqt[bucket]);
     const std::int64_t psqt_cp = diff / (2 * static_cast<std::int64_t>(kKoiNnuePsqtQuantScale));
     return clamp_score(static_cast<std::int64_t>(nn_score) + psqt_cp);
 }
 
-inline void build_v11_dual_l2_inputs(const std::size_t l1_units,
-                                     const std::uint32_t qa,
-                                     const std::int32_t* const c_vals,
-                                     std::int8_t* const l2_in) noexcept {
+constexpr void build_v11_dual_l2_inputs(const std::size_t l1_units,
+                                        const std::uint32_t qa,
+                                        const std::int32_t* const c_vals,
+                                        std::int8_t* const l2_in) noexcept {
     for (std::size_t u = 0; u < l1_units; ++u) {
         const std::uint32_t cu = static_cast<std::uint32_t>(c_vals[u]);
         l2_in[u] = static_cast<std::int8_t>((cu * cu) >> 9U);

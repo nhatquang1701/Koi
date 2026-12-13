@@ -9,10 +9,16 @@ namespace koi::detail {
     return nnue_arrays_match_manifest(network);
 }
 
-[[nodiscard]] inline int clamp_score(std::int64_t score) noexcept {
+[[nodiscard]] constexpr int clamp_score(std::int64_t score) noexcept {
     return static_cast<int>(std::clamp<std::int64_t>(
         score, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()));
 }
+
+static_assert(clamp_score(0) == 0);
+static_assert(clamp_score(static_cast<std::int64_t>(std::numeric_limits<int>::max()) + 10) ==
+              std::numeric_limits<int>::max());
+static_assert(clamp_score(static_cast<std::int64_t>(std::numeric_limits<int>::min()) - 10) ==
+              std::numeric_limits<int>::min());
 
 [[nodiscard]] inline bool compute_int16_accumulator_safe(const NnueNetwork& network) noexcept {
     if (uses_halfka_threat_features(network.manifest) ||

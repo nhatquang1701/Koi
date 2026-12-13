@@ -68,10 +68,14 @@ constexpr std::array<FixtureArchSpec, 8> kFixtureArches{{
     {"v14", []() { return koi::test::synthetic_network_v14(); }},
 }};
 
-const FixtureArchSpec* find_fixture_arch(std::string_view name) noexcept {
+constexpr const FixtureArchSpec* find_fixture_arch(std::string_view name) noexcept {
     const auto it = std::ranges::find(kFixtureArches, name, &FixtureArchSpec::name);
     return it != kFixtureArches.end() ? &*it : nullptr;
 }
+
+static_assert(find_fixture_arch("v4") != nullptr);
+static_assert(find_fixture_arch("v14") != nullptr);
+static_assert(find_fixture_arch("v6") == nullptr);
 
 enum class FlagMatch : std::uint8_t {
     unmatched,
