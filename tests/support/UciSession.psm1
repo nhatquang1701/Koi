@@ -140,13 +140,39 @@ function Start-UciSession {
     $startInfo.RedirectStandardInput = $true
     $startInfo.RedirectStandardOutput = $true
     $startInfo.RedirectStandardError = $true
+    if ($null -ne $startInfo.PSObject.Properties['StandardInputEncoding']) {
+        $startInfo.StandardInputEncoding = [System.Text.UTF8Encoding]::new($false)
+    }
     $startInfo.StandardOutputEncoding = [System.Text.Encoding]::UTF8
     $startInfo.StandardErrorEncoding = [System.Text.Encoding]::UTF8
 
     $process = [System.Diagnostics.Process]::new()
     $process.StartInfo = $startInfo
-    if (-not $process.Start()) {
-        throw "Unable to start engine at '$Executable'."
+    # On Windows PowerShell 5.1 (.NET Framework), ProcessStartInfo has no
+    # StandardInputEncoding and Process.Start() initializes StandardInput with
+    # Console.InputEncoding + AutoFlush=$true, immediately flushing a 3-byte
+    # UTF-8 BOM preamble to stdin under codepage 65001. Temporarily clear the
+    # preamble around Process.Start() so redirected stdin stays byte-exact.
+    $previousInputEncoding = $null
+    if ($null -eq $startInfo.PSObject.Properties['StandardInputEncoding']) {
+        try {
+            $currentInputEncoding = [Console]::InputEncoding
+            if ($null -ne $currentInputEncoding -and $currentInputEncoding.GetPreamble().Length -gt 0) {
+                $previousInputEncoding = $currentInputEncoding
+                [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+            }
+        } catch {
+            $previousInputEncoding = $null
+        }
+    }
+    try {
+        if (-not $process.Start()) {
+            throw "Unable to start engine at '$Executable'."
+        }
+    } finally {
+        if ($null -ne $previousInputEncoding) {
+            try { [Console]::InputEncoding = $previousInputEncoding } catch { }
+        }
     }
     $script:KoiSessions.Add($process)
 

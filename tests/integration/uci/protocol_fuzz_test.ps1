@@ -1635,22 +1635,31 @@ try {
     Copy-Item -LiteralPath $EnginePath -Destination (Join-Path $assetKeyedBook $executableName)
     if (-not ('KoiTestBookWriter' -as [type])) {
         Add-Type -TypeDefinition @"
-using System;
-using System.Buffers.Binary;
 using System.IO;
 public static class KoiTestBookWriter
 {
     public static void WriteDistinctKeys(string path, ulong baseKey, int count)
     {
-        using var stream = new FileStream(path, FileMode.Create, FileAccess.Write);
-        Span<byte> entry = stackalloc byte[16];
-        for (int i = 1; i <= count; i++)
+        using (var stream = new FileStream(path, FileMode.Create, FileAccess.Write))
         {
-            BinaryPrimitives.WriteUInt64BigEndian(entry, baseKey ^ (ulong)i);
-            BinaryPrimitives.WriteUInt16BigEndian(entry.Slice(8), 0x031C);
-            BinaryPrimitives.WriteUInt16BigEndian(entry.Slice(10), 1);
-            BinaryPrimitives.WriteUInt32BigEndian(entry.Slice(12), 0);
-            stream.Write(entry);
+            byte[] entry = new byte[16];
+            entry[8] = 0x03;
+            entry[9] = 0x1C;
+            entry[10] = 0x00;
+            entry[11] = 0x01;
+            for (int i = 1; i <= count; i++)
+            {
+                ulong k = baseKey ^ (ulong)i;
+                entry[0] = (byte)(k >> 56);
+                entry[1] = (byte)(k >> 48);
+                entry[2] = (byte)(k >> 40);
+                entry[3] = (byte)(k >> 32);
+                entry[4] = (byte)(k >> 24);
+                entry[5] = (byte)(k >> 16);
+                entry[6] = (byte)(k >> 8);
+                entry[7] = (byte)k;
+                stream.Write(entry, 0, 16);
+            }
         }
     }
 }
@@ -2279,11 +2288,8 @@ function Invoke-BootFailureProbe([string]$Label, [string]$NetworkPath) {
     $info.RedirectStandardInput = $true
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
-    foreach ($key in [System.Environment]::GetEnvironmentVariables().Keys) {
-        $info.Environment[[string]$key] = [System.Environment]::GetEnvironmentVariable([string]$key)
-    }
-    $info.Environment['KOI_NNUE_PATH'] = $NetworkPath
-    $info.Environment['KOI_NNUE_AUTODETECT'] = '0'
+    $info.EnvironmentVariables['KOI_NNUE_PATH'] = $NetworkPath
+    $info.EnvironmentVariables['KOI_NNUE_AUTODETECT'] = '0'
     $probe = [System.Diagnostics.Process]::Start($info)
     $outTask = $probe.StandardOutput.ReadToEndAsync()
     $errTask = $probe.StandardError.ReadToEndAsync()

@@ -79,12 +79,12 @@ function Invoke-HashProbe {
     $processInfo.RedirectStandardOutput = $true
     $processInfo.RedirectStandardError = $true
     if ($Hce) {
-        $processInfo.Environment['KOI_EVALUATOR'] = 'hce'
-        $processInfo.Environment['KOI_NNUE_AUTODETECT'] = '0'
-        [void]$processInfo.Environment.Remove('KOI_NNUE_PATH')
+        $processInfo.EnvironmentVariables['KOI_EVALUATOR'] = 'hce'
+        $processInfo.EnvironmentVariables['KOI_NNUE_AUTODETECT'] = '0'
+        $processInfo.EnvironmentVariables.Remove('KOI_NNUE_PATH')
     } elseif (-not [string]::IsNullOrWhiteSpace($resolvedNnuePath)) {
-        $processInfo.Environment['KOI_NNUE_PATH'] = $resolvedNnuePath
-        [void]$processInfo.Environment.Remove('KOI_EVALUATOR')
+        $processInfo.EnvironmentVariables['KOI_NNUE_PATH'] = $resolvedNnuePath
+        $processInfo.EnvironmentVariables.Remove('KOI_EVALUATOR')
     }
 
     $process = [System.Diagnostics.Process]::new()

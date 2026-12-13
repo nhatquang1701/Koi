@@ -563,6 +563,16 @@ foreach ($psFile in $psFiles) {
         $psText -notmatch "PSObject\.Properties\['ArgumentList'\]") {
         throw "PowerShell script $relPath accesses .NET Core-only ProcessStartInfo.ArgumentList without a PS 5.1 PSObject.Properties['ArgumentList'] fallback."
     }
+    $environmentPropAccess = @($ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.MemberExpressionAst] -and
+            -not $node.Static -and
+            $node.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+            $node.Member.Value -eq 'Environment'
+    }, $true))
+    if ($environmentPropAccess.Count -gt 0) {
+        throw "PowerShell script $relPath accesses .NET Core-only ProcessStartInfo.Environment; use EnvironmentVariables for PS 5.1 compatibility."
+    }
     if ($null -ne $ast.ParamBlock) {
         $paramScriptRoot = @($ast.ParamBlock.FindAll({
             param($node)
