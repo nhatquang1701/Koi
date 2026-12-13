@@ -29,6 +29,11 @@ PIECE_NAMES = ("", "pawn", "knight", "bishop", "rook", "queen", "king")
 FILE_NAMES = ("a", "b", "c", "d", "e", "f", "g", "h")
 RANK_NAMES = ("1", "2", "3", "4", "5", "6", "7", "8")
 SQUARE_NAMES = tuple(FILE_NAMES[sq & 7] + RANK_NAMES[sq >> 3] for sq in range(64))
+_SQUARE_INDEX: dict[str, int] = {}
+for _sq_idx, _sq_name in enumerate(SQUARE_NAMES):
+    _SQUARE_INDEX[_sq_name] = _sq_idx
+    _SQUARE_INDEX[_sq_name.upper()] = _sq_idx
+del _sq_idx, _sq_name
 
 BB_ALL = (1 << 64) - 1
 BB_SQUARES = tuple(1 << square_index for square_index in range(64))
@@ -82,12 +87,10 @@ def parse_square(name: str) -> int:
     """Parse an algebraic square name into a square index."""
     if not isinstance(name, str) or len(name) != 2:
         raise ValueError(f"expected a square name like 'e4', got {name!r}")
-    try:
-        file_index = FILE_NAMES.index(name[0].lower())
-        rank_index = RANK_NAMES.index(name[1])
-    except ValueError:
-        raise ValueError(f"invalid square name: {name!r}") from None
-    return rank_index * 8 + file_index
+    index = _SQUARE_INDEX.get(name)
+    if index is None:
+        raise ValueError(f"invalid square name: {name!r}")
+    return index
 
 
 def bit_scan(bb: int) -> int:
@@ -139,6 +142,29 @@ class Piece:
 
     def __repr__(self) -> str:
         return f"Piece.from_symbol({self.symbol()!r})"
+
+
+# Pre-instantiated canonical Piece objects indexed by [color][piece_type] (color: False=0, True=1).
+PIECE_CACHE = (
+    (
+        None,
+        Piece(PAWN, BLACK),
+        Piece(KNIGHT, BLACK),
+        Piece(BISHOP, BLACK),
+        Piece(ROOK, BLACK),
+        Piece(QUEEN, BLACK),
+        Piece(KING, BLACK),
+    ),
+    (
+        None,
+        Piece(PAWN, WHITE),
+        Piece(KNIGHT, WHITE),
+        Piece(BISHOP, WHITE),
+        Piece(ROOK, WHITE),
+        Piece(QUEEN, WHITE),
+        Piece(KING, WHITE),
+    ),
+)
 
 
 class Move:

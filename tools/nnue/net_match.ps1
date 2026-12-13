@@ -100,6 +100,10 @@ $ErrorActionPreference = 'Stop'
 if (-not [string]::IsNullOrWhiteSpace($TimeControl) -and $MovetimeMs -gt 0) {
     throw 'Choose -TimeControl or -MovetimeMs, not both.'
 }
+if (-not [string]::IsNullOrWhiteSpace($TimeControl) -and
+    $TimeControl.Trim() -notmatch '^\d+(?:\.\d+)?\+\d+(?:\.\d+)?$') {
+    throw "Invalid -TimeControl '$TimeControl'; expected '<minutes>+<increment_sec>' (for example '1+0' or '0.5+0.2')."
+}
 if ([string]::IsNullOrWhiteSpace($TimeControl) -and $MovetimeMs -eq 0 -and $Nodes -lt 1) {
     throw '-Nodes must be at least 1 when neither -TimeControl nor -MovetimeMs is set.'
 }
@@ -117,6 +121,22 @@ if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
         (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss-fff'))
 }
 
+if (-not (Test-Path -LiteralPath $NnueNet -PathType Leaf)) {
+    throw "Candidate NNUE file is missing or not a regular file: $NnueNet"
+}
+if (-not (Test-Path -LiteralPath $OpponentNet -PathType Leaf)) {
+    throw "Opponent NNUE file is missing or not a regular file: $OpponentNet"
+}
+if (-not (Test-Path -LiteralPath $EnginePath -PathType Leaf)) {
+    throw "Engine executable is missing or not a regular file: $EnginePath"
+}
+if (Test-Path -LiteralPath $OutputDirectory -PathType Leaf) {
+    throw "OutputDirectory points to an existing regular file: $OutputDirectory"
+}
+if (-not [string]::IsNullOrWhiteSpace($ReportPath) -and
+    (Test-Path -LiteralPath $ReportPath -PathType Container)) {
+    throw "ReportPath points to an existing directory: $ReportPath"
+}
 $nnuePath = (Resolve-Path -LiteralPath $NnueNet).Path
 $opponentPath = (Resolve-Path -LiteralPath $OpponentNet).Path
 $engine = (Resolve-Path -LiteralPath $EnginePath).Path
@@ -185,6 +205,9 @@ function Resolve-OpeningFile {
     )
 
     if (-not [string]::IsNullOrWhiteSpace($RequestedPath)) {
+        if (-not (Test-Path -LiteralPath $RequestedPath -PathType Leaf)) {
+            throw "Opening file is missing or not a regular file: $RequestedPath"
+        }
         return (Resolve-Path -LiteralPath $RequestedPath).Path
     }
     $openingDirectory = Join-Path $Root 'tests/data/openings'
@@ -438,14 +461,13 @@ function Invoke-NetLeg {
         throw "The '$Tag' leg report has no single Opponent engine entry."
     }
     $legOpponentEvidence = $legOpponent[0].evaluator_evidence
-    $resolvedOpponentPath = (Resolve-Path -LiteralPath $opponentPath).Path
-    $expectedOpponentConfirmation = "info string NNUE enabled from $resolvedOpponentPath"
+    $expectedOpponentConfirmation = "info string NNUE enabled from $opponentPath"
     if ($null -eq $legOpponentEvidence -or
         @($legOpponentEvidence.evalfile_rejections).Count -ne 0 -or
         @($legOpponentEvidence.nnue_enabled_confirmations |
             Where-Object { $_ -ceq $expectedOpponentConfirmation }).Count -eq 0) {
         throw ("The '$Tag' leg report does not attest the reference network " +
-            "($resolvedOpponentPath); refusing a net-vs-classical verdict.")
+            "($opponentPath); refusing a net-vs-classical verdict.")
     }
     return [pscustomobject]@{
         Tag = $Tag
@@ -609,6 +631,10 @@ $report = [ordered]@{
     game_results = @($gameRecords)
 }
 
+$reportParent = Split-Path -Parent $ReportPath
+if (-not [string]::IsNullOrWhiteSpace($reportParent)) {
+    New-Item -ItemType Directory -Force -Path $reportParent | Out-Null
+}
 $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $ReportPath -Encoding UTF8
 Write-Output ("nnue net match {0}: +{1} ={2} -{3} ({4}%) {5} effective_games {6}/{7}" -f `
     ($decided + $aborted), $wins, $draws, $losses, $percent, $verdict, $effectiveGames, $Games)

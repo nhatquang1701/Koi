@@ -22,6 +22,7 @@ import sys
 # standard-library only, so the validator runs without python-chess installed.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import koi_chess as chess
+from koi_chess.board import validate_fen_fields
 
 PIECE_CP = {
     chess.PAWN: 100,
@@ -78,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"corpus is not a regular file: {args.corpus}", file=sys.stderr)
         return 2
 
-    reservoir: list[tuple[chess.Board, int]] = []
+    reservoir: list[tuple[int, int]] = []
     rng = random.Random(args.seed)
     seen = 0
     try:
@@ -91,17 +92,18 @@ def main(argv: list[str] | None = None) -> int:
                 if len(parts) < 2:
                     continue
                 try:
-                    board = chess.Board(parts[0])
                     score = int(parts[1])
+                    turn, white_material, _ = validate_fen_fields(parts[0])
                 except ValueError:
                     continue
+                stm_mat = white_material if turn == chess.WHITE else -white_material
                 seen += 1
                 if len(reservoir) < args.sample:
-                    reservoir.append((board, score))
+                    reservoir.append((stm_mat, score))
                 else:
                     j = rng.randrange(seen)
                     if j < args.sample:
-                        reservoir[j] = (board, score)
+                        reservoir[j] = (stm_mat, score)
     except OSError as error:
         print(f"unable to read corpus {args.corpus}: {error}", file=sys.stderr)
         return 2
@@ -110,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
         print("no usable rows", file=sys.stderr)
         return 3
 
-    xs = [float(material_stm(board)) for board, _ in reservoir]
+    xs = [float(mat) for mat, _ in reservoir]
     ys = [float(score) for _, score in reservoir]
     r = pearson(xs, ys)
     print(f"rows {seen} sampled {len(reservoir)}")

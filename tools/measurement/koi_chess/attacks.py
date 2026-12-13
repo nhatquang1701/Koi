@@ -45,10 +45,96 @@ def _build_rays():
 
 
 _RAYS, _POSITIVE = _build_rays()
+_RAY_N = tuple(_RAYS[0])
+_RAY_S = tuple(_RAYS[1])
+_RAY_E = tuple(_RAYS[2])
+_RAY_W = tuple(_RAYS[3])
+_RAY_NE = tuple(_RAYS[4])
+_RAY_NW = tuple(_RAYS[5])
+_RAY_SE = tuple(_RAYS[6])
+_RAY_SW = tuple(_RAYS[7])
+
+
+def rook_attacks(square: int, occupied: int) -> int:
+    """Return rook attacks from ``square`` against ``occupied``."""
+    ray = _RAY_N[square]
+    blockers = ray & occupied
+    if blockers:
+        first = blockers & -blockers
+        attacks = (ray & (first - 1)) | first
+    else:
+        attacks = ray
+
+    ray = _RAY_S[square]
+    blockers = ray & occupied
+    if blockers:
+        first = 1 << (blockers.bit_length() - 1)
+        attacks |= (ray & ~((first << 1) - 1)) | first
+    else:
+        attacks |= ray
+
+    ray = _RAY_E[square]
+    blockers = ray & occupied
+    if blockers:
+        first = blockers & -blockers
+        attacks |= (ray & (first - 1)) | first
+    else:
+        attacks |= ray
+
+    ray = _RAY_W[square]
+    blockers = ray & occupied
+    if blockers:
+        first = 1 << (blockers.bit_length() - 1)
+        attacks |= (ray & ~((first << 1) - 1)) | first
+    else:
+        attacks |= ray
+
+    return attacks
+
+
+def bishop_attacks(square: int, occupied: int) -> int:
+    """Return bishop attacks from ``square`` against ``occupied``."""
+    ray = _RAY_NE[square]
+    blockers = ray & occupied
+    if blockers:
+        first = blockers & -blockers
+        attacks = (ray & (first - 1)) | first
+    else:
+        attacks = ray
+
+    ray = _RAY_NW[square]
+    blockers = ray & occupied
+    if blockers:
+        first = blockers & -blockers
+        attacks |= (ray & (first - 1)) | first
+    else:
+        attacks |= ray
+
+    ray = _RAY_SE[square]
+    blockers = ray & occupied
+    if blockers:
+        first = 1 << (blockers.bit_length() - 1)
+        attacks |= (ray & ~((first << 1) - 1)) | first
+    else:
+        attacks |= ray
+
+    ray = _RAY_SW[square]
+    blockers = ray & occupied
+    if blockers:
+        first = 1 << (blockers.bit_length() - 1)
+        attacks |= (ray & ~((first << 1) - 1)) | first
+    else:
+        attacks |= ray
+
+    return attacks
 
 
 def sliding_attacks(square: int, occupied: int, ray_indices) -> int:
     """Return the attacks of a sliding piece along the given ray group."""
+    if ray_indices is ROOK_RAYS:
+        return rook_attacks(square, occupied)
+    if ray_indices is BISHOP_RAYS:
+        return bishop_attacks(square, occupied)
     attacks = 0
     for index in ray_indices:
         ray = _RAYS[index][square]

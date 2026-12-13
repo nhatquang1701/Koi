@@ -23,22 +23,31 @@ import sys
 import tempfile
 import unittest
 
-import numpy as np
+try:
+    import numpy as np
+    NUMPY_AVAILABLE = True
+except ImportError:  # pragma: no cover - optional dependency
+    np = None  # type: ignore[assignment]
+    NUMPY_AVAILABLE = False
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "tests" / "support"))
 import unittest_progress  # noqa: E402,F401
 sys.path.insert(0, str(REPO_ROOT / "tools" / "measurement"))
 
-import hm_dataset  # noqa: E402
 import nnue_info  # noqa: E402
-import train_nnue_hm  # noqa: E402
+if NUMPY_AVAILABLE:
+    import hm_dataset  # noqa: E402
+    import train_nnue_hm  # noqa: E402
+else:
+    hm_dataset = None  # type: ignore[assignment]
+    train_nnue_hm = None  # type: ignore[assignment]
 
 try:
     import torch
     import torch.nn.functional as F
 
-    TORCH_AVAILABLE = True
+    TORCH_AVAILABLE = NUMPY_AVAILABLE
 except Exception:  # pragma: no cover
     torch = None
     F = None

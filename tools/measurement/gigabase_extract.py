@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import hashlib
 import io
 import json
@@ -30,6 +31,8 @@ RESULT_TOKENS = {"1-0", "0-1", "1/2-1/2", "*"}
 PGN_MOVE_NUMBER_RE = re.compile(r"^\d+\.{1,3}")
 PGN_NAG_RE = re.compile(r"^\$\d+$")
 PGN_RESULT_HEADER_RE = re.compile(r'^\s*\[Result\s+"(?P<result>[^"\s]+)"\]\s*$', re.IGNORECASE)
+_PGN_DELIM_RE = re.compile(r"[;{\[()]")
+_PGN_EOL_RE = re.compile(r"[\r\n]")
 SPLIT_RATIOS = {"train": 0.70, "validation": 0.15, "holdout": 0.15}
 SPLIT_ORDER = ("train", "validation", "holdout")
 
@@ -185,52 +188,44 @@ def _choose_table(
 
 def _strip_pgn_noise(pgn: str) -> str:
     output: list[str] = []
+    n = len(pgn)
     index = 0
     variation_depth = 0
-    in_brace_comment = False
-    in_line_comment = False
-    in_tag = False
-    while index < len(pgn):
-        char = pgn[index]
-        if in_line_comment:
-            if char in "\r\n":
-                in_line_comment = False
-                output.append(" ")
-            index += 1
-            continue
-        if in_brace_comment:
-            if char == "}":
-                in_brace_comment = False
-            index += 1
-            continue
-        if in_tag:
-            if char == "]":
-                in_tag = False
-            index += 1
-            continue
+    search_delim = _PGN_DELIM_RE.search
+    search_eol = _PGN_EOL_RE.search
+    while index < n:
+        match = search_delim(pgn, index)
+        if match is None:
+            if variation_depth == 0:
+                output.append(pgn[index:])
+            break
+        pos = match.start()
+        if variation_depth == 0 and pos > index:
+            output.append(pgn[index:pos])
+        char = pgn[pos]
         if char == ";":
-            in_line_comment = True
-            index += 1
-            continue
-        if char == "{":
-            in_brace_comment = True
-            index += 1
-            continue
-        if char == "[":
-            in_tag = True
-            index += 1
-            continue
-        if char == "(":
+            eol = search_eol(pgn, pos + 1)
+            if eol is None:
+                break
+            output.append(" ")
+            index = eol.end()
+        elif char == "{":
+            close = pgn.find("}", pos + 1)
+            if close < 0:
+                break
+            index = close + 1
+        elif char == "[":
+            close = pgn.find("]", pos + 1)
+            if close < 0:
+                break
+            index = close + 1
+        elif char == "(":
             variation_depth += 1
-            index += 1
-            continue
-        if char == ")":
-            variation_depth = max(0, variation_depth - 1)
-            index += 1
-            continue
-        if variation_depth == 0:
-            output.append(char)
-        index += 1
+            index = pos + 1
+        else:
+            if variation_depth > 0:
+                variation_depth -= 1
+            index = pos + 1
     return "".join(output)
 
 
@@ -264,6 +259,7 @@ def _position_count(value: Any, pgn_value: Any, fen_value: Any) -> int:
     return 1
 
 
+@functools.lru_cache(maxsize=1)
 def _optional_chess_modules() -> tuple[Any | None, Any | None, str | None]:
     """Load koi_chess lazily so raw extraction remains standard-library-safe."""
 
@@ -411,6 +407,7 @@ def _iter_records(
         selected.append(f"{_quote_identifier(id_column)} AS __source_id")
     else:
         selected.append("rowid AS __source_id")
+    col_indices: dict[str, int] = {}
     for alias, column in (
         ("__pgn", pgn_column),
         ("__position_count", position_column),
@@ -418,43 +415,54 @@ def _iter_records(
         ("__result", result_column),
     ):
         if column is not None:
+            col_indices[alias] = len(selected)
             selected.append(f"{_quote_identifier(column)} AS {alias}")
+    pgn_idx = col_indices.get("__pgn")
+    pos_idx = col_indices.get("__position_count")
+    fen_idx = col_indices.get("__fen")
+    res_idx = col_indices.get("__result")
     order_by = _quote_identifier(id_column) if id_column is not None else "rowid"
     query = (
         f"SELECT {', '.join(selected)} FROM {_quote_identifier(table)} "
         f"ORDER BY {order_by}"
     )
     try:
-        rows = connection.execute(query)
-        for row in rows:
-            source_id = str(row["__source_id"])
-            pgn_value = row["__pgn"] if "__pgn" in row.keys() else None
-            fen_value = row["__fen"] if "__fen" in row.keys() else None
-            position_value = row["__position_count"] if "__position_count" in row.keys() else None
-            result_value = row["__result"] if "__result" in row.keys() else None
-            position_count = _position_count(position_value, pgn_value, fen_value)
-            stratum = _record_stratum(result_value, pgn_value)
-            record: dict[str, Any] = {
-                "source_id": source_id,
-                "position_count": position_count,
-                "legal_position_count": 0,
-                "positions": [],
-                "stratum": stratum,
-                "deduplication_key": _canonical_game_key(pgn_value, fen_value, stratum),
-                "decode": {"status": "pending"},
-                "_pgn_value": pgn_value,
-                "_fen_value": fen_value,
-            }
-            if pgn_value is not None:
-                record["pgn_sha256"] = hashlib.sha256(
-                    str(pgn_value).encode("utf-8")
-                ).hexdigest()
-            if fen_value is not None:
-                record["fen_sha256"] = hashlib.sha256(
-                    str(fen_value).encode("utf-8")
-                ).hexdigest()
-            record["record_sha256"] = _content_hash(record)
-            yield record
+        cursor = connection.cursor()
+        cursor.row_factory = None
+        cursor.execute(query)
+        while True:
+            batch = cursor.fetchmany(4096)
+            if not batch:
+                break
+            for row in batch:
+                source_id = str(row[0])
+                pgn_value = row[pgn_idx] if pgn_idx is not None else None
+                fen_value = row[fen_idx] if fen_idx is not None else None
+                position_value = row[pos_idx] if pos_idx is not None else None
+                result_value = row[res_idx] if res_idx is not None else None
+                position_count = _position_count(position_value, pgn_value, fen_value)
+                stratum = _record_stratum(result_value, pgn_value)
+                record: dict[str, Any] = {
+                    "source_id": source_id,
+                    "position_count": position_count,
+                    "legal_position_count": 0,
+                    "positions": [],
+                    "stratum": stratum,
+                    "deduplication_key": _canonical_game_key(pgn_value, fen_value, stratum),
+                    "decode": {"status": "pending"},
+                    "_pgn_value": pgn_value,
+                    "_fen_value": fen_value,
+                }
+                if pgn_value is not None:
+                    record["pgn_sha256"] = hashlib.sha256(
+                        str(pgn_value).encode("utf-8")
+                    ).hexdigest()
+                if fen_value is not None:
+                    record["fen_sha256"] = hashlib.sha256(
+                        str(fen_value).encode("utf-8")
+                    ).hexdigest()
+                record["record_sha256"] = _content_hash(record)
+                yield record
     except sqlite3.DatabaseError as error:
         raise GigaBaseError(f"unable to read GigaBase table '{table}': {error}") from error
 

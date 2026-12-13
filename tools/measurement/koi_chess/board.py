@@ -17,6 +17,8 @@ from .attacks import (
     KNIGHT_ATTACKS,
     PAWN_ATTACKS,
     ROOK_RAYS,
+    bishop_attacks,
+    rook_attacks,
     sliding_attacks,
 )
 from .core import (
@@ -34,6 +36,7 @@ from .core import (
     KING,
     KNIGHT,
     PAWN,
+    PIECE_CACHE,
     PIECE_SYMBOLS,
     PIECE_TYPES,
     QUEEN,
@@ -61,6 +64,159 @@ _PIECE_BB_NAMES = {
 }
 _PIECE_CHARS = {PAWN: "p", KNIGHT: "n", BISHOP: "b", ROOK: "r", QUEEN: "q", KING: "k"}
 _CHAR_PIECES = {char: piece_type for piece_type, char in _PIECE_CHARS.items()}
+_FEN_PIECE_MAP = {
+    "P": (PAWN, WHITE),
+    "N": (KNIGHT, WHITE),
+    "B": (BISHOP, WHITE),
+    "R": (ROOK, WHITE),
+    "Q": (QUEEN, WHITE),
+    "K": (KING, WHITE),
+    "p": (PAWN, BLACK),
+    "n": (KNIGHT, BLACK),
+    "b": (BISHOP, BLACK),
+    "r": (ROOK, BLACK),
+    "q": (QUEEN, BLACK),
+    "k": (KING, BLACK),
+}
+_FEN_DIGIT_MAP = {str(d): d for d in range(1, 9)}
+_CASTLING_FLAG_MAP = {
+    "K": 1 << 7,
+    "Q": 1 << 0,
+    "k": 1 << 63,
+    "q": 1 << 56,
+}
+_CANONICAL_CASTLING = frozenset(
+    {
+        "-",
+        "K",
+        "Q",
+        "k",
+        "q",
+        "KQ",
+        "Kk",
+        "Kq",
+        "Qk",
+        "Qq",
+        "kq",
+        "KQk",
+        "KQq",
+        "Kkq",
+        "Qkq",
+        "KQkq",
+    }
+)
+_MATERIAL_CHAR_CP = {
+    "P": 100,
+    "N": 320,
+    "B": 330,
+    "R": 500,
+    "Q": 900,
+    "K": 0,
+    "p": -100,
+    "n": -320,
+    "b": -330,
+    "r": -500,
+    "q": -900,
+    "k": 0,
+}
+
+
+def validate_fen_fields(fen: str) -> tuple[bool, int, bool]:
+    """Validate FEN syntax identically to ``Board.set_fen`` without allocating a Board.
+
+    Returns ``(turn, white_material_cp, is_canonical_no_ep)`` where
+    ``is_canonical_no_ep`` is True iff ``Board(fen).fen()`` equals ``" ".join(fen.split())``.
+    Raises ``ValueError`` on any malformed FEN.
+    """
+    if not isinstance(fen, str):
+        raise ValueError(f"expected a fen string, got {fen!r}")
+    parts = fen.split()
+    nparts = len(parts)
+    if nparts == 0:
+        raise ValueError("empty fen")
+    if nparts > 6:
+        raise ValueError("expected fen to have at most 6 fields")
+
+    board_part = parts[0]
+    rows = board_part.split("/")
+    if len(rows) != 8:
+        raise ValueError(f"expected 8 rows in the board part of the fen: {board_part!r}")
+    digit_map = _FEN_DIGIT_MAP
+    mat_map = _MATERIAL_CHAR_CP
+    white_material = 0
+    adjacent_digits = False
+    for row_index, row in enumerate(rows):
+        file_index = 0
+        prev_digit = False
+        for char in row:
+            step = digit_map.get(char)
+            if step is not None:
+                if prev_digit:
+                    adjacent_digits = True
+                prev_digit = True
+                file_index += step
+                if file_index > 8:
+                    raise ValueError(
+                        f"too many files in the board part of the fen: {board_part!r}"
+                    )
+                continue
+            val = mat_map.get(char)
+            if val is not None:
+                prev_digit = False
+                if file_index > 7:
+                    raise ValueError(
+                        f"too many files in the board part of the fen: {board_part!r}"
+                    )
+                white_material += val
+                file_index += 1
+                continue
+            raise ValueError(f"invalid piece character in the fen: {char!r}")
+        if file_index != 8:
+            raise ValueError(
+                f"expected 8 files in rank {row_index + 1} of the fen: {board_part!r}"
+            )
+
+    turn_part = parts[1] if nparts > 1 else "w"
+    if turn_part == "w":
+        turn = WHITE
+    elif turn_part == "b":
+        turn = BLACK
+    else:
+        raise ValueError(f"expected 'w' or 'b' for turn, got {turn_part!r}")
+
+    castling_part = parts[2] if nparts > 2 else "-"
+    if castling_part != "-":
+        rights = 0
+        flag_map = _CASTLING_FLAG_MAP
+        for char in castling_part:
+            flag = flag_map.get(char)
+            if flag is None or (rights & flag):
+                raise ValueError(f"invalid castling rights: {castling_part!r}")
+            rights |= flag
+
+    ep_part = parts[3] if nparts > 3 else "-"
+    if ep_part != "-":
+        parse_square(ep_part)
+
+    halfmove_part = parts[4] if nparts > 4 else "0"
+    if not (halfmove_part.isascii() and halfmove_part.isdigit()):
+        raise ValueError(f"expected a halfmove clock, got {halfmove_part!r}")
+
+    fullmove_part = parts[5] if nparts > 5 else "1"
+    if not (fullmove_part.isascii() and fullmove_part.isdigit()):
+        raise ValueError(f"expected a fullmove number, got {fullmove_part!r}")
+    if int(fullmove_part) < 1:
+        raise ValueError("expected a positive fullmove number")
+
+    is_canonical_no_ep = (
+        nparts == 6
+        and not adjacent_digits
+        and ep_part == "-"
+        and castling_part in _CANONICAL_CASTLING
+        and (halfmove_part == "0" or halfmove_part[0] != "0")
+        and fullmove_part[0] != "0"
+    )
+    return turn, white_material, is_canonical_no_ep
 
 _A1, _H1, _A8, _H8 = 0, 7, 56, 63
 _E1, _F1, _G1, _D1, _C1, _B1 = 4, 5, 6, 3, 2, 1
@@ -146,6 +302,15 @@ class Board:
         self.rooks = [0, 0]
         self.queens = [0, 0]
         self.kings = [0, 0]
+        self._piece_bbs = (
+            None,
+            self.pawns,
+            self.knights,
+            self.bishops,
+            self.rooks,
+            self.queens,
+            self.kings,
+        )
         self.occupied_co = [0, 0]
         self.turn = WHITE
         self.castling_rights = 0
@@ -161,40 +326,58 @@ class Board:
 
     def _add_piece(self, square: int, color: bool, piece_type: int) -> None:
         bb = BB_SQUARES[square]
-        getattr(self, _PIECE_BB_NAMES[piece_type])[color] |= bb
+        self._piece_bbs[piece_type][color] |= bb
         self.occupied_co[color] |= bb
 
     def _remove_piece(self, square: int, color: bool, piece_type: int) -> None:
         bb = BB_SQUARES[square]
-        getattr(self, _PIECE_BB_NAMES[piece_type])[color] &= ~bb
+        self._piece_bbs[piece_type][color] &= ~bb
         self.occupied_co[color] &= ~bb
 
     def _piece_type_at(self, square: int):
         bb = BB_SQUARES[square]
-        if not self.occupied & bb:
+        if not (self.occupied_co[WHITE] | self.occupied_co[BLACK]) & bb:
             return None
-        for piece_type in PIECE_TYPES:
-            name = _PIECE_BB_NAMES[piece_type]
-            if getattr(self, name)[WHITE] & bb or getattr(self, name)[BLACK] & bb:
-                return piece_type
+        if (self.pawns[WHITE] | self.pawns[BLACK]) & bb:
+            return PAWN
+        if (self.knights[WHITE] | self.knights[BLACK]) & bb:
+            return KNIGHT
+        if (self.bishops[WHITE] | self.bishops[BLACK]) & bb:
+            return BISHOP
+        if (self.rooks[WHITE] | self.rooks[BLACK]) & bb:
+            return ROOK
+        if (self.queens[WHITE] | self.queens[BLACK]) & bb:
+            return QUEEN
+        if (self.kings[WHITE] | self.kings[BLACK]) & bb:
+            return KING
         return None
 
     def piece_at(self, square: int) -> Piece | None:
-        piece_type = self._piece_type_at(square)
-        if piece_type is None:
+        bb = BB_SQUARES[square]
+        if self.occupied_co[WHITE] & bb:
+            color = WHITE
+        elif self.occupied_co[BLACK] & bb:
+            color = BLACK
+        else:
             return None
-        color = WHITE if self.occupied_co[WHITE] & BB_SQUARES[square] else BLACK
-        return Piece(piece_type, color)
+        piece_bbs = self._piece_bbs
+        for piece_type in PIECE_TYPES:
+            if piece_bbs[piece_type][color] & bb:
+                return PIECE_CACHE[color][piece_type]
+        return None
 
     def piece_map(self) -> dict:
         result = {}
+        piece_bbs = self._piece_bbs
         for color in (WHITE, BLACK):
+            cache_row = PIECE_CACHE[color]
             for piece_type in PIECE_TYPES:
-                bb = getattr(self, _PIECE_BB_NAMES[piece_type])[color]
+                bb = piece_bbs[piece_type][color]
+                piece = cache_row[piece_type]
                 while bb:
-                    square = bit_scan(bb)
-                    bb &= bb - 1
-                    result[square] = Piece(piece_type, color)
+                    lsb = bb & -bb
+                    bb ^= lsb
+                    result[lsb.bit_length() - 1] = piece
         return result
 
     def king(self, color: bool):
@@ -252,38 +435,43 @@ class Board:
         )
 
     @staticmethod
-    def _parse_board_fen(board_part: str) -> tuple[dict[str, list[int]], list[int]]:
-        bitboards = {name: [0, 0] for name in _PIECE_BB_NAMES.values()}
+    def _parse_board_fen(board_part: str) -> tuple[list[list[int]], list[int]]:
+        bitboards = [[0, 0] for _ in range(7)]
         occupied_co = [0, 0]
         rows = board_part.split("/")
         if len(rows) != 8:
             raise ValueError(f"expected 8 rows in the board part of the fen: {board_part!r}")
+        piece_map = _FEN_PIECE_MAP
+        digit_map = _FEN_DIGIT_MAP
+        bb_squares = BB_SQUARES
         for row_index, row in enumerate(rows):
-            rank_index = 7 - row_index
+            rank_base = (7 - row_index) * 8
             file_index = 0
             for char in row:
-                if "1" <= char <= "8":
-                    file_index += int(char)
+                step = digit_map.get(char)
+                if step is not None:
+                    file_index += step
                     if file_index > 8:
                         raise ValueError(
                             f"too many files in the board part of the fen: {board_part!r}"
                         )
-                elif char.lower() in _CHAR_PIECES:
+                    continue
+                entry = piece_map.get(char)
+                if entry is not None:
                     if file_index > 7:
                         raise ValueError(
                             f"too many files in the board part of the fen: {board_part!r}"
                         )
-                    color = WHITE if char.isupper() else BLACK
-                    piece_type = _CHAR_PIECES[char.lower()]
-                    bb = BB_SQUARES[rank_index * 8 + file_index]
-                    bitboards[_PIECE_BB_NAMES[piece_type]][color] |= bb
+                    piece_type, color = entry
+                    bb = bb_squares[rank_base + file_index]
+                    bitboards[piece_type][color] |= bb
                     occupied_co[color] |= bb
                     file_index += 1
-                else:
-                    raise ValueError(f"invalid piece character in the fen: {char!r}")
+                    continue
+                raise ValueError(f"invalid piece character in the fen: {char!r}")
             if file_index != 8:
                 raise ValueError(
-                    f"expected 8 files in rank {8 - rank_index} of the fen: {board_part!r}"
+                    f"expected 8 files in rank {row_index + 1} of the fen: {board_part!r}"
                 )
         return bitboards, occupied_co
 
@@ -292,12 +480,7 @@ class Board:
         if castling_part == "-":
             return 0
         rights = 0
-        flag_map = {
-            "K": WHITE_OO,
-            "Q": WHITE_OOO,
-            "k": BLACK_OO,
-            "q": BLACK_OOO,
-        }
+        flag_map = _CASTLING_FLAG_MAP
         for char in castling_part:
             flag = flag_map.get(char)
             if flag is None or (rights & flag):
@@ -355,8 +538,21 @@ class Board:
         if fullmove_number < 1:
             raise ValueError("expected a positive fullmove number")
 
-        for name, values in bitboards.items():
-            setattr(self, name, values)
+        self.pawns = bitboards[PAWN]
+        self.knights = bitboards[KNIGHT]
+        self.bishops = bitboards[BISHOP]
+        self.rooks = bitboards[ROOK]
+        self.queens = bitboards[QUEEN]
+        self.kings = bitboards[KING]
+        self._piece_bbs = (
+            None,
+            self.pawns,
+            self.knights,
+            self.bishops,
+            self.rooks,
+            self.queens,
+            self.kings,
+        )
         self.occupied_co = occupied_co
         self.turn = turn
         self.castling_rights = castling_rights
@@ -379,23 +575,14 @@ class Board:
             return KNIGHT_ATTACKS[square]
         if bb_square & (self.kings[WHITE] | self.kings[BLACK]):
             return KING_ATTACKS[square]
-        occupied = self.occupied
-        attacks = 0
-        if bb_square & (
-            self.bishops[WHITE]
-            | self.bishops[BLACK]
-            | self.queens[WHITE]
-            | self.queens[BLACK]
-        ):
-            attacks |= sliding_attacks(square, occupied, BISHOP_RAYS)
-        if bb_square & (
-            self.rooks[WHITE]
-            | self.rooks[BLACK]
-            | self.queens[WHITE]
-            | self.queens[BLACK]
-        ):
-            attacks |= sliding_attacks(square, occupied, ROOK_RAYS)
-        return attacks
+        occupied = self.occupied_co[WHITE] | self.occupied_co[BLACK]
+        if bb_square & (self.bishops[WHITE] | self.bishops[BLACK]):
+            return bishop_attacks(square, occupied)
+        if bb_square & (self.rooks[WHITE] | self.rooks[BLACK]):
+            return rook_attacks(square, occupied)
+        if bb_square & (self.queens[WHITE] | self.queens[BLACK]):
+            return bishop_attacks(square, occupied) | rook_attacks(square, occupied)
+        return 0
 
     def attacks(self, square: int) -> list:
         return list(iter_bits(self.attacks_mask(square)))
@@ -407,14 +594,12 @@ class Board:
             return True
         if KING_ATTACKS[square] & self.kings[color]:
             return True
-        occupied = self.occupied
-        if sliding_attacks(square, occupied, BISHOP_RAYS) & (
-            self.bishops[color] | self.queens[color]
-        ):
+        occupied = self.occupied_co[WHITE] | self.occupied_co[BLACK]
+        diag = self.bishops[color] | self.queens[color]
+        if diag and (bishop_attacks(square, occupied) & diag):
             return True
-        if sliding_attacks(square, occupied, ROOK_RAYS) & (
-            self.rooks[color] | self.queens[color]
-        ):
+        ortho = self.rooks[color] | self.queens[color]
+        if ortho and (rook_attacks(square, occupied) & ortho):
             return True
         return False
 
@@ -473,6 +658,8 @@ class Board:
         start_rank = BB_RANK_2 if turn == WHITE else BB_RANK_7
         forward = 8 if turn == WHITE else -8
         pawns = self.pawns[turn]
+        valid_ep = self.ep_square if self._has_valid_ep_target() else None
+        ep_bb = BB_SQUARES[valid_ep] if valid_ep is not None else 0
         while pawns:
             from_square = bit_scan(pawns)
             pawns &= pawns - 1
@@ -493,11 +680,8 @@ class Board:
                         yield Move(from_square, target, promo)
                 else:
                     yield Move(from_square, target)
-            if (
-                self._has_valid_ep_target()
-                and PAWN_ATTACKS[turn][from_square] & BB_SQUARES[self.ep_square]
-            ):
-                yield Move(from_square, self.ep_square)
+            if valid_ep is not None and (PAWN_ATTACKS[turn][from_square] & ep_bb):
+                yield Move(from_square, valid_ep)
 
     def _generate_castling_moves(self, turn, occupied):
         opponent = not turn
@@ -555,16 +739,14 @@ class Board:
                 for to_square in iter_bits(table[from_square] & ~own):
                     yield Move(from_square, to_square)
 
-        for pieces, rays in (
-            (self.bishops[turn] | self.queens[turn], BISHOP_RAYS),
-            (self.rooks[turn] | self.queens[turn], ROOK_RAYS),
+        for pieces, attack_fn in (
+            (self.bishops[turn] | self.queens[turn], bishop_attacks),
+            (self.rooks[turn] | self.queens[turn], rook_attacks),
         ):
             while pieces:
                 from_square = bit_scan(pieces)
                 pieces &= pieces - 1
-                for to_square in iter_bits(
-                    sliding_attacks(from_square, occupied, rays) & ~own
-                ):
+                for to_square in iter_bits(attack_fn(from_square, occupied) & ~own):
                     yield Move(from_square, to_square)
 
     def generate_legal_moves(self):
@@ -706,6 +888,15 @@ class Board:
         board.rooks = list(self.rooks)
         board.queens = list(self.queens)
         board.kings = list(self.kings)
+        board._piece_bbs = (
+            None,
+            board.pawns,
+            board.knights,
+            board.bishops,
+            board.rooks,
+            board.queens,
+            board.kings,
+        )
         board.occupied_co = list(self.occupied_co)
         board.turn = self.turn
         board.castling_rights = self.castling_rights

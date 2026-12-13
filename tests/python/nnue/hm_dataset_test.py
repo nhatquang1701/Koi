@@ -11,14 +11,22 @@ import sys
 import tempfile
 import unittest
 
-import numpy as np
+try:
+    import numpy as np
+    NUMPY_AVAILABLE = True
+except ImportError:  # pragma: no cover - optional dependency
+    np = None  # type: ignore[assignment]
+    NUMPY_AVAILABLE = False
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "tests" / "support"))
 import unittest_progress  # noqa: E402,F401
 sys.path.insert(0, str(REPO_ROOT / "tools" / "measurement"))
 
-import hm_dataset  # noqa: E402
+if NUMPY_AVAILABLE:
+    import hm_dataset  # noqa: E402
+else:
+    hm_dataset = None  # type: ignore[assignment]
 
 SAMPLE_FENS = [
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
@@ -78,6 +86,7 @@ def _reference_hm_encode(fen: str, *, hm32: bool) -> tuple[list[int], list[int],
     return (w_idx, b_idx, out_bucket) if stm_white else (b_idx, w_idx, out_bucket)
 
 
+@unittest.skipUnless(NUMPY_AVAILABLE, "numpy is not installed")
 class HmEncoderTests(unittest.TestCase):
     def test_hm10_and_hm32_match_cpp_reference_formula(self) -> None:
         for fen in SAMPLE_FENS:
@@ -134,6 +143,7 @@ class HmEncoderTests(unittest.TestCase):
         self.assertIsNone(hm_dataset.parse_corpus_line("not a valid line"))
 
 
+@unittest.skipUnless(NUMPY_AVAILABLE, "numpy is not installed")
 class HmMmapDatasetTests(unittest.TestCase):
     def test_build_and_read_mmap_round_trip_hm10_and_hm32(self) -> None:
         lines = [

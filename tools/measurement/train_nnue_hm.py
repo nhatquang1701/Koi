@@ -618,9 +618,10 @@ def load_hm_nnue_params(path: pathlib.Path) -> dict[str, Any]:
     return out
 
 
-@torch.no_grad()
 def warm_start_from_nnue(model: "KoiHalfkaHmNet", path: pathlib.Path) -> None:
     """Warm-start ``model`` from an existing v9..v14 container (supports HM10->HM32 & v9->v10->v11->v13)."""
+    if torch is None:
+        raise HmTrainerError("PyTorch is required for warm_start_from_nnue")
     src = load_hm_nnue_params(path)
     if src["hidden_units"] != model.hidden_units:
         raise HmTrainerError(
@@ -646,63 +647,64 @@ def warm_start_from_nnue(model: "KoiHalfkaHmNet", path: pathlib.Path) -> None:
             f"incompatible input_units {src['input_units']} -> {model.input_units}"
         )
 
-    model.feature.copy_(torch.from_numpy(dst_ft))
-    model.factorizer.zero_()
-    model.hidden_bias.copy_(torch.from_numpy((src["hidden_bias"].astype(np.float32) / qa)))
+    with torch.no_grad():
+        model.feature.copy_(torch.from_numpy(dst_ft))
+        model.factorizer.zero_()
+        model.hidden_bias.copy_(torch.from_numpy((src["hidden_bias"].astype(np.float32) / qa)))
 
-    skip_f = src["bottleneck_weights"].astype(np.float32) / qb
-    skip_mean = skip_f.mean(axis=0, keepdims=True)
-    model.skip_base.copy_(torch.from_numpy(skip_mean))
-    model.skip_delta.copy_(torch.from_numpy(skip_f - skip_mean))
-    model.out_bias.copy_(torch.from_numpy(src["bottleneck_bias"].astype(np.float32) / scale_out_b))
+        skip_f = src["bottleneck_weights"].astype(np.float32) / qb
+        skip_mean = skip_f.mean(axis=0, keepdims=True)
+        model.skip_base.copy_(torch.from_numpy(skip_mean))
+        model.skip_delta.copy_(torch.from_numpy(skip_f - skip_mean))
+        model.out_bias.copy_(torch.from_numpy(src["bottleneck_bias"].astype(np.float32) / scale_out_b))
 
-    if model.has_l1 and src["l1_units"] > 0:
-        if src["l1_units"] != model.l1_units:
-            raise HmTrainerError(f"{path} l1_units={src['l1_units']} != {model.l1_units}")
-        l1_f = src["l1_weights"].astype(np.float32) / qb
-        l1_m = l1_f.mean(axis=0, keepdims=True)
-        model.l1_base.copy_(torch.from_numpy(l1_m))
-        model.l1_delta.copy_(torch.from_numpy(l1_f - l1_m))
-        l1b_f = src["l1_bias"].astype(np.float32) / scale_l_b
-        l1b_m = l1b_f.mean(axis=0, keepdims=True)
-        model.l1_bias_base.copy_(torch.from_numpy(l1b_m))
-        model.l1_bias_delta.copy_(torch.from_numpy(l1b_f - l1b_m))
-        res1_f = src["res_out_weights"].astype(np.float32) / qb
-        res1_m = res1_f.mean(axis=0, keepdims=True)
-        model.res1_base.copy_(torch.from_numpy(res1_m))
-        model.res1_delta.copy_(torch.from_numpy(res1_f - res1_m))
-    elif model.has_l1:
-        # Upgrading v9 -> v10/v11/v13: zero residual output weights for exact identity start.
-        model.res1_base.zero_()
-        model.res1_delta.zero_()
+        if model.has_l1 and src["l1_units"] > 0:
+            if src["l1_units"] != model.l1_units:
+                raise HmTrainerError(f"{path} l1_units={src['l1_units']} != {model.l1_units}")
+            l1_f = src["l1_weights"].astype(np.float32) / qb
+            l1_m = l1_f.mean(axis=0, keepdims=True)
+            model.l1_base.copy_(torch.from_numpy(l1_m))
+            model.l1_delta.copy_(torch.from_numpy(l1_f - l1_m))
+            l1b_f = src["l1_bias"].astype(np.float32) / scale_l_b
+            l1b_m = l1b_f.mean(axis=0, keepdims=True)
+            model.l1_bias_base.copy_(torch.from_numpy(l1b_m))
+            model.l1_bias_delta.copy_(torch.from_numpy(l1b_f - l1b_m))
+            res1_f = src["res_out_weights"].astype(np.float32) / qb
+            res1_m = res1_f.mean(axis=0, keepdims=True)
+            model.res1_base.copy_(torch.from_numpy(res1_m))
+            model.res1_delta.copy_(torch.from_numpy(res1_f - res1_m))
+        elif model.has_l1:
+            # Upgrading v9 -> v10/v11/v13: zero residual output weights for exact identity start.
+            model.res1_base.zero_()
+            model.res1_delta.zero_()
 
-    if model.has_l2 and src["l2_units"] > 0:
-        if src["l2_units"] != model.l2_units:
-            raise HmTrainerError(f"{path} l2_units={src['l2_units']} != {model.l2_units}")
-        l2_f = src["l2_weights"].astype(np.float32) / qb
-        l2_m = l2_f.mean(axis=0, keepdims=True)
-        model.l2_base.copy_(torch.from_numpy(l2_m))
-        model.l2_delta.copy_(torch.from_numpy(l2_f - l2_m))
-        l2b_f = src["l2_bias"].astype(np.float32) / scale_l_b
-        l2b_m = l2b_f.mean(axis=0, keepdims=True)
-        model.l2_bias_base.copy_(torch.from_numpy(l2b_m))
-        model.l2_bias_delta.copy_(torch.from_numpy(l2b_f - l2b_m))
-        res2_f = src["res2_out_weights"].astype(np.float32) / qb
-        res2_m = res2_f.mean(axis=0, keepdims=True)
-        model.res2_base.copy_(torch.from_numpy(res2_m))
-        model.res2_delta.copy_(torch.from_numpy(res2_f - res2_m))
-    elif model.has_l2:
-        model.res2_base.zero_()
-        model.res2_delta.zero_()
+        if model.has_l2 and src["l2_units"] > 0:
+            if src["l2_units"] != model.l2_units:
+                raise HmTrainerError(f"{path} l2_units={src['l2_units']} != {model.l2_units}")
+            l2_f = src["l2_weights"].astype(np.float32) / qb
+            l2_m = l2_f.mean(axis=0, keepdims=True)
+            model.l2_base.copy_(torch.from_numpy(l2_m))
+            model.l2_delta.copy_(torch.from_numpy(l2_f - l2_m))
+            l2b_f = src["l2_bias"].astype(np.float32) / scale_l_b
+            l2b_m = l2b_f.mean(axis=0, keepdims=True)
+            model.l2_bias_base.copy_(torch.from_numpy(l2b_m))
+            model.l2_bias_delta.copy_(torch.from_numpy(l2b_f - l2b_m))
+            res2_f = src["res2_out_weights"].astype(np.float32) / qb
+            res2_m = res2_f.mean(axis=0, keepdims=True)
+            model.res2_base.copy_(torch.from_numpy(res2_m))
+            model.res2_delta.copy_(torch.from_numpy(res2_f - res2_m))
+        elif model.has_l2:
+            model.res2_base.zero_()
+            model.res2_delta.zero_()
 
-    if model.has_psqt:
-        if "psqt_weights" in src:
-            psqt_f = src["psqt_weights"].astype(np.float32) / float(src["eval_scale"] * PSQT_QUANT_SCALE)
-            model.psqt.copy_(torch.from_numpy(psqt_f))
-            model.psqt_factorizer.zero_()
-        else:
-            model.psqt.zero_()
-            model.psqt_factorizer.zero_()
+        if model.has_psqt:
+            if "psqt_weights" in src:
+                psqt_f = src["psqt_weights"].astype(np.float32) / float(src["eval_scale"] * PSQT_QUANT_SCALE)
+                model.psqt.copy_(torch.from_numpy(psqt_f))
+                model.psqt_factorizer.zero_()
+            else:
+                model.psqt.zero_()
+                model.psqt_factorizer.zero_()
 
 
 def integer_scores_hm(

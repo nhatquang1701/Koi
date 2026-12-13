@@ -30,7 +30,11 @@ MEASUREMENT_DIR = REPO_ROOT / "tools" / "measurement"
 if str(MEASUREMENT_DIR) not in sys.path:
     sys.path.insert(0, str(MEASUREMENT_DIR))
 
+import koi_chess as chess  # noqa: E402  (path setup above)
+from koi_chess.board import validate_fen_fields  # noqa: E402
 import koi_dataset  # noqa: E402  (path setup above)
+
+_WRITE_BATCH_LINES = 4096
 
 DEFAULT_INPUT = REPO_ROOT / "artifacts" / "training" / "labels.txt"
 DEFAULT_OUTPUT_DIR = REPO_ROOT / "artifacts" / "training" / "bullet"
@@ -109,6 +113,10 @@ def convert_labels(
     skipped = 0
     recorded = 0
 
+    max_abs_cp = koi_dataset.MAX_ABS_CP
+    train_batch: list[str] = []
+    val_batch: list[str] = []
+
     try:
         with (
             input_path.open("r", encoding="utf-8", errors="replace") as handle,
@@ -118,23 +126,57 @@ def convert_labels(
             for raw in handle:
                 if limit and accepted >= limit:
                     break
-                parsed = koi_dataset.parse_row(raw.encode("utf-8"))
-                if parsed is None:
+                stripped = raw.strip()
+                if not stripped:
                     skipped += 1
                     continue
-                board, cp = parsed
-                result = row_result(raw)
+                parts = stripped.split(";")
+                if len(parts) < 2:
+                    skipped += 1
+                    continue
+                try:
+                    cp = int(parts[1])
+                except ValueError:
+                    skipped += 1
+                    continue
+                if abs(cp) > max_abs_cp:
+                    skipped += 1
+                    continue
+                fen_raw = parts[0]
+                try:
+                    turn, _, is_canonical = validate_fen_fields(fen_raw)
+                except ValueError:
+                    skipped += 1
+                    continue
+                if is_canonical:
+                    fen_out = " ".join(fen_raw.split())
+                else:
+                    board = chess.Board(fen_raw)
+                    fen_out = board.fen()
+                    turn = board.turn
+                result = parts[3] if len(parts) > 3 and parts[3] in RESULT_TOKENS else PSEUDO_RESULT
                 if result != PSEUDO_RESULT:
                     recorded += 1
                 index = accepted
                 accepted += 1
-                row = bullet_text_row(board.fen(), board.turn, cp, result)
+                white_cp = cp if turn else -cp
+                row = f"{fen_out} | {white_cp} | {result}\n"
                 if stride and index % stride == 0:
-                    validation_out.write(row + "\n")
+                    val_batch.append(row)
                     validation_count += 1
+                    if len(val_batch) >= _WRITE_BATCH_LINES:
+                        validation_out.writelines(val_batch)
+                        val_batch.clear()
                 else:
-                    train_out.write(row + "\n")
+                    train_batch.append(row)
                     train_count += 1
+                    if len(train_batch) >= _WRITE_BATCH_LINES:
+                        train_out.writelines(train_batch)
+                        train_batch.clear()
+            if train_batch:
+                train_out.writelines(train_batch)
+            if val_batch:
+                validation_out.writelines(val_batch)
 
         if accepted == 0:
             raise ConversionError(f"no usable rows in {input_path}")

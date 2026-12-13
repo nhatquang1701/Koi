@@ -33,6 +33,7 @@ import time
 from pathlib import Path
 
 import koi_chess as chess
+from koi_chess.board import validate_fen_fields
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests" / "support"))
 from unittest_progress import format_progress_eta  # noqa: E402
@@ -106,7 +107,11 @@ def load_seen_positions(path: Path) -> set[str]:
             if not fen:
                 continue
             try:
-                seen.add(position_key(chess.Board(fen)))
+                _, _, is_canonical = validate_fen_fields(fen)
+                if is_canonical:
+                    seen.add(" ".join(fen.split()[:4]))
+                else:
+                    seen.add(position_key(chess.Board(fen)))
             except ValueError:
                 continue
     return seen
@@ -196,7 +201,7 @@ def play_games(
                 if board.is_game_over(claim_draw=False):
                     break
                 board.push(rng.choice(list(board.legal_moves)))
-            positions: list[chess.Board] = []
+            positions: list[str] = []
             plies = opening_plies
             aborted = False
             while not board.is_game_over(claim_draw=False) and plies < MAX_PLIES:
@@ -225,16 +230,16 @@ def play_games(
                 board.push(move)
                 plies += 1
                 if plies >= MIN_PLIES and not board.is_game_over(claim_draw=False):
-                    positions.append(board.copy(stack=True))
+                    positions.append(board.fen())
             if not aborted:
                 with counters["lock"]:
                     result = game_result(board)
-                    for position in positions:
-                        key = position_key(position)
+                    for fen_str in positions:
+                        key = " ".join(fen_str.split(" ")[:4])
                         if key in seen:
                             continue
                         seen.add(key)
-                        positions_fh.write(f"{position.fen()};{result}\n")
+                        positions_fh.write(f"{fen_str};{result}\n")
                         counters["positions"] += 1
             if game_number % 25 == 0:
                 with counters["lock"]:
@@ -269,7 +274,7 @@ def noise_games(
             counters["games_done"] += 1
         board = chess.Board()
         plies = 0
-        positions: list[chess.Board] = []
+        positions: list[str] = []
         while not board.is_game_over(claim_draw=False) and plies < MAX_PLIES:
             moves = list(board.legal_moves)
             if not moves:
@@ -280,15 +285,15 @@ def noise_games(
             board.push(rng.choice(weighted))
             plies += 1
             if plies >= MIN_PLIES and not board.is_game_over(claim_draw=False):
-                positions.append(board.copy(stack=True))
+                positions.append(board.fen())
         with counters["lock"]:
             result = game_result(board)
-            for position in positions:
-                key = position_key(position)
+            for fen_str in positions:
+                key = " ".join(fen_str.split(" ")[:4])
                 if key in seen:
                     continue
                 seen.add(key)
-                positions_fh.write(f"{position.fen()};{result}\n")
+                positions_fh.write(f"{fen_str};{result}\n")
                 counters["positions"] += 1
     log("noise game worker finished")
 

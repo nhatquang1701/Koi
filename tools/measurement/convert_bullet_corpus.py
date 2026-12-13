@@ -28,6 +28,9 @@ if str(MEASUREMENT_DIR) not in sys.path:
 # standard-library only, so the converter (and its regression test) run in CI
 # and on machines without python-chess installed.
 import koi_chess as chess
+from koi_chess.board import validate_fen_fields
+
+_WRITE_BATCH_LINES = 4096
 
 
 def convert_line(line: str) -> str | None:
@@ -42,11 +45,11 @@ def convert_line(line: str) -> str | None:
     if len(parts) < 2:
         return None
     try:
-        board = chess.Board(parts[0])
+        turn, _, _ = validate_fen_fields(parts[0])
         white_cp = int(float(parts[1]))
     except (ValueError, OverflowError):
         return None
-    score = white_cp if board.turn == chess.WHITE else -white_cp
+    score = white_cp if turn == chess.WHITE else -white_cp
     return f"{parts[0]};{score}"
 
 
@@ -66,6 +69,7 @@ def convert_file(
         raise ValueError(f"output path is a directory: {destination}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     written = 0
+    batch: list[str] = []
     with source.open("r", encoding="utf-8", errors="replace") as handle, destination.open(
         "w", encoding="utf-8", newline="\n"
     ) as output:
@@ -73,10 +77,15 @@ def convert_file(
             converted = convert_line(line)
             if converted is None:
                 continue
-            output.write(converted + "\n")
+            batch.append(converted + "\n")
             written += 1
+            if len(batch) >= _WRITE_BATCH_LINES:
+                output.writelines(batch)
+                batch.clear()
             if progress_every and written % progress_every == 0:
                 print(f"{destination.name}: {written} rows", flush=True)
+        if batch:
+            output.writelines(batch)
     return written
 
 
