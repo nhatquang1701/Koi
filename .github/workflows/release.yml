@@ -54,7 +54,11 @@ jobs:
           set -euo pipefail
           mkdir -p artifacts/release-nnue
           url="${INPUT_URL:-${VAR_URL:-$DEFAULT_NNUE_URL}}"
-          expected_sha="${INPUT_SHA:-${VAR_SHA:-$DEFAULT_NNUE_SHA256}}"
+          expected_sha=$(printf '%s' "${INPUT_SHA:-${VAR_SHA:-$DEFAULT_NNUE_SHA256}}" | tr '[:upper:]' '[:lower:]')
+          if [[ ! "$expected_sha" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Invalid NNUE SHA-256 (expected 64 hex chars): $expected_sha" >&2
+            exit 1
+          fi
           curl --retry 5 --retry-all-errors -fsSL -o artifacts/release-nnue/koi.nnue "$url"
           actual_sha=$(sha256sum artifacts/release-nnue/koi.nnue | awk '{print $1}')
           if [ "$actual_sha" != "$expected_sha" ]; then
@@ -89,7 +93,7 @@ jobs:
           if not exist "%VSDEVCMD%" exit /b 1
           call "%VSDEVCMD%" -arch=x64 -host_arch=x64
           if errorlevel 1 exit /b 1
-          cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DKOI_BUILD_MODULES=OFF
+          cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DKOI_BUILD_MODULES=OFF -DKOI_WARNINGS_AS_ERRORS=ON
           if errorlevel 1 exit /b 1
           cmake --build build/release --config Release --target koi koi_avx2 koi_avx512
           if errorlevel 1 exit /b 1
@@ -180,7 +184,7 @@ jobs:
           apt_retry apt-get -o Acquire::Retries=5 update
           apt_retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends g++-14 powershell
           python3 -m pip install --disable-pip-version-check --quiet --upgrade cmake ninja
-          cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DKOI_BUILD_MODULES=OFF
+          cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DKOI_BUILD_MODULES=OFF -DKOI_WARNINGS_AS_ERRORS=ON
           cmake --build build/release --config Release --target koi koi_avx2 koi_avx512 -j 4
           pwsh -NoProfile -File tools/build/package_release.ps1 -BuildDirectory build/release -OutputDirectory artifacts/release -NnuePath artifacts/release-nnue/koi.nnue
           archive=$(find artifacts/release -maxdepth 1 -name "*-linux-x86_64.tar.gz" | head -n 1)
@@ -228,6 +232,7 @@ jobs:
           cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="$LLVM_PREFIX/bin/clang" \
             -DCMAKE_CXX_COMPILER="$LLVM_PREFIX/bin/clang++" \
+            -DKOI_WARNINGS_AS_ERRORS=ON \
             -DKOI_BUILD_MODULES=OFF -DKOI_STATIC_RUNTIME=OFF
           cmake --build build/release --config Release --target koi -j 4
           pwsh -NoProfile -File tools/build/package_release.ps1 -BuildDirectory build/release -OutputDirectory artifacts/release -NnuePath artifacts/release-nnue/koi.nnue

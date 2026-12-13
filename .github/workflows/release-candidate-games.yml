@@ -39,7 +39,11 @@ jobs:
           set -euo pipefail
           mkdir -p artifacts/release-nnue
           url="${INPUT_URL:-${VAR_URL:-$DEFAULT_NNUE_URL}}"
-          expected_sha="${INPUT_SHA:-${VAR_SHA:-$DEFAULT_NNUE_SHA256}}"
+          expected_sha=$(printf '%s' "${INPUT_SHA:-${VAR_SHA:-$DEFAULT_NNUE_SHA256}}" | tr '[:upper:]' '[:lower:]')
+          if [[ ! "$expected_sha" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Invalid NNUE SHA-256 (expected 64 hex chars): $expected_sha" >&2
+            exit 1
+          fi
           curl --retry 5 --retry-all-errors -fsSL -o artifacts/release-nnue/koi.nnue "$url"
           actual_sha=$(sha256sum artifacts/release-nnue/koi.nnue | awk '{print $1}')
           if [ "$actual_sha" != "$expected_sha" ]; then
@@ -60,7 +64,7 @@ jobs:
           apt_retry apt-get -o Acquire::Retries=5 update
           apt_retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends g++-14 powershell
           python3 -m pip install --disable-pip-version-check --quiet --upgrade cmake ninja
-          cmake -S . -B build/ci-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DKOI_BUILD_MODULES=OFF
+          cmake -S . -B build/ci-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DKOI_BUILD_MODULES=OFF -DKOI_WARNINGS_AS_ERRORS=ON
           cmake --build build/ci-release --config Release --target koi koi_avx2 koi_avx512 koi_replay koi_test_nnue_fixture -j 4
           pwsh -NoProfile -File tools/build/package_release.ps1 -BuildDirectory build/ci-release -OutputDirectory artifacts/packages -NnuePath artifacts/release-nnue/koi.nnue
           pwsh -NoProfile -File tests/integration/packaging/package_release_test.ps1 -BuildDirectory build/ci-release -PackageScript tools/build/package_release.ps1

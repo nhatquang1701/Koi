@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -341,6 +342,69 @@ class WorkflowAndDocsHygieneTests(unittest.TestCase):
                                     kw,
                                     f"{rel}:{node.lineno}: text-mode open() must specify encoding=",
                                 )
+
+    def test_release_workflows_enforce_warnings_as_errors_and_sha256_validation(self) -> None:
+        for name in ("release.yml", "release-candidate-games.yml"):
+            text = (WORKFLOWS_DIR / name).read_text(encoding="utf-8")
+            with self.subTest(workflow=name):
+                self.assertIn("-DKOI_WARNINGS_AS_ERRORS=ON", text)
+                self.assertIn("^[0-9a-f]{64}$", text)
+
+    def test_all_shell_scripts_use_lf_bash_strict_mode_and_pass_syntax_check(self) -> None:
+        shell_scripts = sorted((REPO_ROOT / "tools").rglob("*.sh"))
+        self.assertGreaterEqual(len(shell_scripts), 3)
+        for script in shell_scripts:
+            rel = script.relative_to(REPO_ROOT).as_posix()
+            raw = script.read_bytes()
+            with self.subTest(script=rel):
+                self.assertTrue(
+                    raw.startswith(b"#!/usr/bin/env bash\n"),
+                    f"{rel} must start with #!/usr/bin/env bash and LF",
+                )
+                self.assertNotIn(b"\r\n", raw, f"{rel} must use LF line endings")
+                self.assertIn("set -euo pipefail", raw.decode("utf-8"))
+                if os.name == "posix":
+                    proc = subprocess.run(
+                        ["bash", "-n", str(script)],
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        check=False,
+                    )
+                    self.assertEqual(proc.returncode, 0, f"bash -n failed for {rel}: {proc.stderr}")
+
+    def test_active_documentation_relative_markdown_links_resolve(self) -> None:
+        doc_files = [
+            *sorted(REPO_ROOT.glob("*.md")),
+            *sorted((REPO_ROOT / "docs").glob("*.md")),
+            *sorted((REPO_ROOT / "docs" / "releases").glob("*.md")),
+            REPO_ROOT / "tools" / "README.md",
+            REPO_ROOT / "tests" / "README.md",
+        ]
+        link_re = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+        for doc in doc_files:
+            if not doc.is_file() or doc.name == "AGENTS.md":
+                continue
+            text = doc.read_text(encoding="utf-8")
+            # Strip fenced code blocks and inline code spans before scanning links.
+            cleaned = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
+            cleaned = re.sub(r"`[^`\n]+`", "", cleaned)
+            # docs/index.md is staged to the site root (index.md) by prepare_pages.py.
+            base_dir = REPO_ROOT if doc == (REPO_ROOT / "docs" / "index.md") else doc.parent
+            rel_doc = doc.relative_to(REPO_ROOT).as_posix()
+            for match in link_re.finditer(cleaned):
+                target = match.group(1).strip().split()[0]
+                if target.startswith(("http://", "https://", "mailto:", "#", "file://")):
+                    continue
+                path_part = target.split("#", 1)[0]
+                if not path_part:
+                    continue
+                resolved = (base_dir / path_part).resolve()
+                with self.subTest(doc=rel_doc, link=target):
+                    self.assertTrue(
+                        resolved.exists(),
+                        f"{rel_doc} links to missing relative path '{target}' (resolved {resolved})",
+                    )
 
 
 if __name__ == "__main__":

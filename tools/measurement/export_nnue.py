@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import sys
 
-from tune_eval import nnue_main
+try:
+    from .tune_eval import nnue_main
+except ImportError:  # pragma: no cover - script entrypoint
+    from tune_eval import nnue_main  # type: ignore[no-redef]
 
 
 if __name__ == "__main__":
