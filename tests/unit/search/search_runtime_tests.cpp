@@ -1,6 +1,9 @@
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
@@ -660,6 +663,188 @@ void test_constexpr_search_helpers_stack_and_metadata_list() {
             "MoveMetadataList move constructor must preserve live prefix");
 }
 
+void test_quiet_forcing_view_and_direct_target_parity() {
+    constexpr std::array<std::string_view, 6> kFixtures{{
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+        "4rrk1/1pp2pp1/p1np1n1p/4p3/2B1P3/2NP1N1P/PPP2PP1/R2Q1RK1 b - - 0 12",
+        "6k1/5ppp/8/4P3/3P4/8/P4PPP/6K1 w - - 0 1",
+        "r2q1rk1/pp2bppp/2n1bn2/3pp3/8/1BP2NP1/PP1P1PBP/RNBQ1RK1 b - - 0 8",
+    }};
+
+    std::size_t forcing_true = 0;
+    std::size_t forcing_false = 0;
+    std::size_t direct_true = 0;
+    std::size_t direct_false = 0;
+    std::size_t ring_true = 0;
+    std::size_t ring_false = 0;
+    std::size_t break_true = 0;
+    std::size_t break_false = 0;
+
+    for (const std::string_view fen : kFixtures) {
+        koi::GameState root = koi::test::require_value(koi::GameState::from_fen(fen), "fixture");
+        root.detach_mirror();
+        const koi::PositionFeatures before = root.position_features();
+        koi::PositionFeatures before_board_only = before;
+        before_board_only.occupied = 0;
+
+        koi::MoveMetadataList legal_moves;
+        root.legal_moves_with_metadata(legal_moves, true, false);
+        const koi::Color mover = root.side_to_move();
+        const std::size_t own = mover == koi::Color::white ? 0U : 1U;
+        const std::size_t enemy = 1U - own;
+
+        for (const koi::MoveMetadata& meta : legal_moves) {
+            // Direct-target and king-ring helpers: bitboard path must match board-scan path.
+            const bool direct_bb = koi::detail::quiet_move_has_direct_forcing_target(before, meta);
+            const bool direct_scan =
+                koi::detail::quiet_move_has_direct_forcing_target(before_board_only, meta);
+            require(direct_bb == direct_scan,
+                    "quiet_move_has_direct_forcing_target bitboard and board-scan paths must agree");
+            if (direct_bb) {
+                ++direct_true;
+            } else {
+                ++direct_false;
+            }
+
+            const bool ring_bb = koi::detail::quiet_move_has_king_ring_target(before, meta);
+            const bool ring_scan =
+                koi::detail::quiet_move_has_king_ring_target(before_board_only, meta);
+            require(ring_bb == ring_scan,
+                    "quiet_move_has_king_ring_target bitboard and board-scan paths must agree");
+            if (ring_bb) {
+                ++ring_true;
+            } else {
+                ++ring_false;
+            }
+
+            if (koi::detail::quiet_move_has_pawn_break_target(meta)) {
+                ++break_true;
+            } else {
+                ++break_false;
+            }
+
+            koi::GameState child = root;
+            require(child.make_search_move(meta), "legal move must apply");
+            const koi::PositionFeatures after_features = child.position_features();
+            koi::PositionFeatures after_board_only = after_features;
+            after_board_only.occupied = 0;
+
+            koi::detail::QuietForcingAfterView view{};
+            koi::detail::build_quiet_forcing_after_view(child, mover, view);
+            require(view.occupied == after_features.occupied &&
+                        view.enemy_pieces == after_features.colors[enemy] &&
+                        view.enemy_pawns == after_features.pawns[enemy] &&
+                        view.own_attacked_squares == after_features.attacked_squares[own] &&
+                        view.enemy_king_zone_attacks == after_features.king_zone_attacks[enemy],
+                    "QuietForcingAfterView must match PositionFeatures bit for bit");
+
+            const bool full_bb = koi::detail::quiet_move_is_forcing(before, after_features, meta);
+            const bool full_scan =
+                koi::detail::quiet_move_is_forcing(before, after_board_only, meta);
+            const bool compact = koi::detail::quiet_move_is_forcing(before, child, view, meta);
+            const koi::detail::QuietForcingAfterView empty_view{};
+            const bool empty_fallback =
+                koi::detail::quiet_move_is_forcing(before, child, empty_view, meta);
+            require(full_bb == full_scan && full_bb == compact && full_bb == empty_fallback,
+                    "quiet_move_is_forcing bitboard, compact view, board-scan, and unbuilt-view paths must match");
+            if (koi::detail::is_forcing_move(meta)) {
+                require(!full_bb, "non-quiet moves must never be marked quiet-forcing");
+            }
+            if (full_bb) {
+                ++forcing_true;
+            } else {
+                ++forcing_false;
+            }
+        }
+    }
+
+    require(forcing_true > 0 && forcing_false > 0 && direct_true > 0 && direct_false > 0 &&
+                ring_true > 0 && ring_false > 0 && break_true > 0 && break_false > 0,
+            "quiet forcing parity fixtures must exercise both true and false outcomes for every predicate");
+}
+
+void test_narrow_quiet_check_and_exposed_immediate_check_oracles() {
+    // 1. Narrow quiet check candidates: knight check always true, corner rook check (<= 3 evasions)
+    //    true, open-board queen check (>= 4 evasions) false, capture check false.
+    {
+        koi::GameState knight_pos = koi::test::require_value(
+            koi::GameState::from_fen("4k3/8/8/8/4N3/8/8/4K3 w - - 0 1"), "knight check pos");
+        const auto knight_meta = koi::test::require_value(
+            knight_pos.describe_move(require_move("e4d6")), "Ne4-d6+ metadata");
+        const std::uint64_t key_before = knight_pos.position_key();
+        require(koi::detail::narrow_deep_quiet_check_candidate(knight_pos, knight_meta) &&
+                    knight_pos.position_key() == key_before,
+                "quiet knight check must be accepted without mutating state");
+
+        // Rook e1-e8 checks black king on h8 (evasions: Kh7, Kg7 = 2 <= 3).
+        koi::GameState narrow_rook = koi::test::require_value(
+            koi::GameState::from_fen("7k/8/8/8/8/8/8/4RK2 w - - 0 1"), "narrow rook pos");
+        const auto rook_meta = koi::test::require_value(
+            narrow_rook.describe_move(require_move("e1e8")), "Re1-e8 metadata");
+        const std::uint64_t rook_key = narrow_rook.position_key();
+        require(koi::detail::narrow_deep_quiet_check_candidate(narrow_rook, rook_meta) &&
+                    narrow_rook.position_key() == rook_key,
+                "quiet rook check with <= 3 evasions must be accepted");
+
+        // Queen a1-a5 checks black king on e5 in center (6 king evasions >= 4 -> false).
+        koi::GameState wide_queen = koi::test::require_value(
+            koi::GameState::from_fen("8/8/8/4k3/8/8/8/Q3K3 w - - 0 1"), "wide queen pos");
+        const auto queen_meta = koi::test::require_value(
+            wide_queen.describe_move(require_move("a1a5")), "Qa1-a5 metadata");
+        const std::uint64_t queen_key = wide_queen.position_key();
+        require(!koi::detail::narrow_deep_quiet_check_candidate(wide_queen, queen_meta) &&
+                    wide_queen.position_key() == queen_key,
+                "quiet queen check with >= 4 evasions must be rejected");
+
+        // Capturing check must be rejected.
+        koi::GameState cap_check = koi::test::require_value(
+            koi::GameState::from_fen("4k3/8/4n3/8/8/8/8/4RK2 w - - 0 1"), "capture check pos");
+        const auto cap_meta = koi::test::require_value(
+            cap_check.describe_move(require_move("e1e6")), "Re1xe6 metadata");
+        require(!koi::detail::narrow_deep_quiet_check_candidate(cap_check, cap_meta),
+                "capture check must not qualify as a quiet check candidate");
+    }
+
+    // 2. Differential check of root_move_exposes_immediate_check against full legal reply scan.
+    constexpr std::array<std::string_view, 4> kCheckFixtures{{
+        "4k2r/8/8/8/8/8/4P3/4K3 w k - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "7k/8/8/3Pp3/8/8/1B5q/4K3 w - e6 0 1",
+        "k7/8/8/8/8/8/4R2q/4K3 w - - 0 1",
+    }};
+    std::size_t exposed_true = 0;
+    std::size_t exposed_false = 0;
+    for (const std::string_view fen : kCheckFixtures) {
+        koi::GameState root = koi::test::require_value(koi::GameState::from_fen(fen), "check fixture");
+        root.detach_mirror();
+        koi::MoveMetadataList root_moves;
+        root.legal_moves_with_metadata(root_moves, true, false);
+        for (const koi::MoveMetadata& meta : root_moves) {
+            const bool actual = koi::detail::root_move_exposes_immediate_check(root, meta);
+            koi::GameState child = root;
+            require(child.make_search_move(meta), "root move must apply");
+            bool expected = false;
+            if (!child.in_check()) {
+                koi::MoveMetadataList replies;
+                child.legal_moves_with_metadata(replies, true, false);
+                expected = std::ranges::any_of(
+                    replies, [](const koi::MoveMetadata& reply) { return reply.gives_check; });
+            }
+            require(actual == expected,
+                    "root_move_exposes_immediate_check must match full legal reply check scan");
+            if (actual) {
+                ++exposed_true;
+            } else {
+                ++exposed_false;
+            }
+        }
+    }
+    require(exposed_true > 0 && exposed_false > 0,
+            "root_move_exposes_immediate_check fixtures must cover both exposed and safe moves");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -682,6 +867,10 @@ int main(int argc, char** argv) {
          test_lazy_smp_pool_live_counters_stop_and_exception_containment},
         {"RootWorkerPool progress_tick, leader_pv, and exception containment",
          test_root_worker_pool_progress_tick_leader_pv_and_exception_containment},
+        {"QuietForcingAfterView and direct target bitboard/board-scan parity",
+         test_quiet_forcing_view_and_direct_target_parity},
+        {"narrow quiet check and root_move_exposes_immediate_check oracles",
+         test_narrow_quiet_check_and_exposed_immediate_check_oracles},
     };
     return koi::test::run_tests(tests, argc, argv);
 }
