@@ -235,14 +235,41 @@ class WorkflowAndDocsHygieneTests(unittest.TestCase):
                             )
                         if (
                             isinstance(node.func, ast.Attribute)
-                            and node.func.attr in ("run", "check_output", "check_call", "Popen")
-                            and ("text" in kw or "universal_newlines" in kw)
+                            and isinstance(node.func.value, ast.Name)
+                            and node.func.value.id == "os"
+                            and node.func.attr in ("system", "popen")
                         ):
-                            self.assertIn(
-                                "encoding",
-                                kw,
-                                f"{rel}:{node.lineno}: subprocess.{node.func.attr}(text=True) must specify encoding=",
+                            self.fail(
+                                f"{rel}:{node.lineno}: os.{node.func.attr}() is forbidden; use subprocess.run()"
                             )
+                        if isinstance(node.func, ast.Name) and node.func.id in ("eval", "exec"):
+                            self.fail(
+                                f"{rel}:{node.lineno}: dynamic {node.func.id}() is forbidden in tools/tests"
+                            )
+                        if (
+                            isinstance(node.func, ast.Attribute)
+                            and isinstance(node.func.value, ast.Name)
+                            and node.func.value.id == "yaml"
+                            and node.func.attr == "load"
+                        ):
+                            self.fail(
+                                f"{rel}:{node.lineno}: unsafe yaml.load(); use yaml.safe_load()"
+                            )
+                        if (
+                            isinstance(node.func, ast.Attribute)
+                            and node.func.attr in ("run", "check_output", "check_call", "Popen")
+                        ):
+                            self.assertNotIn(
+                                "universal_newlines",
+                                kw,
+                                f"{rel}:{node.lineno}: use text=True instead of legacy universal_newlines=",
+                            )
+                            if "text" in kw:
+                                self.assertIn(
+                                    "encoding",
+                                    kw,
+                                    f"{rel}:{node.lineno}: subprocess.{node.func.attr}(text=True) must specify encoding=",
+                                )
                         elif isinstance(node.func, ast.Attribute) and node.func.attr in (
                             "read_text",
                             "write_text",

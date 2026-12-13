@@ -143,6 +143,12 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(score.score(), 42)
         self.assertFalse(score.is_mate())
         self.assertIsNone(score.mate())
+        self.assertEqual(engine.Cp(42.0), score)
+        self.assertEqual(hash(engine.Cp(42.0)), hash(score))
+        self.assertEqual(-score, engine.Cp(-42))
+        self.assertEqual(str(score), "+42")
+        self.assertEqual(str(-score), "-42")
+        self.assertEqual(str(engine.Cp(0)), "0")
 
     def test_mate_score(self):
         score = engine.Mate(2)
@@ -152,6 +158,10 @@ class ScoreTests(unittest.TestCase):
         self.assertIsNone(score.score())
         self.assertEqual(score.score(mate_score=100000), 99998)
         self.assertEqual(engine.Mate(-2).score(mate_score=100000), -99998)
+        self.assertEqual(-score, engine.Mate(-2))
+        self.assertEqual(hash(score), hash(engine.Mate(2)))
+        self.assertEqual(str(score), "#+2")
+        self.assertEqual(str(-score), "#-2")
 
     def test_pov_score_negation(self):
         score = engine.PovScore(engine.Cp(10), chess.WHITE)
@@ -159,6 +169,8 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(score.pov(chess.BLACK).score(), -10)
         self.assertEqual(score.white().score(), 10)
         self.assertEqual(score.black().score(), -10)
+        self.assertEqual(score, engine.PovScore(engine.Cp(-10), chess.BLACK))
+        self.assertEqual(-score, engine.PovScore(engine.Cp(-10), chess.WHITE))
         mate = engine.PovScore(engine.Mate(2), chess.BLACK)
         self.assertTrue(mate.pov(chess.WHITE).is_mate())
         self.assertEqual(mate.pov(chess.WHITE).mate(), -2)
@@ -178,6 +190,9 @@ class LimitTests(unittest.TestCase):
 
     def test_infinite_limit(self):
         self.assertEqual(engine.Limit(infinite=True).go_command(), "go infinite")
+
+    def test_mate_limit(self):
+        self.assertEqual(engine.Limit(mate=3).go_command(), "go mate 3")
 
     def test_empty_limit_is_rejected(self):
         with self.assertRaises(engine.EngineError):

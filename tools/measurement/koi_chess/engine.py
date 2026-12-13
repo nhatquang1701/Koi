@@ -310,7 +310,7 @@ class SimpleEngine:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                universal_newlines=True,
+                text=True,
                 encoding="utf-8",
                 errors="replace",
                 **popen_kwargs,
@@ -334,7 +334,7 @@ class SimpleEngine:
         try:
             for line in self._process.stdout:
                 self._stdout.put(line.rstrip("\r\n"))
-        except Exception:
+        except (OSError, ValueError):
             pass
         finally:
             self._stdout.put(None)
@@ -343,7 +343,7 @@ class SimpleEngine:
         try:
             for line in self._process.stderr:
                 self._stderr.append(line.rstrip("\r\n"))
-        except Exception:
+        except (OSError, ValueError):
             pass
 
     def _diagnostics(self) -> str:
@@ -534,7 +534,7 @@ class SimpleEngine:
                     process.stdin.write("quit\n")
                     process.stdin.flush()
                     process.stdin.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
             try:
                 process.wait(timeout=5)
@@ -548,7 +548,7 @@ class SimpleEngine:
             try:
                 if stream is not None:
                     stream.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
         for thread in (self._reader_thread, self._stderr_thread):
             if thread is not threading.current_thread():
