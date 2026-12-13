@@ -356,7 +356,11 @@ struct NnueScaleMetadata {
         meta.hidden_shift = container[offset++];
         meta.bottleneck_shift = container[offset++];
         meta.output_shift = container[offset++];
-        ++offset;
+        const std::uint8_t reserved = container[offset++];
+        if (reserved != 0) {
+            return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
+                                              "NNUE v3 reserved header byte must be zero"));
+        }
         if (meta.hidden_shift > kKoiNnueMaximumShift ||
             meta.bottleneck_shift > kKoiNnueMaximumShift ||
             meta.output_shift > kKoiNnueMaximumShift) {

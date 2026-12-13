@@ -1019,6 +1019,12 @@ void test_v4_container_rejects_corruption_and_legacy_versions() {
     require(!v3_corrupt_shift_result.has_value() &&
                 v3_corrupt_shift_result.error().code == koi::NnueErrorCode::malformed_manifest,
             "v3 shifts above the named limit must be rejected");
+    std::vector<std::uint8_t> v3_corrupt_reserved = *v3_encoded;
+    v3_corrupt_reserved[31] = 1;
+    const auto v3_corrupt_reserved_result = koi::NnueLoader::load(v3_corrupt_reserved);
+    require(!v3_corrupt_reserved_result.has_value() &&
+                v3_corrupt_reserved_result.error().code == koi::NnueErrorCode::malformed_manifest,
+            "v3 containers with a nonzero reserved header byte must be rejected");
 
     const koi::test::TempDirectory scratch;
     const auto missing = koi::NnueLoader::load_file(scratch.file("koi-missing.nnue"));
