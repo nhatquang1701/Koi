@@ -1,8 +1,11 @@
+#include <array>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "koi/game_state.hpp"
@@ -549,6 +552,78 @@ void test_book_invalid_promotion_codes_all_promotions_and_terminal_safety() {
             "book safety must allow terminal checkmate-delivering book moves");
 }
 
+void test_all_castling_decodings_and_concurrent_book_access() {
+    const koi::test::TempDirectory files;
+    const GameState white_castle = require_state("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1");
+    const GameState black_castle = require_state("r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1");
+    const std::filesystem::path book_a = files.path() / "castle_a.bin";
+    const std::filesystem::path book_b = files.path() / "castle_b.bin";
+
+    write_book(book_a, {
+        {white_castle.polyglot_key(), polyglot_move("e1", "h1"), 100, 1},
+        {white_castle.polyglot_key(), polyglot_move("e1", "a1"), 50, 2},
+        {black_castle.polyglot_key(), polyglot_move("e8", "h8"), 100, 3},
+        {black_castle.polyglot_key(), polyglot_move("e8", "a8"), 50, 4},
+    });
+    write_book(book_b, {
+        {white_castle.polyglot_key(), polyglot_move("e1", "a1"), 100, 5},
+        {black_castle.polyglot_key(), polyglot_move("e8", "a8"), 100, 6},
+    });
+
+    OpeningBook book(files.path());
+    book.set_file(book_a);
+    const std::vector<koi::BookChoice> white_entries = book.probe_all(white_castle);
+    const std::vector<koi::BookChoice> black_entries = book.probe_all(black_castle);
+    require(white_entries.size() == 2 &&
+                white_entries[0].move == require_move("e1g1") &&
+                white_entries[1].move == require_move("e1c1"),
+            "Polyglot must decode both White kingside (e1h1->e1g1) and queenside (e1a1->e1c1) castling");
+    require(black_entries.size() == 2 &&
+                black_entries[0].move == require_move("e8g8") &&
+                black_entries[1].move == require_move("e8c8"),
+            "Polyglot must decode both Black kingside (e8h8->e8g8) and queenside (e8a8->e8c8) castling");
+
+    // Multi-threaded concurrent choose / probe_all / contains_move / set_file / clear_cache stress.
+    std::atomic<bool> failed{false};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&, t]() {
+            for (int iter = 0; iter < 80 && !failed.load(std::memory_order_relaxed); ++iter) {
+                if (t == 0 && (iter % 4) == 0) {
+                    book.set_file((iter % 8) == 0 ? book_a : book_b);
+                    if ((iter % 16) == 0) {
+                        book.clear_cache();
+                    }
+                    continue;
+                }
+                const GameState& pos = (iter % 2) == 0 ? white_castle : black_castle;
+                const auto picked = book.choose(pos, 0, true, 16, static_cast<std::uint64_t>(iter + t),
+                                                (iter % 3) == 0, false, 0);
+                if (!picked.has_value() || !pos.is_legal(picked->move)) {
+                    failed.store(true, std::memory_order_relaxed);
+                    return;
+                }
+                const std::vector<koi::BookChoice> all = book.probe_all(pos);
+                if (all.empty()) {
+                    failed.store(true, std::memory_order_relaxed);
+                    return;
+                }
+                const Move expected_qside =
+                    (iter % 2) == 0 ? require_move("e1c1") : require_move("e8c8");
+                if (!book.contains_move(pos, expected_qside, 0, true, 16, false, 0)) {
+                    failed.store(true, std::memory_order_relaxed);
+                    return;
+                }
+            }
+        });
+    }
+    for (std::thread& th : threads) {
+        th.join();
+    }
+    require(!failed.load(std::memory_order_relaxed),
+            "concurrent OpeningBook choose, probe_all, contains_move, set_file, and clear_cache must be race-free");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -567,6 +642,8 @@ int main(int argc, char** argv) {
         {"contains_move, is_usable_file, and clear_cache", test_contains_move_is_usable_file_and_clear_cache},
         {"invalid promotion codes and terminal safety",
          test_book_invalid_promotion_codes_all_promotions_and_terminal_safety},
+        {"all castling decodings and concurrent book access",
+         test_all_castling_decodings_and_concurrent_book_access},
         {"transient open failure retried", test_transient_open_failure_is_not_cached},
     };
 
