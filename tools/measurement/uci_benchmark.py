@@ -88,19 +88,47 @@ def _read_corpus(path: Path) -> list[str]:
     return positions
 
 
+class _MemoryStatusEx(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", ctypes.c_ulong),
+        ("dwMemoryLoad", ctypes.c_ulong),
+        ("ullTotalPhys", ctypes.c_ulonglong),
+        ("ullAvailPhys", ctypes.c_ulonglong),
+        ("ullTotalPageFile", ctypes.c_ulonglong),
+        ("ullAvailPageFile", ctypes.c_ulonglong),
+        ("ullTotalVirtual", ctypes.c_ulonglong),
+        ("ullAvailVirtual", ctypes.c_ulonglong),
+        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+    ]
+
+
+class _ProcessMemoryCounters(ctypes.Structure):
+    _fields_ = [
+        ("cb", ctypes.c_ulong),
+        ("PageFaultCount", ctypes.c_ulong),
+        ("PeakWorkingSetSize", ctypes.c_size_t),
+        ("WorkingSetSize", ctypes.c_size_t),
+        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+        ("PagefileUsage", ctypes.c_size_t),
+        ("PeakPagefileUsage", ctypes.c_size_t),
+    ]
+
+
 def _ram_bytes() -> int | None:
     if os.name == "nt":
-        class MemoryStatus(ctypes.Structure):
-            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
-                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
-                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
-                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
-                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
-
-        status = MemoryStatus()
+        status = _MemoryStatusEx()
         status.dwLength = ctypes.sizeof(status)
-        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-            return int(status.ullTotalPhys)
+        try:
+            kernel32 = ctypes.windll.kernel32
+            kernel32.GlobalMemoryStatusEx.argtypes = [ctypes.c_void_p]
+            kernel32.GlobalMemoryStatusEx.restype = ctypes.c_int
+            if kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return int(status.ullTotalPhys)
+        except (AttributeError, OSError):
+            return None
         return None
     if sys.platform == "darwin":
         try:
@@ -149,7 +177,7 @@ class _PeakRss:
                   else ("windows_peak_working_set" if os.name == "nt" else None))
         )
         self._handle = None
-        if os.name == "nt":
+        if self.method == "windows_peak_working_set":
             self._open_windows_handle()
         self._stop = threading.Event()
         self._sample()
@@ -167,6 +195,9 @@ class _PeakRss:
             psapi.GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32]
             psapi.GetProcessMemoryInfo.restype = ctypes.c_int
             self._handle = kernel32.OpenProcess(0x1000 | 0x0010, False, self.pid)
+            if not self._handle:
+                self.supported = False
+                self.method = None
         except (AttributeError, OSError):
             self.supported = False
             self.method = None
@@ -198,15 +229,8 @@ class _PeakRss:
                         self.value = rss_bytes if self.value is None else max(self.value, rss_bytes)
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 return
-        elif os.name == "nt" and self._handle:
-            class ProcessMemoryCounters(ctypes.Structure):
-                _fields_ = [("cb", ctypes.c_ulong), ("PageFaultCount", ctypes.c_ulong),
-                            ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
-                            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
-                            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-                            ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
-
-            counters = ProcessMemoryCounters()
+        elif self.method == "windows_peak_working_set" and self._handle:
+            counters = _ProcessMemoryCounters()
             counters.cb = ctypes.sizeof(counters)
             try:
                 if ctypes.windll.psapi.GetProcessMemoryInfo(

@@ -404,6 +404,20 @@ class UciBenchmarkReportTest(unittest.TestCase):
         self.assertIsNone(rss._handle)
         self.assertEqual(summary["bytes"], 1024)
 
+    def test_peak_rss_marks_unsupported_when_windows_open_process_returns_null(self):
+        fake_kernel32 = mock.Mock()
+        fake_kernel32.OpenProcess.return_value = 0
+        fake_psapi = mock.Mock()
+        fake_windll = mock.Mock(kernel32=fake_kernel32, psapi=fake_psapi)
+        with mock.patch.object(uci_benchmark.sys, "platform", "win32"), \
+                mock.patch.object(uci_benchmark.os, "name", "nt"), \
+                mock.patch.object(uci_benchmark.ctypes, "windll", fake_windll, create=True):
+            rss = uci_benchmark._PeakRss(12345)
+            summary = rss.close()
+
+        self.assertEqual(summary, {"bytes": None, "supported": False, "method": None})
+        fake_kernel32.CloseHandle.assert_not_called()
+
     @staticmethod
     def _write_fake_bench_wrappers(temp: Path) -> dict[str, Path]:
         fake_engine = """
