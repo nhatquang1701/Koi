@@ -1,7 +1,10 @@
 #include "koi/completion_gate.hpp"
 
+#include <array>
+#include <atomic>
 #include <cstdlib>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "koi_test_support.hpp"
@@ -197,6 +200,110 @@ void test_common_fallback_orders_moves_lexicographically_including_promotions() 
             "fallback must pick the lexicographically first allowed promotion");
 }
 
+void test_ponder_move_validation_and_truncation() {
+    const GameState root = GameState::startpos();
+    CompletionGate gate;
+
+    // 1. Valid ponder move matching PV[1] fast path.
+    CompletionCandidate pv_ponder = candidate(root, "e2e4");
+    pv_ponder.pv = {move("e2e4"), move("e7e5")};
+    pv_ponder.ponder_move = move("e7e5");
+    const auto fast_ok = gate.validate(root, SearchLimits{}, identity(root), pv_ponder);
+    require(fast_ok.disposition == CompletionDisposition::emit &&
+                fast_ok.reason == "validated" &&
+                fast_ok.ponder_legal &&
+                fast_ok.ponder_move == move("e7e5") &&
+                fast_ok.pv.size() == 2,
+            "valid ponder move matching PV[1] must be emitted intact");
+
+    // 2. Valid standalone ponder move not present in PV (fallback probe path).
+    CompletionCandidate standalone_ponder = candidate(root, "e2e4");
+    standalone_ponder.pv = {move("e2e4")};
+    standalone_ponder.ponder_move = move("c7c5");
+    const auto probe_ok = gate.validate(root, SearchLimits{}, identity(root), standalone_ponder);
+    require(probe_ok.disposition == CompletionDisposition::emit &&
+                probe_ok.reason == "validated" &&
+                probe_ok.ponder_legal &&
+                probe_ok.ponder_move == move("c7c5"),
+            "valid standalone ponder move must pass board legality verification");
+
+    // 3. Illegal ponder move on a legal best move drops ponder without replacing best_move.
+    CompletionCandidate bad_ponder = candidate(root, "e2e4");
+    bad_ponder.pv = {move("e2e4")};
+    bad_ponder.ponder_move = move("e2e4");
+    const auto truncated = gate.validate(root, SearchLimits{}, identity(root), bad_ponder);
+    require(truncated.disposition == CompletionDisposition::emit &&
+                truncated.reason == "truncated_pv" &&
+                !truncated.ponder_legal &&
+                !truncated.ponder_move.has_value() &&
+                !truncated.fallback_used &&
+                truncated.best_move == move("e2e4") &&
+                truncated.pv.size() == 1 && truncated.pv.front() == move("e2e4"),
+            "illegal ponder hint must be stripped while preserving the legal searched move");
+}
+
+void test_impossible_searchmoves_quarantines_and_stalemate_emits_terminal() {
+    const GameState root = GameState::startpos();
+    CompletionGate gate;
+
+    SearchLimits impossible;
+    impossible.search_moves_specified = true;
+    impossible.search_moves = {move("e1e8")};
+    const auto quarantined =
+        gate.validate(root, impossible, identity(root), candidate(root, "e2e4"));
+    require(quarantined.disposition == CompletionDisposition::quarantine &&
+                quarantined.reason == "no_common_legal_move" &&
+                !quarantined.best_move.has_value() &&
+                !quarantined.fallback_used,
+            "searchmoves containing no legal move must quarantine cleanly");
+
+    // Expected identity matches candidate, but no longer matches the live root.
+    GameState moved = GameState::startpos();
+    require(moved.make_move(move("e2e4")), "e2e4 must apply");
+    const SearchRequestIdentity old_id = identity(root, 4);
+    const auto drifted =
+        gate.validate(moved, SearchLimits{}, old_id, candidate(root, "e2e4", 4));
+    require(drifted.disposition == CompletionDisposition::suppress_stale &&
+                drifted.reason == "identity_mismatch" &&
+                !drifted.identity_match,
+            "expected identity disagreeing with live root must be suppressed");
+
+    // Stalemate terminal root must also emit terminal 0000.
+    const auto stalemate = GameState::from_fen("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1");
+    require(stalemate.has_value(), "stalemate fixture must parse");
+    CompletionCandidate empty;
+    empty.identity = identity(*stalemate);
+    const auto term = gate.validate(*stalemate, SearchLimits{}, identity(*stalemate), empty);
+    require(term.disposition == CompletionDisposition::emit && term.terminal &&
+                term.reason == "terminal" && !term.best_move.has_value(),
+            "stalemate root must emit terminal 0000");
+}
+
+void test_completion_once_concurrent_race_allows_exactly_one_winner() {
+    for (int round = 0; round < 100; ++round) {
+        CompletionOnce once;
+        std::atomic_int winners{0};
+        std::atomic_bool go{false};
+        std::array<std::thread, 8> threads;
+        for (std::thread& worker : threads) {
+            worker = std::thread([&] {
+                while (!go.load(std::memory_order_acquire)) {
+                }
+                if (once.try_claim()) {
+                    winners.fetch_add(1, std::memory_order_relaxed);
+                }
+            });
+        }
+        go.store(true, std::memory_order_release);
+        for (std::thread& worker : threads) {
+            worker.join();
+        }
+        require(winners.load(std::memory_order_relaxed) == 1,
+                "concurrent CompletionOnce race must yield exactly one winner");
+        require(!once.try_claim(), "post-race try_claim must remain false");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -213,6 +320,11 @@ int main(int argc, char** argv) {
         {"request identity helper", test_request_identity_helper_builds_and_matches},
         {"fallback promotion lexicographical order",
          test_common_fallback_orders_moves_lexicographically_including_promotions},
+        {"ponder move validation and truncation", test_ponder_move_validation_and_truncation},
+        {"impossible searchmoves quarantine and stalemate",
+         test_impossible_searchmoves_quarantines_and_stalemate_emits_terminal},
+        {"completion once concurrent race",
+         test_completion_once_concurrent_race_allows_exactly_one_winner},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

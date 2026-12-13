@@ -2,17 +2,24 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <filesystem>
+#include <fstream>
 #include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include "koi_test_support.hpp"
 
+#include "koi/detail/debug_log.hpp"
+#include "koi/detail/no_init_array.hpp"
+#include "koi/detail/search_budget.hpp"
 #include "koi/game_state.hpp"
 #include "koi/position.hpp"
+#include "koi/time_manager.hpp"
 
 namespace {
 
@@ -822,10 +829,152 @@ void test_move_format_uci_matches_uci_without_allocating() {
             "Move::format_uci must return 0000 for no_move");
 }
 
+void test_debug_log_lifecycle_path_resolution_and_concurrency() {
+    koi::test::TempDirectory scratch;
+    const std::filesystem::path exe_dir = scratch.path() / "bin";
+    std::filesystem::create_directories(exe_dir);
+
+    koi::detail::DebugLog log;
+    log.set_executable_directory(exe_dir);
+    require(!log.enabled(), "DebugLog must start disabled");
+
+    // Disabled write must not create any file on disk.
+    log.write_event("ignored", "\"k\":1");
+    const std::filesystem::path default_log = exe_dir / "koi-debug.log";
+    require(!std::filesystem::exists(default_log),
+            "disabled DebugLog must not create a file");
+
+    // Relative path resolves against executable_directory.
+    log.set_requested_path("relative-debug.log");
+    require(log.requested_path() == std::filesystem::path{"relative-debug.log"},
+            "requested_path must round-trip");
+    log.set_enabled(true);
+    log.configure();
+    log.write_event("probe", "\"ok\":true");
+
+    const std::filesystem::path rel_log = exe_dir / "relative-debug.log";
+    require(std::filesystem::exists(rel_log),
+            "relative DebugLog path must resolve under executable_directory");
+
+    // Absolute path overrides executable_directory and handles concurrent writes.
+    const std::filesystem::path abs_log = scratch.file("abs-debug.log");
+    log.set_requested_path(abs_log);
+    log.configure();
+    {
+        std::array<std::thread, 4> writers;
+        for (int t = 0; t < 4; ++t) {
+            writers[static_cast<std::size_t>(t)] = std::thread([&, t] {
+                for (int i = 0; i < 25; ++i) {
+                    log.write_event("burst", "\"tid\":" + std::to_string(t));
+                }
+            });
+        }
+        for (std::thread& writer : writers) {
+            writer.join();
+        }
+    }
+    // Switching to an unopenable directory target must fail closed cleanly.
+    log.set_requested_path(exe_dir);
+    log.configure();
+    log.write_event("dir_target", "\"ignored\":true");
+
+    log.set_enabled(false);
+    log.configure();
+    log.set_requested_path(abs_log);
+    log.write_event("after_disable", "\"ignored\":true");
+
+    std::ifstream in(abs_log);
+    std::string line;
+    int line_count = 0;
+    while (std::getline(in, line)) {
+        require(line.find("\"event\":\"burst\"") != std::string::npos,
+                "each concurrent DebugLog record must remain intact JSONL");
+        ++line_count;
+    }
+    require(line_count == 100,
+            "4 concurrent writers x 25 events must produce exactly 100 intact lines");
+}
+
+void test_no_init_array_and_search_budget_contracts() {
+    static_assert(!std::is_copy_constructible_v<koi::detail::NoInitArray<koi::Move, 8>>,
+                  "NoInitArray must be non-copyable");
+    static_assert(!std::is_move_constructible_v<koi::detail::NoInitArray<koi::Move, 8>>,
+                  "NoInitArray must be non-movable");
+    koi::detail::NoInitArray<koi::Move, 8> storage;
+    require(storage.size() == 8, "NoInitArray must expose compile-time size");
+    const koi::Move e2e4 = koi::test::require_value(koi::Move::parse_uci("e2e4"), "e2e4");
+    const koi::Move g1f3 = koi::test::require_value(koi::Move::parse_uci("g1f3"), "g1f3");
+    storage[0] = e2e4;
+    storage[7] = g1f3;
+    const auto& const_view = storage;
+    require(const_view[0] == e2e4 && const_view[7] == g1f3,
+            "NoInitArray const and mutable accessors must agree");
+
+    // Local unlimited and limited budgets.
+    koi::SearchLimits unlimited_limits;
+    koi::TimeManager unlimited_tm(unlimited_limits, koi::Color::white);
+    koi::detail::SearchBudget local_unlimited(unlimited_tm);
+    require(!local_unlimited.uses_shared_counter(), "local budget has no shared counter");
+    require(local_unlimited.reserve(0) && local_unlimited.reserve(1000000),
+            "unlimited local budget must always allow reservations");
+    require(local_unlimited.visited(42) == 42, "local visited must mirror local count");
+
+    koi::SearchLimits limited_limits;
+    limited_limits.nodes = 500;
+    koi::TimeManager limited_tm(limited_limits, koi::Color::white);
+    koi::detail::SearchBudget local_limited(limited_tm);
+    require(local_limited.reserve(0) && local_limited.reserve(499) &&
+                !local_limited.reserve(500),
+            "local limited budget must stop strictly at the node limit");
+
+    // Shared concurrent budget CAS must enforce exact limit across 8 threads.
+    std::atomic<std::uint64_t> shared_nodes{0};
+    koi::detail::SearchBudget shared_limited(limited_tm, &shared_nodes);
+    require(shared_limited.uses_shared_counter(), "shared budget must report shared counter");
+    std::atomic<std::uint64_t> total_reserved{0};
+    std::array<std::thread, 8> workers;
+    for (std::thread& worker : workers) {
+        worker = std::thread([&] {
+            std::uint64_t mine = 0;
+            while (shared_limited.reserve(mine)) {
+                ++mine;
+            }
+            total_reserved.fetch_add(mine, std::memory_order_relaxed);
+        });
+    }
+    for (std::thread& worker : workers) {
+        worker.join();
+    }
+    require(total_reserved.load(std::memory_order_relaxed) == 500 &&
+                shared_limited.visited(0) == 500,
+            "shared SearchBudget CAS must grant exactly the configured node limit");
+}
+
+void test_move_parsing_rejects_malformed_and_roundtrips_corners() {
+    for (const std::string_view bad :
+         {"", "e2", "e2e", "e2e4qq", "e2e4k", "e2e4x", "a0a1", "e2e9", "i2e4", "e2i4"}) {
+        require(!koi::Move::parse_uci(bad).has_value(),
+                "malformed UCI move token must be rejected");
+    }
+    for (const std::string_view good :
+         {"a1h8", "h8a1", "a7a8q", "h7h8r", "b2b1n", "g2g1b"}) {
+        const koi::Move parsed = koi::test::require_value(koi::Move::parse_uci(good), "good");
+        require(parsed.uci() == good && !parsed.is_no_move(),
+                "corner and promotion moves must round-trip cleanly");
+        require(koi::Move::from_raw(parsed.raw()) == parsed,
+                "Move::from_raw(raw()) must preserve identity");
+    }
+    require(koi::Move(koi::Square{}, koi::Square::from_index(0)).is_no_move(),
+            "constructing Move with an invalid square must yield no_move");
+}
+
 int main(int argc, char** argv) {
     const std::vector<koi::test::TestCase> tests{
         {"consistency snapshot agrees with live state", test_consistency_snapshot_agrees_with_the_live_state},
         {"move format_uci matches uci", test_move_format_uci_matches_uci_without_allocating},
+        {"debug log lifecycle and concurrency", test_debug_log_lifecycle_path_resolution_and_concurrency},
+        {"NoInitArray and SearchBudget contracts", test_no_init_array_and_search_budget_contracts},
+        {"move malformed rejection and corner roundtrip", test_move_parsing_rejects_malformed_and_roundtrips_corners},
         {"default position", test_default_position_has_initial_fen_and_twenty_moves},
         {"legal UCI sequence", test_legal_uci_sequence_updates_position},
         {"native position undo and key", test_native_position_undo_restores_state_and_key},

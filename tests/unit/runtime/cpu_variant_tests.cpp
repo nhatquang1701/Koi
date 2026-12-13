@@ -26,6 +26,14 @@ void test_parse_cpu_variant() {
                        "an empty value must not force a variant");
     koi::test::require(!parse_cpu_variant("avx").has_value(),
                        "an unknown value must not force a variant");
+    koi::test::require(parse_cpu_variant("\tAvX512\t") == CpuVariant::avx512,
+                       "parsing must trim tabs and normalize mixed case");
+    koi::test::require(parse_cpu_variant(" \t GeNeRiC \t ") == CpuVariant::generic,
+                       "parsing must trim mixed spaces and tabs");
+    for (const char* unknown : {"   ", "\t\t", "avx-512", "avx512f", "sse42", "neon", "auto2"}) {
+        koi::test::require(!parse_cpu_variant(unknown).has_value(),
+                           "malformed or unsupported variant tokens must return nullopt");
+    }
 }
 
 void test_executable_names() {
@@ -95,6 +103,44 @@ void test_choose_cpu_variant_honors_an_explicit_override() {
     koi::test::require(choose_cpu_variant(true, true, true, true, CpuVariant::avx2) ==
                            CpuVariant::avx2,
                        "the AVX2 override must be honored when its executable exists");
+    koi::test::require(choose_cpu_variant(false, true, true, true, CpuVariant::avx2, false) ==
+                           CpuVariant::avx2,
+                       "an explicit AVX2 override must still launch even on slow-PEXT hosts");
+    koi::test::require(choose_cpu_variant(true, true, true, false, CpuVariant::avx2, false) ==
+                           CpuVariant::generic,
+                       "a missing forced AVX2 sibling on a slow-PEXT host must fall back to generic");
+}
+
+void test_choose_cpu_variant_exhaustive_truth_table() {
+    const std::vector<std::optional<CpuVariant>> overrides{
+        std::nullopt, CpuVariant::generic, CpuVariant::avx2, CpuVariant::avx512};
+    for (int mask = 0; mask < 32; ++mask) {
+        const bool avx512_sup = (mask & 1) != 0;
+        const bool avx2_sup = (mask & 2) != 0;
+        const bool avx512_avail = (mask & 4) != 0;
+        const bool avx2_avail = (mask & 8) != 0;
+        const bool fast_pext = (mask & 16) != 0;
+        for (const auto& forced : overrides) {
+            const CpuVariant picked = choose_cpu_variant(
+                avx512_sup, avx2_sup, avx512_avail, avx2_avail, forced, fast_pext);
+            if (picked == CpuVariant::avx512) {
+                koi::test::require(avx512_avail,
+                                   "chosen AVX-512 sibling must exist on disk");
+            }
+            if (picked == CpuVariant::avx2) {
+                koi::test::require(avx2_avail,
+                                   "chosen AVX2 sibling must exist on disk");
+            }
+            if (!forced.has_value() && !fast_pext) {
+                koi::test::require(picked == CpuVariant::generic,
+                                   "automatic selection must stay generic when fast_pext is false");
+            }
+            if (forced == CpuVariant::generic) {
+                koi::test::require(picked == CpuVariant::generic,
+                                   "explicit generic override must never pick an optimized sibling");
+            }
+        }
+    }
 }
 
 } // namespace
@@ -105,6 +151,7 @@ int main(int argc, char** argv) {
         {"CPU variant executable names", test_executable_names},
         {"CPU variant automatic selection", test_choose_cpu_variant_prefers_the_fastest_supported_sibling},
         {"CPU variant explicit override", test_choose_cpu_variant_honors_an_explicit_override},
+        {"CPU variant exhaustive truth table", test_choose_cpu_variant_exhaustive_truth_table},
     };
     return koi::test::run_tests(tests, argc, argv);
 }
