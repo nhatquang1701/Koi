@@ -517,14 +517,20 @@ See [docs/NNUE_PIPELINE.md](../docs/NNUE_PIPELINE.md) for the full production
 v9–v14 (`halfka-hm-v2` / `halfka-hm32-v1`) data-generation, training, and promotion workflow.
 Training and inspection use the Rust/CUDA Bullet pipeline and Python utilities:
 
+- `tools/measurement/hm_dataset.py` and `tools/measurement/train_nnue_hm.py`
+  form the Apple Silicon (MPS) / CUDA / CPU HalfKA-HM pipeline for `v9`–`v14`
+  (`halfka-hm-v2` 10-bucket and `halfka-hm32-v1` 32-bucket SCReLU, pairwise,
+  dual-L2, and PSQT containers) with zero-copy `uint16` mmap datasets,
+  pre-folded factorizer Metal embeddings, dense bucket-head GEMMs, cross-version
+  warm-starts, and live 0-cp-diff engine verification.
 - `tools/nnue/run_bullet.py` drives the pinned Rust/CUDA crate under
   `tools/nnue/bullet_train/` when cargo and a CUDA 12.x toolkit are installed;
   `tools/nnue/to_bullet.py` converts text labels, and
   `tools/measurement/export_bullet_v5.py` (v5) or `export_bullet_v4.py` (v4)
   export the matching container from saved checkpoints.
-- `tools/measurement/train_nnue_koi.py` is the offline CPU PyTorch trainer
-  for `--arch v4` (`halfka-king-bucket-v1`, 9216 inputs) and `--arch v5`
-  (`halfka-king-bucket-v1+threat-pairs-v1`, 36864 inputs).
+- `tools/measurement/train_nnue_koi.py` is the PyTorch trainer (CPU, CUDA, and
+  Apple Silicon MPS) for `--arch v4`, `--arch v4-dual`, `--arch v5`, `--arch v6`,
+  and `--arch v8`.
 - `tools/measurement/nnue_info.py` inspects `v4`/`v5`/`v6`/`v8`/`v9`/`v10`/`v11`/`v12`/`v13`/`v14` `.nnue`
   containers offline and verifies their embedded payload SHA-256 checksums.
 - `tools/measurement/validate_corpus_perspective.py` checks `FEN;cp` training

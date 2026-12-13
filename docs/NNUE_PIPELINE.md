@@ -6,8 +6,8 @@ NNUE is Koi's default and production evaluator (a clean hand-crafted classical e
 flowchart TD
     DATA["Self-play corpus<br/>tools/measurement/gen_training_data.py<br/>or Koi self-play datagen"]
     TEXT["Labeled positions<br/>FEN;cp;best_move;result"]
-    BULLET["GPU training (primary)<br/>tools/nnue/to_bullet.py → run_bullet.py / PyTorch MPS<br/>HalfKA-HM v9–v14 (10 or 32 buckets, SCReLU / pairwise)"]
-    TORCH["CPU training (fallback)<br/>koi_dataset.py → train_nnue_koi.py<br/>PyTorch v4/v8"]
+    BULLET["GPU training (primary)<br/>hm_dataset.py → train_nnue_hm.py (Apple Silicon MPS / CUDA)<br/>HalfKA-HM v9–v14 (10 or 32 buckets, SCReLU / pairwise / PSQT)"]
+    TORCH["Legacy / Bullet training<br/>koi_dataset.py → train_nnue_koi.py · to_bullet.py → run_bullet.py<br/>v4 / v5 / v6 / v8 containers"]
     EXPORT["Quantization & export<br/>int16/int8 weights + SHA-256 payload"]
     UNIT["Unit & parity checks<br/>nnue_boundary_tests · koi-bench --nnue"]
     AB["Equal-time SPRT gate<br/>tools/nnue/net_match.ps1<br/>candidate vs incumbent official net"]
@@ -31,12 +31,33 @@ flowchart TD
 | Stage | Tool | Output |
 | :--- | :--- | :--- |
 | Data generation | `tools/measurement/gen_training_data.py` or Koi self-play | `FEN;cp;best_move;result` corpora |
-| Bullet packing | `tools/nnue/to_bullet.py` | Binary Bullet dataset (with WDL outcome blend) |
-| GPU training (primary) | `tools/nnue/run_bullet.py` (`tools/nnue/bullet_train/`) / PyTorch MPS | HalfKA-HM v9–v14 checkpoint & quantized `.nnue` |
-| CPU training (fallback) | `tools/measurement/koi_dataset.py` + `train_nnue_koi.py` | Float `.pt` checkpoint + quantized `.nnue` |
+| HalfKA-HM mmap packing | `tools/measurement/hm_dataset.py` | Zero-copy `uint16` mmap dataset (`halfka-hm-v2` / `halfka-hm32-v1`) |
+| HalfKA-HM GPU training (primary) | `tools/measurement/train_nnue_hm.py` (Apple Silicon MPS / CUDA) | Quantized `v9`–`v14` `.nnue` container + metadata + optional live engine 0-cp verification |
+| Bullet / legacy training | `tools/nnue/to_bullet.py` + `run_bullet.py` or `koi_dataset.py` + `train_nnue_koi.py` | `v4`/`v5`/`v6`/`v8` checkpoint + quantized `.nnue` |
 | Unit & throughput check | `nnue_boundary_tests`, `koi nnue`, `koi-bench --nnue` | Scalar/AVX2/NEON parity, checksum verification, and NPS validation |
 | Equal-time SPRT gate | `tools/nnue/net_match.ps1` / `uci_match.ps1` | Paired color-reversed match & pentanomial LLR |
 | Absolute Elo check | `tools/measurement/elo_estimate.py --koi-eval-file` | Stockfish `UCI_Elo` anchor ladder report |
+
+## Apple Silicon (MPS) HalfKA-HM Workflow
+
+`tools/measurement/hm_dataset.py` and `tools/measurement/train_nnue_hm.py` provide a self-contained Apple Silicon M4 MPS (and CUDA/CPU) pipeline for `v9`–`v14`:
+
+```bash
+# 1. Encode text corpora (Koi semicolon or Bullet pipe format) into zero-copy uint16 mmap arrays
+python tools/measurement/hm_dataset.py \
+  --input corpus.txt --out-dir artifacts/training/hm10-mmap \
+  --feature-set halfka-hm-v2 --mirror-h --workers 8
+
+# 2. Train on Apple Silicon MPS (pre-folded factorizer, dense Metal GEMM bucket heads, optional bf16 AMP)
+python tools/measurement/train_nnue_hm.py \
+  --mmap-dir artifacts/training/hm10-mmap --version 11 \
+  --hidden-units 256 --l1-units 16 --l2-units 32 \
+  --epochs 20 --batch-size 16384 --swa-top-k 3 --device mps --amp \
+  --net-out artifacts/training/koi-v11.nnue \
+  --verify-engine build/release/koi
+```
+
+`train_nnue_hm.py` supports warm-starting from an existing `v9`–`v14` container via `--init-nnue` (including zero-cp-diff upgrades across `v9 → v10 → v11 → v13` and `HM10 → HM32` `v11 → v14`), projects weights into `int16`-accumulator-safe bounds, and verifies 0 cp diff against `koi --nnue <net> eval` when `--verify-engine` is supplied.
 
 ## Current Official Network (v11)
 

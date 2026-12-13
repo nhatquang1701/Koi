@@ -981,6 +981,14 @@ if(Python3_Interpreter_FOUND)
         APPEND
         PROPERTY ENVIRONMENT "KOI_NNUE_BOUNDARY_EXE=$<TARGET_FILE:nnue_boundary_tests>"
     )
+    koi_add_python_unittest(hm_dataset_python tests/python/nnue/hm_dataset_test.py)
+    koi_add_python_unittest(hm_trainer_python tests/python/nnue/hm_trainer_test.py)
+    koi_set_timeout(hm_trainer_python 180)
+    set_property(
+        TEST hm_trainer_python
+        APPEND
+        PROPERTY ENVIRONMENT "KOI_ENGINE_EXE=$<TARGET_FILE:koi>"
+    )
     koi_add_python_unittest(bullet_data_python tests/python/nnue/bullet_data_test.py)
     koi_add_python_unittest(bullet_conversion_python tests/python/nnue/bullet_conversion_test.py)
     koi_add_python_unittest(validate_corpus_perspective_python tests/python/measurement/validate_corpus_perspective_test.py)
