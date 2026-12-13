@@ -15,8 +15,9 @@
 #include "koi/game_state.hpp"
 #include "koi/nnue.hpp"
 
+#include <cstddef>
 #include <cstdint>
-#include <filesystem>
+#include <exception>
 #include <fstream>
 #include <iostream>
 #include <memory>

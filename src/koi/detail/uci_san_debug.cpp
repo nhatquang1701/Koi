@@ -88,7 +88,7 @@ std::string debug_limits(const SearchLimits& limits) {
     return out;
 }
 
-const char* disposition_name(const CompletionDisposition disposition) noexcept {
+constexpr const char* disposition_name(const CompletionDisposition disposition) noexcept {
     switch (disposition) {
     case CompletionDisposition::emit: return "emit";
     case CompletionDisposition::suppress_stale: return "suppress_stale";

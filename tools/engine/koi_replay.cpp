@@ -1,4 +1,6 @@
+#include <cstddef>
 #include <iostream>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -23,13 +25,13 @@ struct ReplayResult {
     std::string_view termination = "ongoing";
 };
 
-std::string join_arguments(int begin, int end, char* arguments[]) {
+std::string join_arguments(const std::span<char* const> arguments) {
     std::string joined;
-    for (int index = begin; index < end; ++index) {
+    for (const char* argument : arguments) {
         if (!joined.empty()) {
             joined += ' ';
         }
-        joined += arguments[index];
+        joined += argument;
     }
     return joined;
 }
@@ -105,7 +107,9 @@ int main(int argument_count, char* arguments[]) {
         if (fen_start >= move_start) {
             return usage();
         }
-        std::string fen = join_arguments(fen_start, move_start, arguments);
+        std::string fen = join_arguments(
+            std::span<char* const>(arguments + fen_start,
+                                   static_cast<std::size_t>(move_start - fen_start)));
         const std::size_t field_count = koi::detail::split_ascii_tokens(fen).size();
         if (field_count != 4 && field_count != 6) {
             return usage();

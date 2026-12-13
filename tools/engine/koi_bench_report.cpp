@@ -84,7 +84,7 @@ void write_run_metrics(std::ostream& output, const BenchmarkRun& run, const bool
     }
 }
 
-void write_json_string_array(std::ostream& output, const std::vector<std::string>& items) {
+void write_json_string_array(std::ostream& output, std::span<const std::string> items) {
     output << '[';
     bool first = true;
     for (const std::string& item : items) {
@@ -207,7 +207,7 @@ void write_iteration_entry_json(std::ostream& output,
 }
 
 template <typename Item, typename Projection>
-[[nodiscard]] const Item& median_by(const std::vector<Item>& items, Projection projection) {
+[[nodiscard]] const Item& median_by(const std::span<const Item> items, Projection projection) {
     std::vector<std::size_t> order(items.size());
     std::iota(order.begin(), order.end(), std::size_t{0});
     std::ranges::sort(order, [&](const std::size_t left, const std::size_t right) {
@@ -245,16 +245,16 @@ std::uint64_t compute_nps(const std::uint64_t visited, const std::uint64_t elaps
         : hi + lo;
 }
 
-const BenchmarkRun& median_run(const std::vector<BenchmarkRun>& runs) {
+const BenchmarkRun& median_run(const std::span<const BenchmarkRun> runs) {
     return median_by(runs, [](const BenchmarkRun& run) { return run.wall_time; });
 }
 
-DepthSample median_sample(const std::vector<DepthSample>& samples) {
+DepthSample median_sample(const std::span<const DepthSample> samples) {
     return median_by(samples, [](const DepthSample& sample) { return sample.elapsed_ms; });
 }
 
 void write_profile_json(const std::string& path, const BenchmarkConfig& config,
-                        const std::vector<PositionProfile>& profiles) {
+                        const std::span<const PositionProfile> profiles) {
     std::ofstream output(koi::detail::path_from_utf8(path), std::ios::binary | std::ios::trunc);
     if (!output) {
         throw std::runtime_error("unable to write benchmark profile JSON");
@@ -306,7 +306,7 @@ void write_profile_json(const std::string& path, const BenchmarkConfig& config,
 
 void write_iteration_profile_json(const std::string& path,
                                   const BenchmarkConfig& config,
-                                  const std::vector<PositionProfile>& profiles) {
+                                  const std::span<const PositionProfile> profiles) {
     std::ofstream output(koi::detail::path_from_utf8(path), std::ios::binary | std::ios::trunc);
     if (!output) {
         throw std::runtime_error("unable to write iteration profile JSON");
@@ -353,7 +353,7 @@ void write_iteration_profile_json(const std::string& path,
 // (position, depth) pair, so alternating-run gates can compare NPS and
 // time-to-depth without parsing the text report.
 void write_speed_json(const std::string& path, const BenchmarkConfig& config,
-                      const std::vector<PositionProfile>& profiles) {
+                      const std::span<const PositionProfile> profiles) {
     struct ReportRow {
         const BenchPosition* benchmark;
         DepthSample sample;
@@ -448,7 +448,7 @@ void write_speed_json(const std::string& path, const BenchmarkConfig& config,
 }
 
 void write_requested_reports(const BenchmarkConfig& config,
-                             const std::vector<PositionProfile>& profile_runs) {
+                             const std::span<const PositionProfile> profile_runs) {
     if (config.profile_json_path.has_value()) {
         write_profile_json(*config.profile_json_path, config, profile_runs);
     }

@@ -2,12 +2,14 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 #include "koi/detail/uci_support.hpp"
 #include "koi/game_state.hpp"

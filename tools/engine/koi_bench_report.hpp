@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -81,16 +82,16 @@ struct PositionProfile {
 
 [[nodiscard]] std::string suite_name(const BenchmarkConfig& config);
 [[nodiscard]] std::uint64_t compute_nps(std::uint64_t visited, std::uint64_t elapsed_ms) noexcept;
-[[nodiscard]] const BenchmarkRun& median_run(const std::vector<BenchmarkRun>& runs);
-[[nodiscard]] DepthSample median_sample(const std::vector<DepthSample>& samples);
+[[nodiscard]] const BenchmarkRun& median_run(std::span<const BenchmarkRun> runs);
+[[nodiscard]] DepthSample median_sample(std::span<const DepthSample> samples);
 
 void write_profile_json(const std::string& path, const BenchmarkConfig& config,
-                        const std::vector<PositionProfile>& profiles);
+                        std::span<const PositionProfile> profiles);
 void write_iteration_profile_json(const std::string& path, const BenchmarkConfig& config,
-                                  const std::vector<PositionProfile>& profiles);
+                                  std::span<const PositionProfile> profiles);
 void write_speed_json(const std::string& path, const BenchmarkConfig& config,
-                      const std::vector<PositionProfile>& profiles);
+                      std::span<const PositionProfile> profiles);
 void write_requested_reports(const BenchmarkConfig& config,
-                             const std::vector<PositionProfile>& profile_runs);
+                             std::span<const PositionProfile> profile_runs);
 
 } // namespace koi::bench_tool

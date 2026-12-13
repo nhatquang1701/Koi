@@ -2,8 +2,10 @@
 
 #include <array>
 #include <charconv>
+#include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <system_error>
 
 namespace koi::detail {
 
@@ -25,7 +27,7 @@ struct FenLayout {
     return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f';
 }
 
-bool split_fen_fields(std::string_view fen, std::array<std::string_view, 6>& fields) noexcept {
+constexpr bool split_fen_fields(std::string_view fen, std::array<std::string_view, 6>& fields) noexcept {
     std::size_t offset = 0;
     std::size_t count = 0;
     while (offset < fen.size()) {
@@ -48,7 +50,7 @@ bool split_fen_fields(std::string_view fen, std::array<std::string_view, 6>& fie
     return count == fields.size();
 }
 
-bool valid_piece_placement(std::string_view placement, FenLayout& layout) noexcept {
+constexpr bool valid_piece_placement(std::string_view placement, FenLayout& layout) noexcept {
     layout = {};
     int rank = 7;
     int width = 0;
@@ -110,7 +112,7 @@ bool valid_piece_placement(std::string_view placement, FenLayout& layout) noexce
     return !adjacent_kings;
 }
 
-bool valid_castling(std::string_view castling, const FenLayout& layout) noexcept {
+constexpr bool valid_castling(std::string_view castling, const FenLayout& layout) noexcept {
     if (castling == "-") {
         return true;
     }
@@ -131,8 +133,8 @@ bool valid_castling(std::string_view castling, const FenLayout& layout) noexcept
            (!castling.contains('q') || (piece_at(60) == 'k' && piece_at(56) == 'r'));
 }
 
-bool valid_en_passant(std::string_view en_passant, std::string_view side_to_move,
-                      std::string_view halfmove_clock, const FenLayout& layout) noexcept {
+constexpr bool valid_en_passant(std::string_view en_passant, std::string_view side_to_move,
+                                std::string_view halfmove_clock, const FenLayout& layout) noexcept {
     if (en_passant == "-") {
         return true;
     }
