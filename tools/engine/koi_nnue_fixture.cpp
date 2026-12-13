@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -9,6 +10,7 @@
 #include <string_view>
 
 #include "koi/detail/cli_flag.hpp"
+#include "koi/detail/path_utf8.hpp"
 #include "koi/nnue.hpp"
 #include "../../tests/support/nnue_synthetic.hpp"
 
@@ -67,12 +69,8 @@ constexpr std::array<FixtureArchSpec, 8> kFixtureArches{{
 }};
 
 const FixtureArchSpec* find_fixture_arch(std::string_view name) noexcept {
-    for (const FixtureArchSpec& spec : kFixtureArches) {
-        if (spec.name == name) {
-            return &spec;
-        }
-    }
-    return nullptr;
+    const auto it = std::ranges::find(kFixtureArches, name, &FixtureArchSpec::name);
+    return it != kFixtureArches.end() ? &*it : nullptr;
 }
 
 enum class FlagMatch : std::uint8_t {
@@ -171,14 +169,16 @@ int main(int argc, char** argv) {
 
     std::ofstream output(arguments->output, std::ios::binary | std::ios::trunc);
     if (!output) {
-        std::cerr << "unable to open NNUE fixture output: " << arguments->output.string() << '\n';
+        std::cerr << "unable to open NNUE fixture output: "
+                  << koi::detail::path_to_utf8(arguments->output) << '\n';
         return 1;
     }
     output.write(reinterpret_cast<const char*>(encoded->data()),
                  static_cast<std::streamsize>(encoded->size()));
     output.close();
     if (!output) {
-        std::cerr << "unable to write NNUE fixture output: " << arguments->output.string() << '\n';
+        std::cerr << "unable to write NNUE fixture output: "
+                  << koi::detail::path_to_utf8(arguments->output) << '\n';
         return 1;
     }
     return 0;

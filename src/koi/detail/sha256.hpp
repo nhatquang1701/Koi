@@ -8,6 +8,7 @@
 #include <cstring>
 #include <span>
 #include <string>
+#include <string_view>
 
 namespace koi::detail {
 
@@ -24,12 +25,12 @@ public:
         if (buffer_size_ > 0) {
             const std::size_t take = std::min(bytes.size(), 64U - buffer_size_);
             if (take > 0) {
-                std::memcpy(buffer_ + buffer_size_, bytes.data(), take);
+                std::memcpy(buffer_.data() + buffer_size_, bytes.data(), take);
                 buffer_size_ += take;
                 offset += take;
             }
             if (buffer_size_ == 64U) {
-                transform(buffer_);
+                transform(buffer_.data());
                 bit_count_ += 512;
                 buffer_size_ = 0;
             }
@@ -41,7 +42,7 @@ public:
         }
         const std::size_t remaining = bytes.size() - offset;
         if (remaining > 0) {
-            std::memcpy(buffer_, bytes.data() + offset, remaining);
+            std::memcpy(buffer_.data(), bytes.data() + offset, remaining);
             buffer_size_ = remaining;
         }
     }
@@ -53,7 +54,7 @@ public:
             while (buffer_size_ < 64U) {
                 buffer_[buffer_size_++] = 0;
             }
-            transform(buffer_);
+            transform(buffer_.data());
             buffer_size_ = 0;
         }
         while (buffer_size_ < 56U) {
@@ -62,7 +63,7 @@ public:
         for (int shift = 56; shift >= 0; shift -= 8) {
             buffer_[buffer_size_++] = static_cast<std::uint8_t>(original_bits >> shift);
         }
-        transform(buffer_);
+        transform(buffer_.data());
 
         std::array<std::uint8_t, 32> digest{};
         for (std::size_t index = 0; index < 8U; ++index) {
@@ -149,8 +150,8 @@ private:
         state_[7] += h;
     }
 
-    std::uint32_t state_[8]{};
-    std::uint8_t buffer_[64]{};
+    std::array<std::uint32_t, 8> state_{};
+    std::array<std::uint8_t, 64> buffer_{};
     std::size_t buffer_size_ = 0;
     std::uint64_t bit_count_ = 0;
 };
@@ -163,7 +164,7 @@ private:
 }
 
 [[nodiscard]] inline std::string sha256_hex(std::span<const std::uint8_t> bytes) {
-    static constexpr char kHex[] = "0123456789abcdef";
+    static constexpr std::string_view kHex = "0123456789abcdef";
     const std::array<std::uint8_t, 32> digest = sha256(bytes);
     std::string hex;
     hex.reserve(64);

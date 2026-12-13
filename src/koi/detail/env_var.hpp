@@ -5,6 +5,7 @@
 // races) and std::getenv / setenv / unsetenv on POSIX.
 
 #include <cstdlib>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -17,17 +18,21 @@ namespace koi::detail {
     }
     try {
 #if defined(_WIN32)
+        struct FreeDeleter {
+            void operator()(char* const ptr) const noexcept {
+                std::free(ptr);
+            }
+        };
         char* raw = nullptr;
         std::size_t length = 0;
         if (::_dupenv_s(&raw, &length, name) != 0 || raw == nullptr) {
             return std::nullopt;
         }
-        std::string value(raw);
-        std::free(raw);
-        if (value.empty()) {
+        const std::unique_ptr<char, FreeDeleter> owned(raw);
+        if (owned.get()[0] == '\0') {
             return std::nullopt;
         }
-        return value;
+        return std::string(owned.get());
 #else
         const char* const raw = std::getenv(name);
         if (raw == nullptr || *raw == '\0') {

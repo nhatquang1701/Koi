@@ -12,7 +12,7 @@ namespace koi::detail {
     return std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size());
 }
 
-[[nodiscard]] inline bool is_valid_utf8(const std::string_view text) noexcept {
+[[nodiscard]] constexpr bool is_valid_utf8(const std::string_view text) noexcept {
     std::size_t index = 0;
     while (index < text.size()) {
         const unsigned char b0 = static_cast<unsigned char>(text[index]);
@@ -66,6 +66,13 @@ namespace koi::detail {
     }
     return true;
 }
+
+static_assert(is_valid_utf8("") && is_valid_utf8("engines/koi.nnue") &&
+              is_valid_utf8("caf\xC3\xA9/\xE2\x99\x94/\xF0\x9F\xA6\x80.bin") &&
+              !is_valid_utf8("\xC0\xAF") && !is_valid_utf8("\xE0\x80\xAF") &&
+              !is_valid_utf8("\xED\xA0\x80") && !is_valid_utf8("\xF4\x90\x80\x80") &&
+              !is_valid_utf8("\xE2\x99"),
+              "is_valid_utf8 must enforce RFC 3629 UTF-8 boundaries");
 
 [[nodiscard]] inline std::filesystem::path path_from_utf8(const std::string_view text) {
     if (is_valid_utf8(text)) {

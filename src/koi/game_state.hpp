@@ -406,7 +406,7 @@ public:
     // when the call missed the cache and rebuilt the snapshot, so callers can
     // account extractions without reading position_feature_cache_misses()
     // before and after.
-    bool position_features_into(PositionFeatures& out) const noexcept;
+    [[nodiscard]] bool position_features_into(PositionFeatures& out) const noexcept;
     // Cache-free fetch for the evaluator path, which evaluates each position at
     // most once per evaluation-cache window: the FeatureState slot (keyed by
     // ply/history_size) has ~0 hit rate there and only adds lock, counter, and
