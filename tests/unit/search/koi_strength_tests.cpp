@@ -339,6 +339,31 @@ void test_legacy_strength_rows_are_exact() {
     }
 }
 
+void test_material_evaluator_solves_legacy_tactical_expectations() {
+    auto evaluator = std::make_shared<koi::test::MaterialEvaluator>();
+    for (const LegacyExpectation& item : kLegacyExpectations) {
+        const koi::GameState root = koi::test::require_value(
+            koi::GameState::from_fen(item.fen), "legacy tactical FEN must parse");
+        const koi::Move expected_move = koi::test::require_value(
+            koi::Move::parse_uci(item.expected_move), "legacy tactical move must parse");
+        koi::SearchLimits limits;
+        limits.depth = item.depth;
+
+        koi::SearchService service(evaluator, {}, 4);
+        std::optional<koi::SearchResult> first;
+        koi::SearchEventSink sink;
+        sink.on_complete = [&first](const koi::SearchResult& done) { first = done; };
+        auto handle = service.start(root, limits, sink);
+        handle.wait();
+        require(first.has_value() && first->completed && first->best_move.has_value(),
+                "legacy tactical search must complete: " + std::string(item.name));
+        require(*first->best_move == expected_move,
+                "MaterialEvaluator search must solve " + std::string(item.name) +
+                    " (expected " + std::string(item.expected_move) + ", got " +
+                    first->best_move->uci() + ")");
+    }
+}
+
 
 
 void test_strength_suite_has_the_required_hard_gate_coverage() {
@@ -396,6 +421,8 @@ int main(int argc, char** argv) {
         {"strength corpora cross-distinct and legal", test_strength_corpora_are_cross_distinct_and_standard_legal},
         {"strength position legacy initialization", test_strength_position_preserves_legacy_and_id_first_initialization},
         {"legacy strength rows exact", test_legacy_strength_rows_are_exact},
+        {"material evaluator solves legacy tactical expectations",
+         test_material_evaluator_solves_legacy_tactical_expectations},
     };
     return koi::test::run_tests(tests, argc, argv);
 }
