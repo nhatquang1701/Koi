@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,8 @@ def _require_output_path(path: Path) -> Path:
         raise ForensicsError(
             f"generated reports inside the repository must be under artifacts: '{resolved}'"
         )
+    if resolved.exists() and resolved.is_dir():
+        raise ForensicsError(f"report output path is a directory: '{resolved}'")
     return resolved
 
 
@@ -127,14 +130,30 @@ def _default_report_path() -> Path:
 
 def _write_json(path: Path, report: dict[str, Any]) -> None:
     output_path = _require_output_path(path)
+    payload = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+    tmp_path: Path | None = None
     try:
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(
-            json.dumps(report, indent=2, ensure_ascii=False) + "\n",
+        with tempfile.NamedTemporaryFile(
+            mode="w",
             encoding="utf-8",
-        )
+            dir=output_path.parent,
+            prefix=f".{output_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(payload)
+        os.replace(tmp_path, output_path)
+        tmp_path = None
     except OSError as error:
         raise ForensicsError(f"unable to write report '{output_path}': {error}") from error
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -155,10 +174,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+    output_path = _require_output_path(args.output or _default_report_path())
     report = build_corpus_report(args.pgn_dir)
-    output_path = args.output or _default_report_path()
     _write_json(output_path, report)
-    print(f"report {output_path.expanduser().resolve()}")
+    print(f"report {output_path}")
     return 0
 
 

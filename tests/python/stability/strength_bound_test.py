@@ -300,6 +300,28 @@ class StrengthBoundTests(unittest.TestCase):
             self.assertNotEqual(contempt_mismatch.returncode, 0)
             self.assertIn("contempt", contempt_mismatch.stderr.lower())
 
+    def test_rejects_directory_paths_and_in_place_match_overwrite(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            white = write_match(root, "white", ["1/2-1/2"])
+            black = write_match(root, "black", ["1/2-1/2"])
+            original_white = white.read_text(encoding="utf-8")
+            out_dir = root / "out-dir"
+            out_dir.mkdir()
+
+            in_place = invoke(white, black, white)
+            self.assertEqual(in_place.returncode, 2)
+            self.assertIn("must not overwrite match JSON input", in_place.stderr)
+            self.assertEqual(white.read_text(encoding="utf-8"), original_white)
+
+            dir_out = invoke(white, black, out_dir)
+            self.assertEqual(dir_out.returncode, 2)
+            self.assertIn("output path is a directory", dir_out.stderr)
+
+            dir_in = invoke(out_dir, black, root / "report.json")
+            self.assertEqual(dir_in.returncode, 2)
+            self.assertIn("match JSON path is a directory", dir_in.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

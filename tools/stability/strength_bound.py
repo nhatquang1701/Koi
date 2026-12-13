@@ -23,8 +23,10 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +51,39 @@ PGN_MOVE_NUMBER_RE = re.compile(r'\d+\.(?:\.\.)?')
 UCI_MOVE_RE = re.compile(r'[a-h][1-8][a-h][1-8][nbrq]?')
 
 
+def _same_path(left: Path, right: Path) -> bool:
+    return os.path.normcase(str(left.expanduser().resolve())) == os.path.normcase(
+        str(right.expanduser().resolve())
+    )
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(text)
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def _read_json(path: Path) -> dict[str, Any]:
+    if path.exists() and path.is_dir():
+        raise StrengthBoundError(f"match JSON path is a directory: {path}")
     try:
         value = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
@@ -433,6 +467,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
+        output_path = args.output.expanduser().resolve()
+        if output_path.exists() and output_path.is_dir():
+            raise StrengthBoundError(f"output path is a directory: {output_path}")
+        if _same_path(output_path, args.white) or _same_path(output_path, args.black):
+            raise StrengthBoundError(
+                f"output path must not overwrite match JSON input: {output_path}"
+            )
         expected = json.loads(args.expected_config)
         if not isinstance(expected, dict) or not expected:
             raise StrengthBoundError("--expected-config must be a non-empty JSON object")
@@ -440,8 +481,7 @@ def main(argv: list[str] | None = None) -> int:
             raise StrengthBoundError("--alpha must be between zero and one")
         report = analyze(args.white, args.black, args.candidate_sha256,
                          args.baseline_sha256, expected, args.alpha)
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        _write_text_atomic(output_path, json.dumps(report, indent=2, sort_keys=True) + "\n")
     except (StrengthBoundError, json.JSONDecodeError, OSError) as error:
         print(f"strength bound error: {error}", file=sys.stderr)
         return 2

@@ -138,6 +138,48 @@ class ReleaseStrengthOpeningsTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, expected_msg):
                     sample_openings(bad_file, sample_count=2, seed=1)
 
+            in_place_curated = tmp_path / "curated-copy.txt"
+            original_curated = "italian | e2e4 e7e5 g1f3 b8c6 f1c4\n"
+            in_place_curated.write_text(original_curated, encoding="utf-8")
+            in_place = subprocess.run(
+                [
+                    sys.executable, str(script),
+                    "--curated", str(in_place_curated),
+                    "--sample-count", "2", "--seed", "1",
+                    "--output", str(in_place_curated),
+                ],
+                capture_output=True, text=True, encoding="utf-8", timeout=15, check=False,
+            )
+            self.assertEqual(in_place.returncode, 2)
+            self.assertIn("must not overwrite curated file", in_place.stderr)
+            self.assertEqual(in_place_curated.read_text(encoding="utf-8"), original_curated)
+
+            out_dir = tmp_path / "out-dir"
+            out_dir.mkdir()
+            dir_out = subprocess.run(
+                [
+                    sys.executable, str(script),
+                    "--curated", str(in_place_curated),
+                    "--sample-count", "2", "--seed", "1",
+                    "--output", str(out_dir),
+                ],
+                capture_output=True, text=True, encoding="utf-8", timeout=15, check=False,
+            )
+            self.assertEqual(dir_out.returncode, 2)
+            self.assertIn("output path is a directory", dir_out.stderr)
+
+            dir_in = subprocess.run(
+                [
+                    sys.executable, str(script),
+                    "--curated", str(out_dir),
+                    "--sample-count", "2", "--seed", "1",
+                    "--output", str(tmp_path / "out.txt"),
+                ],
+                capture_output=True, text=True, encoding="utf-8", timeout=15, check=False,
+            )
+            self.assertEqual(dir_in.returncode, 2)
+            self.assertIn("is not a file", dir_in.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

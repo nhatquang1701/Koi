@@ -591,6 +591,51 @@ for raw in sys.stdin:
                     timeout_seconds=5,
                 )
 
+    def test_rejects_bad_paths_and_missing_second_engine_before_running_first(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            corpus_path = root / "one.fen"
+            corpus_path.write_text("8/8/8/8/8/8/8/K6k w - - 0 1\n", encoding="utf-8")
+            out_dir = root / "out_dir"
+            out_dir.mkdir()
+            marker = root / "launched.txt"
+            canary = root / "canary.py"
+            canary.write_text(
+                f"from pathlib import Path\nPath({str(marker)!r}).write_text('ran', encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "FEN corpus is not a file"):
+                uci_benchmark.run_benchmark(
+                    engines=[("koi", [sys.executable, str(canary)])],
+                    corpus_path=out_dir,
+                    source_revision="abc1234",
+                )
+            with self.assertRaisesRegex(FileNotFoundError, "engine executable not found"):
+                uci_benchmark.run_benchmark(
+                    engines=[
+                        ("koi", [sys.executable, str(canary)]),
+                        ("stockfish", [str(root / "missing-engine.exe")]),
+                    ],
+                    corpus_path=corpus_path,
+                    source_revision="abc1234",
+                )
+            with self.assertRaisesRegex(ValueError, "output path is a directory"):
+                uci_benchmark.run_benchmark(
+                    engines=[("koi", [sys.executable, str(canary)])],
+                    corpus_path=corpus_path,
+                    source_revision="abc1234",
+                    output_path=out_dir,
+                )
+            with self.assertRaisesRegex(ValueError, "must not overwrite FEN corpus"):
+                uci_benchmark.run_benchmark(
+                    engines=[("koi", [sys.executable, str(canary)])],
+                    corpus_path=corpus_path,
+                    source_revision="abc1234",
+                    output_path=corpus_path,
+                )
+            self.assertFalse(marker.exists(), "first engine must never launch when upfront validation fails")
+            self.assertEqual(corpus_path.read_text(encoding="utf-8"), "8/8/8/8/8/8/8/K6k w - - 0 1\n")
+
 
 if __name__ == "__main__":
     unittest.main()

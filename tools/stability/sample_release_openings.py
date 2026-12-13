@@ -9,12 +9,44 @@ The fixed seed and committed output make the sample auditable before results.
 from __future__ import annotations
 
 import argparse
+import os
 import random
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "measurement"))
 import koi_chess as chess  # noqa: E402
+
+
+def _same_path(left: Path, right: Path) -> bool:
+    return os.path.normcase(str(left.expanduser().resolve())) == os.path.normcase(
+        str(right.expanduser().resolve())
+    )
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(text)
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def sample_openings(
@@ -22,6 +54,10 @@ def sample_openings(
 ) -> list[tuple[str, tuple[str, ...]]]:
     if sample_count < 1:
         raise ValueError("sample_count must be positive")
+    if not curated.exists():
+        raise ValueError(f"curated opening file not found: {curated}")
+    if not curated.is_file():
+        raise ValueError(f"curated opening path is not a file: {curated}")
     rng = random.Random(seed)
     roots: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
     names: set[str] = set()
@@ -66,6 +102,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
+        output_path = args.output.expanduser().resolve()
+        if output_path.exists() and output_path.is_dir():
+            raise ValueError(f"output path is a directory: {output_path}")
+        if _same_path(output_path, args.curated):
+            raise ValueError(f"output path must not overwrite curated file: {output_path}")
         sample = sample_openings(
             args.curated, sample_count=args.sample_count, seed=args.seed
         )
@@ -74,8 +115,7 @@ def main(argv: list[str] | None = None) -> int:
             f"with replacement; seed={args.seed}; sample_count={args.sample_count}\n"
         )
         lines = [f"{name} | {' '.join(moves)}" for name, moves in sample]
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(header + "\n".join(lines) + "\n", encoding="utf-8")
+        _write_text_atomic(output_path, header + "\n".join(lines) + "\n")
     except (OSError, ValueError) as error:
         print(f"sample_release_openings: error: {error}", file=sys.stderr)
         return 2

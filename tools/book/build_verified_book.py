@@ -17,8 +17,10 @@ import heapq
 import io
 import json
 import math
+import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -919,8 +921,64 @@ def minimax_and_prune(
     return [(u, enc_mv, w, 0) for u, enc_mv, w, _, _, _ in recs]
 
 
+def _same_path(left: pathlib.Path, right: pathlib.Path) -> bool:
+    return os.path.normcase(str(left.expanduser().resolve())) == os.path.normcase(
+        str(right.expanduser().resolve())
+    )
+
+
+def validate_cli_args(args: argparse.Namespace) -> None:
+    """Validate paths and numeric bounds before running extraction or search."""
+    if not args.source and not args.seed_openings:
+        raise ValueError("pass --source and/or --seed-openings")
+    if args.workers <= 0:
+        raise ValueError("--workers must be greater than zero")
+    if args.max_ply <= 0:
+        raise ValueError("--max-ply must be greater than zero")
+    if args.min_count <= 0:
+        raise ValueError("--min-count must be greater than zero")
+    if args.max_nodes <= 0:
+        raise ValueError("--max-nodes must be greater than zero")
+    if args.max_games < 0:
+        raise ValueError("--max-games must not be negative")
+    if args.hash_mb <= 0:
+        raise ValueError("--hash-mb must be greater than zero")
+    if args.expand_ply < 0:
+        raise ValueError("--expand-ply must not be negative")
+    if args.tolerance_cp < 0:
+        raise ValueError("--tolerance-cp must not be negative")
+    if args.nodes < 0 or args.depth < 0 or (args.nodes == 0 and args.depth == 0):
+        raise ValueError("set a positive --nodes and/or --depth limit")
+    if args.max_size_bytes < polyglot.RECORD_STRUCT.size:
+        raise ValueError(f"--max-size-bytes must be at least {polyglot.RECORD_STRUCT.size}")
+    if not math.isfinite(args.min_elo):
+        raise ValueError("--min-elo must be finite")
+
+    engine_path = pathlib.Path(args.engine).expanduser()
+    if engine_path.exists():
+        if not engine_path.is_file():
+            raise ValueError(f"--engine is not a file: {engine_path}")
+    elif shutil.which(str(args.engine)) is None:
+        raise ValueError(f"--engine executable not found: {args.engine}")
+
+    output_path = pathlib.Path(args.output).expanduser().resolve()
+    if output_path.exists() and output_path.is_dir():
+        raise ValueError(f"--output path is a directory: {output_path}")
+    if args.cache_jsonl is not None:
+        cache_path = pathlib.Path(args.cache_jsonl).expanduser().resolve()
+        if cache_path.exists() and cache_path.is_dir():
+            raise ValueError(f"--cache-jsonl path is a directory: {cache_path}")
+        if _same_path(output_path, cache_path):
+            raise ValueError(f"--output must not overwrite --cache-jsonl: {output_path}")
+    for pattern in (*args.source, *args.seed_openings):
+        for matched in glob.glob(str(pathlib.Path(pattern).expanduser())):
+            if _same_path(output_path, pathlib.Path(matched)):
+                raise ValueError(f"--output must not overwrite input file: {output_path}")
+
+
 def build_verified_book(args: argparse.Namespace) -> bytes:
     """Run full pipeline and write output Polyglot binary book."""
+    validate_cli_args(args)
     dag = extract_candidate_tree(
         sources=args.source,
         seed_openings=args.seed_openings,
@@ -988,10 +1046,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if not args.source and not args.seed_openings:
-        print("build_verified_book.py: pass --source and/or --seed-openings", file=sys.stderr)
+    try:
+        validate_cli_args(args)
+        build_verified_book(args)
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"build_verified_book.py: {error}", file=sys.stderr)
         return 2
-    build_verified_book(args)
     return 0
 
 

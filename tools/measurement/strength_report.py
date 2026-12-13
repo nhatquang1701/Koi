@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +46,39 @@ REQUIRED_POSITION_FIELDS = (
 )
 
 
+def _same_path(left: Path, right: Path) -> bool:
+    return os.path.normcase(str(left.expanduser().resolve())) == os.path.normcase(
+        str(right.expanduser().resolve())
+    )
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(text)
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def _read_profile(path: Path) -> tuple[dict[str, Any], str]:
+    if path.exists() and path.is_dir():
+        raise StrengthReportError(f"profile path is a directory: {path}")
     try:
         content = path.read_bytes()
     except OSError as error:
@@ -128,6 +162,8 @@ def _profile_configuration(profile: dict[str, Any]) -> tuple[Any, ...]:
 
 
 def build_report(paths: list[Path], expected_suite: str) -> dict[str, Any]:
+    if not paths:
+        raise StrengthReportError("at least one profile path is required")
     loaded = [_read_profile(path) for path in paths]
     profiles = [value for value, _ in loaded]
     hashes = [digest for _, digest in loaded]
@@ -233,11 +269,16 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     arguments = parse_arguments(sys.argv[1:] if argv is None else argv)
     try:
+        output_path = arguments.output.expanduser().resolve()
+        if output_path.exists() and output_path.is_dir():
+            raise StrengthReportError(f"output path is a directory: {output_path}")
+        for profile_path in arguments.profile:
+            if _same_path(output_path, profile_path):
+                raise StrengthReportError(
+                    f"output path must not overwrite input profile: {output_path}"
+                )
         report = build_report(arguments.profile, arguments.expected_suite)
-        arguments.output.parent.mkdir(parents=True, exist_ok=True)
-        arguments.output.write_text(
-            json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
+        _write_text_atomic(output_path, json.dumps(report, indent=2, sort_keys=True) + "\n")
     except (OSError, StrengthReportError) as error:
         print(f"strength_report: {error}", file=sys.stderr)
         return 1

@@ -100,6 +100,22 @@ class MeasurementForensicsTests(unittest.TestCase):
         self.assertIn("PGN directory is missing", completed.stderr)
         self.assertNotIn("Traceback", completed.stderr)
 
+    def test_pgn_corpus_rejects_directory_output_upfront(self):
+        with external_temp_directory(prefix="koi pgn forensics dir ") as temporary_path:
+            out_dir = temporary_path / "existing-dir"
+            out_dir.mkdir()
+            completed = run_script(
+                PGN_FORENSICS_SCRIPT,
+                "--pgn-dir",
+                str(temporary_path / "missing-pgn-dir"),
+                "--output",
+                str(out_dir),
+            )
+
+        self.assertEqual(completed.returncode, 2)
+        self.assertIn("report output path is a directory", completed.stderr)
+        self.assertNotIn("Traceback", completed.stderr)
+
     def test_gigabase_sampling_is_read_only_deterministic_and_bounded(self):
         with external_temp_directory(prefix="koi gigabase ") as temporary_path:
             database_path = temporary_path / "gigabase.sqlite"

@@ -158,9 +158,15 @@ class PreparePagesTest(unittest.TestCase):
         )
 
     def test_refuses_unsafe_output_directories(self) -> None:
-        for unsafe in (ROOT, ROOT.parent):
+        for unsafe in (ROOT, ROOT.parent, ROOT / "docs", ROOT / "build"):
             with self.assertRaisesRegex(RuntimeError, "Refusing to clear unsafe output directory"):
                 self.mod.main(["--output", str(unsafe)])
+        with tempfile.TemporaryDirectory(prefix="koi-pages-file-") as tmpdir:
+            regular_file = pathlib.Path(tmpdir) / "existing.txt"
+            regular_file.write_text("keep", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "Refusing to overwrite non-directory"):
+                self.mod.main(["--output", str(regular_file)])
+            self.assertEqual(regular_file.read_text(encoding="utf-8"), "keep")
 
     def test_stages_tracked_docs_into_temporary_output_directory(self) -> None:
         with tempfile.TemporaryDirectory(prefix="koi-pages-test-") as tmpdir:

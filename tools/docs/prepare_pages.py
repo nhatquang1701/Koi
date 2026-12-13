@@ -151,13 +151,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     output_directory = args.output.resolve()
+    build_root = (REPOSITORY_ROOT / "build").resolve()
+    inside_repo = output_directory.is_relative_to(REPOSITORY_ROOT)
+    inside_build = output_directory != build_root and output_directory.is_relative_to(build_root)
     if (
         output_directory == output_directory.parent
         or output_directory == REPOSITORY_ROOT
         or output_directory in REPOSITORY_ROOT.parents
+        or (inside_repo and not inside_build)
     ):
         raise RuntimeError(
             f"Refusing to clear unsafe output directory: {output_directory}"
+        )
+    if output_directory.exists() and not output_directory.is_dir():
+        raise RuntimeError(
+            f"Refusing to overwrite non-directory output path: {output_directory}"
         )
 
     paths = tracked_markdown_paths()

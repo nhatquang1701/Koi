@@ -33,7 +33,14 @@ struct FixtureArchSpec {
     koi::NnueNetwork (*build)();
 };
 
+enum class CommandAction : std::uint8_t {
+    run,
+    help,
+    version,
+};
+
 struct Arguments {
+    CommandAction action = CommandAction::run;
     const FixtureArchSpec* arch = nullptr;
     std::filesystem::path output;
 };
@@ -107,7 +114,16 @@ std::optional<Arguments> parse_arguments(int argc, char** argv, std::string& err
     std::optional<std::string_view> arch_name;
     std::optional<std::string_view> output_text;
     for (int index = 1; index < argc; ++index) {
+        if (argv[index] == nullptr) {
+            continue;
+        }
         const std::string_view argument(argv[index]);
+        if (argument == "-h" || argument == "--help") {
+            return Arguments{CommandAction::help, nullptr, {}};
+        }
+        if (argument == "-v" || argument == "--version") {
+            return Arguments{CommandAction::version, nullptr, {}};
+        }
         const FlagMatch arch_match =
             consume_unique_value_flag(argument, index, argc, argv, "--arch", arch_name, error);
         if (arch_match == FlagMatch::failed) {
@@ -138,29 +154,32 @@ std::optional<Arguments> parse_arguments(int argc, char** argv, std::string& err
                 "' (expected v4, v5, v9, v10, v11, v12, v13, or v14)";
         return std::nullopt;
     }
-    return Arguments{arch, koi::detail::path_from_utf8(*output_text)};
+    return Arguments{CommandAction::run, arch, koi::detail::path_from_utf8(*output_text)};
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
-    for (int index = 1; index < argc; ++index) {
-        if (argv[index] != nullptr) {
-            const std::string_view argument(argv[index]);
-            if (argument == "-h" || argument == "--help") {
-                std::cout << kUsage;
-                return 0;
-            }
-            if (argument == "-v" || argument == "--version") {
-                std::cout << "koi-nnue-fixture " << KOI_ENGINE_BUILD_VERSION << " (" << KOI_ENGINE_BUILD_COMMIT << ")\n";
-                return 0;
-            }
-        }
-    }
     std::string parse_error;
     const auto arguments = parse_arguments(argc, argv, parse_error);
     if (!arguments.has_value()) {
         std::cerr << "koi-nnue-fixture: " << parse_error << '\n' << kUsage;
+        return 2;
+    }
+    if (arguments->action == CommandAction::help) {
+        std::cout << kUsage;
+        return 0;
+    }
+    if (arguments->action == CommandAction::version) {
+        std::cout << "koi-nnue-fixture " << KOI_ENGINE_BUILD_VERSION << " ("
+                  << KOI_ENGINE_BUILD_COMMIT << ")\n";
+        return 0;
+    }
+
+    std::error_code status_error;
+    if (std::filesystem::is_directory(arguments->output, status_error) && !status_error) {
+        std::cerr << "koi-nnue-fixture: --output path is a directory: "
+                  << koi::detail::path_to_utf8(arguments->output) << '\n';
         return 2;
     }
 

@@ -361,6 +361,40 @@ class StrengthReportTests(unittest.TestCase):
         self.assertIsNone(report["categories"]["positional"]["acceptance_rate"])
         self.assertIsNone(report["categories"]["positional"]["mean_elapsed_ms"])
 
+    def test_rejects_directory_paths_and_in_place_profile_overwrite(self):
+        with tempfile.TemporaryDirectory(prefix="koi strength paths ") as temporary:
+            root = Path(temporary)
+            profile_path = root / "profile.json"
+            original = json.dumps(profile())
+            profile_path.write_text(original, encoding="utf-8")
+            dir_path = root / "subdir"
+            dir_path.mkdir()
+
+            in_place = run_report(
+                "--profile", str(profile_path),
+                "--expected-suite", "optional_strength",
+                "--output", str(profile_path),
+            )
+            self.assertNotEqual(in_place.returncode, 0)
+            self.assertIn("must not overwrite input profile", in_place.stderr)
+            self.assertEqual(profile_path.read_text(encoding="utf-8"), original)
+
+            out_dir = run_report(
+                "--profile", str(profile_path),
+                "--expected-suite", "optional_strength",
+                "--output", str(dir_path),
+            )
+            self.assertNotEqual(out_dir.returncode, 0)
+            self.assertIn("output path is a directory", out_dir.stderr)
+
+            in_dir = run_report(
+                "--profile", str(dir_path),
+                "--expected-suite", "optional_strength",
+                "--output", str(root / "report.json"),
+            )
+            self.assertNotEqual(in_dir.returncode, 0)
+            self.assertIn("profile path is a directory", in_dir.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

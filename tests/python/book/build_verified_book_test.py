@@ -407,6 +407,38 @@ class VerifiedBookBuilderTest(unittest.TestCase):
         )
         self.assertIsNone(builder._parse_scored_info("info depth 10 score cp notanint pv e2e4"))
 
+    def test_cli_validation_rejects_bad_paths_overwrite_and_bounds(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            seed = tmp / "seed.txt"
+            seed.write_text("e2e4 e7e5\n", encoding="utf-8")
+            fake_engine = tmp / "engine.bin"
+            fake_engine.write_bytes(b"stub")
+            out_dir = tmp / "out_dir"
+            out_dir.mkdir()
+            cache = tmp / "cache.jsonl"
+            cache.write_text("", encoding="utf-8")
+
+            cases = [
+                (["--engine", str(fake_engine), "--output", str(tmp / "book.bin")], "pass --source"),
+                (["--seed-openings", str(seed), "--engine", str(tmp / "missing.exe"), "--output", str(tmp / "book.bin")], "executable not found"),
+                (["--seed-openings", str(seed), "--engine", str(out_dir), "--output", str(tmp / "book.bin")], "not a file"),
+                (["--seed-openings", str(seed), "--engine", str(fake_engine), "--output", str(out_dir)], "is a directory"),
+                (["--seed-openings", str(seed), "--engine", str(fake_engine), "--output", str(seed)], "must not overwrite input"),
+                (["--seed-openings", str(seed), "--engine", str(fake_engine), "--cache-jsonl", str(cache), "--output", str(cache)], "must not overwrite --cache-jsonl"),
+                (["--seed-openings", str(seed), "--engine", str(fake_engine), "--output", str(tmp / "book.bin"), "--workers", "0"], "--workers"),
+                (["--seed-openings", str(seed), "--engine", str(fake_engine), "--output", str(tmp / "book.bin"), "--nodes", "0", "--depth", "0"], "--nodes"),
+                (["--seed-openings", str(seed), "--engine", str(fake_engine), "--output", str(tmp / "book.bin"), "--max-size-bytes", "8"], "--max-size-bytes"),
+            ]
+            for argv, expected in cases:
+                with self.subTest(argv=argv):
+                    buf = io.StringIO()
+                    with mock.patch.object(sys, "stderr", buf):
+                        rc = builder.main(argv)
+                    self.assertEqual(rc, 2)
+                    self.assertIn(expected, buf.getvalue())
+            self.assertEqual(seed.read_text(encoding="utf-8"), "e2e4 e7e5\n")
+
 
 if __name__ == "__main__":
     unittest.main()

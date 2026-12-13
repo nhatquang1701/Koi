@@ -14,6 +14,7 @@ import queue
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from typing import Any
@@ -32,7 +33,39 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _same_path(left: Path, right: Path) -> bool:
+    return os.path.normcase(str(left.resolve())) == os.path.normcase(str(right.resolve()))
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(text)
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def _read_corpus(path: Path) -> list[str]:
+    if not path.exists():
+        raise FileNotFoundError(f"FEN corpus not found: {path}")
+    if not path.is_file():
+        raise ValueError(f"FEN corpus is not a file: {path}")
     data = path.read_bytes()
     try:
         text = data.decode("utf-8-sig")
@@ -534,6 +567,25 @@ def run_benchmark(*, engines: list[tuple[str, list[str]]], corpus_path: Path | s
     if any(not name or not command for name, command in engines):
         raise ValueError("each engine requires a name and command")
 
+    resolved_engines: list[tuple[str, list[str], Path]] = [
+        (name, command, _resolve_executable(command))
+        for name, command in engines
+    ]
+    resolved_output: Path | None = None
+    if output_path is not None:
+        resolved_output = Path(output_path).expanduser().resolve()
+        if resolved_output.exists() and resolved_output.is_dir():
+            raise ValueError(f"output path is a directory: {resolved_output}")
+        if _same_path(resolved_output, corpus_path):
+            raise ValueError(f"output path must not overwrite FEN corpus: {resolved_output}")
+        for name, _, executable in resolved_engines:
+            if _same_path(resolved_output, executable):
+                raise ValueError(f"output path must not overwrite {name} executable: {resolved_output}")
+        for env_map in (engine_envs or {}).values():
+            nnue_path = env_map.get("KOI_NNUE_PATH")
+            if nnue_path and _same_path(resolved_output, Path(nnue_path)):
+                raise ValueError(f"output path must not overwrite NNUE file: {resolved_output}")
+
     report: dict[str, Any] = {
         "schema": SCHEMA,
         "description": "UCI throughput measurement only; NPS is intra-engine and this is not an Elo or strength comparison.",
@@ -553,17 +605,14 @@ def run_benchmark(*, engines: list[tuple[str, list[str]]], corpus_path: Path | s
     }
     # The outer order is deliberate: each engine finishes its 1-thread and
     # 4-thread corpus before the next engine is launched.
-    for name, command in engines:
-        executable = _resolve_executable(command)
+    for name, command, executable in resolved_engines:
         extra_env = (engine_envs or {}).get(name)
         for threads in THREAD_COUNTS:
             report["runs"].append(_run_one(name, command, executable, threads, positions,
                                             hash_mb, depth, movetime_ms, timeout_seconds,
                                             extra_env=extra_env))
-    if output_path is not None:
-        output_path = Path(output_path)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if resolved_output is not None:
+        _write_text_atomic(resolved_output, json.dumps(report, indent=2) + "\n")
     return report
 
 

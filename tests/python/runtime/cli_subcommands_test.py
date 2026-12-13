@@ -1501,6 +1501,8 @@ class CliSubcommandsTest(unittest.TestCase):
             (["--arch"], "missing value for --arch"),
             (["--output="], "missing value for --output"),
             (["--arch=v7", "--output=out.nnue"], "unsupported architecture"),
+            (["--arch", "--help", "--output", "out.nnue"], "unsupported architecture"),
+            (["--bogus", "--help"], "unknown argument"),
             (["--bogus"], "unknown argument"),
         ):
             bad_fixture = subprocess.run(
@@ -1513,6 +1515,18 @@ class CliSubcommandsTest(unittest.TestCase):
             )
             self.assertEqual(bad_fixture.returncode, 2, bad_fixture.stdout)
             self.assertIn(expected_err, bad_fixture.stderr)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dir_out = subprocess.run(
+                [str(nnue_fixture_exe), "--arch", "v4", "--output", tmpdir],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(dir_out.returncode, 2, dir_out.stdout)
+            self.assertIn("is a directory", dir_out.stderr)
 
 
 if __name__ == "__main__":
