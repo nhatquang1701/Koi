@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import sys
 import tempfile
 import unittest
@@ -533,6 +535,34 @@ class GenTrainingDataTest(unittest.TestCase):
             with self.assertRaises(SystemExit) as ctx:
                 gen_training_data.main(["all", "--noise-fraction", "nan"])
             self.assertEqual(ctx.exception.code, 2)
+
+            # Never allow --positions or --output to overwrite --stockfish in place.
+            sf_before = fake_sf.read_bytes()
+            with contextlib.redirect_stderr(io.StringIO()) as err_pos:
+                self.assertEqual(
+                    gen_training_data.main(
+                        ["games", "--stockfish", str(fake_sf), "--positions", str(fake_sf)]
+                    ),
+                    2,
+                )
+            self.assertIn("must not overwrite --stockfish", err_pos.getvalue())
+            with contextlib.redirect_stderr(io.StringIO()) as err_out:
+                self.assertEqual(
+                    gen_training_data.main(
+                        [
+                            "label",
+                            "--stockfish",
+                            str(fake_sf),
+                            "--positions",
+                            str(positions),
+                            "--output",
+                            str(fake_sf),
+                        ]
+                    ),
+                    2,
+                )
+            self.assertIn("must not overwrite --stockfish", err_out.getvalue())
+            self.assertEqual(fake_sf.read_bytes(), sf_before)
 
     def test_stage_guards_reject_directories_same_path_and_invalid_parents(self):
         with tempfile.TemporaryDirectory() as temporary:

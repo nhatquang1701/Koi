@@ -7,9 +7,11 @@ import argparse
 import csv
 import hashlib
 import json
+import os
 import pathlib
 import struct
 import sys
+import tempfile
 from collections.abc import Iterable
 from typing import Any
 
@@ -592,6 +594,37 @@ def _nnue_split_paths(args: argparse.Namespace) -> dict[str, pathlib.Path]:
     return {name: path for name, path in explicit.items() if path is not None}
 
 
+def _same_path(left: pathlib.Path, right: pathlib.Path) -> bool:
+    try:
+        return left.resolve() == right.resolve()
+    except OSError:
+        return os.path.normcase(os.path.abspath(str(left))) == os.path.normcase(
+            os.path.abspath(str(right))
+        )
+
+
+def _atomic_write_bytes(path: pathlib.Path, payload: bytes) -> None:
+    if path.is_dir():
+        raise ValueError(f"output path points to an existing directory: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = pathlib.Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _atomic_write_text(path: pathlib.Path, content: str) -> None:
+    _atomic_write_bytes(path, content.encode("utf-8"))
+
+
 def nnue_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Export a deterministic Koi NNUE network")
     parser.add_argument("--manifest", type=pathlib.Path)
@@ -605,7 +638,25 @@ def nnue_main(argv: list[str]) -> int:
     parser.add_argument("--device", choices=("cpu", "cuda", "mps", "auto"), default="cpu")
     args = parser.parse_args(argv)
     try:
+        output_network = args.output_network
+        metadata_path = args.output_metadata or output_network.with_suffix(
+            output_network.suffix + ".json"
+        )
+        if output_network.is_dir():
+            raise ValueError(f"--output-network points to an existing directory: {output_network}")
+        if metadata_path.is_dir():
+            raise ValueError(f"--output-metadata points to an existing directory: {metadata_path}")
+        if _same_path(output_network, metadata_path):
+            raise ValueError("--output-network and --output-metadata must target distinct files")
         split_paths = _nnue_split_paths(args)
+        input_paths: list[tuple[str, pathlib.Path]] = list(split_paths.items())
+        if args.manifest is not None:
+            input_paths.append(("manifest", args.manifest))
+        for input_name, input_path in input_paths:
+            if _same_path(output_network, input_path):
+                raise ValueError(f"--output-network must not overwrite {input_name} input: {input_path}")
+            if _same_path(metadata_path, input_path):
+                raise ValueError(f"--output-metadata must not overwrite {input_name} input: {input_path}")
         splits = {
             name: parse_rows(path.read_text(encoding="utf-8"))
             for name, path in split_paths.items()
@@ -641,13 +692,6 @@ def nnue_main(argv: list[str]) -> int:
                 device = "cpu"
             payload = synthetic_nnue_payload(args.seed)
             network, payload_hash = nnue_container(payload)
-        output_network = args.output_network
-        output_network.parent.mkdir(parents=True, exist_ok=True)
-        output_network.write_bytes(network)
-        metadata_path = args.output_metadata or output_network.with_suffix(
-            output_network.suffix + ".json"
-        )
-        metadata_path.parent.mkdir(parents=True, exist_ok=True)
         metadata: dict[str, Any] = {
             "schema": "koi-nnue-training-metadata-v1",
             "format_version": format_version,
@@ -669,10 +713,10 @@ def nnue_main(argv: list[str]) -> int:
         }
         if fixed_point:
             metadata["fixed_point"] = fixed_point
-        metadata_path.write_text(
+        _atomic_write_bytes(output_network, network)
+        _atomic_write_text(
+            metadata_path,
             json.dumps(metadata, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-            newline="\n",
         )
     except (OSError, ValueError, json.JSONDecodeError, RuntimeError) as error:
         print(f"tune_eval.py nnue: {error}", file=sys.stderr)

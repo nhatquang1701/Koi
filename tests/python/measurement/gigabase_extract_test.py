@@ -176,6 +176,12 @@ class GigaBaseExtractUnitTests(unittest.TestCase):
             with self.assertRaisesRegex(ge.GigaBaseError, "under artifacts"):
                 ge._require_output_directory(REPO_ROOT / "docs" / "unsafe-output")
 
+            # Existing regular file as output directory must be rejected upfront.
+            file_blocker = root / "output-is-a-file"
+            file_blocker.write_text("occupied", encoding="utf-8")
+            with self.assertRaisesRegex(ge.GigaBaseError, "existing regular file"):
+                ge._require_output_directory(file_blocker)
+
             # Valid DB with missing explicit table/column fails cleanly.
             db_path = root / "ok.sqlite"
             _create_games_db(db_path, [(1, "1. e4 e5 1-0", "1-0")])

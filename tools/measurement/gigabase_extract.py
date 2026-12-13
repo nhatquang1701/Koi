@@ -14,6 +14,7 @@ import random
 import re
 import sqlite3
 import sys
+import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -59,7 +60,26 @@ def _require_output_directory(path: Path) -> Path:
         raise GigaBaseError(
             f"generated reports inside the repository must be under artifacts: '{resolved}'"
         )
+    if resolved.exists() and not resolved.is_dir():
+        raise GigaBaseError(f"output directory points to an existing regular file: '{resolved}'")
     return resolved
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    if path.is_dir():
+        raise GigaBaseError(f"manifest output path is an existing directory: '{path}'")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def sha256_file(path: Path) -> str:
@@ -773,12 +793,12 @@ def write_manifests(sample: Mapping[str, Any], output_directory: Path) -> dict[s
     try:
         for split, manifest in manifests.items():
             path = output / f"{split}.json"
-            path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            _atomic_write_text(path, json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
             paths[split] = path
         summary_path = output / "summary.json"
-        summary_path.write_text(
+        _atomic_write_text(
+            summary_path,
             json.dumps(_summary_for_sample(sample, manifests), indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
         )
         paths["summary"] = summary_path
     except OSError as error:

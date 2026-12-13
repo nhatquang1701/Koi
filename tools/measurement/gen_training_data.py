@@ -591,6 +591,12 @@ def main(argv: list[str]) -> int:
     if not args.stockfish.is_file():
         print(f"Stockfish binary not found: {args.stockfish}", file=sys.stderr)
         return 2
+    if args.stage in ("games", "all") and _same_path(Path(args.positions), Path(args.stockfish)):
+        print(f"Positions output must not overwrite --stockfish: {args.positions}", file=sys.stderr)
+        return 2
+    if args.stage in ("label", "all") and _same_path(Path(args.output), Path(args.stockfish)):
+        print(f"Labels output must not overwrite --stockfish: {args.output}", file=sys.stderr)
+        return 2
     if args.stage in ("label", "all") and _same_path(Path(args.positions), Path(args.output)):
         print(f"Positions and output paths must differ: {args.output}", file=sys.stderr)
         return 2

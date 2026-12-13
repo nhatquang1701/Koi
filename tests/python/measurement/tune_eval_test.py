@@ -342,6 +342,40 @@ class TuneEvalTests(unittest.TestCase):
             self.assertEqual(rc, 0, stderr_buf.getvalue())
             self.assertTrue(out_net.is_file())
 
+            # Output directory and aliasing guards protect inputs and avoid colliding outputs.
+            subdir = root / "subdir"
+            subdir.mkdir()
+            corpus_before = corpus.read_text(encoding="utf-8")
+            for bad_args, expected_err in (
+                (
+                    ["--train", str(corpus), "--validation", str(corpus), "--holdout", str(corpus),
+                     "--output-network", str(subdir)],
+                    "existing directory",
+                ),
+                (
+                    ["--train", str(corpus), "--validation", str(corpus), "--holdout", str(corpus),
+                     "--output-network", str(root / "same.nnue"), "--output-metadata", str(root / "same.nnue")],
+                    "distinct files",
+                ),
+                (
+                    ["--train", str(corpus), "--validation", str(corpus), "--holdout", str(corpus),
+                     "--output-network", str(corpus)],
+                    "must not overwrite",
+                ),
+                (
+                    ["--train", str(corpus), "--validation", str(corpus), "--holdout", str(corpus),
+                     "--output-network", str(root / "ok.nnue"), "--output-metadata", str(corpus)],
+                    "must not overwrite",
+                ),
+            ):
+                with self.subTest(expected_err=expected_err):
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err):
+                        rc_bad = tune_eval.nnue_main(bad_args)
+                    self.assertEqual(rc_bad, 2)
+                    self.assertIn(expected_err, err.getvalue())
+            self.assertEqual(corpus.read_text(encoding="utf-8"), corpus_before)
+
 
 if __name__ == "__main__":
     unittest.main()
