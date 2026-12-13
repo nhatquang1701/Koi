@@ -196,6 +196,7 @@ def main(argv: list[str] | None = None) -> int:
         destination.write_text(
             rewrite_links(markdown, path, staged_path, source_to_output, repository_paths),
             encoding="utf-8",
+            newline="\n",
         )
 
     asset_paths = tracked_asset_paths()

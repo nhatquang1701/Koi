@@ -675,7 +675,7 @@ def _evaluate_missing(
     cache_handle = None
     if cache_path is not None:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
-        cache_handle = cache_path.open("a", encoding="utf-8")
+        cache_handle = cache_path.open("a", encoding="utf-8", newline="\n")
     try:
         completed = 0
         worker_jobs = [(engine_path, chunk, nodes_limit, depth_limit, hash_mb) for chunk in chunks]

@@ -213,6 +213,14 @@ def measure_val_mae(raw_path: Path, validation: Path, hidden: int, limit: int = 
     return float(np.abs(predictions - scores).mean())
 
 
+def _windows_creationflags() -> dict[str, int]:
+    if sys.platform == "win32":
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if flags:
+            return {"creationflags": flags}
+    return {}
+
+
 def _stream(command: list[str], env: dict[str, str]) -> int:
     with subprocess.Popen(
         command,
@@ -223,6 +231,7 @@ def _stream(command: list[str], env: dict[str, str]) -> int:
         errors="replace",
         env=env,
         bufsize=1,
+        **_windows_creationflags(),
     ) as process:
         assert process.stdout is not None
         for line in process.stdout:
@@ -260,6 +269,7 @@ def _stream_bullet_training(
         errors="replace",
         env=env,
         bufsize=1,
+        **_windows_creationflags(),
     ) as process:
         assert process.stdout is not None
         for line in process.stdout:

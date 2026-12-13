@@ -137,6 +137,7 @@ def _write_json(path: Path, report: dict[str, Any]) -> None:
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
+            newline="\n",
             dir=output_path.parent,
             prefix=f".{output_path.name}.",
             suffix=".tmp",

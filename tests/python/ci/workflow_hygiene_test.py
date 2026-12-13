@@ -321,6 +321,35 @@ class WorkflowAndDocsHygieneTests(unittest.TestCase):
                                 kw,
                                 f"{rel}:{node.lineno}: {node.func.attr}() must specify encoding=",
                             )
+                            if rel.startswith("tools/") and node.func.attr == "write_text":
+                                self.assertIn(
+                                    "newline",
+                                    kw,
+                                    f"{rel}:{node.lineno}: tools write_text() must specify newline='\\n' for cross-platform LF",
+                                )
+                        elif (
+                            rel.startswith("tools/")
+                            and isinstance(node.func, ast.Attribute)
+                            and node.func.attr == "NamedTemporaryFile"
+                        ):
+                            mode_node = kw.get("mode")
+                            mode = (
+                                mode_node.value
+                                if isinstance(mode_node, ast.Constant)
+                                and isinstance(mode_node.value, str)
+                                else "w+b"
+                            )
+                            if "b" not in mode:
+                                self.assertIn(
+                                    "encoding",
+                                    kw,
+                                    f"{rel}:{node.lineno}: text-mode NamedTemporaryFile() must specify encoding=",
+                                )
+                                self.assertIn(
+                                    "newline",
+                                    kw,
+                                    f"{rel}:{node.lineno}: text-mode NamedTemporaryFile() must specify newline='\\n' for cross-platform LF",
+                                )
                         elif (isinstance(node.func, ast.Name) and node.func.id == "open") or (
                             isinstance(node.func, ast.Attribute) and node.func.attr == "open"
                         ):
@@ -342,6 +371,12 @@ class WorkflowAndDocsHygieneTests(unittest.TestCase):
                                     kw,
                                     f"{rel}:{node.lineno}: text-mode open() must specify encoding=",
                                 )
+                                if rel.startswith("tools/") and any(c in mode for c in ("w", "a", "x")):
+                                    self.assertIn(
+                                        "newline",
+                                        kw,
+                                        f"{rel}:{node.lineno}: text-mode writer open({mode!r}) must specify newline='\\n' for cross-platform LF",
+                                    )
 
     def test_release_workflows_enforce_warnings_as_errors_and_sha256_validation(self) -> None:
         for name in ("release.yml", "release-candidate-games.yml"):

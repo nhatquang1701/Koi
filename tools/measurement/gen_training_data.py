@@ -345,7 +345,7 @@ def run_games_stage(args: argparse.Namespace) -> int:
     noise_target = int(args.games * args.noise_fraction)
     engine_target = args.games - noise_target
     try:
-        positions_handle = path.open("a", encoding="utf-8")
+        positions_handle = path.open("a", encoding="utf-8", newline="\n")
     except OSError as exc:
         print(f"gen_training_data: cannot open positions file {path}: {exc}", file=sys.stderr)
         return 2
@@ -479,7 +479,7 @@ def run_label_stage(args: argparse.Namespace) -> int:
     label_target = min(target, pending)
 
     try:
-        output_handle = output_path.open("a", encoding="utf-8", buffering=1)
+        output_handle = output_path.open("a", encoding="utf-8", newline="\n", buffering=1)
     except OSError as exc:
         print(f"gen_training_data: cannot open output file {output_path}: {exc}", file=sys.stderr)
         return 2
