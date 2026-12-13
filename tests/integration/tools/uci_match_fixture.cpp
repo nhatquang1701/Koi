@@ -73,7 +73,12 @@ int main(int argument_count, char* arguments[]) {
     std::size_t new_game_count = 0;
 
     std::string line;
+    bool first_line = true;
     while (std::getline(std::cin, line)) {
+        if (first_line && line.starts_with("\xEF\xBB\xBF")) {
+            line.erase(0, 3);
+        }
+        first_line = false;
         if (!line.empty() && line.back() == '\r') {
             line.pop_back();
         }

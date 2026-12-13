@@ -784,7 +784,15 @@ function(koi_configure_shipping_metadata target file_description output_filename
     endif()
 endfunction()
 
-foreach(koi_cli_tool IN ITEMS koi_perft koi_bench koi_replay koi_eval_features koi_nnue_fixture)
+foreach(koi_cli_tool IN ITEMS
+    koi_perft
+    koi_bench
+    koi_replay
+    koi_eval_features
+    koi_nnue_fixture
+    koi_replay_tests
+    koi_nnue_fixture_tests
+    uci_match_fixture)
     koi_configure_windows_manifest(${koi_cli_tool})
 endforeach()
 
