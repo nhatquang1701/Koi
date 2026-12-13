@@ -75,6 +75,24 @@ constexpr int stat_bonus(const int depth) noexcept {
     return std::min(140 * d - 80, 1'600);
 }
 
+static_assert([]() constexpr -> bool {
+    std::int16_t score = 0;
+    update_gravity_entry(score, 1000, kHistoryTableMaximum);
+    const bool grew = score == 1000;
+    std::int16_t saturated = static_cast<std::int16_t>(kHistoryTableMaximum);
+    update_gravity_entry(saturated, 2000, kHistoryTableMaximum);
+    std::int16_t negative = static_cast<std::int16_t>(-kHistoryTableMaximum);
+    update_gravity_entry(negative, -2000, kHistoryTableMaximum);
+    return grew &&
+        saturated == kHistoryTableMaximum &&
+        negative == -kHistoryTableMaximum &&
+        clamp_history(50'000, kHistoryTableMaximum) == kHistoryTableMaximum &&
+        clamp_history(-50'000, kHistoryTableMaximum) == -kHistoryTableMaximum &&
+        stat_bonus(0) == 60 &&
+        stat_bonus(1) == 60 &&
+        stat_bonus(64) == 1'600;
+}());
+
 } // namespace
 
 SearchOrderingTables::SearchOrderingTables()

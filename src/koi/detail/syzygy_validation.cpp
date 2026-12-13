@@ -353,18 +353,22 @@ constexpr bool ascii_equals_ignore_case(std::string_view a, std::string_view b) 
     return a.size() == b.size() && ascii_compare_ignore_case(a, b) == 0;
 }
 
-constexpr bool standard_syzygy_files_sorted() noexcept {
-    for (std::size_t i = 1; i < kStandardSyzygyFiles.size(); ++i) {
-        if (ascii_compare_ignore_case(kStandardSyzygyFiles[i - 1].name,
-                                      kStandardSyzygyFiles[i].name) >= 0) {
+constexpr bool standard_syzygy_files_valid() noexcept {
+    for (std::size_t i = 0; i < kStandardSyzygyFiles.size(); ++i) {
+        const auto& entry = kStandardSyzygyFiles[i];
+        const bool valid_ext = entry.name.ends_with(".rtbw") || entry.name.ends_with(".rtbz");
+        if (!valid_ext || entry.size < 80U || (entry.size % 64U) != 16U) {
+            return false;
+        }
+        if (i > 0 && ascii_compare_ignore_case(kStandardSyzygyFiles[i - 1].name, entry.name) >= 0) {
             return false;
         }
     }
     return true;
 }
 
-static_assert(standard_syzygy_files_sorted(),
-              "kStandardSyzygyFiles must stay strictly sorted case-insensitively");
+static_assert(standard_syzygy_files_valid(),
+              "kStandardSyzygyFiles must stay strictly sorted with canonical 16-mod-64 sizes");
 
 std::optional<std::string> ascii_path_text(const std::filesystem::path& path) {
     const auto& native = path.native();

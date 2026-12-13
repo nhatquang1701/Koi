@@ -146,6 +146,19 @@ constexpr std::uint32_t book_move_tie_break_key(Move move) noexcept {
     return (square_key(move.from()) * 64U + square_key(move.to())) * 5U + promotion_key;
 }
 
+static_assert([]() constexpr -> bool {
+    const std::array<unsigned char, 8> bytes{0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF};
+    const Move a2a3(Square::from_index(8), Square::from_index(16));
+    const Move b2b3(Square::from_index(9), Square::from_index(17));
+    const Move promo_b(Square::from_index(48), Square::from_index(56), Promotion::bishop);
+    const Move promo_q(Square::from_index(48), Square::from_index(56), Promotion::queen);
+    return read_big_endian<std::uint16_t>(bytes, 0) == 0x0123U &&
+        read_big_endian<std::uint32_t>(bytes, 2) == 0x456789ABU &&
+        read_big_endian<std::uint64_t>(bytes, 0) == 0x0123456789ABCDEFULL &&
+        book_move_tie_break_key(a2a3) < book_move_tie_break_key(b2b3) &&
+        book_move_tie_break_key(promo_b) < book_move_tie_break_key(promo_q);
+}());
+
 constexpr int kBookSafetyLossThreshold = 250;
 constexpr std::size_t kBookSafetyNodeBudget = 512;
 // Each 16-byte record can expand into an unordered_map node and vector capacity.

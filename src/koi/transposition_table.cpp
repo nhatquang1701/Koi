@@ -5,6 +5,8 @@
 #include <atomic>
 #include <bit>
 #include <cassert>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <mutex>
 #include <new>
@@ -169,6 +171,24 @@ constexpr std::uint16_t kPackedNoMove = 0xFFFFU;
         (static_cast<std::uint64_t>(pv ? 1U : 0U) << 59U) |
         tag4_bits;
 }
+
+static_assert([]() constexpr -> bool {
+    const std::uint64_t key_hash = mix_key_for_tag(0x123456789ABCDEF0ULL);
+    const std::uint64_t w0_pos = pack_word0(12345, key_tag43_bits(key_hash));
+    const std::uint64_t w0_neg = pack_word0(-98765, key_tag43_bits(key_hash));
+    const std::uint64_t w0_clamped = pack_word0(kMaxPackedScore + 500, key_tag43_bits(key_hash));
+    const Move promo(Square::from_index(48), Square::from_index(56), Promotion::queen);
+    const std::uint64_t w1 = pack_word1(-321, 14, 7, 3, promo, TranspositionBound::exact, true,
+                                        key_tag4_bits(key_hash));
+    const std::uint64_t stored_w0 = w0_neg ^ xor_mask(w1);
+    const std::uint64_t recovered_w0 = stored_w0 ^ xor_mask(w1);
+    return unpack_score(w0_pos) == 12345 &&
+        unpack_score(recovered_w0) == -98765 &&
+        unpack_score(w0_clamped) == kMaxPackedScore &&
+        unpack_move(pack_move(Move::no_move())).is_no_move() &&
+        unpack_move(pack_move(promo)) == promo &&
+        slot_tag47_value(recovered_w0, w1) == key_tag47_value(key_hash);
+}());
 
 void write_slot(AtomicSlot& slot, const std::uint64_t w0_plain,
                 const std::uint64_t w1) noexcept {

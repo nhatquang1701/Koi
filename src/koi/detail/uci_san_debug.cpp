@@ -107,7 +107,7 @@ struct ParsedSanMove {
     bool is_capture = false;
 };
 
-[[nodiscard]] Promotion parse_san_promotion_char(const char raw) noexcept {
+[[nodiscard]] constexpr Promotion parse_san_promotion_char(const char raw) noexcept {
     switch (ascii_lower(raw)) {
     case 'q': return Promotion::queen;
     case 'r': return Promotion::rook;
@@ -117,7 +117,7 @@ struct ParsedSanMove {
     }
 }
 
-[[nodiscard]] std::optional<PieceType> parse_san_piece_letter(const char letter) noexcept {
+[[nodiscard]] constexpr std::optional<PieceType> parse_san_piece_letter(const char letter) noexcept {
     switch (letter) {
     case 'K': return PieceType::king;
     case 'Q': return PieceType::queen;
@@ -141,7 +141,8 @@ struct ParsedSanMove {
     return std::nullopt;
 }
 
-[[nodiscard]] std::optional<ParsedSanMove> parse_san_move_fields(std::string_view token) noexcept {
+[[nodiscard]] constexpr std::optional<ParsedSanMove> parse_san_move_fields(
+    std::string_view token) noexcept {
     ParsedSanMove parsed;
     if (token.size() >= 3) {
         const Promotion candidate_promo = parse_san_promotion_char(token.back());
@@ -214,6 +215,22 @@ struct ParsedSanMove {
     }
     return parsed;
 }
+
+static_assert([]() constexpr -> bool {
+    const auto pawn = parse_san_move_fields("e4");
+    const auto disambig = parse_san_move_fields("Nbd2");
+    const auto promo = parse_san_move_fields("exd8=Q");
+    const auto bare_promo = parse_san_move_fields("a1n");
+    const auto bad_piece_promo = parse_san_move_fields("Ne8=Q");
+    const auto bad_capture = parse_san_move_fields("xe4");
+    const auto bad_square = parse_san_move_fields("z9");
+    return pawn.has_value() && pawn->piece_type == PieceType::pawn && pawn->dest.index() == 28 &&
+        disambig.has_value() && disambig->piece_type == PieceType::knight && disambig->from_file == 'b' &&
+        promo.has_value() && promo->is_capture && promo->from_file == 'e' &&
+        promo->promotion == Promotion::queen &&
+        bare_promo.has_value() && bare_promo->promotion == Promotion::knight &&
+        !bad_piece_promo.has_value() && !bad_capture.has_value() && !bad_square.has_value();
+}());
 
 std::string format_san_movetext(GameState& state, const std::span<const Move> moves) {
     state.detach_mirror();
