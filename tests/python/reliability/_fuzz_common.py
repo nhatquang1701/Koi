@@ -5,8 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 import multiprocessing as mp
+import os
 import re
+import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Callable
@@ -17,6 +20,50 @@ from unittest_progress import format_progress_eta  # noqa: E402
 BESTMOVE_RE = re.compile(
     r"bestmove ([a-h][1-8][a-h][1-8][nbrq]?|0000)( ponder [a-h][1-8][a-h][1-8][nbrq]?)?"
 )
+
+
+def windows_creationflags() -> dict[str, int]:
+    if sys.platform != "win32":
+        return {}
+    flag = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return {"creationflags": flag} if flag else {}
+
+
+def _same_path(first: Path, second: Path) -> bool:
+    try:
+        resolved_first = first.resolve(strict=False)
+        resolved_second = second.resolve(strict=False)
+    except OSError:
+        resolved_first = first
+        resolved_second = second
+    return os.path.normcase(os.path.abspath(str(resolved_first))) == os.path.normcase(
+        os.path.abspath(str(resolved_second))
+    )
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(text)
+            handle.flush()
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def load_fixture_lines(path: Path) -> list[str]:
@@ -118,6 +165,9 @@ def run_fuzz_suite(
     if out_path.exists() and not out_path.is_file():
         print(f"fuzz suite: --out path is not a regular file: {out_path}", file=sys.stderr)
         return 2
+    if _same_path(engine_path, out_path):
+        print(f"fuzz suite: --out must not overwrite --engine: {out_path}", file=sys.stderr)
+        return 2
     try:
         out_path.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -160,9 +210,9 @@ def run_fuzz_suite(
     summary["results_file"] = str(out_path)
 
     try:
-        out_path.write_text(
+        _write_text_atomic(
+            out_path,
             json.dumps({"summary": summary, "results": results}, indent=2) + "\n",
-            encoding="utf-8",
         )
     except OSError as exc:
         print(f"fuzz suite: cannot write output report {out_path}: {exc}", file=sys.stderr)

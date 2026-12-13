@@ -27,6 +27,7 @@ from _fuzz_common import (  # noqa: E402
     check_uci_stdout,
     load_fixture_lines,
     run_fuzz_suite,
+    windows_creationflags,
 )
 
 PIECES = "pnbrqkPNBRQK"
@@ -148,6 +149,7 @@ def run_case(config: dict) -> dict:
             env=os.environ.copy(),
             timeout=15,
             check=False,
+            **windows_creationflags(),
         )
         result["exit"] = proc.returncode
         if proc.returncode != 0:

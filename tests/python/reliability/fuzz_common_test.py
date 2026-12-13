@@ -300,6 +300,16 @@ class FuzzCommonTests(unittest.TestCase):
                 (["--engine", str(root / "missing.exe"), "--cases", "1", "--out", str(out_path)], "engine executable"),
                 (["--engine", str(existing_dir), "--cases", "1", "--out", str(out_path)], "engine executable"),
                 (["--engine", str(engine_path), "--cases", "1", "--out", str(existing_dir)], "not a regular file"),
+                (["--engine", str(engine_path), "--cases", "1", "--out", str(engine_path)], "must not overwrite --engine"),
+                (
+                    ["--engine", str(engine_path), "--cases", "1", "--out", str(root / "KOI.EXE")],
+                    "must not overwrite --engine",
+                )
+                if sys.platform == "win32"
+                else (
+                    ["--engine", str(engine_path), "--cases", "1", "--out", str(root / "." / "koi.exe")],
+                    "must not overwrite --engine",
+                ),
                 (["--engine", str(engine_path), "--cases", "1", "--out", str(blocker / "report.json")], "cannot create output directory"),
             ):
                 with self.subTest(argv=argv):
@@ -314,6 +324,29 @@ class FuzzCommonTests(unittest.TestCase):
                         )
                     self.assertEqual(rc, 2)
                     self.assertIn(expected_err, err.getvalue())
+
+    def test_windows_creationflags_and_atomic_report_write_cleanup(self) -> None:
+        with mock.patch.object(fc.sys, "platform", "linux"):
+            self.assertEqual(fc.windows_creationflags(), {})
+        with mock.patch.object(fc.sys, "platform", "win32"), mock.patch.object(
+            fc.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True
+        ):
+            self.assertEqual(fc.windows_creationflags(), {"creationflags": 0x08000000})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "report.json"
+            target.write_text('{"old": true}\n', encoding="utf-8")
+
+            with mock.patch.object(fc.os, "replace", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    fc._write_text_atomic(target, '{"new": true}\n')
+            self.assertEqual(target.read_text(encoding="utf-8"), '{"old": true}\n')
+            self.assertEqual(list(root.iterdir()), [target])
+
+            fc._write_text_atomic(target, '{"new": true}\n')
+            self.assertEqual(target.read_text(encoding="utf-8"), '{"new": true}\n')
+            self.assertEqual(list(root.iterdir()), [target])
 
 
 if __name__ == "__main__":

@@ -28,6 +28,7 @@ from _fuzz_common import (  # noqa: E402
     check_stderr,
     check_uci_stdout,
     run_fuzz_suite,
+    windows_creationflags,
 )
 
 FRAGMENTS = [
@@ -246,6 +247,7 @@ def run_case(config: dict) -> dict:
                 cwd=str(work_dir),
                 timeout=20,
                 check=False,
+                **windows_creationflags(),
             )
         result["exit"] = proc.returncode
         if proc.returncode != 0:

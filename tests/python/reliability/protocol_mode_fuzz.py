@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _fuzz_common import run_fuzz_suite  # noqa: E402
+from _fuzz_common import run_fuzz_suite, windows_creationflags  # noqa: E402
 
 PROTOCOLS = ["uci", "UCI", "xboard", "XBOARD"]
 
@@ -141,7 +141,15 @@ def _is_valid_xboard_line(line: str) -> bool:
 
 
 def _check_version_cli_case(engine: str, env: dict[str, str], result: dict) -> None:
-    proc = subprocess.run([engine, "--version"], input=b"", capture_output=True, env=env, timeout=15, check=False)
+    proc = subprocess.run(
+        [engine, "--version"],
+        input=b"",
+        capture_output=True,
+        env=env,
+        timeout=15,
+        check=False,
+        **windows_creationflags(),
+    )
     result["exit"] = proc.returncode
     stdout = proc.stdout.decode("utf-8", errors="replace").strip()
     stderr = proc.stderr.decode("utf-8", errors="replace")
@@ -154,7 +162,15 @@ def _check_version_cli_case(engine: str, env: dict[str, str], result: dict) -> N
 
 
 def _check_engine_json_cli_case(engine: str, env: dict[str, str], result: dict) -> None:
-    proc = subprocess.run([engine, "--engine-json"], input=b"", capture_output=True, env=env, timeout=15, check=False)
+    proc = subprocess.run(
+        [engine, "--engine-json"],
+        input=b"",
+        capture_output=True,
+        env=env,
+        timeout=15,
+        check=False,
+        **windows_creationflags(),
+    )
     result["exit"] = proc.returncode
     stdout = proc.stdout.decode("utf-8", errors="replace")
     stderr = proc.stderr.decode("utf-8", errors="replace")
@@ -188,6 +204,7 @@ def _check_unavailable_stderr_case(engine: str, env: dict[str, str], result: dic
             env=env,
             timeout=25,
             check=False,
+            **windows_creationflags(),
         )
     else:
         proc = subprocess.run(
@@ -221,7 +238,15 @@ def _check_cli_error_case(engine: str, case: int, env: dict[str, str], result: d
         9: ([engine, "d", "not-a-fen"], 2, "invalid FEN"),
     }
     argv, expected_rc, expected_err = cli_cases[case]
-    proc = subprocess.run(argv, input=b"", capture_output=True, env=env, timeout=15, check=False)
+    proc = subprocess.run(
+        argv,
+        input=b"",
+        capture_output=True,
+        env=env,
+        timeout=15,
+        check=False,
+        **windows_creationflags(),
+    )
     result["exit"] = proc.returncode
     stdout = proc.stdout.decode("utf-8", errors="replace")
     stderr = proc.stderr.decode("utf-8", errors="replace")
@@ -239,7 +264,15 @@ def _check_cli_readonly_subcommand_case(engine: str, case: int, env: dict[str, s
         11: ([engine, "compiler"], "Koi "),
     }
     argv, expected_out = subcommands[case]
-    proc = subprocess.run(argv, input=b"", capture_output=True, env=env, timeout=15, check=False)
+    proc = subprocess.run(
+        argv,
+        input=b"",
+        capture_output=True,
+        env=env,
+        timeout=15,
+        check=False,
+        **windows_creationflags(),
+    )
     result["exit"] = proc.returncode
     stdout = proc.stdout.decode("utf-8", errors="replace")
     stderr = proc.stderr.decode("utf-8", errors="replace")
@@ -381,7 +414,15 @@ def run_case(config: dict) -> dict:
         "bad_stdout": [],
     }
     try:
-        proc = subprocess.run(argv, input=payload, capture_output=True, env=env, timeout=25, check=False)
+        proc = subprocess.run(
+            argv,
+            input=payload,
+            capture_output=True,
+            env=env,
+            timeout=25,
+            check=False,
+            **windows_creationflags(),
+        )
         _validate_fuzz_process_output(proc, end_mode, pure_xboard, result)
     except subprocess.TimeoutExpired:
         result["timeout"] = True
