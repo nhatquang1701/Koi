@@ -510,8 +510,7 @@ std::optional<std::string> move_to_san(const GameState& state, const Move move) 
                 bool any_other = false;
                 bool same_file = false;
                 bool same_rank = false;
-                for (std::size_t index = 0; index < legal_count; ++index) {
-                    const Move other = legal[index];
+                for (const Move other : std::span{legal}.first(legal_count)) {
                     if (other.to() != move.to() || other.from() == move.from()) {
                         continue;
                     }

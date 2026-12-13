@@ -13,7 +13,9 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -29,12 +31,12 @@ std::string format_legal_moves_impl(const GameState& position, const bool san) {
         std::min(position.legal_moves_into(raw_moves), raw_moves.size());
     std::vector<std::string> moves;
     moves.reserve(move_count);
-    for (std::size_t index = 0; index < move_count; ++index) {
+    for (const Move move : std::span{raw_moves}.first(move_count)) {
         if (san) {
-            const std::optional<std::string> text = move_to_san(position, raw_moves[index]);
-            moves.push_back(text.has_value() ? *text : raw_moves[index].uci());
+            const std::optional<std::string> text = move_to_san(position, move);
+            moves.push_back(text.has_value() ? *text : move.uci());
         } else {
-            moves.push_back(raw_moves[index].uci());
+            moves.push_back(move.uci());
         }
     }
     std::ranges::sort(moves);
@@ -197,6 +199,25 @@ void append_classical_eval_trace(std::string& buffer,
     } else if (tr.opposite_bishop_draw) {
         buffer += "Note           : opposite-colored bishops damping applied (1/4)\n";
     }
+}
+
+[[nodiscard]] std::uint64_t compute_nps(const std::uint64_t total_nodes,
+                                        const std::int64_t safe_elapsed_ms) noexcept {
+    const auto denom = static_cast<std::uint64_t>(safe_elapsed_ms);
+    const std::uint64_t q = total_nodes / denom;
+    const std::uint64_t r = total_nodes % denom;
+    if (q > std::numeric_limits<std::uint64_t>::max() / 1000ULL) {
+        return std::numeric_limits<std::uint64_t>::max();
+    }
+    const std::uint64_t hi = q * 1000ULL;
+    const std::uint64_t lo =
+        r <= std::numeric_limits<std::uint64_t>::max() / 1000ULL
+            ? (r * 1000ULL) / denom
+            : static_cast<std::uint64_t>((static_cast<double>(r) * 1000.0) /
+                                         static_cast<double>(denom));
+    return hi > std::numeric_limits<std::uint64_t>::max() - lo
+        ? std::numeric_limits<std::uint64_t>::max()
+        : hi + lo;
 }
 
 } // namespace
@@ -677,8 +698,7 @@ std::vector<std::string> format_perft_divide_lines(
     const std::vector<std::pair<Move, std::uint64_t>>& counts,
     const std::uint64_t total_nodes, const std::int64_t elapsed_ms) {
     const auto safe_elapsed_ms = std::max<std::int64_t>(1, elapsed_ms);
-    const std::uint64_t nps =
-        (total_nodes * 1000ULL) / static_cast<std::uint64_t>(safe_elapsed_ms);
+    const std::uint64_t nps = compute_nps(total_nodes, safe_elapsed_ms);
     std::vector<std::string> lines;
     lines.reserve(counts.size() + 2);
     for (const auto& [move, nodes] : counts) {
@@ -693,8 +713,7 @@ std::vector<std::string> format_perft_divide_lines(
 std::string format_bench_summary(const std::uint64_t total_nodes,
                                  const std::int64_t elapsed_ms) {
     const auto safe_elapsed_ms = std::max<std::int64_t>(1, elapsed_ms);
-    const std::uint64_t nps =
-        (total_nodes * 1000ULL) / static_cast<std::uint64_t>(safe_elapsed_ms);
+    const std::uint64_t nps = compute_nps(total_nodes, safe_elapsed_ms);
     return "\n===========================\nTotal time (ms) : " +
            std::to_string(safe_elapsed_ms) + "\nNodes searched  : " +
            std::to_string(total_nodes) + "\nNodes/second    : " +
@@ -705,8 +724,7 @@ std::string format_speedtest_summary(const std::size_t threads, const std::size_
                                      const std::uint64_t total_nodes,
                                      const std::int64_t elapsed_ms) {
     const auto safe_elapsed_ms = std::max<std::int64_t>(1, elapsed_ms);
-    const std::uint64_t nps =
-        (total_nodes * 1000ULL) / static_cast<std::uint64_t>(safe_elapsed_ms);
+    const std::uint64_t nps = compute_nps(total_nodes, safe_elapsed_ms);
     return "\n===========================\nThreads         : " + std::to_string(threads) +
            "\nHash (MB)       : " + std::to_string(hash_mb) +
            "\nTotal time (ms) : " + std::to_string(safe_elapsed_ms) +
@@ -729,18 +747,13 @@ std::string format_epd(const GameState& position) {
     const std::string fen = position.fen();
     std::array<std::string_view, 6> fields{};
     std::size_t count = 0;
-    std::size_t cursor = 0;
-    while (cursor < fen.size() && count < fields.size()) {
-        while (cursor < fen.size() && is_ascii_space(fen[cursor])) {
-            ++cursor;
+    std::string_view cursor = fen;
+    while (count < fields.size()) {
+        const std::optional<std::string_view> token = next_ascii_token(cursor);
+        if (!token.has_value()) {
+            break;
         }
-        const std::size_t start = cursor;
-        while (cursor < fen.size() && !is_ascii_space(fen[cursor])) {
-            ++cursor;
-        }
-        if (start < cursor) {
-            fields[count++] = std::string_view(fen).substr(start, cursor - start);
-        }
+        fields[count++] = *token;
     }
     if (count < fields.size()) {
         return fen + '\n';
@@ -757,6 +770,25 @@ std::string format_epd(const GameState& position) {
     epd.append(fields[5]);
     epd += ";\n";
     return epd;
+}
+
+[[nodiscard]] std::uint64_t compute_nps(const std::uint64_t total_nodes,
+                                        const std::int64_t safe_elapsed_ms) noexcept {
+    const auto denom = static_cast<std::uint64_t>(safe_elapsed_ms);
+    const std::uint64_t q = total_nodes / denom;
+    const std::uint64_t r = total_nodes % denom;
+    if (q > std::numeric_limits<std::uint64_t>::max() / 1000ULL) {
+        return std::numeric_limits<std::uint64_t>::max();
+    }
+    const std::uint64_t hi = q * 1000ULL;
+    const std::uint64_t lo =
+        r <= std::numeric_limits<std::uint64_t>::max() / 1000ULL
+            ? (r * 1000ULL) / denom
+            : static_cast<std::uint64_t>((static_cast<double>(r) * 1000.0) /
+                                         static_cast<double>(denom));
+    return hi > std::numeric_limits<std::uint64_t>::max() - lo
+        ? std::numeric_limits<std::uint64_t>::max()
+        : hi + lo;
 }
 
 } // namespace koi::detail

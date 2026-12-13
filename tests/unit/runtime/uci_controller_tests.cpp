@@ -4163,6 +4163,10 @@ void test_uci_support_helpers_direct() {
                 speed_clamped.find("Total time (ms) : 1\nNodes searched  : 40\nNodes/second    : 40000\n") !=
                     std::string::npos,
             "format_bench_summary or format_speedtest_summary mismatch");
+    const std::string bench_large = format_bench_summary(20'000'000'000'000'000ULL, 2000);
+    require(bench_large.find("Nodes/second    : 10000000000000000\n") != std::string::npos,
+            "format_bench_summary must compute NPS without uint64_t overflow; got:\n" +
+                bench_large);
 
     require(format_see_result("e4d5", 100) == "SEE e4d5 : +100 cp\n" &&
                 format_see_result("e2e4", 0) == "SEE e2e4 : +0 cp\n" &&
