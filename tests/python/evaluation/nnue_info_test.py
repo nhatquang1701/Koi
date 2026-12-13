@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
+import io
+import json
 import pathlib
 import struct
 import sys
@@ -14,7 +17,6 @@ ROOT = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "tests" / "support"))
 import unittest_progress  # noqa: E402,F401
 INFO_PATH = ROOT / "tools" / "measurement" / "nnue_info.py"
-TRAINER_PATH = ROOT / "tools" / "measurement" / "train_nnue_koi.py"
 HEADER = struct.Struct("<8sIIIIIBBBBHHQ")
 
 
@@ -42,9 +44,9 @@ def _build_container(version: int, dims: tuple[int, int, int, int], meta: bytes,
 
 
 class NnueInfoTest(unittest.TestCase):
-    def setUp(self):
-        self.info = _load(INFO_PATH, "nnue_info")
-        self.trainer = _load(TRAINER_PATH, "train_nnue_koi_info")
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.info = _load(INFO_PATH, "nnue_info")
 
     def test_rejects_non_container_bytes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -312,8 +314,64 @@ class NnueInfoTest(unittest.TestCase):
             bad_path = pathlib.Path(directory) / "bad.nnue"
             bad_path.write_bytes(bytes(bad_bytes))
 
-            self.assertEqual(self.info.main(["--verify", str(good_path)]), 0)
-            self.assertEqual(self.info.main(["--verify", str(bad_path)]), 1)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(self.info.main(["--verify", str(good_path)]), 0)
+                self.assertEqual(self.info.main(["--verify", str(bad_path)]), 1)
+
+    def test_json_cli_missing_file_legacy_version_and_header_truncation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            # 1. --json output round-trips as valid JSON.
+            good_path = root / "good.nnue"
+            good_path.write_bytes(
+                _build_container(
+                    9,
+                    (7680, 256, 8, 1),
+                    struct.pack("<BBH", 255, 64, 400),
+                    b"halfka-hm-v2",
+                    b"12345678",
+                )
+            )
+            stdout_buf = io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf):
+                self.assertEqual(self.info.main(["--json", "--verify", str(good_path)]), 0)
+            payload = json.loads(stdout_buf.getvalue())
+            self.assertEqual(payload["version"], 9)
+            self.assertTrue(payload["checksum_valid"])
+
+            # 2. Missing container exits 1 with a diagnostic on stderr.
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                self.assertEqual(self.info.main([str(root / "missing.nnue")]), 1)
+            self.assertIn("nnue_info:", stderr_buf.getvalue())
+
+            # 3. Legacy v2/v3 layout reports unsupported-for-detail and fails --verify closed.
+            legacy_path = root / "v2.nnue"
+            legacy_path.write_bytes(
+                HEADER.pack(b"KOI-NNUE", 2, 960, 256, 32, 1, 0, 0, 0, 0, 10, 25, 16)
+            )
+            parsed_legacy = self.info.read_container(legacy_path)
+            self.assertEqual(parsed_legacy["layout"], "unsupported-for-detail")
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(self.info.main([str(legacy_path)]), 0)
+                self.assertEqual(self.info.main(["--verify", str(legacy_path)]), 1)
+
+            # 4. Truncation before the SHA-256 hash and inside header strings raises NnueInfoError.
+            trunc_hash = root / "trunc-hash.nnue"
+            trunc_hash.write_bytes(
+                HEADER.pack(b"KOI-NNUE", 9, 7680, 256, 8, 1, 255, 64, 144, 1, 10, 12, 8) + b"\x00" * 16
+            )
+            with self.assertRaises(self.info.NnueInfoError):
+                self.info.read_container(trunc_hash)
+
+            trunc_strings = root / "trunc-strings.nnue"
+            trunc_strings.write_bytes(
+                HEADER.pack(b"KOI-NNUE", 9, 7680, 256, 8, 1, 255, 64, 144, 1, 10, 12, 8)
+                + b"\x00" * 32
+                + b"int16"
+            )
+            with self.assertRaises(self.info.NnueInfoError):
+                self.info.read_container(trunc_strings)
 
 
 if __name__ == "__main__":
