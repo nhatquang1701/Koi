@@ -341,6 +341,8 @@ if (-not $PlanOnly) {
         $runOutputPath = Join-Path $gameDirectory 'campaign-run-output.log'
         $runOutput = @()
         $runExitCode = 1
+        $previousRunErrorAction = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
         try {
             $runOutput = @(& $stabilityScript @harnessParameters 2>&1 |
                 Tee-Object -FilePath $runOutputPath)
@@ -350,6 +352,8 @@ if (-not $PlanOnly) {
             $runOutput = @($runOutput) + @($exceptionMessage)
             Write-Utf8File $runOutputPath (($runOutput -join [Environment]::NewLine) + [Environment]::NewLine)
             $runExitCode = 1
+        } finally {
+            $ErrorActionPreference = $previousRunErrorAction
         }
         $gameReportPath = Join-Path $gameDirectory 'stability-report.json'
         $gameReport = $null

@@ -610,6 +610,16 @@ foreach ($psFile in $psFiles) {
     if ($joinPathBackslashes.Count -gt 0) {
         throw "PowerShell script $relPath passes a Windows-only backslash literal to Join-Path (line $($joinPathBackslashes[0].Extent.StartLineNumber)); use '/' or nested Join-Path for cross-platform compatibility."
     }
+    $stderrMerges = @($ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.MergingRedirectionAst] -and
+            $node.FromStream -eq [System.Management.Automation.Language.RedirectionStream]::Error
+    }, $true))
+    if ($stderrMerges.Count -gt 0 -and
+        $psText -match 'ErrorActionPreference\s*=\s*[''"]Stop[''"]' -and
+        $psText -notmatch 'ErrorActionPreference\s*=\s*[''"]Continue[''"]') {
+        throw "PowerShell script $relPath uses 2>&1 under `$ErrorActionPreference = 'Stop' (line $($stderrMerges[0].Extent.StartLineNumber)) without a temporary 'Continue' guard; Windows PowerShell 5.1 treats native stderr lines as terminating errors."
+    }
     if ($null -ne $ast.ParamBlock) {
         $paramScriptRoot = @($ast.ParamBlock.FindAll({
             param($node)

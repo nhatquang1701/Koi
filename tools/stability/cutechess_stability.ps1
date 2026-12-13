@@ -397,9 +397,15 @@ function Convert-UciOpeningFileToEpd([string]$SourcePath, [string]$DestinationPa
 
         $moves = @($match.Groups['moves'].Value -split '\s+')
         $replayArguments = @('startpos', 'moves') + $moves
-        $replayOutput = @(& $ReplayExecutable @replayArguments 2>&1 |
-            ForEach-Object { $_.ToString() })
-        $replayExitCode = $LASTEXITCODE
+        $previousReplayErrorAction = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $replayOutput = @(& $ReplayExecutable @replayArguments 2>&1 |
+                ForEach-Object { $_.ToString() })
+            $replayExitCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $previousReplayErrorAction
+        }
         if ($replayExitCode -ne 0) {
             throw "Replay failed for opening '$($match.Groups['name'].Value)' with exit code ${replayExitCode}: $($replayOutput -join ' | ')"
         }
@@ -662,10 +668,14 @@ $terminationClassification = if ($run.timed_out) {
 
 $cutechessVersion = ''
 if (-not $run.timed_out) {
+    $previousVersionErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     try {
         $cutechessVersion = @(& $cutechess -version 2>&1 | ForEach-Object { $_.ToString() }) -join ' '
     } catch {
         $cutechessVersion = ''
+    } finally {
+        $ErrorActionPreference = $previousVersionErrorAction
     }
 }
 $cutechessVersion | Set-Content -LiteralPath $cutechessVersionPath -Encoding UTF8
