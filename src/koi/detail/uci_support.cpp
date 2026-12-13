@@ -587,25 +587,16 @@ std::uint32_t derive_network_overhead_ms(const std::int64_t previous_remaining_m
 
 std::optional<std::string> flip_position_fen(const std::string_view fen) {
     std::array<std::string_view, 6> fields{};
-    std::size_t count = 0;
-    std::size_t pos = 0;
-    while (pos < fen.size()) {
-        while (pos < fen.size() && is_ascii_space(fen[pos])) {
-            ++pos;
-        }
-        if (pos >= fen.size()) {
-            break;
-        }
-        const std::size_t start = pos;
-        while (pos < fen.size() && !is_ascii_space(fen[pos])) {
-            ++pos;
-        }
-        if (count == fields.size()) {
+    std::string_view remaining = fen;
+    for (std::string_view& field : fields) {
+        const auto token = next_ascii_token(remaining);
+        if (!token.has_value()) {
             return std::nullopt;
         }
-        fields[count++] = fen.substr(start, pos - start);
+        field = *token;
     }
-    if (count != fields.size() || (fields[1] != "w" && fields[1] != "b")) {
+    if (next_ascii_token(remaining).has_value() ||
+        (fields[1] != "w" && fields[1] != "b")) {
         return std::nullopt;
     }
     fields[1] = (fields[1] == "w") ? "b" : "w";
@@ -736,22 +727,15 @@ std::optional<ParsedEpdPrefix> parse_epd_prefix(std::string_view line) {
     if (line.starts_with(kUtf8Bom)) {
         line.remove_prefix(kUtf8Bom.size());
     }
-    std::size_t cursor = 0;
     std::array<std::string_view, 4> fields{};
-    for (std::size_t field_index = 0; field_index < fields.size(); ++field_index) {
-        while (cursor < line.size() && is_ascii_space(line[cursor])) {
-            ++cursor;
-        }
-        const std::size_t start = cursor;
-        while (cursor < line.size() && !is_ascii_space(line[cursor])) {
-            ++cursor;
-        }
-        if (start == cursor) {
+    for (std::string_view& field : fields) {
+        const auto token = next_ascii_token(line);
+        if (!token.has_value()) {
             return std::nullopt;
         }
-        fields[field_index] = line.substr(start, cursor - start);
+        field = *token;
     }
-    const std::string_view operations = trim_ascii(line.substr(cursor));
+    const std::string_view operations = trim_ascii(line);
     if (!operations.empty() && !operations.contains(';')) {
         return std::nullopt;
     }

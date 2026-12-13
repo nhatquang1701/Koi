@@ -1,6 +1,7 @@
 #include "koi/detail/uci_support.hpp"
 
 #include "koi/classical_evaluator.hpp"
+#include "koi/detail/nnue_manifest.hpp"
 #include "koi/detail/uci_format_helpers.hpp"
 #include "koi/evaluator.hpp"
 #include "koi/nnue.hpp"
@@ -59,15 +60,6 @@ enum class NnueArchitectureStyle : std::uint8_t {
     verbose,
 };
 
-[[nodiscard]] bool is_halfka_hm_version(const std::uint32_t version) noexcept {
-    return version == kKoiNnueHalfkaHmV9FormatVersion ||
-        version == kKoiNnueHalfkaHmV10FormatVersion ||
-        version == kKoiNnueHalfkaHmV11FormatVersion ||
-        version == kKoiNnueHalfkaHmV12FormatVersion ||
-        version == kKoiNnueHalfkaHmV13FormatVersion ||
-        version == kKoiNnueHalfkaHm32V14FormatVersion;
-}
-
 void append_nnue_architecture(std::string& buffer, const NnueManifest& manifest,
                               const NnueArchitectureStyle style) {
     const bool verbose = style == NnueArchitectureStyle::verbose;
@@ -77,42 +69,41 @@ void append_nnue_architecture(std::string& buffer, const NnueManifest& manifest,
     append_int(buffer, manifest.layer_sizes[0]);
     buffer += arrow;
     append_int(buffer, manifest.layer_sizes[1]);
-    if (manifest.version == kKoiNnueHalfkaHmV12FormatVersion) {
+    if (is_halfka_hm_v12(manifest)) {
         buffer += arrow;
         append_int(buffer, manifest.layer_sizes[1] / 2U);
         buffer += verbose ? " x 2 (pairwise) -> " : "x2(pair)->";
         append_int(buffer, manifest.layer_sizes[2]);
         buffer += verbose ? " (+ residual L1=" : " + res L1=";
-        append_int(buffer, manifest.layer_sizes[3] & 0xFFFFU);
+        append_int(buffer, halfka_v11_l1_units(manifest));
         buffer += verbose ? ", L2=" : " L2=";
-        append_int(buffer, (manifest.layer_sizes[3] >> 16U) & 0xFFFFU);
+        append_int(buffer, halfka_v11_l2_units(manifest));
         if (verbose) {
             buffer.push_back(')');
         }
-    } else if (manifest.version == kKoiNnueHalfkaHmV13FormatVersion) {
+    } else if (uses_halfka_hm_psqt(manifest)) {
         buffer += times_two;
         buffer += arrow;
         append_int(buffer, manifest.layer_sizes[2]);
         buffer += verbose ? " (+ PSQT, residual L1=" : " + PSQT + res L1=";
-        append_int(buffer, manifest.layer_sizes[3] & 0xFFFFU);
+        append_int(buffer, halfka_v11_l1_units(manifest));
         buffer += verbose ? ", L2=" : " L2=";
-        append_int(buffer, (manifest.layer_sizes[3] >> 16U) & 0xFFFFU);
+        append_int(buffer, halfka_v11_l2_units(manifest));
         if (verbose) {
             buffer.push_back(')');
         }
-    } else if (manifest.version == kKoiNnueHalfkaHmV11FormatVersion ||
-               manifest.version == kKoiNnueHalfkaHm32V14FormatVersion) {
+    } else if (uses_halfka_hm_v11_l2(manifest)) {
         buffer += times_two;
         buffer += arrow;
         append_int(buffer, manifest.layer_sizes[2]);
         buffer += verbose ? " (+ residual L1=" : " + res L1=";
-        append_int(buffer, manifest.layer_sizes[3] & 0xFFFFU);
+        append_int(buffer, halfka_v11_l1_units(manifest));
         buffer += verbose ? ", L2=" : " L2=";
-        append_int(buffer, (manifest.layer_sizes[3] >> 16U) & 0xFFFFU);
+        append_int(buffer, halfka_v11_l2_units(manifest));
         if (verbose) {
             buffer.push_back(')');
         }
-    } else if (manifest.version == kKoiNnueHalfkaHmV10FormatVersion) {
+    } else if (is_halfka_hm_v10(manifest)) {
         buffer += times_two;
         buffer += arrow;
         append_int(buffer, manifest.layer_sizes[2]);
@@ -121,18 +112,14 @@ void append_nnue_architecture(std::string& buffer, const NnueManifest& manifest,
         if (verbose) {
             buffer.push_back(')');
         }
-    } else if (manifest.version == kKoiNnueHalfkaHmV9FormatVersion ||
-               (manifest.version == kKoiNnueHalfkaKingBucketV1FormatVersion &&
-                manifest.layer_sizes[3] == 2U)) {
+    } else if (is_halfka_hm_v9(manifest) || is_halfka_dual_v4(manifest)) {
         buffer += times_two;
         buffer += arrow;
         append_int(buffer, manifest.layer_sizes[2]);
-    } else if (manifest.version == kKoiNnueHalfkaKingBucketV1FormatVersion) {
+    } else if (is_halfka_king_bucket_v1(manifest)) {
         buffer += arrow;
         append_int(buffer, manifest.layer_sizes[2]);
-    } else if (manifest.version == kKoiNnueHalfkaThreatV5FormatVersion ||
-               manifest.version == kKoiNnueHalfkaThreatV6FormatVersion ||
-               manifest.version == kKoiNnueHalfkaThreatV8FormatVersion) {
+    } else if (uses_halfka_threat_features(manifest)) {
         buffer += times_two;
         buffer += arrow;
         append_int(buffer, manifest.layer_sizes[3]);
@@ -150,7 +137,7 @@ void append_nnue_quantization(std::string& buffer, const NnueNetwork& network,
                               const bool include_shifts) {
     const NnueManifest& manifest = network.manifest;
     buffer += manifest.quantization;
-    if (is_halfka_hm_version(manifest.version)) {
+    if (uses_halfka_hm_v2(manifest)) {
         buffer += " (QA=";
         append_int(buffer, static_cast<unsigned>(network.qa));
         buffer += ", QB=";
