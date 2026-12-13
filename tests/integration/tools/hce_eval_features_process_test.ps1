@@ -24,12 +24,31 @@ $limitOutputPath = Join-Path $scratch 'evals-limit.csv'
     '4k3/8/8/8/4P3/8/8/4K3 b - - bm Kd7; id "epd-sample";'
 ) | Set-Content -LiteralPath $inputPath -Encoding ASCII
 
+function Set-ProcessStartArguments([System.Diagnostics.ProcessStartInfo]$StartInfo,
+                                   [string[]]$Arguments) {
+    if ($null -eq $Arguments -or $Arguments.Count -eq 0) {
+        return
+    }
+    if ($null -ne $StartInfo.PSObject.Properties['ArgumentList']) {
+        foreach ($argument in $Arguments) {
+            $StartInfo.ArgumentList.Add([string]$argument)
+        }
+        return
+    }
+    $StartInfo.Arguments = ($Arguments | ForEach-Object {
+        $value = [string]$_
+        if ($value.Length -gt 0 -and $value -notmatch '[\s"]') {
+            $value
+        } else {
+            '"' + ($value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+        }
+    }) -join ' '
+}
+
 function Invoke-Tool([string[]]$Arguments) {
     $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
     $startInfo.FileName = $ToolPath
-    foreach ($argument in $Arguments) {
-        $startInfo.ArgumentList.Add($argument)
-    }
+    Set-ProcessStartArguments $startInfo $Arguments
     $startInfo.UseShellExecute = $false
     $startInfo.CreateNoWindow = $true
     $startInfo.RedirectStandardOutput = $true

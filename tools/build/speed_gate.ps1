@@ -80,6 +80,27 @@ function Get-VisitedNps($Totals) {
     return [Math]::Floor($visited * 1000.0 / $elapsed)
 }
 
+function Set-ProcessStartArguments([System.Diagnostics.ProcessStartInfo]$StartInfo,
+                                   [string[]]$Arguments) {
+    if ($null -eq $Arguments -or $Arguments.Count -eq 0) {
+        return
+    }
+    if ($null -ne $StartInfo.PSObject.Properties['ArgumentList']) {
+        foreach ($argument in $Arguments) {
+            $StartInfo.ArgumentList.Add([string]$argument)
+        }
+        return
+    }
+    $StartInfo.Arguments = ($Arguments | ForEach-Object {
+        $value = [string]$_
+        if ($value.Length -gt 0 -and $value -notmatch '[\s"]') {
+            $value
+        } else {
+            '"' + ($value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+        }
+    }) -join ' '
+}
+
 function Invoke-BenchRun([string]$Label, [string]$Executable, [string]$ReportPath,
                          [string]$StdoutPath, [string]$StderrPath) {
     $arguments = @('--threads', "$Threads", '--speed', "$Speed", '--timed')
@@ -105,9 +126,7 @@ function Invoke-BenchRun([string]$Label, [string]$Executable, [string]$ReportPat
     $startInfo.FileName = $Executable
     $startInfo.UseShellExecute = $false
     $startInfo.CreateNoWindow = $true
-    foreach ($argument in $arguments) {
-        $startInfo.ArgumentList.Add([string]$argument)
-    }
+    Set-ProcessStartArguments $startInfo $arguments
     $startInfo.RedirectStandardOutput = $true
     $startInfo.RedirectStandardError = $true
 

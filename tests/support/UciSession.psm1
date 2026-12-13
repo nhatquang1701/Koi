@@ -85,6 +85,32 @@ function Prune-ExitedSessions {
     }
 }
 
+function Set-ProcessStartArguments {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Diagnostics.ProcessStartInfo]$StartInfo,
+        [string[]]$Arguments = @()
+    )
+
+    if ($null -eq $Arguments -or $Arguments.Count -eq 0) {
+        return
+    }
+    if ($null -ne $StartInfo.PSObject.Properties['ArgumentList']) {
+        foreach ($argument in $Arguments) {
+            $StartInfo.ArgumentList.Add([string]$argument)
+        }
+        return
+    }
+    $StartInfo.Arguments = ($Arguments | ForEach-Object {
+        $value = [string]$_
+        if ($value.Length -gt 0 -and $value -notmatch '[\s"]') {
+            $value
+        } else {
+            '"' + ($value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+        }
+    }) -join ' '
+}
+
 function Start-UciSession {
     <#
     .SYNOPSIS
@@ -105,9 +131,7 @@ function Start-UciSession {
 
     $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
     $startInfo.FileName = $Executable
-    foreach ($argument in $Arguments) {
-        $startInfo.ArgumentList.Add($argument)
-    }
+    Set-ProcessStartArguments -StartInfo $startInfo -Arguments $Arguments
     if (-not [string]::IsNullOrWhiteSpace($WorkingDirectory)) {
         $startInfo.WorkingDirectory = $WorkingDirectory
     }
@@ -348,6 +372,6 @@ function Write-TestProgress {
     Write-Output (Format-StepProgress -Step $Step -Total $Total -Label $Label -StartedUtc $script:ProgressStartedUtc)
 }
 
-Export-ModuleMember -Function Start-UciSession, Set-UciTimeoutMilliseconds, Stop-AllUciSessions,
-    Send-UciCommand, Stop-TimedOutSession, Read-UciLine, Read-UciUntil, Complete-UciSession,
-    Stop-UciSession, Test-SearchInfo, Write-TestProgress
+Export-ModuleMember -Function Start-UciSession, Set-ProcessStartArguments, Set-UciTimeoutMilliseconds,
+    Stop-AllUciSessions, Send-UciCommand, Stop-TimedOutSession, Read-UciLine, Read-UciUntil,
+    Complete-UciSession, Stop-UciSession, Test-SearchInfo, Write-TestProgress

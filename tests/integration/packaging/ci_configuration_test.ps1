@@ -550,4 +550,45 @@ foreach ($psFile in $psFiles) {
     if ($getRelPathCalls.Count -gt 0) {
         throw "PowerShell script $relPath calls .NET Core-only Path::GetRelativePath; compute relative paths with Substring for PS 5.1 compatibility."
     }
+    $argumentListAccess = @($ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.MemberExpressionAst] -and
+            -not $node.Static -and
+            $node.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+            $node.Member.Value -eq 'ArgumentList'
+    }, $true))
+    if ($argumentListAccess.Count -gt 0 -and
+        $relPath -ne 'tests/integration/uci/protocol_memory_limit_test.ps1' -and
+        $psText -notmatch "PSObject\.Properties\['ArgumentList'\]") {
+        throw "PowerShell script $relPath accesses .NET Core-only ProcessStartInfo.ArgumentList without a PS 5.1 PSObject.Properties['ArgumentList'] fallback."
+    }
+    if ($null -ne $ast.ParamBlock) {
+        $paramScriptRoot = @($ast.ParamBlock.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.VariableExpressionAst] -and
+                $node.VariablePath.UserPath -eq 'PSScriptRoot'
+        }, $true))
+        if ($paramScriptRoot.Count -gt 0) {
+            throw "PowerShell script $relPath references `$PSScriptRoot inside its top-level param() block (empty in Windows PowerShell 5.1 -File); assign the default in the script body instead."
+        }
+    }
+    $ps7EncodingCommands = @($ast.FindAll({
+        param($node)
+        if (-not ($node -is [System.Management.Automation.Language.CommandAst])) {
+            return $false
+        }
+        $elements = $node.CommandElements
+        for ($i = 0; $i + 1 -lt $elements.Count; $i++) {
+            $paramAst = $elements[$i] -as [System.Management.Automation.Language.CommandParameterAst]
+            $valAst = $elements[$i + 1] -as [System.Management.Automation.Language.StringConstantExpressionAst]
+            if ($null -ne $paramAst -and $paramAst.ParameterName -ieq 'Encoding' -and
+                $null -ne $valAst -and $valAst.Value -in @('utf8NoBOM', 'utf8BOM')) {
+                return $true
+            }
+        }
+        return $false
+    }, $true))
+    if ($ps7EncodingCommands.Count -gt 0) {
+        throw "PowerShell script $relPath uses PS7-only -Encoding utf8NoBOM/utf8BOM; use [System.IO.File]::WriteAllText with UTF8Encoding(`$false) for PS 5.1 compatibility."
+    }
 }

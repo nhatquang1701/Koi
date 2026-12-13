@@ -7,12 +7,15 @@ param(
     [int]$Cycles = 1,
     [string]$NnuePath = '',
     [switch]$Hce,
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot '../../artifacts/stability/hash-memory')
+    [string]$OutputDirectory = ''
 )
 
 $binarySuffix = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }
 if ([string]::IsNullOrWhiteSpace($EnginePath)) {
     $EnginePath = Join-Path (Join-Path $PSScriptRoot '../../build/release') "koi$binarySuffix"
+}
+if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
+    $OutputDirectory = Join-Path $PSScriptRoot '../../artifacts/stability/hash-memory'
 }
 
 Set-StrictMode -Version Latest

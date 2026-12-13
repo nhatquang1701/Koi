@@ -48,7 +48,7 @@ New-Item -ItemType Directory -Path ([System.IO.Path]::GetDirectoryName($junitFil
 [System.IO.File]::WriteAllText($junitFile, '<testsuites tests="0" failures="0" />')
 $global:LASTEXITCODE = 0
 '@
-Set-Content -LiteralPath $fakeCTestPath -Value $fakeCTest -Encoding utf8NoBOM
+[System.IO.File]::WriteAllText($fakeCTestPath, $fakeCTest, [System.Text.UTF8Encoding]::new($false))
 
 try {
     Write-Output '[1/2] invoke run_tests.ps1 with fake ctest and relative OutputDirectory'

@@ -34,6 +34,32 @@ function Assert-True {
     if (-not $Condition) { throw $Message }
 }
 
+function Set-ProcessStartArguments {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Diagnostics.ProcessStartInfo]$StartInfo,
+        [string[]]$Arguments = @()
+    )
+
+    if ($null -eq $Arguments -or $Arguments.Count -eq 0) {
+        return
+    }
+    if ($null -ne $StartInfo.PSObject.Properties['ArgumentList']) {
+        foreach ($argument in $Arguments) {
+            $StartInfo.ArgumentList.Add([string]$argument)
+        }
+        return
+    }
+    $StartInfo.Arguments = ($Arguments | ForEach-Object {
+        $value = [string]$_
+        if ($value.Length -gt 0 -and $value -notmatch '[\s"]') {
+            $value
+        } else {
+            '"' + ($value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+        }
+    }) -join ' '
+}
+
 function Invoke-BoundedProcess {
     param(
         [Parameter(Mandatory = $true)][string]$FilePath,
@@ -46,9 +72,7 @@ function Invoke-BoundedProcess {
 
     $startInfo = New-Object System.Diagnostics.ProcessStartInfo
     $startInfo.FileName = $FilePath
-    foreach ($argument in $Arguments) {
-        $startInfo.ArgumentList.Add($argument)
-    }
+    Set-ProcessStartArguments -StartInfo $startInfo -Arguments $Arguments
     $startInfo.WorkingDirectory = Split-Path -Parent $FilePath
     $startInfo.UseShellExecute = $false
     $startInfo.CreateNoWindow = $true
@@ -295,10 +319,11 @@ try {
         candidate_sha256 = Get-TestSha256 -Path $netSource
     } | ConvertTo-Json | Set-Content -LiteralPath $badGate -Encoding UTF8
     $badOutputDirectory = Join-Path $outputDirectory 'with-rejected-net'
-    & $powerShellExecutable -NoProfile -ExecutionPolicy Bypass -File $PackageScript `
-        -BuildDirectory $BuildDirectory -OutputDirectory $badOutputDirectory `
-        -NnuePath $netSource -NnueGateReport $badGate 2>$null | Out-Null
-    Assert-True ($LASTEXITCODE -ne 0) 'packaging must refuse a network whose gate report rejected it'
+    $badResult = Invoke-BoundedProcess -FilePath $powerShellExecutable -Arguments @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PackageScript,
+        '-BuildDirectory', $BuildDirectory, '-OutputDirectory', $badOutputDirectory,
+        '-NnuePath', $netSource, '-NnueGateReport', $badGate) -TimeoutMilliseconds 30000
+    Assert-True ($badResult.ExitCode -ne 0) 'packaging must refuse a network whose gate report rejected it'
 
     $mismatchGate = Join-Path $netSourceDirectory 'nnue-gate-mismatch.json'
     [ordered]@{
@@ -307,23 +332,26 @@ try {
         candidate_sha256 = ('0' * 64)
     } | ConvertTo-Json | Set-Content -LiteralPath $mismatchGate -Encoding UTF8
     $mismatchOutputDirectory = Join-Path $outputDirectory 'with-mismatch-net'
-    & $powerShellExecutable -NoProfile -ExecutionPolicy Bypass -File $PackageScript `
-        -BuildDirectory $BuildDirectory -OutputDirectory $mismatchOutputDirectory `
-        -NnuePath $netSource -NnueGateReport $mismatchGate 2>$null | Out-Null
-    Assert-True ($LASTEXITCODE -ne 0) 'packaging must refuse a gate report whose candidate_sha256 does not match the network'
+    $mismatchResult = Invoke-BoundedProcess -FilePath $powerShellExecutable -Arguments @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PackageScript,
+        '-BuildDirectory', $BuildDirectory, '-OutputDirectory', $mismatchOutputDirectory,
+        '-NnuePath', $netSource, '-NnueGateReport', $mismatchGate) -TimeoutMilliseconds 30000
+    Assert-True ($mismatchResult.ExitCode -ne 0) 'packaging must refuse a gate report whose candidate_sha256 does not match the network'
 
     $unbundledOutputDirectory = Join-Path $outputDirectory 'release-without-net'
-    & $powerShellExecutable -NoProfile -ExecutionPolicy Bypass -File $PackageScript `
-        -BuildDirectory $BuildDirectory -OutputDirectory $unbundledOutputDirectory `
-        -ReleasePackage 2>$null | Out-Null
-    Assert-True ($LASTEXITCODE -ne 0) 'a release package must refuse to ship without a gated network'
+    $unbundledResult = Invoke-BoundedProcess -FilePath $powerShellExecutable -Arguments @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PackageScript,
+        '-BuildDirectory', $BuildDirectory, '-OutputDirectory', $unbundledOutputDirectory,
+        '-ReleasePackage') -TimeoutMilliseconds 30000
+    Assert-True ($unbundledResult.ExitCode -ne 0) 'a release package must refuse to ship without a gated network'
 
     $noBookReleaseDirectory = Join-Path $outputDirectory 'release-without-book'
-    & $powerShellExecutable -NoProfile -ExecutionPolicy Bypass -File $PackageScript `
-        -BuildDirectory $BuildDirectory -OutputDirectory $noBookReleaseDirectory `
-        -NnuePath $netSource -NnueGateReport $gateReport -BookPath '' `
-        -ReleasePackage 2>$null | Out-Null
-    Assert-True ($LASTEXITCODE -ne 0) 'a release package must refuse to ship without the bundled CC0 book'
+    $noBookResult = Invoke-BoundedProcess -FilePath $powerShellExecutable -Arguments @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PackageScript,
+        '-BuildDirectory', $BuildDirectory, '-OutputDirectory', $noBookReleaseDirectory,
+        '-NnuePath', $netSource, '-NnueGateReport', $gateReport, '-BookPath', '',
+        '-ReleasePackage') -TimeoutMilliseconds 30000
+    Assert-True ($noBookResult.ExitCode -ne 0) 'a release package must refuse to ship without the bundled CC0 book'
 
     Write-Output 'PASS v1.2.0 release package manifest, checksums, provenance, and extracted archive smoke'
 } finally {

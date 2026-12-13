@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$BuildDirectory = (Join-Path $PSScriptRoot '../../build/release'),
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot '../../artifacts/packages'),
+    [string]$BuildDirectory = '',
+    [string]$OutputDirectory = '',
     # Optional gated NNUE payload: a network with at least classical-equal
     # strength at equal time. Omit it for packages without a bundled network.
     [string]$NnuePath = '',
@@ -13,7 +13,7 @@ param(
     # Bundled Stockfish-verified CC0 opening book copied flat beside the
     # executables as book.bin for automatic discovery. Pass an empty string only
     # when explicitly omitting the book in isolated tests.
-    [string]$BookPath = (Join-Path (Join-Path (Join-Path $PSScriptRoot '../..') 'assets') 'book/koi.bin'),
+    [string]$BookPath = '',
     # Release-candidate packaging: bundles of the public release must carry a
     # gated network and its gate report. Tests/local inspection may omit both.
     [switch]$ReleasePackage
@@ -21,6 +21,15 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($BuildDirectory)) {
+    $BuildDirectory = Join-Path $PSScriptRoot '../../build/release'
+}
+if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
+    $OutputDirectory = Join-Path $PSScriptRoot '../../artifacts/packages'
+}
+if (-not $PSBoundParameters.ContainsKey('BookPath')) {
+    $BookPath = Join-Path (Join-Path (Join-Path $PSScriptRoot '../..') 'assets') 'book/koi.bin'
+}
 $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $buildRoot = [System.IO.Path]::GetFullPath($BuildDirectory)
 $outputRoot = [System.IO.Path]::GetFullPath($OutputDirectory)

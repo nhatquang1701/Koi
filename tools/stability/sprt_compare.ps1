@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$BaselinePath,
     [string]$ReplayPath = '',
-    [string]$OpeningFile = (Join-Path $PSScriptRoot '../../tests/data/openings/openings-curated-32.txt'),
+    [string]$OpeningFile = '',
     [ValidateRange(1, 2147483647)]
     [int]$Nodes = 20000,
     [string]$TimeControl = '',
@@ -37,6 +37,9 @@ param(
 $binarySuffix = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }
 if ([string]::IsNullOrWhiteSpace($ReplayPath)) {
     $ReplayPath = Join-Path (Join-Path $PSScriptRoot '../../build/release') "koi-replay$binarySuffix"
+}
+if ([string]::IsNullOrWhiteSpace($OpeningFile)) {
+    $OpeningFile = Join-Path $PSScriptRoot '../../tests/data/openings/openings-curated-32.txt'
 }
 
 Set-StrictMode -Version Latest

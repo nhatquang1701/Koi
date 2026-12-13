@@ -15,14 +15,33 @@ try {
 $profilePath = Join-Path $scratchDirectory 'hce-profile.json'
 $repeatProfilePath = Join-Path $scratchDirectory 'hce-profile-repeat.json'
 
+function Set-ProcessStartArguments([System.Diagnostics.ProcessStartInfo]$StartInfo,
+                                   [string[]]$Arguments) {
+    if ($null -eq $Arguments -or $Arguments.Count -eq 0) {
+        return
+    }
+    if ($null -ne $StartInfo.PSObject.Properties['ArgumentList']) {
+        foreach ($argument in $Arguments) {
+            $StartInfo.ArgumentList.Add([string]$argument)
+        }
+        return
+    }
+    $StartInfo.Arguments = ($Arguments | ForEach-Object {
+        $value = [string]$_
+        if ($value.Length -gt 0 -and $value -notmatch '[\s"]') {
+            $value
+        } else {
+            '"' + ($value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+        }
+    }) -join ' '
+}
+
 function Invoke-Bench([string[]]$Arguments, [int]$TimeoutMs = 180000) {
     $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
     $startInfo.FileName = $BenchPath
     $startInfo.UseShellExecute = $false
     $startInfo.CreateNoWindow = $true
-    foreach ($arg in $Arguments) {
-        $startInfo.ArgumentList.Add($arg)
-    }
+    Set-ProcessStartArguments $startInfo $Arguments
     $startInfo.RedirectStandardOutput = $true
     $startInfo.RedirectStandardError = $true
     $process = [System.Diagnostics.Process]::new()
