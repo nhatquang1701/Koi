@@ -60,6 +60,9 @@
 
 #ifdef _WIN32
 #include <process.h>
+#if defined(_MSC_VER) && defined(_DEBUG)
+#include <crtdbg.h>
+#endif
 #else
 #include <unistd.h>
 #endif
@@ -403,6 +406,17 @@ inline std::string format_progress_eta(std::size_t completed, std::size_t total,
 
 inline int run_tests(std::span<const TestCase> tests, int argc = 0, char** argv = nullptr,
                      const TestRunOptions& options = {}) {
+#if defined(_MSC_VER)
+    // Route MSVC CRT aborts and debug assertions to stderr instead of modal
+    // dialogs so headless CI fails immediately instead of hanging to timeout.
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#if defined(_DEBUG)
+    _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+    _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+#endif
+#endif
     // Flush every line so a crash (for example a segfault) still leaves the
     // name of the last completed test in the captured output.
     std::cout << std::unitbuf;
