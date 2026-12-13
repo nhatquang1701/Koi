@@ -431,6 +431,85 @@ void test_discover_opening_book_priority_and_validation() {
             "discover_opening_book must prefer book.bin over book/book.bin");
 }
 
+void test_contains_move_is_usable_file_and_clear_cache() {
+    const koi::test::TempDirectory files;
+    const GameState start = GameState::startpos();
+
+    // is_usable_file boundary checks: missing, directory, 0-byte, unaligned, valid, oversized.
+    require(!OpeningBook::is_usable_file(files.path() / "absent.bin"),
+            "missing file must not be reported as usable");
+    require(!OpeningBook::is_usable_file(files.path()),
+            "directory must not be reported as usable");
+    const std::filesystem::path empty_file = files.path() / "empty.bin";
+    {
+        std::ofstream out(empty_file, std::ios::binary | std::ios::trunc);
+    }
+    require(!OpeningBook::is_usable_file(empty_file),
+            "zero-byte book must not be reported as usable");
+    const std::filesystem::path unaligned = files.path() / "unaligned.bin";
+    {
+        std::ofstream out(unaligned, std::ios::binary | std::ios::trunc);
+        out << "123456789012345"; // 15 bytes
+    }
+    require(!OpeningBook::is_usable_file(unaligned),
+            "unaligned 15-byte book must not be reported as usable");
+    const std::filesystem::path book_path = files.path() / "contains.bin";
+    write_book(book_path, {
+        {start.polyglot_key(), polyglot_move("e2", "e4"), 50, 0},
+        {start.polyglot_key(), polyglot_move("g1", "f3"), 0, 0},
+        {start.polyglot_key(), polyglot_move("e2", "e5"), 100, 0},
+    });
+    require(OpeningBook::is_usable_file(book_path),
+            "valid 16-byte-aligned Polyglot book must be reported as usable");
+
+    OpeningBook book(files.path());
+    book.set_file(book_path);
+    require(book.contains_move(start, require_move("e2e4"), 0, true, 16, false, 2),
+            "contains_move must find a legal positive-weight book move");
+    require(!book.contains_move(start, require_move("d2d4"), 0, true, 16, false, 2),
+            "contains_move must reject legal moves absent from the book");
+    require(!book.contains_move(start, require_move("g1f3"), 0, true, 16, false, 2),
+            "contains_move must ignore zero-weight entries");
+    require(!book.contains_move(start, require_move("e2e5"), 0, true, 16, false, 2),
+            "contains_move must ignore illegal entries");
+    require(!book.contains_move(start, Move::no_move(), 0, true, 16, false, 2),
+            "contains_move must reject Move::no_move()");
+    require(!book.contains_move(start, require_move("e2e4"), 0, false, 16, false, 2),
+            "contains_move must return false when book probing is disabled");
+    require(!book.contains_move(start, require_move("e2e4"), 16, true, 16, false, 2),
+            "contains_move must enforce exclusive maximum_depth");
+    require(book.contains_move(start, require_move("e2e4"), 40, true, 0, false, 2),
+            "contains_move must treat maximum_depth=0 as unlimited");
+
+    // Safety gating inside contains_move.
+    const GameState hanging_queen = require_state("k3r3/8/8/8/4Q3/8/8/K7 w - - 0 1");
+    const std::filesystem::path safety_path = files.path() / "contains_safety.bin";
+    write_book(safety_path, {
+        {hanging_queen.polyglot_key(), polyglot_move("e4", "e3"), 100, 0},
+    });
+    book.set_file(safety_path);
+    require(!book.contains_move(hanging_queen, require_move("e4e3"), 0, true, 16, true, 2),
+            "contains_move must reject a hanging-queen book move when safety is enabled");
+    require(book.contains_move(hanging_queen, require_move("e4e3"), 0, true, 16, false, 2),
+            "contains_move must accept the same book move when safety is disabled");
+
+    // clear_cache drops cached state so a subsequent probe reloads from disk.
+    book.set_file(book_path);
+    require(book.contains_move(start, require_move("e2e4"), 0, true, 16, false, 2),
+            "book must load before clear_cache");
+    const auto pinned_time = std::filesystem::last_write_time(book_path);
+    write_book(book_path, {
+        {start.polyglot_key(), polyglot_move("d2", "d4"), 50, 0},
+        {start.polyglot_key(), polyglot_move("c2", "c4"), 50, 0},
+        {start.polyglot_key(), polyglot_move("b1", "c3"), 50, 0},
+    });
+    std::filesystem::last_write_time(book_path, pinned_time);
+    book.clear_cache();
+    require(!book.contains_move(start, require_move("e2e4"), 0, true, 16, false, 2) &&
+                book.contains_move(start, require_move("d2d4"), 0, true, 16, false, 2),
+            "clear_cache must drop cached entries even when size and timestamp match");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -446,6 +525,7 @@ int main(int argc, char** argv) {
         {"same-timestamp book replacement invalidated", test_same_timestamp_size_change_invalidates_book_cache},
         {"probe_all weight-sorted legal entries", test_probe_all_returns_weight_sorted_legal_entries},
         {"discover_opening_book priority and validation", test_discover_opening_book_priority_and_validation},
+        {"contains_move, is_usable_file, and clear_cache", test_contains_move_is_usable_file_and_clear_cache},
         {"transient open failure retried", test_transient_open_failure_is_not_cached},
     };
 

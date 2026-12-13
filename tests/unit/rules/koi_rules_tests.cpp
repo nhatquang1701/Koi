@@ -1681,6 +1681,85 @@ void test_fide_draw_and_insufficient_material_boundaries() {
                 fivefold.draw_status() == koi::DrawStatus::automatic_fivefold &&
                 fivefold.is_draw_by_rule(),
             "fivefold repetition must be classified as an automatic FIDE draw");
+    require(!fivefold.is_claimable_draw(),
+            "automatic fivefold draw must not be classified as merely claimable");
+}
+
+void test_claimable_draw_repetition_fingerprint_and_exchange_snapshot() {
+    // 1. is_claimable_draw vs is_forced_draw separation.
+    GameState start = GameState::startpos();
+    require(!start.is_claimable_draw() && !start.is_forced_draw(),
+            "startpos must be neither a claimable nor a forced draw");
+
+    const GameState fifty_move =
+        koi::test::require_value(GameState::from_fen("4k3/8/8/8/8/8/4R3/4K3 w - - 100 60"),
+                                 "50-move fixture");
+    require(fifty_move.is_claimable_draw() && !fifty_move.is_forced_draw() &&
+                fifty_move.draw_status() == koi::DrawStatus::claimable_fifty_move,
+            "halfmove_clock == 100 must be a claimable 50-move draw, not forced");
+
+    const GameState dead =
+        koi::test::require_value(GameState::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 0 1"),
+                                 "dead fixture");
+    require(!dead.is_claimable_draw() && dead.is_forced_draw(),
+            "dead material must be a forced draw, not merely claimable");
+
+    GameState threefold = GameState::startpos();
+    for (int cycle = 0; cycle < 2; ++cycle) {
+        for (const char* uci : {"g1f3", "g8f6", "f3g1", "f6g8"}) {
+            require(threefold.make_move(require_move(uci)), "threefold cycle move must apply");
+        }
+    }
+    require(threefold.repetition_count() == 3 && threefold.is_claimable_draw() &&
+                !threefold.is_forced_draw(),
+            "threefold repetition must be classified as a claimable draw");
+
+    // 2. repetition_history_fingerprint order-sensitivity, irreversibility reset, and unmake restore.
+    require(start.repetition_history_fingerprint() == 0ULL,
+            "fresh root with no reversible history must have zero repetition fingerprint");
+    GameState path_a = GameState::startpos();
+    GameState path_b = GameState::startpos();
+    for (const char* uci : {"g1f3", "g8f6", "b1c3", "b8c6"}) {
+        require(path_a.make_move(require_move(uci)), "path A move must apply");
+    }
+    for (const char* uci : {"b1c3", "b8c6", "g1f3", "g8f6"}) {
+        require(path_b.make_move(require_move(uci)), "path B move must apply");
+    }
+    require(path_a.position_key() == path_b.position_key(),
+            "transposed knight developments must share the same position key");
+    require(path_a.repetition_history_fingerprint() != 0ULL &&
+                path_b.repetition_history_fingerprint() != 0ULL &&
+                path_a.repetition_history_fingerprint() != path_b.repetition_history_fingerprint(),
+            "distinct reversible paths to the same board must have distinct fingerprints");
+    const std::uint64_t before_pawn_fp = path_a.repetition_history_fingerprint();
+    require(path_a.make_move(require_move("e2e4")), "irreversible pawn push must apply");
+    require(path_a.repetition_history_fingerprint() == 0ULL,
+            "irreversible pawn push must reset the repetition fingerprint to zero");
+    require(path_a.unmake_move() && path_a.repetition_history_fingerprint() == before_pawn_fp,
+            "unmake_move must restore the exact prior repetition fingerprint");
+
+    // 3. exchange_snapshot bitboard parity across moves.
+    const auto verify_exchange_snapshot = [](const GameState& state) {
+        const koi::ExchangeSnapshot snap = state.exchange_snapshot();
+        require(snap.piece_bitboards != nullptr, "exchange_snapshot must expose piece bitboards");
+        require(snap.side_to_move == state.side_to_move(),
+                "exchange_snapshot side_to_move must match GameState");
+        std::uint64_t expected_occ = 0ULL;
+        for (const koi::Color color : {koi::Color::white, koi::Color::black}) {
+            const std::size_t ci = color == koi::Color::white ? 0U : 1U;
+            for (int pt = 1; pt <= 6; ++pt) {
+                const auto type = static_cast<koi::PieceType>(pt);
+                const std::uint64_t bb = (*snap.piece_bitboards)[ci][static_cast<std::size_t>(pt)];
+                require(bb == state.piece_bitboard(type, color),
+                        "exchange_snapshot bitboards must match GameState::piece_bitboard");
+                expected_occ |= bb;
+            }
+        }
+        require(snap.occupied == expected_occ,
+                "exchange_snapshot occupied mask must equal the union of all piece bitboards");
+    };
+    verify_exchange_snapshot(start);
+    verify_exchange_snapshot(path_a);
 }
 
 } // namespace
@@ -1722,6 +1801,8 @@ int main(int argc, char** argv) {
         {"FEN syntax validation boundaries", test_fen_syntax_validation_boundaries},
         {"FIDE draw and insufficient material boundaries",
          test_fide_draw_and_insufficient_material_boundaries},
+        {"claimable draw, repetition fingerprint, and exchange snapshot",
+         test_claimable_draw_repetition_fingerprint_and_exchange_snapshot},
     };
 
     return koi::test::run_tests(tests, argc, argv);

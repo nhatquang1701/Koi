@@ -19,6 +19,7 @@
 #include "koi/detail/path_utf8.hpp"
 #include "koi/detail/search_budget.hpp"
 #include "koi/detail/sha256.hpp"
+#include "koi/executable_path.hpp"
 #include "koi/game_state.hpp"
 #include "koi/position.hpp"
 #include "koi/time_manager.hpp"
@@ -1021,6 +1022,37 @@ void test_path_utf8_validation_and_roundtrip() {
             "display_filename must fall back to full path when basename is empty");
 }
 
+void test_current_executable_path_and_feature_extraction_paths() {
+    const std::filesystem::path exe = koi::current_executable_path();
+    std::error_code error;
+    require(!exe.empty() && std::filesystem::is_regular_file(exe, error) && !error,
+            "current_executable_path must resolve to an existing regular file");
+    require(koi::detail::path_to_utf8(exe.filename()).contains("koi_core_tests"),
+            "current_executable_path must identify the running test executable");
+
+    const koi::GameState state = koi::GameState::startpos();
+    const std::uint64_t misses_initial = state.position_feature_cache_misses();
+
+    koi::PositionFeatures uncached{};
+    state.position_features_uncached(uncached);
+    require(state.position_feature_cache_misses() == misses_initial,
+            "position_features_uncached must not touch or increment cache misses");
+
+    koi::PositionFeatures cached_first{};
+    const bool rebuilt_first = state.position_features_into(cached_first);
+    require(rebuilt_first && state.position_feature_cache_misses() == misses_initial + 1,
+            "first position_features_into on a fresh state must report a rebuild");
+    require(same_features(cached_first, uncached),
+            "position_features_into and position_features_uncached must produce identical snapshots");
+
+    koi::PositionFeatures cached_second{};
+    const bool rebuilt_second = state.position_features_into(cached_second);
+    require(!rebuilt_second && state.position_feature_cache_misses() == misses_initial + 1,
+            "second position_features_into must hit the cache without rebuilding");
+    require(same_features(cached_second, cached_first),
+            "cached position_features_into must match the rebuilt snapshot");
+}
+
 int main(int argc, char** argv) {
     const std::vector<koi::test::TestCase> tests{
         {"consistency snapshot agrees with live state", test_consistency_snapshot_agrees_with_the_live_state},
@@ -1030,6 +1062,8 @@ int main(int argc, char** argv) {
         {"move malformed rejection and corner roundtrip", test_move_parsing_rejects_malformed_and_roundtrips_corners},
         {"SHA-256 FIPS vectors and streaming", test_sha256_fips_vectors_and_streaming},
         {"UTF-8 path validation and roundtrip", test_path_utf8_validation_and_roundtrip},
+        {"current_executable_path and feature extraction paths",
+         test_current_executable_path_and_feature_extraction_paths},
         {"default position", test_default_position_has_initial_fen_and_twenty_moves},
         {"legal UCI sequence", test_legal_uci_sequence_updates_position},
         {"native position undo and key", test_native_position_undo_restores_state_and_key},
