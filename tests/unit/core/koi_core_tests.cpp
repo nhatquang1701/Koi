@@ -16,7 +16,9 @@
 
 #include "koi/detail/debug_log.hpp"
 #include "koi/detail/no_init_array.hpp"
+#include "koi/detail/path_utf8.hpp"
 #include "koi/detail/search_budget.hpp"
+#include "koi/detail/sha256.hpp"
 #include "koi/game_state.hpp"
 #include "koi/position.hpp"
 #include "koi/time_manager.hpp"
@@ -968,6 +970,57 @@ void test_move_parsing_rejects_malformed_and_roundtrips_corners() {
             "constructing Move with an invalid square must yield no_move");
 }
 
+void test_sha256_fips_vectors_and_streaming() {
+    auto hash_string = [](const std::string_view text) {
+        return koi::detail::sha256_hex(std::span<const std::uint8_t>(
+            reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
+    };
+    require(hash_string("") ==
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "SHA-256 empty input must match FIPS 180-4 vector");
+    require(hash_string("abc") ==
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "SHA-256 'abc' must match FIPS 180-4 vector");
+    constexpr std::string_view kTwoBlock =
+        "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    require(hash_string(kTwoBlock) ==
+                "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+            "SHA-256 56-byte input (two-block padding boundary) must match FIPS 180-4 vector");
+
+    // Chunked streaming must match one-shot hashing across arbitrary split boundaries.
+    const std::string payload(200, 'K');
+    const std::span<const std::uint8_t> bytes(
+        reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size());
+    const auto expected = koi::detail::sha256(bytes);
+    for (const std::size_t step : {std::size_t{1}, std::size_t{7}, std::size_t{64}, std::size_t{97}}) {
+        koi::detail::Sha256 streamed;
+        for (std::size_t offset = 0; offset < bytes.size(); offset += step) {
+            streamed.update(bytes.subspan(offset, std::min(step, bytes.size() - offset)));
+        }
+        require(streamed.finish() == expected,
+                "streaming SHA-256 must match one-shot digest across block boundaries");
+    }
+}
+
+void test_path_utf8_validation_and_roundtrip() {
+    require(koi::detail::is_valid_utf8("engines/koi.nnue"), "ASCII path must validate as UTF-8");
+    require(koi::detail::is_valid_utf8("caf\xC3\xA9/\xE2\x99\x94/\xF0\x9F\xA6\x80.bin"),
+            "valid 2-, 3-, and 4-byte UTF-8 sequences must validate");
+    require(!koi::detail::is_valid_utf8("\xC0\xAF"), "overlong 2-byte sequence must be rejected");
+    require(!koi::detail::is_valid_utf8("\xE0\x80\xAF"), "overlong 3-byte sequence must be rejected");
+    require(!koi::detail::is_valid_utf8("\xED\xA0\x80"), "UTF-16 surrogate must be rejected");
+    require(!koi::detail::is_valid_utf8("\xF4\x90\x80\x80"), "codepoint > U+10FFFF must be rejected");
+    require(!koi::detail::is_valid_utf8("\xE2\x99"), "truncated multibyte sequence must be rejected");
+
+    const std::filesystem::path roundtrip = koi::detail::path_from_utf8("dir/caf\xC3\xA9.nnue");
+    require(koi::detail::path_to_utf8(roundtrip) == "dir/caf\xC3\xA9.nnue",
+            "UTF-8 path must round-trip cleanly");
+    require(koi::detail::display_filename(roundtrip) == "caf\xC3\xA9.nnue",
+            "display_filename must return UTF-8 basename");
+    require(koi::detail::display_filename(std::filesystem::path{"dir/"}) == "dir/",
+            "display_filename must fall back to full path when basename is empty");
+}
+
 int main(int argc, char** argv) {
     const std::vector<koi::test::TestCase> tests{
         {"consistency snapshot agrees with live state", test_consistency_snapshot_agrees_with_the_live_state},
@@ -975,6 +1028,8 @@ int main(int argc, char** argv) {
         {"debug log lifecycle and concurrency", test_debug_log_lifecycle_path_resolution_and_concurrency},
         {"NoInitArray and SearchBudget contracts", test_no_init_array_and_search_budget_contracts},
         {"move malformed rejection and corner roundtrip", test_move_parsing_rejects_malformed_and_roundtrips_corners},
+        {"SHA-256 FIPS vectors and streaming", test_sha256_fips_vectors_and_streaming},
+        {"UTF-8 path validation and roundtrip", test_path_utf8_validation_and_roundtrip},
         {"default position", test_default_position_has_initial_fen_and_twenty_moves},
         {"legal UCI sequence", test_legal_uci_sequence_updates_position},
         {"native position undo and key", test_native_position_undo_restores_state_and_key},
