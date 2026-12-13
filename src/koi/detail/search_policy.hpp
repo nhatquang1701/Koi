@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstdint>
 
 #include "koi/detail/search_constants.hpp"
@@ -48,7 +47,7 @@ struct ReverseFutilityDecision {
     int margin = 0;
 };
 
-enum class QuiescenceCapturePrune {
+enum class QuiescenceCapturePrune : std::uint8_t {
     none,
     static_exchange,
     delta,
@@ -241,7 +240,8 @@ public:
         const bool checked, const bool improving, const bool excluded_move,
         const bool repetition_sensitive) noexcept {
         const bool eligible = !checked && !excluded_move && !repetition_sensitive &&
-            depth >= kProbCutMinDepth && std::abs(beta) < kMateThreshold &&
+            depth >= kProbCutMinDepth &&
+            beta > -kMateThreshold && beta < kMateThreshold &&
             beta > -kInfinity + 512 && beta < kInfinity - 512 &&
             static_eval >= beta - kProbCutStaticEvalBaseOffset -
                 depth * kProbCutStaticEvalDepthOffset;
@@ -267,8 +267,8 @@ public:
         const bool eligible = allowed && !checked && !pv_node &&
             depth >= kReverseFutilityMinimumDepth &&
             depth <= kReverseFutilityMaximumDepth &&
-            std::abs(beta) < kMateThreshold &&
-            std::abs(static_eval) < kMateThreshold && static_eval >= beta;
+            beta > -kMateThreshold && beta < kMateThreshold &&
+            static_eval > -kMateThreshold && static_eval < kMateThreshold && static_eval >= beta;
         if (!eligible) {
             return {};
         }

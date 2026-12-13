@@ -93,7 +93,7 @@ std::chrono::milliseconds nonnegative_difference(std::chrono::milliseconds left,
 constexpr std::chrono::milliseconds kSingleMoveOptimumCap{150};
 constexpr std::chrono::milliseconds kConfirmedMateOptimumCap{250};
 
-enum class PacingRegime {
+enum class PacingRegime : std::uint8_t {
     normal,
     scramble,
     emergency,

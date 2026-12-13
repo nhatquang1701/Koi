@@ -94,7 +94,7 @@ bool match_value_flag(const std::string_view argument, const std::string_view fl
     return true;
 }
 
-enum class FlagParseStatus {
+enum class FlagParseStatus : std::uint8_t {
     unmatched,
     applied,
     invalid,

@@ -1,12 +1,13 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string_view>
 
 namespace koi {
 
 // The CPU-specific engine builds that can be selected at startup.
-enum class CpuVariant {
+enum class CpuVariant : std::uint8_t {
     generic,
     avx2,
     avx512,

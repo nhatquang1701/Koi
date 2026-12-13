@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cmath>
+#include <cstdlib>
 
 #include "koi/detail/attack_tables.hpp"
 

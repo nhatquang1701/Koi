@@ -26,9 +26,9 @@ inline constexpr std::uint64_t kMaximumSyzygyProbeLimit = 7;
 inline constexpr std::uint64_t kMinimumSyzygyInteriorOptionDepth = 0;
 inline constexpr std::uint64_t kMaximumSyzygyInteriorDepth = 100;
 
-enum class UciOptionKind { check, spin, string, button, combo };
+enum class UciOptionKind : std::uint8_t { check, spin, string, button, combo };
 
-enum class UciOptionId {
+enum class UciOptionId : std::uint8_t {
     random_seed,
     hash,
     threads,

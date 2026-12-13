@@ -54,7 +54,7 @@ std::string format_legal_moves_impl(const GameState& position, const bool san) {
     return buffer;
 }
 
-enum class NnueArchitectureStyle {
+enum class NnueArchitectureStyle : std::uint8_t {
     compact,
     verbose,
 };
