@@ -129,7 +129,7 @@ function Deny-RequirementsPattern([string]$Pattern, [string]$Description) {
     }
 }
 
-Write-Output '[1/6] verify release-candidate and Windows CI workflow configuration'
+Write-Output '[1/7] verify release-candidate and Windows CI workflow configuration'
 Require-WorkflowPattern '(?m)^\s*runs-on:\s*windows-latest\s*$' 'a Windows runner'
 # Four independent jobs: a failing Debug, sanitizer, or differential leg must
 # not cancel the primary Release suite, and every leg uploads its own
@@ -172,6 +172,7 @@ foreach ($pySuite in @(
     'nnue_info_python',
     'validate_corpus_perspective_python',
     'book_audit_python',
+    'gigabase_extract_python',
     'tune_eval_python',
     'polyglot_python',
     'koi_bot_script_python',
@@ -188,7 +189,7 @@ Require-WorkflowPattern '(?i)-DKOI_BUILD_SHADOW_DIFF=ON' 'the opt-in differentia
 
 # The Windows packaging job builds the release zip with the shared release
 # tooling and verifies the manifest, checksums, and extracted-engine smoke.
-Write-Output '[2/6] verify Windows packaging and CMake build configuration'
+Write-Output '[2/7] verify Windows packaging and CMake build configuration'
 Require-WorkflowPattern '(?m)^\s{2}windows-package:\s*$' 'the Windows packaging job'
 Require-WorkflowPattern '(?i)tools/build/package_release\.ps1' 'the shared packaging script'
 Require-WorkflowPattern '(?i)tests/integration/packaging/package_release_test\.ps1' 'the packaging manifest and archive smoke test'
@@ -228,7 +229,7 @@ Require-CMakePattern '(?i)KOI_WARNINGS_AS_ERRORS' 'the warnings-as-errors build 
 Require-CMakePattern '(?i)fsanitize=address' 'the MSVC AddressSanitizer flag'
 
 # The Linux legs: GCC, Clang, the modules-off fallback, and the portable tarball.
-Write-Output '[3/6] verify Linux CI workflow configuration'
+Write-Output '[3/7] verify Linux CI workflow configuration'
 Require-LinuxWorkflowPattern '(?m)^\s*runs-on:\s*ubuntu-24\.04\s*$' 'an Ubuntu runner'
 Require-LinuxWorkflowPattern '(?m)^\s{2}linux-gcc:\s*$' 'the GCC job'
 Require-LinuxWorkflowPattern '(?m)^\s{2}linux-clang:\s*$' 'the Clang job'
@@ -294,7 +295,7 @@ Require-LinuxWorkflowPattern '(?i)actions/upload-artifact@v7' 'test diagnostic a
 
 # The macOS arm64 leg: Homebrew LLVM, the modules-off/CPU-only fallback build,
 # the Linux label groups minus the x86-only AVX variant checks, and diagnostics.
-Write-Output '[4/6] verify macOS arm64 and packaging CI workflow configuration'
+Write-Output '[4/7] verify macOS arm64 and packaging CI workflow configuration'
 Require-MacOSWorkflowPattern '(?m)^\s*runs-on:\s*macos-15\s*$' 'an Apple Silicon runner'
 Require-MacOSWorkflowPattern '(?m)^\s{2}macos-arm64:\s*$' 'the macOS arm64 job'
 Require-MacOSWorkflowPattern '(?i)brew\s+install[^\r\n]*\bninja\b' 'the Homebrew Ninja install'
@@ -479,7 +480,7 @@ if ($hashSoakContent -notmatch "(?s)'go depth 1'\s*\r?\n\s*'wait'\s*\r?\n\s*'uci
 
 # The Windows no-retry flake gate must run repeated serial CTest selections
 # independently so timing failures remain visible instead of being retried away.
-Write-Output '[5/6] verify Windows no-retry flake gate configuration'
+Write-Output '[5/7] verify Windows no-retry flake gate configuration'
 Require-WindowsFlakePattern '(?m)^  windows-flake:\s*$' 'the independent job identity'
 Require-WindowsFlakePattern '(?m)^    runs-on:\s*windows-latest\s*$' 'a Windows runner'
 Require-WindowsFlakePattern '(?m)^\s*call\s+"%VSDEVCMD%"\s+-arch=x64\s+-host_arch=x64\s*$' 'x64 MSVC environment setup'
@@ -498,7 +499,7 @@ Require-WindowsFlakePattern '(?i)ctest-flake-.*\.log' 'per-attempt log upload'
 Require-WindowsFlakePattern '(?i)type\s+"build\\ci-flake\\ctest-flake-%ATTEMPT%\.log"' 'Windows-backslash log display in cmd'
 Deny-WindowsFlakePattern '(?i)--repeat' 'CTest retry behavior'
 
-Write-Output '[6/6] verify PowerShell AST syntax and hygiene across tools/ and tests/'
+Write-Output '[6/7] verify PowerShell AST syntax and hygiene across tools/ and tests/'
 $repoPrefix = $repositoryRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
 $pathComparison = if ($env:OS -eq 'Windows_NT') {
     [System.StringComparison]::OrdinalIgnoreCase
@@ -726,4 +727,61 @@ foreach ($psFile in $psFiles) {
             }
         }
     }
+}
+
+Write-Output '[7/7] verify shared EtaSupport.psm1 duration and ETA helpers'
+Import-Module (Join-Path $repositoryRoot 'tools/stability/EtaSupport.psm1') -Force
+$durationCases = @(
+    @{ Input = -1.0; Expected = 'n/a' },
+    @{ Input = [double]::NaN; Expected = 'n/a' },
+    @{ Input = [double]::PositiveInfinity; Expected = 'n/a' },
+    @{ Input = 0.0; Expected = '0.0s' },
+    @{ Input = 9.4; Expected = '9.4s' },
+    @{ Input = 45.0; Expected = '45s' },
+    @{ Input = 125.0; Expected = '2m05s' },
+    @{ Input = 3720.0; Expected = '1h02m' },
+    @{ Input = 90060.0; Expected = '1d01h01m' }
+)
+foreach ($case in $durationCases) {
+    $actual = Format-DurationSeconds -Seconds $case.Input
+    if ($actual -cne $case.Expected) {
+        throw "Format-DurationSeconds($($case.Input)) returned '$actual', expected '$($case.Expected)'."
+    }
+}
+$etaInvalid = Get-LinearEta -Completed 1 -Total 0 -ElapsedSeconds 5.0
+if ($etaInvalid.eta_text -cne 'n/a' -or $null -ne $etaInvalid.remaining_seconds) {
+    throw "Get-LinearEta with total=0 must return eta_text='n/a'."
+}
+$etaDone = Get-LinearEta -Completed 10 -Total 10 -ElapsedSeconds 20.0
+if ($etaDone.eta_text -cne '0.0s' -or $etaDone.remaining_seconds -ne 0.0) {
+    throw "Get-LinearEta when completed>=total must return 0.0s remaining."
+}
+$etaStart = Get-LinearEta -Completed 0 -Total 10 -ElapsedSeconds 5.0
+if ($etaStart.eta_text -cne 'calculating') {
+    throw "Get-LinearEta with completed=0 must return 'calculating'."
+}
+$etaHalf = Get-LinearEta -Completed 50 -Total 100 -ElapsedSeconds 10.0
+if ($etaHalf.eta_text -cne '~10s' -or [Math]::Abs($etaHalf.remaining_seconds - 10.0) -gt 1e-6 -or
+    [Math]::Abs($etaHalf.rate_per_hour - 18000.0) -gt 1e-6) {
+    throw "Get-LinearEta 50/100 in 10s returned unexpected values: $($etaHalf | ConvertTo-Json -Compress)"
+}
+$sprtDone = Get-SprtEta -Llr 3.0 -Lower -2.94 -Upper 2.94 -Games 40 -MinGames 20 -MaxGames 200 -ElapsedSeconds 40.0 -Decision 'accept'
+if ($sprtDone.eta_text -cne '0.0s (done)' -or $sprtDone.expected_games_remaining -ne 0) {
+    throw "Get-SprtEta for finished decision must return '0.0s (done)'."
+}
+$sprtInit = Get-SprtEta -Llr 0.0 -Lower -2.94 -Upper 2.94 -Games 0 -MinGames 10 -MaxGames 200 -ElapsedSeconds 0.0
+if ($sprtInit.eta_text -cne 'calculating') {
+    throw "Get-SprtEta before first game must return 'calculating'."
+}
+$sprtDrift = Get-SprtEta -Llr 1.5 -Lower -3.0 -Upper 3.0 -Games 20 -MinGames 10 -MaxGames 200 -ElapsedSeconds 20.0
+if ($sprtDrift.expected_games_remaining -ne 20 -or -not $sprtDrift.eta_text.StartsWith('~20s (cap ')) {
+    throw "Get-SprtEta positive drift returned unexpected values: $($sprtDrift | ConvertTo-Json -Compress)"
+}
+$sprtFlat = Get-SprtEta -Llr 0.0 -Lower -3.0 -Upper 3.0 -Games 20 -MinGames 10 -MaxGames 200 -ElapsedSeconds 20.0
+if ($null -ne $sprtFlat.expected_eta_seconds -or -not $sprtFlat.eta_text.StartsWith('<=')) {
+    throw "Get-SprtEta near-zero LLR must fall back to worst-case cap."
+}
+$progressLine = Format-StepProgress -Step 2 -Total 5 -Label 'build' -StartedUtc ([DateTime]::UtcNow.AddSeconds(-10)) -StepCompleted
+if ($progressLine -notmatch '^\[2/5\] build \| elapsed .+ \| eta ~') {
+    throw "Format-StepProgress returned unexpected format: '$progressLine'"
 }
