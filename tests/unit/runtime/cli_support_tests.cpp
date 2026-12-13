@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "cli_support.hpp"
+#include "koi/detail/cli_flag.hpp"
+#include "koi/detail/env_var.hpp"
 #include "koi_test_support.hpp"
 
 namespace {
@@ -872,6 +874,87 @@ void test_zero_network_cli_error_paths_and_env_commands() {
     }
 }
 
+void test_cli_flag_and_env_var_helpers() {
+    using koi::detail::ValueFlagStatus;
+    using koi::detail::consume_value_flag;
+
+    auto make_argv = [](std::vector<std::string>& storage) {
+        std::vector<char*> ptrs;
+        ptrs.reserve(storage.size());
+        for (std::string& item : storage) {
+            ptrs.push_back(item.data());
+        }
+        return ptrs;
+    };
+
+    {
+        std::vector<std::string> storage{"koi", "--hash", "64", "-c", "uci", "--book=book.bin",
+                                         "--hash=", "--hash-extra=1", "--nnue", "", "--tail"};
+        std::vector<char*> argv = make_argv(storage);
+        const int argc = static_cast<int>(argv.size());
+        std::string_view value;
+
+        int idx = 1;
+        koi::test::require(consume_value_flag(argv[idx], idx, argc, argv.data(), "--hash", value) ==
+                               ValueFlagStatus::parsed &&
+                               value == "64" && idx == 2,
+                           "--flag value must parse and advance index");
+
+        idx = 3;
+        koi::test::require(consume_value_flag(argv[idx], idx, argc, argv.data(), "--cmd", "-c",
+                                              value) == ValueFlagStatus::parsed &&
+                               value == "uci" && idx == 4,
+                           "short alias -c value must parse and advance index");
+
+        idx = 5;
+        koi::test::require(consume_value_flag(argv[idx], idx, argc, argv.data(), "--book", value) ==
+                               ValueFlagStatus::parsed &&
+                               value == "book.bin" && idx == 5,
+                           "--flag=value must parse without advancing index");
+
+        idx = 6;
+        koi::test::require(consume_value_flag(argv[idx], idx, argc, argv.data(), "--hash", value) ==
+                               ValueFlagStatus::missing_value &&
+                               idx == 6,
+                           "--flag= with empty RHS must report missing_value");
+
+        idx = 7;
+        koi::test::require(consume_value_flag(argv[idx], idx, argc, argv.data(), "--hash", value) ==
+                               ValueFlagStatus::not_matched &&
+                               idx == 7,
+                           "prefix-colliding --hash-extra=1 must not match --hash");
+
+        idx = 8;
+        koi::test::require(consume_value_flag(argv[idx], idx, argc, argv.data(), "--nnue", value) ==
+                               ValueFlagStatus::missing_value &&
+                               idx == 8,
+                           "--flag followed by empty argument must report missing_value");
+
+        idx = 10;
+        koi::test::require(consume_value_flag(argv[idx], idx, argc, argv.data(), "--tail", value) ==
+                               ValueFlagStatus::missing_value &&
+                               idx == 10,
+                           "--flag at end of argv must report missing_value");
+    }
+
+    // detail::read_env_var boundary checks.
+    koi::test::require(!koi::detail::read_env_var(nullptr).has_value() &&
+                           !koi::detail::read_env_var("").has_value(),
+                       "read_env_var must return nullopt for null or empty names");
+    {
+        ScopedCliEnvGuard env;
+        env.clear_all();
+        koi::test::require(!koi::detail::read_env_var("KOI_CLI_HASH").has_value(),
+                           "unset variable must return nullopt");
+        set_or_unset_env("KOI_CLI_HASH", "");
+        koi::test::require(!koi::detail::read_env_var("KOI_CLI_HASH").has_value(),
+                           "empty variable must return nullopt");
+        set_or_unset_env("KOI_CLI_HASH", "256");
+        koi::test::require(koi::detail::read_env_var("KOI_CLI_HASH") == std::optional<std::string>("256"),
+                           "non-empty variable must round-trip cleanly");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -885,6 +968,7 @@ int main(int argc, char** argv) {
         {"Long and short CLI flag aliases", test_long_and_short_cli_flag_aliases},
         {"Zero-network CLI error paths and KOI_CLI_COMMANDS",
          test_zero_network_cli_error_paths_and_env_commands},
+        {"CLI flag parser and env var helpers", test_cli_flag_and_env_var_helpers},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

@@ -55,6 +55,19 @@ void test_polyglot_keys_match_reference_positions() {
             "the post-e4 position must have the reference Polyglot key");
     require(start.fullmove_number() == 1, "a white move must not advance the fullmove number");
 
+    require(start.make_move(require_move("d7d5")), "d7d5 must be legal");
+    require(start.polyglot_key() == 0x0756b94461c50fb0ULL,
+            "post e2e4 d7d5 must match the published Polyglot vector");
+    require(start.make_move(require_move("e4e5")), "e4e5 must be legal");
+    require(start.polyglot_key() == 0x662fafb965db29d4ULL,
+            "post e2e4 d7d5 e4e5 must match the published Polyglot vector");
+    require(start.make_move(require_move("f7f5")), "f7f5 must be legal");
+    require(start.polyglot_key() == 0x22a48b5a8e47ff78ULL,
+            "post e2e4 d7d5 e4e5 f7f5 (capturable EP) must match the published Polyglot vector");
+    require(start.make_move(require_move("e1e2")), "e1e2 must be legal");
+    require(start.polyglot_key() == 0x652a607ca3f242c1ULL,
+            "losing white castling rights must match the published Polyglot vector");
+
     const GameState castling = require_state("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1");
     require(castling.polyglot_key() == 0xfda239cc692a6053ULL,
             "castling rights must contribute the reference Polyglot values");
