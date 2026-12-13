@@ -173,10 +173,21 @@ try {
     }
     $env:PATH = $originalPath
     if (Test-Path -LiteralPath $bookPath) {
-        Remove-Item -LiteralPath $bookPath -Force
+        Remove-Item -LiteralPath $bookPath -Force -ErrorAction SilentlyContinue
     }
     if (Test-Path -LiteralPath $bookLaunchDirectory) {
-        Remove-Item -LiteralPath $bookLaunchDirectory -Recurse -Force
+        for ($cleanupAttempt = 0; $cleanupAttempt -lt 5; ++$cleanupAttempt) {
+            try {
+                Remove-Item -LiteralPath $bookLaunchDirectory -Recurse -Force -ErrorAction Stop
+                break
+            } catch {
+                if ($cleanupAttempt -eq 4) {
+                    Remove-Item -LiteralPath $bookLaunchDirectory -Recurse -Force -ErrorAction SilentlyContinue
+                } else {
+                    Start-Sleep -Milliseconds 200
+                }
+            }
+        }
     }
 }
 

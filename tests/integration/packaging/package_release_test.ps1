@@ -165,6 +165,8 @@ try {
             Assert-True ($versionInfo.OriginalFilename -ceq $exeName) "$exeName OriginalFilename metadata mismatch: '$($versionInfo.OriginalFilename)'"
             Assert-True (-not [string]::IsNullOrWhiteSpace($versionInfo.FileDescription)) "$exeName FileDescription metadata is missing"
             Assert-True ($versionInfo.FileVersion -match '^1\.2\.0(\.|$)') "$exeName FileVersion metadata mismatch: '$($versionInfo.FileVersion)'"
+            $peText = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($exePath))
+            Assert-True ($peText.Contains('<longPathAware') -and $peText.Contains('UTF-8</activeCodePage>')) "$exeName is missing embedded longPathAware/UTF-8 activeCodePage manifest"
         }
     }
 
@@ -369,6 +371,17 @@ try {
     Write-Output 'PASS v1.2.0 release package manifest, checksums, provenance, and extracted archive smoke'
 } finally {
     if (Test-Path -LiteralPath $outputDirectory) {
-        Remove-Item -LiteralPath $outputDirectory -Recurse -Force
+        for ($cleanupAttempt = 0; $cleanupAttempt -lt 5; ++$cleanupAttempt) {
+            try {
+                Remove-Item -LiteralPath $outputDirectory -Recurse -Force -ErrorAction Stop
+                break
+            } catch {
+                if ($cleanupAttempt -eq 4) {
+                    Remove-Item -LiteralPath $outputDirectory -Recurse -Force -ErrorAction SilentlyContinue
+                } else {
+                    Start-Sleep -Milliseconds 200
+                }
+            }
+        }
     }
 }

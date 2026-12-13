@@ -200,7 +200,18 @@ if (Test-Path -LiteralPath $installerPath -PathType Leaf) {
     }
     finally {
         if (Test-Path -LiteralPath $tempRoot) {
-            Remove-Item -LiteralPath $tempRoot -Recurse -Force
+            for ($cleanupAttempt = 0; $cleanupAttempt -lt 5; ++$cleanupAttempt) {
+                try {
+                    Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction Stop
+                    break
+                } catch {
+                    if ($cleanupAttempt -eq 4) {
+                        Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
+                    } else {
+                        Start-Sleep -Milliseconds 200
+                    }
+                }
+            }
         }
     }
 }

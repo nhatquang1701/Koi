@@ -106,7 +106,18 @@ try {
 finally {
     foreach ($dir in @($defaultOutputDirectory, $outputDirectory, $upperOutputDirectory, $midOutputDirectory)) {
         if (Test-Path -LiteralPath $dir) {
-            Remove-Item -LiteralPath $dir -Recurse -Force
+            for ($cleanupAttempt = 0; $cleanupAttempt -lt 5; ++$cleanupAttempt) {
+                try {
+                    Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop
+                    break
+                } catch {
+                    if ($cleanupAttempt -eq 4) {
+                        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+                    } else {
+                        Start-Sleep -Milliseconds 200
+                    }
+                }
+            }
         }
     }
 }

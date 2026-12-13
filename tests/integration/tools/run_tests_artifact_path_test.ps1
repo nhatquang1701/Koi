@@ -160,12 +160,25 @@ try {
     Write-Output 'run_tests.ps1 preserves JUnit and LastTest.log in the selected output directory.'
 } finally {
     $repositoryBuild = Join-Path $repositoryRoot 'build'
-    if (Test-Path -LiteralPath $outputDirectory) {
-        Assert-ContainedPath $outputDirectory $repositoryBuild
-        Remove-Item -LiteralPath $outputDirectory -Recurse -Force
-    }
-    if (Test-Path -LiteralPath $temporaryRoot) {
-        Assert-ContainedPath $temporaryRoot ([System.IO.Path]::GetTempPath())
-        Remove-Item -LiteralPath $temporaryRoot -Recurse -Force
+    foreach ($cleanupSpec in @(
+        @{ Path = $outputDirectory; Root = $repositoryBuild },
+        @{ Path = $temporaryRoot; Root = ([System.IO.Path]::GetTempPath()) }
+    )) {
+        $cleanupPath = $cleanupSpec.Path
+        if (Test-Path -LiteralPath $cleanupPath) {
+            Assert-ContainedPath $cleanupPath $cleanupSpec.Root
+            for ($cleanupAttempt = 0; $cleanupAttempt -lt 5; ++$cleanupAttempt) {
+                try {
+                    Remove-Item -LiteralPath $cleanupPath -Recurse -Force -ErrorAction Stop
+                    break
+                } catch {
+                    if ($cleanupAttempt -eq 4) {
+                        Remove-Item -LiteralPath $cleanupPath -Recurse -Force -ErrorAction SilentlyContinue
+                    } else {
+                        Start-Sleep -Milliseconds 200
+                    }
+                }
+            }
+        }
     }
 }
