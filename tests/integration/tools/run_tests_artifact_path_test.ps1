@@ -16,6 +16,7 @@ $outputDirectory = [System.IO.Path]::GetFullPath((Join-Path $repositoryRoot $rel
 $junitPath = Join-Path $outputDirectory 'ctest-junit.xml'
 $lastTestPath = Join-Path $outputDirectory 'LastTest.log'
 $fakeCTestPath = Join-Path $temporaryRoot 'fake-ctest.ps1'
+$capturedArgsPath = Join-Path $temporaryRoot 'captured-args.txt'
 $powerShellPath = (Get-Process -Id $PID -ErrorAction Stop).Path
 
 function Assert-ContainedPath([string]$Path, [string]$Parent) {
@@ -29,6 +30,12 @@ function Assert-ContainedPath([string]$Path, [string]$Parent) {
 New-Item -ItemType Directory -Path $temporaryBuild -Force | Out-Null
 $fakeCTest = @'
 $arguments = $args
+if ($env:KOI_FAKE_CTEST_ARGS_FILE) {
+    [System.IO.File]::WriteAllLines(
+        $env:KOI_FAKE_CTEST_ARGS_FILE,
+        [string[]]@($arguments | ForEach-Object { [string]$_ }),
+        [System.Text.UTF8Encoding]::new($false))
+}
 $testDirIndex = [Array]::IndexOf($arguments, '--test-dir')
 $junitIndex = [Array]::IndexOf($arguments, '--output-junit')
 if ($testDirIndex -lt 0 -or $junitIndex -lt 0) {
@@ -51,11 +58,13 @@ $global:LASTEXITCODE = 0
 [System.IO.File]::WriteAllText($fakeCTestPath, $fakeCTest, [System.Text.UTF8Encoding]::new($false))
 
 try {
-    Write-Output '[1/2] invoke run_tests.ps1 with fake ctest and relative OutputDirectory'
+    Write-Output '[1/3] invoke run_tests.ps1 with fake ctest and relative OutputDirectory'
+    $env:KOI_FAKE_CTEST_ARGS_FILE = $capturedArgsPath
     Push-Location $repositoryRoot
     try {
         & $powerShellPath -NoProfile -File $RunTestsPath `
             -BuildDirectory $temporaryBuild -Configuration Release -NoBuild `
+            -Label 'unit,python' -ExcludeLabel 'heavy,reliability' `
             -Parallel 1 -RepeatUntilPass 1 -CMakePath $CMakePath `
             -CTestPath $fakeCTestPath -OutputDirectory $relativeOutput
         if ($LASTEXITCODE -ne 0) {
@@ -63,9 +72,43 @@ try {
         }
     } finally {
         Pop-Location
+        Remove-Item Env:\KOI_FAKE_CTEST_ARGS_FILE -ErrorAction SilentlyContinue
     }
 
-    Write-Output '[2/2] verify JUnit XML and LastTest.log artifacts'
+    Write-Output '[2/3] verify multi-label CTest alternation arguments (CLI and array forms)'
+    $recordedArgs = [System.IO.File]::ReadAllLines($capturedArgsPath)
+    $labelIndices = @(for ($i = 0; $i -lt $recordedArgs.Count; ++$i) { if ($recordedArgs[$i] -eq '-L') { $i } })
+    $excludeIndices = @(for ($i = 0; $i -lt $recordedArgs.Count; ++$i) { if ($recordedArgs[$i] -eq '-LE') { $i } })
+    if ($labelIndices.Count -ne 1 -or $recordedArgs[$labelIndices[0] + 1] -ne '(unit|python)') {
+        throw "Expected a single '-L (unit|python)' alternation; got: $($recordedArgs -join ' ')"
+    }
+    if ($excludeIndices.Count -ne 1 -or $recordedArgs[$excludeIndices[0] + 1] -ne '(heavy|reliability)') {
+        throw "Expected a single '-LE (heavy|reliability)' alternation; got: $($recordedArgs -join ' ')"
+    }
+
+    $env:KOI_FAKE_CTEST_ARGS_FILE = $capturedArgsPath
+    Push-Location $repositoryRoot
+    try {
+        & $RunTestsPath `
+            -BuildDirectory $temporaryBuild -Configuration Release -NoBuild `
+            -Label @('unit', 'python') -ExcludeLabel @('heavy', 'reliability') `
+            -Parallel 1 -RepeatUntilPass 1 -CMakePath $CMakePath `
+            -CTestPath $fakeCTestPath -OutputDirectory $relativeOutput
+    } finally {
+        Pop-Location
+        Remove-Item Env:\KOI_FAKE_CTEST_ARGS_FILE -ErrorAction SilentlyContinue
+    }
+    $arrayArgs = [System.IO.File]::ReadAllLines($capturedArgsPath)
+    $arrayLabelIndices = @(for ($i = 0; $i -lt $arrayArgs.Count; ++$i) { if ($arrayArgs[$i] -eq '-L') { $i } })
+    $arrayExcludeIndices = @(for ($i = 0; $i -lt $arrayArgs.Count; ++$i) { if ($arrayArgs[$i] -eq '-LE') { $i } })
+    if ($arrayLabelIndices.Count -ne 1 -or $arrayArgs[$arrayLabelIndices[0] + 1] -ne '(unit|python)') {
+        throw "Expected array form '-L (unit|python)'; got: $($arrayArgs -join ' ')"
+    }
+    if ($arrayExcludeIndices.Count -ne 1 -or $arrayArgs[$arrayExcludeIndices[0] + 1] -ne '(heavy|reliability)') {
+        throw "Expected array form '-LE (heavy|reliability)'; got: $($arrayArgs -join ' ')"
+    }
+
+    Write-Output '[3/3] verify JUnit XML and LastTest.log artifacts'
     if (-not (Test-Path -LiteralPath $junitPath -PathType Leaf)) {
         throw "CTest did not leave ctest-junit.xml in the selected output directory '$outputDirectory'."
     }

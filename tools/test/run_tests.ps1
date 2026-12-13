@@ -93,11 +93,21 @@ if ($RepeatUntilPass -gt 1) {
 if ($Filter) {
     $arguments += @("-R", $Filter)
 }
-foreach ($value in $Label) {
-    $arguments += @("-L", $value)
+$includeLabels = @(
+    $Label | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' }
+)
+if ($includeLabels.Count -eq 1) {
+    $arguments += @("-L", $includeLabels[0])
+} elseif ($includeLabels.Count -gt 1) {
+    $arguments += @("-L", ("({0})" -f ($includeLabels -join "|")))
 }
-foreach ($value in $ExcludeLabel) {
-    $arguments += @("-LE", $value)
+$excludeLabels = @(
+    $ExcludeLabel | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' }
+)
+if ($excludeLabels.Count -eq 1) {
+    $arguments += @("-LE", $excludeLabels[0])
+} elseif ($excludeLabels.Count -gt 1) {
+    $arguments += @("-LE", ("({0})" -f ($excludeLabels -join "|")))
 }
 $junitPath = Join-Path $OutputDirectory "ctest-junit.xml"
 if (-not $NoJUnit) {

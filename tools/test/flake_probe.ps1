@@ -31,7 +31,10 @@ if (-not $ctestCommand) {
     throw "Required command '$CTestPath' was not found on PATH."
 }
 $ctest = $ctestCommand.Source
-if (-not $TestRegex -and $Label.Count -eq 0) {
+$includeLabels = @(
+    $Label | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' }
+)
+if (-not $TestRegex -and $includeLabels.Count -eq 0) {
     throw "Provide -TestRegex and/or -Label to select the subset."
 }
 if (-not (Test-Path -LiteralPath $BuildDirectory)) {
@@ -60,8 +63,10 @@ try {
         if ($TestRegex) {
             $arguments += @("-R", $TestRegex)
         }
-        foreach ($value in $Label) {
-            $arguments += @("-L", $value)
+        if ($includeLabels.Count -eq 1) {
+            $arguments += @("-L", $includeLabels[0])
+        } elseif ($includeLabels.Count -gt 1) {
+            $arguments += @("-L", ("({0})" -f ($includeLabels -join "|")))
         }
         $logPath = Join-Path $OutputDirectory ("run-{0:D2}.log" -f $run)
         Write-Host (Format-StepProgress -Step $run -Total $Repeats -Label ("probe: {0}" -f ($arguments -join " ")) -StartedUtc $probeStartedUtc)

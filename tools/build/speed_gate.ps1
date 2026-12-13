@@ -378,7 +378,7 @@ $summary = [pscustomobject]@{
     rows = $rows
 }
 $summaryPath = Join-Path $outputFull 'speed-gate.json'
-$summary | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $summaryPath
+$summary | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $summaryPath -Encoding utf8
 
 $failures = [System.Collections.Generic.List[string]]::new()
 if ($totalDelta * 100.0 -lt (-1.0 * $MaxNpsRegressionPercent)) {
