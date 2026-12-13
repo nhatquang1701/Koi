@@ -526,6 +526,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--l1-units must be >= 1")
     if args.tune_samples < 0:
         parser.error("--tune-samples must be >= 0")
+    if any(shift < 0 or shift > 15 for shift in args.hidden_shifts):
+        parser.error("--hidden-shifts values must be in 0..15")
+    if any(shift < 0 or shift > 30 for shift in args.l1_shifts):
+        parser.error("--l1-shifts values must be in 0..30")
+    if args.output_shifts and any(shift < 0 or shift > 30 for shift in args.output_shifts):
+        parser.error("--output-shifts values must be in 0..30")
     try:
         raw_path = latest_checkpoint(args.checkpoint)
         raw_size = raw_path.stat().st_size
@@ -543,7 +549,9 @@ def main(argv: list[str] | None = None) -> int:
 
         validation = {"scores": np.zeros(0, dtype=np.int32), "buckets": np.zeros(0, dtype=np.int32),
                       "own": [], "opp": []}
-        if args.validation is not None and args.validation.is_file():
+        if args.validation is not None:
+            if not args.validation.is_file():
+                raise ExportError(f"validation file {args.validation} not found")
             validation = load_validation(args.validation, args.tune_samples, args.seed)
         if validation["scores"].size:
             log(f"validation {validation['scores'].size} rows from {args.validation}")

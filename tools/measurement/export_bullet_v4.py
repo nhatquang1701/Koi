@@ -286,9 +286,9 @@ def select_v4_quantization(
 
 def build_v4_metadata(
     args: argparse.Namespace,
-    checkpoint: pathlib.Path,
-    checkpoint_dir: pathlib.Path,
-    validation: pathlib.Path | None,
+    checkpoint: Path,
+    checkpoint_dir: Path,
+    validation: Path | None,
     validation_rows: int,
     hidden: int,
     hidden_shift: int,
@@ -336,6 +336,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--hidden must be >= 0")
     if args.tune_samples < 0:
         parser.error("--tune-samples must be >= 0")
+    if any(shift < 0 or shift > 15 for shift in args.hidden_shifts):
+        parser.error("--hidden-shifts values must be in 0..15")
+    if any(shift < 0 or shift > 30 for shift in args.output_shifts):
+        parser.error("--output-shifts values must be in 0..30")
     try:
         checkpoint = latest_checkpoint(args.checkpoint)
         raw_path = checkpoint if checkpoint.is_file() else checkpoint / "raw.bin"
@@ -384,8 +388,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     payload = train_nnue_koi.nnue_payload_v4(params, hidden)
     container, payload_hash = train_nnue_koi.nnue_container_v4(payload, hidden, hidden_shift, output_shift)
-    args.net_out.parent.mkdir(parents=True, exist_ok=True)
-    args.net_out.write_bytes(container)
     metadata = build_v4_metadata(
         args,
         checkpoint,
@@ -401,8 +403,14 @@ def main(argv: list[str] | None = None) -> int:
         payload_hash,
         container,
     )
-    args.meta_out.parent.mkdir(parents=True, exist_ok=True)
-    args.meta_out.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+    try:
+        args.net_out.parent.mkdir(parents=True, exist_ok=True)
+        args.net_out.write_bytes(container)
+        args.meta_out.parent.mkdir(parents=True, exist_ok=True)
+        args.meta_out.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+    except OSError as error:
+        print(f"export_bullet_v4: unable to write export output: {error}", file=sys.stderr)
+        return 2
     log(f"wrote {args.net_out} ({len(container)} bytes) and {args.meta_out}")
     return 0
 

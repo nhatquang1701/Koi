@@ -413,6 +413,44 @@ class ExporterTests(unittest.TestCase):
             with self.assertRaises(export_bullet_v4.train_nnue_koi.TrainerError):
                 export_bullet_v4.train_nnue_koi.load_binary_dataset(path, 0)
 
+    def test_exporter_v4_type_hints_shift_bounds_and_output_io_errors(self) -> None:
+        import contextlib
+        import io
+        import typing
+
+        hints = typing.get_type_hints(export_bullet_v4.build_v4_metadata)
+        self.assertIs(hints["checkpoint"], Path)
+
+        hidden = 32
+        half = hidden // 2
+        with tempfile.TemporaryDirectory() as temp:
+            raw = Path(temp) / "raw.bin"
+            raw.write_bytes(
+                np.zeros(export_bullet_v4.train_nnue_koi.INPUT_UNITS * hidden, dtype="<f4").tobytes()
+                + np.zeros(hidden, dtype="<f4").tobytes()
+                + np.zeros(8 * half, dtype="<f4").tobytes()
+                + np.zeros(8, dtype="<f4").tobytes()
+            )
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as ctx:
+                    export_bullet_v4.main([
+                        "--checkpoint", str(raw),
+                        "--hidden-shifts", "-1",
+                        "--net-out", str(Path(temp) / "net.nnue"),
+                        "--meta-out", str(Path(temp) / "net.metadata.json"),
+                    ])
+                self.assertEqual(ctx.exception.code, 2)
+
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = export_bullet_v4.main([
+                    "--checkpoint", str(raw),
+                    "--net-out", str(temp),
+                    "--meta-out", str(Path(temp) / "net.metadata.json"),
+                ])
+            self.assertEqual(rc, 2)
+            self.assertIn("unable to write export output", err.getvalue())
+
 
 @unittest.skipUnless(BULLET_TOOLING_AVAILABLE, "numpy and the bullet tooling are required")
 class ExporterV5Tests(unittest.TestCase):
@@ -598,6 +636,39 @@ class ExporterV5Tests(unittest.TestCase):
             ])
             self.assertEqual(exit_code, 0)
             self.assertTrue(net.is_file())
+
+    def test_exporter_v5_rejects_missing_explicit_validation_and_bad_shifts(self) -> None:
+        import contextlib
+        import io
+
+        hidden = 32
+        l1 = 8
+        with tempfile.TemporaryDirectory() as temp:
+            raw = Path(temp) / "raw.bin"
+            raw.write_bytes(
+                b"\x00"
+                * (hidden * export_bullet_v5.bytes_per_hidden(l1) + export_bullet_v5.tail_bytes(l1))
+            )
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = export_bullet_v5.main([
+                    "--checkpoint", str(raw),
+                    "--validation", str(Path(temp) / "missing-validation.txt"),
+                    "--net-out", str(Path(temp) / "net.nnue"),
+                    "--hidden", str(hidden),
+                    "--l1-units", str(l1),
+                ])
+            self.assertEqual(rc, 2)
+            self.assertIn("validation file", err.getvalue())
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as ctx:
+                    export_bullet_v5.main([
+                        "--checkpoint", str(raw),
+                        "--l1-shifts", "-1",
+                        "--net-out", str(Path(temp) / "net.nnue"),
+                    ])
+                self.assertEqual(ctx.exception.code, 2)
 
 
 if __name__ == "__main__":
