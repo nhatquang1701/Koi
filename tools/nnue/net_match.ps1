@@ -95,6 +95,7 @@ param(
     [string]$UciMatchPath
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if (-not [string]::IsNullOrWhiteSpace($TimeControl) -and $MovetimeMs -gt 0) {
     throw 'Choose -TimeControl or -MovetimeMs, not both.'
@@ -491,8 +492,12 @@ function Add-Games {
             $script:aborted++
         }
         $moves = @($game.moves | ForEach-Object { [string]$_.move })
-        $gameBookUsed = ([bool]$game.book_used) -or
-            (@($game.moves | Where-Object { $_.book_used }).Count -gt 0)
+        $gameBookProp = $game.PSObject.Properties['book_used']
+        $gameBookUsed = ($null -ne $gameBookProp -and [bool]$gameBookProp.Value) -or
+            (@($game.moves | Where-Object {
+                $moveBookProp = $_.PSObject.Properties['book_used']
+                $null -ne $moveBookProp -and [bool]$moveBookProp.Value
+            }).Count -gt 0)
         $gameRecords.Add([ordered]@{
             leg = $Leg.Tag
             candidate_color = $Leg.KoiColor

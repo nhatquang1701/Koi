@@ -32,6 +32,7 @@ param(
     [double]$MinRowElapsedMs = 20.0
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 # The speed gate consumes the koi-bench-speed-v1 report written by `koi-bench
@@ -168,8 +169,12 @@ function Assert-ReportParity($BaselineReport, $CandidateReport, [int]$Run) {
             throw "speed gate run $Run mismatched ${field}: baseline=$($BaselineReport.$field) candidate=$($CandidateReport.$field)"
         }
     }
-    if ("$($BaselineReport.depth)" -cne "$($CandidateReport.depth)" -or
-        "$($BaselineReport.depth_sweep)" -cne "$($CandidateReport.depth_sweep)") {
+    $baselineDepth = if ($null -ne $BaselineReport.PSObject.Properties['depth']) { $BaselineReport.depth } else { $null }
+    $candidateDepth = if ($null -ne $CandidateReport.PSObject.Properties['depth']) { $CandidateReport.depth } else { $null }
+    $baselineSweep = if ($null -ne $BaselineReport.PSObject.Properties['depth_sweep']) { $BaselineReport.depth_sweep } else { $null }
+    $candidateSweep = if ($null -ne $CandidateReport.PSObject.Properties['depth_sweep']) { $CandidateReport.depth_sweep } else { $null }
+    if ("$baselineDepth" -cne "$candidateDepth" -or
+        "$baselineSweep" -cne "$candidateSweep") {
         throw "speed gate run $Run mismatched depth configuration"
     }
     $baselineKeys = @($BaselineReport.positions | ForEach-Object { "$($_.id)#$($_.depth)#$($_.fen)" })
@@ -192,6 +197,7 @@ if ($Depth -gt 0 -and $DepthSweep -ne '') {
 if ($DepthSweep -ne '' -and $DepthSweep -notmatch '^[0-9]{1,3}\.\.[0-9]{1,3}$') {
     throw "DepthSweep must look like '2..7', got: $DepthSweep"
 }
+$resolvedFenFile = ''
 if ($FenFile -ne '') {
     $resolvedFenFile = Resolve-RepoPath $FenFile 'FEN corpus'
 }

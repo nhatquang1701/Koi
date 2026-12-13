@@ -25,6 +25,7 @@ param(
     [switch]$EnableDebug
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path $PSScriptRoot 'EtaSupport.psm1') -Force
@@ -366,12 +367,19 @@ if (-not $PlanOnly) {
                 foreach ($line in Get-Content -LiteralPath $debugSource.path) {
                     try {
                         $record = $line | ConvertFrom-Json
-                        if ($record.event -eq 'completion_validation') {
-                            if ($record.fallback_used -eq $true) { $diagnosticViolations.Add("$($debugSource.label):completion_fallback") }
-                            if ($record.disposition -in @('quarantine', 'fallback')) { $diagnosticViolations.Add("$($debugSource.label):completion_$($record.disposition)") }
-                            if ($record.root_key_match -eq $false -or $record.identity_match -eq $false) { $diagnosticViolations.Add("$($debugSource.label):completion_identity_mismatch") }
+                        $eventProp = $record.PSObject.Properties['event']
+                        if ($null -ne $eventProp -and $eventProp.Value -eq 'completion_validation') {
+                            $fallbackProp = $record.PSObject.Properties['fallback_used']
+                            if ($null -ne $fallbackProp -and $fallbackProp.Value -eq $true) { $diagnosticViolations.Add("$($debugSource.label):completion_fallback") }
+                            $dispProp = $record.PSObject.Properties['disposition']
+                            if ($null -ne $dispProp -and $dispProp.Value -in @('quarantine', 'fallback')) { $diagnosticViolations.Add("$($debugSource.label):completion_$($dispProp.Value)") }
+                            $rootKeyProp = $record.PSObject.Properties['root_key_match']
+                            $idMatchProp = $record.PSObject.Properties['identity_match']
+                            if (($null -ne $rootKeyProp -and $rootKeyProp.Value -eq $false) -or
+                                ($null -ne $idMatchProp -and $idMatchProp.Value -eq $false)) { $diagnosticViolations.Add("$($debugSource.label):completion_identity_mismatch") }
                         }
-                        if ($record.native_shadow_consistent -eq $false) { $diagnosticViolations.Add("$($debugSource.label):native_shadow_mismatch") }
+                        $shadowProp = $record.PSObject.Properties['native_shadow_consistent']
+                        if ($null -ne $shadowProp -and $shadowProp.Value -eq $false) { $diagnosticViolations.Add("$($debugSource.label):native_shadow_mismatch") }
                     } catch {
                         $diagnosticViolations.Add("$($debugSource.label):malformed_debug_record")
                     }

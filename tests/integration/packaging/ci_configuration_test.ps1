@@ -513,6 +513,9 @@ foreach ($psFile in $psFiles) {
     if ($psFile.Extension -eq '.ps1' -and $psText -notmatch 'ErrorActionPreference\s*=\s*[''"]Stop[''"]') {
         throw "PowerShell script $relPath must set `$ErrorActionPreference = 'Stop'."
     }
+    if ($psFile.Extension -eq '.ps1' -and $psText -notmatch 'Set-StrictMode\s+-Version\s+Latest') {
+        throw "PowerShell script $relPath must enable Set-StrictMode -Version Latest."
+    }
     if ($psText -match 'github\.(com|io)/nhatquang1701/Koi-engine') {
         throw "PowerShell file $relPath contains a stale Koi-engine URL."
     }

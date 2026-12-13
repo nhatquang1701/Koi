@@ -10,6 +10,7 @@ param(
     [string]$NnuePath
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
@@ -118,10 +119,11 @@ function Assert-Profile([string]$Path, [int]$Threads, [bool]$Timed) {
         if ($position.hash_state -cne $profile.hash_state) {
             throw "Profile position hash state differs from top-level state: $Path"
         }
-        if ($Timed -and $null -eq $position.elapsed_ms) {
+        $elapsedProp = $position.PSObject.Properties['elapsed_ms']
+        if ($Timed -and ($null -eq $elapsedProp -or $null -eq $elapsedProp.Value)) {
             throw "Timed profile position lacks elapsed_ms: $Path"
         }
-        if (-not $Timed -and ($null -ne $position.elapsed_ms -or [uint64]$position.nps -ne 0)) {
+        if (-not $Timed -and (($null -ne $elapsedProp -and $null -ne $elapsedProp.Value) -or [uint64]$position.nps -ne 0)) {
             throw "Untimed profile contains measured timing: $Path"
         }
     }
