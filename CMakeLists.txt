@@ -956,6 +956,10 @@ if(Python3_Interpreter_FOUND)
     )
     koi_add_python_unittest(bullet_data_python tests/python/nnue/bullet_data_test.py)
     koi_add_python_unittest(bullet_conversion_python tests/python/nnue/bullet_conversion_test.py)
+    koi_add_python_unittest(validate_corpus_perspective_python tests/python/measurement/validate_corpus_perspective_test.py)
+    koi_add_python_unittest(book_audit_python tests/python/measurement/book_audit_test.py)
+    koi_add_python_unittest(tune_eval_python tests/python/measurement/tune_eval_test.py)
+    koi_add_python_unittest(polyglot_python tests/python/book/polyglot_test.py)
     koi_add_python_unittest(build_verified_book_python tests/python/book/build_verified_book_test.py)
     koi_add_python_unittest(prepare_pages_python tests/python/docs/prepare_pages_test.py)
     koi_add_python_unittest(cli_subcommands_python tests/python/runtime/cli_subcommands_test.py)
@@ -1101,7 +1105,7 @@ if(Python3_Interpreter_FOUND)
         measurement_phase_python measurement_forensics_python strength_report_python
         uci_benchmark_python
         koi_trainer_python
-        bullet_data_python bullet_conversion_python build_verified_book_python prepare_pages_python cli_subcommands_python release_candidate_games_python release_strength_openings_python strength_bound_python
+        bullet_data_python bullet_conversion_python validate_corpus_perspective_python book_audit_python tune_eval_python polyglot_python build_verified_book_python prepare_pages_python cli_subcommands_python release_candidate_games_python release_strength_openings_python strength_bound_python
         PROPERTIES LABELS "python"
     )
     if(TEST elo_oracle_python)
