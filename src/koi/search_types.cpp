@@ -1,6 +1,8 @@
 #include "koi/search_types.hpp"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <thread>
 
 #include "koi/game_state.hpp"

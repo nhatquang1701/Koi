@@ -28,8 +28,8 @@ namespace {
 
 using detail::NativeCheckProbe;
 
-std::uint64_t metadata_validation_token(const std::uint64_t key,
-                                        const MoveMetadata& metadata) noexcept {
+constexpr std::uint64_t metadata_validation_token(const std::uint64_t key,
+                                                  const MoveMetadata& metadata) noexcept {
     std::uint64_t value = key ^ 0x9E3779B97F4A7C15ULL;
     value ^= static_cast<std::uint64_t>(metadata.move.from().index()) << 1U;
     value ^= static_cast<std::uint64_t>(metadata.move.to().index()) << 8U;
@@ -130,7 +130,7 @@ void ensure_native_check_probe(const Position& position,
     probe = build_native_check_probe(snap);
 }
 
-[[nodiscard]] Position::MoveFacts move_facts_from_snapshot(
+[[nodiscard]] constexpr Position::MoveFacts move_facts_from_snapshot(
     const std::array<Piece, 64>& board,
     const Color side,
     const std::uint8_t ep_sq,

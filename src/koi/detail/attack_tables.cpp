@@ -3,7 +3,10 @@
 #include <array>
 #include <bit>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <span>
+#include <utility>
 
 #if defined(KOI_PEXT_ATTACKS) && KOI_PEXT_ATTACKS
 #include <immintrin.h>
@@ -131,7 +134,7 @@ constexpr std::array<int, kAttackDirections> kRankDeltas = {1, 1, 0, -1, -1, -1,
 }
 
 [[nodiscard]] std::uint64_t sliding_attacks(int square, std::uint64_t occupied,
-                                            std::initializer_list<int> directions) noexcept {
+                                            const std::span<const int> directions) noexcept {
     if (square < 0 || square >= 64) return 0;
     U64 attacks = 0;
     for (const int direction : directions) {
@@ -155,7 +158,7 @@ constexpr std::array<int, kAttackDirections> kRankDeltas = {1, 1, 0, -1, -1, -1,
 // Relevant-occupancy mask keeps only the interior squares a blocker can
 // actually influence; edge squares never hide anything past themselves, so the
 // rook table holds 102,400 entries and the bishop table 5,248.
-[[nodiscard]] U64 relevant_mask(int square, std::initializer_list<int> directions) noexcept {
+[[nodiscard]] U64 relevant_mask(int square, const std::span<const int> directions) noexcept {
     U64 mask = 0;
     for (const int direction : directions) {
         const std::size_t index = static_cast<std::size_t>(direction);
@@ -249,7 +252,7 @@ using SquareEntry = MagicSquare;
 
 void init_slider_squares(std::array<SquareEntry, 64>& entries,
                          std::unique_ptr<U64[]>& table,
-                         std::initializer_list<int> directions,
+                         const std::span<const int> directions,
                          const std::array<U64, 64>* magics) noexcept {
     std::array<std::size_t, 64> offsets{};
     std::size_t total = 0;
@@ -298,8 +301,10 @@ struct SliderTables {
         const std::array<U64, 64>* rook_magics = &kRookMagics;
         const std::array<U64, 64>* bishop_magics = &kBishopMagics;
 #endif
-        init_slider_squares(rook, rook_table, {0, 2, 4, 6}, rook_magics);
-        init_slider_squares(bishop, bishop_table, {1, 3, 5, 7}, bishop_magics);
+        static constexpr std::array<int, 4> kRookDirections{0, 2, 4, 6};
+        static constexpr std::array<int, 4> kBishopDirections{1, 3, 5, 7};
+        init_slider_squares(rook, rook_table, kRookDirections, rook_magics);
+        init_slider_squares(bishop, bishop_table, kBishopDirections, bishop_magics);
     }
 };
 

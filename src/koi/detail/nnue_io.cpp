@@ -5,11 +5,15 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <ios>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <type_traits>
@@ -44,8 +48,8 @@ void append_little_endian(std::vector<std::uint8_t>& output, Integer value) {
 }
 
 template <typename Integer>
-[[nodiscard]] bool read_little_endian(std::span<const std::uint8_t> bytes,
-                                      std::size_t& offset, Integer& value) noexcept {
+[[nodiscard]] constexpr bool read_little_endian(std::span<const std::uint8_t> bytes,
+                                                std::size_t& offset, Integer& value) noexcept {
     if (offset > bytes.size() || bytes.size() - offset < sizeof(Integer)) {
         return false;
     }

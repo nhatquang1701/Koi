@@ -6,7 +6,10 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <string>
 #include <string_view>
+#include <system_error>
 
 #include "koi/detail/attack_tables.hpp"
 #include "koi/detail/classical_eval_tables.hpp"
@@ -109,7 +112,7 @@ void populate_color_occupancy_and_king_rings(
     }
 }
 
-[[nodiscard]] std::uint8_t compute_board_phase(const EvalBoard& eval) noexcept {
+[[nodiscard]] constexpr std::uint8_t compute_board_phase(const EvalBoard& eval) noexcept {
     const int phase =
         std::popcount(eval.pieces[kWhite][type_index(PieceType::knight)] |
                       eval.pieces[kBlack][type_index(PieceType::knight)] |
@@ -122,7 +125,7 @@ void populate_color_occupancy_and_king_rings(
     return static_cast<std::uint8_t>(std::min(phase, kPhaseMaximum));
 }
 
-void populate_minor_development(EvalBoard& eval) noexcept {
+constexpr void populate_minor_development(EvalBoard& eval) noexcept {
     constexpr std::array<std::uint64_t, 2> kHomeMinors{
         0x0000000000000066ULL,   // b1/c1/f1/g1
         0x6600000000000000ULL};  // b8/c8/f8/g8
@@ -135,7 +138,7 @@ void populate_minor_development(EvalBoard& eval) noexcept {
     }
 }
 
-void populate_pawn_attacks(EvalBoard& eval) noexcept {
+constexpr void populate_pawn_attacks(EvalBoard& eval) noexcept {
     constexpr std::uint64_t kNotFileA = 0xFEFEFEFEFEFEFEFEULL;
     constexpr std::uint64_t kNotFileH = 0x7F7F7F7F7F7F7F7FULL;
     const std::uint64_t white_pawns = eval.pieces[kWhite][type_index(PieceType::pawn)];

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <limits>
@@ -100,7 +101,7 @@ std::optional<UciController::ProtocolMode> parse_protocol_mode(std::string_view 
     return std::nullopt;
 }
 
-std::string_view protocol_mode_name(UciController::ProtocolMode mode) noexcept {
+constexpr std::string_view protocol_mode_name(UciController::ProtocolMode mode) noexcept {
     switch (mode) {
     case UciController::ProtocolMode::uci:
         return "uci";

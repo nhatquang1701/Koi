@@ -3,11 +3,17 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
 #include <fstream>
+#include <ios>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <span>
+#include <system_error>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -263,7 +269,7 @@ bool safe_book_move(const GameState& state, const Move& move, std::uint8_t safet
 }
 
 std::vector<BookChoice> collect_book_choices(const GameState& state,
-                                             const std::vector<Record>& records,
+                                             const std::span<const Record> records,
                                              std::uint64_t* total_weight_out = nullptr) {
     std::vector<BookChoice> choices;
     choices.reserve(records.size());

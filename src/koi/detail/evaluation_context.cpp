@@ -1,5 +1,8 @@
 #include "koi/detail/evaluation_context.hpp"
 
+#include <cstdint>
+#include <mutex>
+
 namespace koi::detail {
 
 EvaluationContext::EvaluationContext(const Evaluator& evaluator,
