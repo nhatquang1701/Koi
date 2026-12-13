@@ -1,11 +1,13 @@
 #pragma once
 
-// Safe cross-platform environment variable lookup. Uses _dupenv_s on Windows
-// (avoiding MSVC C4996 and shared-buffer races) and std::getenv on POSIX.
+// Safe cross-platform environment variable lookup and mutation. Uses
+// _dupenv_s / _putenv_s on Windows (avoiding MSVC C4996 and shared-buffer
+// races) and std::getenv / setenv / unsetenv on POSIX.
 
 #include <cstdlib>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace koi::detail {
 
@@ -36,6 +38,32 @@ namespace koi::detail {
     } catch (...) {
         return std::nullopt;
     }
+}
+
+inline void set_env_var(const char* const name, const std::string_view value) noexcept {
+    if (name == nullptr || *name == '\0') {
+        return;
+    }
+    try {
+        const std::string value_copy(value);
+#if defined(_WIN32)
+        (void)::_putenv_s(name, value_copy.c_str());
+#else
+        (void)::setenv(name, value_copy.c_str(), 1);
+#endif
+    } catch (...) {
+    }
+}
+
+inline void unset_env_var(const char* const name) noexcept {
+    if (name == nullptr || *name == '\0') {
+        return;
+    }
+#if defined(_WIN32)
+    (void)::_putenv_s(name, "");
+#else
+    (void)::unsetenv(name);
+#endif
 }
 
 } // namespace koi::detail

@@ -99,11 +99,7 @@ std::optional<GameState> resolve_cli_position(const std::optional<std::string>& 
 }
 
 void unset_environment_value(const char* name) noexcept {
-#if defined(_WIN32)
-    (void)::_putenv_s(name, "");
-#else
-    (void)::unsetenv(name);
-#endif
+    detail::unset_env_var(name);
 }
 
 template <typename IntT>
@@ -122,13 +118,8 @@ void restore_env_bounded_uint(std::optional<IntT>& field, const char* name,
     }
 }
 
-void set_environment_value(const char* name, std::string_view value) {
-    std::string value_copy(value);
-#if defined(_WIN32)
-    (void)::_putenv_s(name, value_copy.c_str());
-#else
-    (void)::setenv(name, value_copy.c_str(), 1);
-#endif
+void set_environment_value(const char* name, std::string_view value) noexcept {
+    detail::set_env_var(name, value);
 }
 
 bool parse_bounded_uint(std::string_view token, std::size_t minimum, std::size_t maximum,
@@ -357,6 +348,25 @@ constexpr std::array<InspectCommandSpec, 9> kInspectCommands{{
     return std::nullopt;
 }
 
+[[nodiscard]] bool try_parse_optional_positional_uint(
+    const int argc, char* argv[], int& index, const std::size_t minimum,
+    const std::size_t maximum, const std::string_view label,
+    std::size_t& value_out, bool* explicit_out = nullptr) {
+    if (index + 1 >= argc || std::string_view(argv[index + 1]).starts_with('-')) {
+        return true;
+    }
+    const std::string_view next_arg(argv[++index]);
+    if (!parse_bounded_uint(next_arg, minimum, maximum, value_out)) {
+        std::cerr << "koi: invalid " << label << " '" << next_arg
+                  << "' (expected integer " << minimum << ".." << maximum << ").\n";
+        return false;
+    }
+    if (explicit_out != nullptr) {
+        *explicit_out = true;
+    }
+    return true;
+}
+
 [[nodiscard]] std::optional<int> parse_bench_subcommand(
     const int argc, char* argv[], int& index, const int default_bench_depth,
     const std::size_t default_bench_hash_mb, const std::size_t default_bench_threads,
@@ -365,31 +375,12 @@ constexpr std::array<InspectCommandSpec, 9> kInspectCommands{{
     std::size_t depth = static_cast<std::size_t>(default_bench_depth);
     std::size_t hash_mb = default_bench_hash_mb;
     std::size_t threads = default_bench_threads;
-    if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
-        const std::string_view next_arg(argv[++index]);
-        if (!parse_bounded_uint(next_arg, 1, 64, depth)) {
-            std::cerr << "koi: invalid bench depth '" << next_arg
-                      << "' (expected integer 1..64).\n";
-            return 2;
-        }
-    }
-    if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
-        const std::string_view next_arg(argv[++index]);
-        if (!parse_bounded_uint(next_arg, 1, kMaximumBenchHashMb, hash_mb)) {
-            std::cerr << "koi: invalid bench hash '" << next_arg
-                      << "' (expected integer 1.." << kMaximumBenchHashMb << ").\n";
-            return 2;
-        }
-        bench_hash_explicit = true;
-    }
-    if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
-        const std::string_view next_arg(argv[++index]);
-        if (!parse_bounded_uint(next_arg, 1, max_bench_threads, threads)) {
-            std::cerr << "koi: invalid bench threads '" << next_arg
-                      << "' (expected integer 1.." << max_bench_threads << ").\n";
-            return 2;
-        }
-        bench_threads_explicit = true;
+    if (!try_parse_optional_positional_uint(argc, argv, index, 1, 64, "bench depth", depth) ||
+        !try_parse_optional_positional_uint(argc, argv, index, 1, kMaximumBenchHashMb,
+                                            "bench hash", hash_mb, &bench_hash_explicit) ||
+        !try_parse_optional_positional_uint(argc, argv, index, 1, max_bench_threads,
+                                            "bench threads", threads, &bench_threads_explicit)) {
+        return 2;
     }
     out.bench_depth = static_cast<int>(depth);
     out.bench_hash_mb = hash_mb;
@@ -406,31 +397,15 @@ constexpr std::array<InspectCommandSpec, 9> kInspectCommands{{
     std::size_t threads = out.speedtest_threads;
     std::size_t hash_mb = out.speedtest_hash_mb;
     std::size_t seconds = static_cast<std::size_t>(out.speedtest_seconds);
-    if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
-        const std::string_view next_arg(argv[++index]);
-        if (!parse_bounded_uint(next_arg, 1, max_bench_threads, threads)) {
-            std::cerr << "koi: invalid speedtest threads '" << next_arg
-                      << "' (expected integer 1.." << max_bench_threads << ").\n";
-            return 2;
-        }
-        speedtest_threads_explicit = true;
-    }
-    if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
-        const std::string_view next_arg(argv[++index]);
-        if (!parse_bounded_uint(next_arg, 1, kMaximumBenchHashMb, hash_mb)) {
-            std::cerr << "koi: invalid speedtest hash '" << next_arg
-                      << "' (expected integer 1.." << kMaximumBenchHashMb << ").\n";
-            return 2;
-        }
-        speedtest_hash_explicit = true;
-    }
-    if (index + 1 < argc && !std::string_view(argv[index + 1]).starts_with('-')) {
-        const std::string_view next_arg(argv[++index]);
-        if (!parse_bounded_uint(next_arg, 1, 60, seconds)) {
-            std::cerr << "koi: invalid speedtest seconds '" << next_arg
-                      << "' (expected integer 1..60).\n";
-            return 2;
-        }
+    if (!try_parse_optional_positional_uint(argc, argv, index, 1, max_bench_threads,
+                                            "speedtest threads", threads,
+                                            &speedtest_threads_explicit) ||
+        !try_parse_optional_positional_uint(argc, argv, index, 1, kMaximumBenchHashMb,
+                                            "speedtest hash", hash_mb,
+                                            &speedtest_hash_explicit) ||
+        !try_parse_optional_positional_uint(argc, argv, index, 1, 60, "speedtest seconds",
+                                            seconds)) {
+        return 2;
     }
     out.speedtest = true;
     out.speedtest_threads = threads;
@@ -1086,9 +1061,6 @@ void clear_cli_forwarding_environment() noexcept {
 }
 
 std::string build_command_batch_script(const std::vector<std::string>& commands) {
-    const auto is_space = [](const char ch) noexcept {
-        return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f';
-    };
     std::string script;
     std::string_view last_line;
     for (const std::string& command : commands) {
@@ -1100,10 +1072,7 @@ std::string build_command_batch_script(const std::vector<std::string>& commands)
             if (!line.empty() && line.back() == '\r') {
                 line.remove_suffix(1);
             }
-            std::string_view trimmed = line;
-            while (!trimmed.empty() && is_space(trimmed.front())) {
-                trimmed.remove_prefix(1);
-            }
+            const std::string_view trimmed = detail::trim_ascii(line);
             if (!trimmed.empty()) {
                 script.append(line);
                 script.push_back('\n');
@@ -1115,11 +1084,7 @@ std::string build_command_batch_script(const std::vector<std::string>& commands)
             remaining.remove_prefix(newline + 1);
         }
     }
-    std::size_t token_end = 0;
-    while (token_end < last_line.size() && !is_space(last_line[token_end])) {
-        ++token_end;
-    }
-    const std::string_view last_token = last_line.substr(0, token_end);
+    const std::string_view last_token = detail::next_ascii_token(last_line).value_or("");
     if (last_token != "quit") {
         script += "wait\nquit\n";
     }

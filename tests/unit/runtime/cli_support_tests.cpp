@@ -58,19 +58,11 @@ constexpr std::array<const char*, 38> kCliEnvVars = {
 };
 
 void set_or_unset_env(const char* name, const std::optional<std::string>& value) noexcept {
-#if defined(_WIN32)
     if (value.has_value()) {
-        (void)::_putenv_s(name, value->c_str());
+        koi::detail::set_env_var(name, *value);
     } else {
-        (void)::_putenv_s(name, "");
+        koi::detail::unset_env_var(name);
     }
-#else
-    if (value.has_value()) {
-        (void)::setenv(name, value->c_str(), 1);
-    } else {
-        (void)::unsetenv(name);
-    }
-#endif
 }
 
 class ScopedCliEnvGuard final {
@@ -937,7 +929,11 @@ void test_cli_flag_and_env_var_helpers() {
                            "--flag at end of argv must report missing_value");
     }
 
-    // detail::read_env_var boundary checks.
+    // detail::read_env_var / set_env_var / unset_env_var boundary checks.
+    koi::detail::set_env_var(nullptr, "ignored");
+    koi::detail::set_env_var("", "ignored");
+    koi::detail::unset_env_var(nullptr);
+    koi::detail::unset_env_var("");
     koi::test::require(!koi::detail::read_env_var(nullptr).has_value() &&
                            !koi::detail::read_env_var("").has_value(),
                        "read_env_var must return nullopt for null or empty names");
@@ -946,12 +942,15 @@ void test_cli_flag_and_env_var_helpers() {
         env.clear_all();
         koi::test::require(!koi::detail::read_env_var("KOI_CLI_HASH").has_value(),
                            "unset variable must return nullopt");
-        set_or_unset_env("KOI_CLI_HASH", "");
+        koi::detail::set_env_var("KOI_CLI_HASH", "");
         koi::test::require(!koi::detail::read_env_var("KOI_CLI_HASH").has_value(),
                            "empty variable must return nullopt");
-        set_or_unset_env("KOI_CLI_HASH", "256");
+        koi::detail::set_env_var("KOI_CLI_HASH", "256");
         koi::test::require(koi::detail::read_env_var("KOI_CLI_HASH") == std::optional<std::string>("256"),
                            "non-empty variable must round-trip cleanly");
+        koi::detail::unset_env_var("KOI_CLI_HASH");
+        koi::test::require(!koi::detail::read_env_var("KOI_CLI_HASH").has_value(),
+                           "unset_env_var must remove the variable");
     }
 }
 
