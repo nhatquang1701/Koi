@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import pathlib
 import re
@@ -75,6 +76,46 @@ class WorkflowAndDocsHygieneTests(unittest.TestCase):
                         has_timeout,
                         f"{wf.name} job '{job_name}' must declare job-level timeout-minutes",
                     )
+
+    def test_every_ctest_junit_output_is_uploaded_by_its_job(self) -> None:
+        junit_re = re.compile(r'--output-junit\s+"?([^\s"]+)"?')
+        for wf in sorted(WORKFLOWS_DIR.glob("*.yml")):
+            jobs = _extract_job_blocks(wf.read_text(encoding="utf-8"))
+            for job_name, body in jobs.items():
+                body_text = "\n".join(body)
+                emitted = junit_re.findall(body_text)
+                if not emitted:
+                    continue
+                upload_patterns: list[str] = []
+                in_path_block = False
+                path_indent = 0
+                for line in body:
+                    inline_path = re.match(r"^(\s+)path:\s*(\S+)\s*$", line)
+                    block_path = re.match(r"^(\s+)path:\s*\|\s*$", line)
+                    if block_path:
+                        in_path_block = True
+                        path_indent = len(block_path.group(1))
+                        continue
+                    if inline_path:
+                        in_path_block = False
+                        upload_patterns.append(inline_path.group(2).strip("'\""))
+                        continue
+                    if in_path_block:
+                        if not line.strip():
+                            continue
+                        indent = len(line) - len(line.lstrip(" "))
+                        if indent <= path_indent:
+                            in_path_block = False
+                        else:
+                            upload_patterns.append(line.strip())
+                for report_path in emitted:
+                    normalized = re.sub(r"%[A-Za-z0-9_]+%|\$\{?[A-Za-z0-9_]+\}?", "1", report_path)
+                    with self.subTest(workflow=wf.name, job=job_name, junit=report_path):
+                        self.assertTrue(
+                            any(fnmatch.fnmatch(normalized, pat) for pat in upload_patterns),
+                            f"{wf.name} job '{job_name}' writes JUnit report '{report_path}' "
+                            f"not covered by upload-artifact paths {upload_patterns}",
+                        )
 
     def test_github_actions_versions_stay_consistent_across_workflows(self) -> None:
         uses_re = re.compile(r"uses:\s*(actions/[A-Za-z0-9_-]+)@(v[0-9]+)")

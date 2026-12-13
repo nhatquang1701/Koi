@@ -206,6 +206,7 @@ jobs:
           name: sanitizer-test-diagnostics
           path: |
             build/ci-asan/ctest-junit.xml
+            build/ci-asan/ctest-replay-junit.xml
             build/ci-asan/ctest-reliability-junit.xml
             build/ci-asan/Testing/Temporary/LastTest.log
           if-no-files-found: ignore

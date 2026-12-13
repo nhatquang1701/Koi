@@ -233,6 +233,8 @@ jobs:
           path: |
             build/ci-release/ctest-*-junit.xml
             build/ci-release/Testing/Temporary/LastTest.log
+            build/ci-ray/ctest-unit-junit.xml
+            build/ci-ray/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
           retention-days: 7
 
