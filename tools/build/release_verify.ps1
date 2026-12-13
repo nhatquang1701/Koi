@@ -62,31 +62,161 @@ function Write-Log([string]$Path, [object[]]$Lines) {
     [System.IO.File]::WriteAllText($Path, $text, $utf8NoBom)
 }
 
+function Set-ProcessStartArguments([System.Diagnostics.ProcessStartInfo]$StartInfo,
+                                   [string[]]$Arguments) {
+    if ($null -eq $Arguments -or $Arguments.Count -eq 0) {
+        return
+    }
+    if ($null -ne $StartInfo.PSObject.Properties['ArgumentList']) {
+        foreach ($argument in $Arguments) {
+            $StartInfo.ArgumentList.Add([string]$argument)
+        }
+        return
+    }
+    $StartInfo.Arguments = ($Arguments | ForEach-Object {
+        $value = [string]$_
+        if ($value.Length -gt 0 -and $value -notmatch '[\s"]') {
+            $value
+        } else {
+            '"' + ($value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+        }
+    }) -join ' '
+}
+
+function Invoke-Utf8Process([string]$FilePath, [string[]]$Arguments = @(),
+                            [string[]]$InputLines = $null, [int]$TimeoutMilliseconds = 0) {
+    $resolvedFilePath = if (Test-Path -LiteralPath $FilePath -PathType Leaf) {
+        $FilePath
+    } else {
+        (Get-Command $FilePath -ErrorAction Stop).Source
+    }
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $resolvedFilePath
+    $startInfo.WorkingDirectory = $PWD.Path
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    Set-ProcessStartArguments $startInfo $Arguments
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $startInfo.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $startInfo.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    if ($null -ne $InputLines) {
+        $startInfo.RedirectStandardInput = $true
+        if ($null -ne $startInfo.PSObject.Properties['StandardInputEncoding']) {
+            $startInfo.StandardInputEncoding = $utf8NoBom
+        }
+    }
+
+    $process = [System.Diagnostics.Process]::new()
+    $process.StartInfo = $startInfo
+    $savedInputEncoding = $null
+    $restoredInputEncoding = $false
+    try {
+        if ($null -ne $InputLines -and $null -eq $startInfo.PSObject.Properties['StandardInputEncoding']) {
+            try {
+                if ([Console]::InputEncoding.GetPreamble().Length -gt 0) {
+                    $savedInputEncoding = [Console]::InputEncoding
+                    [Console]::InputEncoding = $utf8NoBom
+                    $restoredInputEncoding = $true
+                }
+            } catch {
+            }
+        }
+        if (-not $process.Start()) {
+            throw "Unable to start process: $resolvedFilePath"
+        }
+        if ($restoredInputEncoding) {
+            try { [Console]::InputEncoding = $savedInputEncoding } catch {}
+            $restoredInputEncoding = $false
+        }
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        if ($null -ne $InputLines) {
+            foreach ($line in $InputLines) {
+                $process.StandardInput.Write("$line`n")
+            }
+            $process.StandardInput.Flush()
+            $process.StandardInput.Close()
+        }
+        if ($TimeoutMilliseconds -gt 0) {
+            if (-not $process.WaitForExit($TimeoutMilliseconds)) {
+                if ($env:OS -eq 'Windows_NT') {
+                    & taskkill.exe /PID $process.Id /T /F 2>$null | Out-Null
+                }
+                if (-not $process.HasExited) {
+                    try { $process.Kill($true) } catch {
+                        try { $process.Kill() } catch {}
+                    }
+                }
+                $null = $process.WaitForExit(2000)
+                throw "Process timed out after $TimeoutMilliseconds ms: $resolvedFilePath"
+            }
+        }
+        $process.WaitForExit()
+        return [pscustomobject]@{
+            ExitCode = $process.ExitCode
+            Stdout   = $stdoutTask.GetAwaiter().GetResult()
+            Stderr   = $stderrTask.GetAwaiter().GetResult()
+        }
+    } finally {
+        if ($restoredInputEncoding) {
+            try { [Console]::InputEncoding = $savedInputEncoding } catch {}
+        }
+        if ($null -ne $process) {
+            try {
+                if (-not $process.HasExited) {
+                    if ($env:OS -eq 'Windows_NT') {
+                        & taskkill.exe /PID $process.Id /T /F 2>$null | Out-Null
+                    }
+                    try { $process.Kill($true) } catch {
+                        try { $process.Kill() } catch {}
+                    }
+                    $null = $process.WaitForExit(2000)
+                }
+            } catch {
+            }
+            $process.Dispose()
+        }
+    }
+}
+
+function Split-ProcessLines([string]$Text) {
+    if ([string]::IsNullOrEmpty($Text)) {
+        return @()
+    }
+    $normalized = $Text -replace "`r`n", "`n"
+    if ($normalized.EndsWith("`n")) {
+        $normalized = $normalized.Substring(0, $normalized.Length - 1)
+    }
+    if ($normalized.Length -eq 0) {
+        return @()
+    }
+    return @($normalized -split "`n")
+}
+
 function Invoke-LoggedCommand([string]$FilePath, [string[]]$Arguments, [string]$LogPath) {
     $stderrPath = $LogPath + '.stderr'
-    $lines = @(& $FilePath @Arguments 2> $stderrPath | ForEach-Object { $_.ToString() })
-    $exitCode = $LASTEXITCODE
-    $stderr = if (Test-Path -LiteralPath $stderrPath -PathType Leaf) {
-        @(Get-Content -LiteralPath $stderrPath -Encoding UTF8)
-    } else {
-        @()
+    $result = Invoke-Utf8Process -FilePath $FilePath -Arguments $Arguments
+    $lines = @(Split-ProcessLines $result.Stdout)
+    $stderrLines = @(Split-ProcessLines $result.Stderr)
+    [System.IO.File]::WriteAllText($stderrPath, ($result.Stderr -replace "`r`n", "`n"), $utf8NoBom)
+    Write-Log $LogPath (@($lines) + @($stderrLines))
+    if ($result.ExitCode -ne 0) {
+        throw "Command failed with exit code $($result.ExitCode). See $LogPath"
     }
-    Write-Log $LogPath (@($lines) + @($stderr))
-    if ($exitCode -ne 0) {
-        throw "Command failed with exit code $exitCode. See $LogPath"
-    }
-    return $lines
+    return ,$lines
 }
 
 function Invoke-CapturedProcess([string]$FilePath, [string[]]$Arguments,
                                 [string]$StdoutPath, [string]$StderrPath) {
-    $stdout = @(& $FilePath @Arguments 2> $StderrPath | ForEach-Object { $_.ToString() })
-    $exitCode = $LASTEXITCODE
+    $result = Invoke-Utf8Process -FilePath $FilePath -Arguments $Arguments
+    $stdout = @(Split-ProcessLines $result.Stdout)
     Write-Log $StdoutPath $stdout
-    if ($exitCode -ne 0) {
-        throw "Process failed with exit code $exitCode. See $StdoutPath and $StderrPath"
+    [System.IO.File]::WriteAllText($StderrPath, ($result.Stderr -replace "`r`n", "`n"), $utf8NoBom)
+    if ($result.ExitCode -ne 0) {
+        throw "Process failed with exit code $($result.ExitCode). See $StdoutPath and $StderrPath"
     }
-    return $stdout
+    return ,$stdout
 }
 
 function Assert-BenchmarkRows([object[]]$Lines, [int]$Threads, [bool]$Timed, [int]$MinimumMatches = 0) {
@@ -156,11 +286,12 @@ function Assert-Profile([string]$Path, [int]$Threads, [bool]$Timed) {
 
 function Invoke-UciSmoke([string]$EnginePath, [string]$StdoutPath, [string]$StderrPath) {
     $transcript = @('uci', 'isready', 'position startpos', 'go depth 2', 'wait', 'quit')
-    $stdout = @($transcript | & $EnginePath 2> $StderrPath | ForEach-Object { $_.ToString() })
-    $exitCode = $LASTEXITCODE
+    $result = Invoke-Utf8Process -FilePath $EnginePath -InputLines $transcript -TimeoutMilliseconds 60000
+    $stdout = @(Split-ProcessLines $result.Stdout)
     Write-Log $StdoutPath $stdout
-    if ($exitCode -ne 0) {
-        throw "UCI smoke failed with exit code $exitCode"
+    [System.IO.File]::WriteAllText($StderrPath, ($result.Stderr -replace "`r`n", "`n"), $utf8NoBom)
+    if ($result.ExitCode -ne 0) {
+        throw "UCI smoke failed with exit code $($result.ExitCode)"
     }
     if ((Get-Item -LiteralPath $StderrPath).Length -ne 0 -or $stdout -notcontains 'uciok' -or
         $stdout -notcontains 'readyok') {
@@ -170,7 +301,7 @@ function Invoke-UciSmoke([string]$EnginePath, [string]$StdoutPath, [string]$Stde
     if ($bestmoves.Count -ne 1 -or $bestmoves[0] -notmatch '^bestmove [a-h][1-8][a-h][1-8][nbrq]?(?: ponder [a-h][1-8][a-h][1-8][nbrq]?)?$') {
         throw 'UCI smoke did not produce exactly one legal coordinate bestmove'
     }
-    return $stdout
+    return ,$stdout
 }
 
 try {

@@ -693,6 +693,16 @@ foreach ($psFile in $psFiles) {
     if ($implicitEncodingReaders.Count -gt 0) {
         throw "PowerShell script $relPath calls Get-Content without explicit -Encoding (defaults to CP1252 ANSI in Windows PowerShell 5.1); specify -Encoding UTF8."
     }
+    $fileRedirections = @($ast.FindAll({
+        param($node)
+        if ($node -isnot [System.Management.Automation.Language.FileRedirectionAst]) {
+            return $false
+        }
+        return $node.Location.Extent.Text -ne '$null'
+    }, $true))
+    if ($fileRedirections.Count -gt 0) {
+        throw "PowerShell script $relPath redirects output to a file via '>'/'2>' (emits UTF-16 LE BOM in Windows PowerShell 5.1); capture streams via ProcessStartInfo and write UTF-8 without BOM."
+    }
     if ($relPath -ne 'tests/integration/packaging/ci_configuration_test.ps1') {
         if ($psText -match '\.RedirectStandardOutput\s*=\s*\$true' -and
             $psText -notmatch '\.StandardOutputEncoding\s*=') {
