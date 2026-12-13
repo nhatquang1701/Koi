@@ -118,6 +118,7 @@ endif()
 # transposition-table resizes or UB). On MSVC it uses dynamic CRT + /fsanitize=address
 # (no /RTC, no LTO); on Clang/GCC it uses -fsanitize=address,undefined with no LTO.
 option(KOI_SANITIZE "Build with AddressSanitizer (and UndefinedBehaviorSanitizer on Clang/GCC)" OFF)
+option(KOI_WARNINGS_AS_ERRORS "Treat compiler warnings as errors (/WX on MSVC, -Werror on GCC/Clang)" OFF)
 
 # --- ThreadSanitizer (Linux/GCC) -----------------------------------------------
 # KOI_TSAN only disables Release IPO for the TSan CI leg; the sanitizer flags
@@ -256,6 +257,9 @@ if(MSVC)
         "$<$<CONFIG:Release>:/Ob3>"
         "$<$<CONFIG:Release>:/DNDEBUG>"
     )
+    if(KOI_WARNINGS_AS_ERRORS)
+        add_compile_options(/WX)
+    endif()
     # The recursive search can legitimately descend through check, singular,
     # and quiet-forcing extensions. A 1 MiB default stack is not enough for a
     # deep tactical line, so reserve a larger stack for the image (worker
@@ -269,6 +273,9 @@ else()
         "$<$<CONFIG:Release>:-DNDEBUG>"
         "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=."
     )
+    if(KOI_WARNINGS_AS_ERRORS)
+        add_compile_options(-Werror)
+    endif()
     if(KOI_SANITIZE)
         add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g)
         add_link_options(-fsanitize=address,undefined)

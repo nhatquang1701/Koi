@@ -153,14 +153,14 @@ Require-WorkflowPattern '(?i)vswhere\.exe.*-latest.*-property\s+installationPath
 Require-WorkflowPattern '(?i)VsDevCmd\.bat' 'a discovered VsDevCmd path'
 Require-WorkflowPattern '(?m)^\s*call\s+"%VSDEVCMD%"\s+-arch=x64\s+-host_arch=x64\s*$' 'x64 developer-environment setup'
 Require-WorkflowPattern '(?m)^\s*cl\s+2>&1\s+\|\s+findstr\s+/C:"x64"\s+>nul\s*$' 'an x64 compiler assertion'
-Require-WorkflowPattern '(?m)^\s*cmake\s+-S\s+\.\s+-B\s+build/ci-release\s+-G\s+Ninja\s+-DCMAKE_BUILD_TYPE=Release\s+-DCMAKE_CXX_COMPILER=cl\s*$' 'the Release CMake configure command'
-Require-WorkflowPattern '(?m)^\s*cmake\s+-S\s+\.\s+-B\s+build/ci-debug\s+-G\s+Ninja\s+-DCMAKE_BUILD_TYPE=Debug\s+-DCMAKE_CXX_COMPILER=cl\s*$' 'the Debug CMake configure command'
+Require-WorkflowPattern '(?m)^\s*cmake\s+-S\s+\.\s+-B\s+build/ci-release\s+-G\s+Ninja\s+-DCMAKE_BUILD_TYPE=Release\s+-DCMAKE_CXX_COMPILER=cl\s+-DKOI_WARNINGS_AS_ERRORS=ON\s*$' 'the Release CMake configure command'
+Require-WorkflowPattern '(?m)^\s*cmake\s+-S\s+\.\s+-B\s+build/ci-debug\s+-G\s+Ninja\s+-DCMAKE_BUILD_TYPE=Debug\s+-DCMAKE_CXX_COMPILER=cl\s+-DKOI_WARNINGS_AS_ERRORS=ON\s*$' 'the Debug CMake configure command'
 Require-WorkflowPattern '(?m)^\s*cmake\s+--build\s+build/ci-release\s+--config\s+Release\s*$' 'the Release build command'
 Require-WorkflowPattern '(?m)^\s*cmake\s+--build\s+build/ci-debug\s+--config\s+Debug\s*$' 'the Debug build command'
 Require-WorkflowPattern '(?m)^\s*ctest\s+--test-dir\s+build/ci-release\s+-C\s+Release\s+-j\s+4\s+--repeat\s+until-pass:2\s+--output-on-failure\s+--output-junit\s+build/ci-release/ctest-junit\.xml\s*$' 'the parallel Release CTest command'
 Require-WorkflowPattern '(?m)^\s*ctest\s+--test-dir\s+build/ci-debug\s+-C\s+Debug\s+-j\s+4\s+-LE\s+heavy\s+--repeat\s+until-pass:2\s+--output-on-failure\s+--output-junit\s+build/ci-debug/ctest-junit\.xml\s*$' 'the bounded Debug smoke CTest command'
 Require-WorkflowPattern '(?m)^\s*ctest\s+--test-dir\s+build/ci-release\s+-C\s+Release\s+-R\s+koi_shadow_diff_tests\s+--output-on-failure\s*$' 'the differential CTest command'
-Require-WorkflowPattern '(?m)^\s*cmake\s+-S\s+\.\s+-B\s+build/ci-asan\s+-G\s+Ninja\s+-DCMAKE_BUILD_TYPE=Debug\s+-DCMAKE_CXX_COMPILER=cl\s+-DKOI_SANITIZE=ON\s*$' 'the AddressSanitizer CMake configure command'
+Require-WorkflowPattern '(?m)^\s*cmake\s+-S\s+\.\s+-B\s+build/ci-asan\s+-G\s+Ninja\s+-DCMAKE_BUILD_TYPE=Debug\s+-DCMAKE_CXX_COMPILER=cl\s+-DKOI_SANITIZE=ON\s+-DKOI_WARNINGS_AS_ERRORS=ON\s*$' 'the AddressSanitizer CMake configure command'
 Require-WorkflowPattern '(?m)^\s*ctest\s+--test-dir\s+build/ci-asan\s+-C\s+Debug\s+-j\s+2\s+-L\s+unit\s+-LE\s+heavy\s+--output-on-failure\s+--output-junit\s+build/ci-asan/ctest-junit\.xml\s*$' 'the AddressSanitizer CTest command'
 Require-WorkflowPattern '(?i)koi_protocol_mode_fuzz_process' 'multi-protocol ASan reliability coverage'
 Require-WorkflowPattern '(?i)koi_protocol_fuzz_process\|koi_protocol_option_churn_process\|koi_protocol_broken_pipe_process\|koi_fen_fuzz_process\|koi_move_fuzz_process\|koi_option_fuzz_process\|koi_go_fuzz_process\|koi_command_fuzz_process\|koi_protocol_mode_fuzz_process' 'full 9-test ASan reliability sweep'
@@ -223,6 +223,7 @@ Require-CMakePattern '(?i)koi_arch_compile_option' 'the per-compiler architectur
 Require-CMakePattern '(?i)-mavx2' 'the GCC/Clang AVX2 optimization flag'
 Require-CMakePattern '(?i)-mavx512f' 'the GCC/Clang AVX-512 optimization flag'
 Require-CMakePattern '(?i)KOI_SANITIZE' 'the AddressSanitizer build option'
+Require-CMakePattern '(?i)KOI_WARNINGS_AS_ERRORS' 'the warnings-as-errors build option'
 Require-CMakePattern '(?i)fsanitize=address' 'the MSVC AddressSanitizer flag'
 
 # The Linux legs: GCC, Clang, the modules-off fallback, and the portable tarball.
@@ -268,14 +269,14 @@ foreach ($linuxJobName in @('linux-gcc', 'linux-clang')) {
     if (-not $linuxJobMatch.Success) {
         throw "Linux CI workflow must define the '$linuxJobName' job."
     }
-    foreach ($requiredStep in @('-L\s+reliability\s+-LE\s+heavy', 'koi_protocol_soak_process', 'run_tests_artifact_path', 'koi_architecture_boundaries', 'koi_nnue_fixture_tests')) {
+    foreach ($requiredStep in @('-DKOI_WARNINGS_AS_ERRORS=ON', '-L\s+reliability\s+-LE\s+heavy', 'koi_protocol_soak_process', 'run_tests_artifact_path', 'koi_architecture_boundaries', 'koi_nnue_fixture_tests')) {
         if ($linuxJobMatch.Value -notmatch $requiredStep) {
             throw "Linux CI job '$linuxJobName' must run '$requiredStep'."
         }
     }
 }
 $linuxAsanMatch = [regex]::Match($linuxContent, '(?ms)^  linux-asan-ubsan:\s*.*?(?=^  [a-z0-9_-]+:\s*$|\z)')
-foreach ($requiredAsan in @('-DKOI_SANITIZE=ON', 'ASAN_OPTIONS:', 'UBSAN_OPTIONS:', '-R "\^koi_replay_tests\$"', '-E "\^koi_protocol_memory_limit_process\$"')) {
+foreach ($requiredAsan in @('-DKOI_WARNINGS_AS_ERRORS=ON', '-DKOI_SANITIZE=ON', 'ASAN_OPTIONS:', 'UBSAN_OPTIONS:', '-R "\^koi_replay_tests\$"', '-E "\^koi_protocol_memory_limit_process\$"')) {
     if ($linuxAsanMatch.Value -notmatch $requiredAsan) {
         throw "Linux CI job 'linux-asan-ubsan' must define '$requiredAsan'."
     }
@@ -299,6 +300,7 @@ Require-MacOSWorkflowPattern '(?i)brew\s+install[^\r\n]*\bninja\b' 'the Homebrew
 Require-MacOSWorkflowPattern '(?i)brew\s+install[^\r\n]*\bllvm\b' 'the Homebrew LLVM install'
 Require-MacOSWorkflowPattern '(?i)LLVM_PREFIX/bin/clang\+\+' 'the Homebrew Clang C++ compiler selection'
 Require-MacOSWorkflowPattern '(?i)-DCMAKE_BUILD_TYPE=Release' 'the Release build type'
+Require-MacOSWorkflowPattern '(?i)-DKOI_WARNINGS_AS_ERRORS=ON' 'warnings-as-errors enforcement on macOS'
 Require-MacOSWorkflowPattern '(?i)-DKOI_BUILD_MODULES=OFF' 'the explicit modules-off configure switch'
 Require-MacOSWorkflowPattern '(?i)-DKOI_STATIC_RUNTIME=OFF' 'the system-runtime configure switch'
 Require-MacOSWorkflowPattern '(?i)ctest\s+--test-dir\s+build/ci-release\s+-C\s+Release' 'the macOS CTest invocation'
@@ -481,7 +483,7 @@ Require-WindowsFlakePattern '(?m)^  windows-flake:\s*$' 'the independent job ide
 Require-WindowsFlakePattern '(?m)^    runs-on:\s*windows-latest\s*$' 'a Windows runner'
 Require-WindowsFlakePattern '(?m)^\s*call\s+"%VSDEVCMD%"\s+-arch=x64\s+-host_arch=x64\s*$' 'x64 MSVC environment setup'
 Require-WindowsFlakePattern '(?m)^\s*cl\s+2>&1\s+\|\s+findstr\s+/C:"x64"\s+>nul\s*$' 'the x64 compiler assertion'
-Require-WindowsFlakePattern '(?m)^\s*cmake\s+-S\s+\.\s+-B\s+build/ci-flake\s+-G\s+Ninja\s+-DCMAKE_BUILD_TYPE=Release\s+-DCMAKE_CXX_COMPILER=cl\s*$' 'the Ninja MSVC Release configure command'
+Require-WindowsFlakePattern '(?m)^\s*cmake\s+-S\s+\.\s+-B\s+build/ci-flake\s+-G\s+Ninja\s+-DCMAKE_BUILD_TYPE=Release\s+-DCMAKE_CXX_COMPILER=cl\s+-DKOI_WARNINGS_AS_ERRORS=ON\s*$' 'the Ninja MSVC Release configure command'
 Require-WindowsFlakePattern '(?m)^\s*cmake\s+--build\s+build/ci-flake\s+--config\s+Release\s*$' 'the Release build command'
 Require-WindowsFlakePattern '(?i)KOI_TEST_RETRIES:\s*"1"' 'the no-retry in-process setting'
 Require-WindowsFlakePattern '(?i)for\s+/L\s+%%A\s+in\s+\(1,1,3\)' 'three serial CTest attempts'

@@ -35,6 +35,7 @@ jobs:
         run: |
           cmake -S . -B build/ci-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 \
+            -DKOI_WARNINGS_AS_ERRORS=ON \
             -DKOI_TEST_TIMEOUT_SECONDS=300 \
             -DPython3_EXECUTABLE="$(command -v python)"
           cmake --build build/ci-release --config Release -j 4
@@ -44,6 +45,7 @@ jobs:
         run: |
           cmake -S . -B build/ci-ray -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 \
+            -DKOI_WARNINGS_AS_ERRORS=ON \
             -DKOI_TEST_TIMEOUT_SECONDS=300 \
             -DPython3_EXECUTABLE="$(command -v python)" \
             -DKOI_PEXT_ATTACKS=OFF
@@ -260,6 +262,7 @@ jobs:
             -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
             -DCMAKE_CXX_FLAGS="-stdlib=libc++ -D_LIBCPP_ENABLE_EXPERIMENTAL" \
             -DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++ \
+            -DKOI_WARNINGS_AS_ERRORS=ON \
             -DKOI_STATIC_RUNTIME=OFF -DKOI_TEST_TIMEOUT_SECONDS=300 \
             -DPython3_EXECUTABLE="$(command -v python)"
           cmake --build build/ci-release --config Release -j 4
@@ -455,6 +458,7 @@ jobs:
         run: |
           cmake -S . -B build/ci-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 \
+            -DKOI_WARNINGS_AS_ERRORS=ON \
             -DKOI_BUILD_MODULES=OFF -DPython3_EXECUTABLE="$(command -v python)"
           cmake --build build/ci-release --config Release --target koi_unit_tests -j 4
       - name: Assert the module test is not registered, then run the unit suite
@@ -495,6 +499,7 @@ jobs:
         run: |
           cmake -S . -B build/ci-flake -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 \
+            -DKOI_WARNINGS_AS_ERRORS=ON \
             -DPython3_EXECUTABLE="$(command -v python)"
           cmake --build build/ci-flake --config Release -j 4 \
             --target koi koi_avx2 koi_avx512 koi_replay koi_test_nnue_fixture \
@@ -561,7 +566,7 @@ jobs:
           apt_retry apt-get -o Acquire::Retries=5 update
           apt_retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends g++-14 powershell
           python3 -m pip install --disable-pip-version-check --quiet --upgrade cmake ninja
-          cmake -S . -B build/ci-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DKOI_BUILD_MODULES=OFF
+          cmake -S . -B build/ci-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DKOI_BUILD_MODULES=OFF -DKOI_WARNINGS_AS_ERRORS=ON
           cmake --build build/ci-release --config Release --target koi koi_avx2 koi_avx512 koi_replay koi_test_nnue_fixture -j 4
           pwsh -NoProfile -File tools/build/package_release.ps1 -BuildDirectory build/ci-release -OutputDirectory artifacts/packages
           ls -l artifacts/packages
@@ -678,6 +683,9 @@ jobs:
       - name: Relax ASLR entropy for TSan
         run: sudo sysctl -w vm.mmap_rnd_bits=28 || true
       - name: Configure and build with GCC 14 + ThreadSanitizer
+        # Leave KOI_WARNINGS_AS_ERRORS=OFF here: GCC 14 under -fsanitize=thread
+        # triggers false-positive -Wmaybe-uninitialized on std::optional<Lease>
+        # (GCC PR106347). All other Linux, macOS, and Windows legs enforce -Werror//WX.
         run: |
           cmake -S . -B build/ci-tsan -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 \
@@ -751,6 +759,7 @@ jobs:
           cmake -S . -B build/ci-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 \
             -DCMAKE_CXX_FLAGS="-O1" \
+            -DKOI_WARNINGS_AS_ERRORS=ON \
             -DKOI_SANITIZE=ON -DKOI_STATIC_RUNTIME=OFF -DKOI_BUILD_MODULES=OFF \
             -DPython3_EXECUTABLE="$(command -v python)"
           cmake --build build/ci-asan --config Debug --target koi_unit_tests koi koi_replay koi_replay_tests koi_test_nnue_fixture -j 4

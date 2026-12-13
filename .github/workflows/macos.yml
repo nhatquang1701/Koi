@@ -40,6 +40,7 @@ jobs:
           cmake -S . -B build/ci-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="$LLVM_PREFIX/bin/clang" \
             -DCMAKE_CXX_COMPILER="$LLVM_PREFIX/bin/clang++" \
+            -DKOI_WARNINGS_AS_ERRORS=ON \
             -DKOI_BUILD_MODULES=OFF -DKOI_STATIC_RUNTIME=OFF \
             -DKOI_TEST_TIMEOUT_SECONDS=300 \
             -DPython3_EXECUTABLE="$(command -v python)"
@@ -209,6 +210,7 @@ jobs:
           cmake -S . -B build/ci-package -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="$LLVM_PREFIX/bin/clang" \
             -DCMAKE_CXX_COMPILER="$LLVM_PREFIX/bin/clang++" \
+            -DKOI_WARNINGS_AS_ERRORS=ON \
             -DKOI_BUILD_MODULES=OFF -DKOI_STATIC_RUNTIME=OFF
           cmake --build build/ci-package --config Release --target koi koi_replay koi_test_nnue_fixture -j 4
       - name: Package and verify the release tarball

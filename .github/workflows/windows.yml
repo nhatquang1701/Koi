@@ -45,7 +45,7 @@ jobs:
           where cl
           cl 2>&1 | findstr /C:"x64" >nul
           if errorlevel 1 exit /b 1
-          cmake -S . -B build/ci-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl
+          cmake -S . -B build/ci-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DKOI_WARNINGS_AS_ERRORS=ON
           if errorlevel 1 exit /b 1
           cmake --build build/ci-release --config Release
           if errorlevel 1 exit /b 1
@@ -80,7 +80,7 @@ jobs:
           where cl
           cl 2>&1 | findstr /C:"x64" >nul
           if errorlevel 1 exit /b 1
-          cmake -S . -B build/ci-flake -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl
+          cmake -S . -B build/ci-flake -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DKOI_WARNINGS_AS_ERRORS=ON
           if errorlevel 1 exit /b 1
           cmake --build build/ci-flake --config Release
           if errorlevel 1 exit /b 1
@@ -141,7 +141,7 @@ jobs:
           where cl
           cl 2>&1 | findstr /C:"x64" >nul
           if errorlevel 1 exit /b 1
-          cmake -S . -B build/ci-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=cl
+          cmake -S . -B build/ci-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=cl -DKOI_WARNINGS_AS_ERRORS=ON
           if errorlevel 1 exit /b 1
           cmake --build build/ci-debug --config Debug
           if errorlevel 1 exit /b 1
@@ -186,7 +186,7 @@ jobs:
           where cl
           cl 2>&1 | findstr /C:"x64" >nul
           if errorlevel 1 exit /b 1
-          cmake -S . -B build/ci-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=cl -DKOI_SANITIZE=ON
+          cmake -S . -B build/ci-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=cl -DKOI_SANITIZE=ON -DKOI_WARNINGS_AS_ERRORS=ON
           if errorlevel 1 exit /b 1
           cmake --build build/ci-asan --config Debug --target koi_unit_tests koi koi_replay koi_replay_tests koi_test_nnue_fixture
           if errorlevel 1 exit /b 1
@@ -229,7 +229,7 @@ jobs:
           where cl
           cl 2>&1 | findstr /C:"x64" >nul
           if errorlevel 1 exit /b 1
-          cmake -S . -B build/ci-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DKOI_BUILD_SHADOW_DIFF=ON
+          cmake -S . -B build/ci-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DKOI_BUILD_SHADOW_DIFF=ON -DKOI_WARNINGS_AS_ERRORS=ON
           if errorlevel 1 exit /b 1
           cmake --build build/ci-release --config Release --target koi_shadow_diff_tests
           if errorlevel 1 exit /b 1
@@ -257,7 +257,7 @@ jobs:
           where cl
           cl 2>&1 | findstr /C:"x64" >nul
           if errorlevel 1 exit /b 1
-          cmake -S . -B build/ci-package -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl
+          cmake -S . -B build/ci-package -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DKOI_WARNINGS_AS_ERRORS=ON
           if errorlevel 1 exit /b 1
           cmake --build build/ci-package --config Release --target koi koi_avx2 koi_avx512 koi_replay koi_test_nnue_fixture
           if errorlevel 1 exit /b 1
