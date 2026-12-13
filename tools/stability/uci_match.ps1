@@ -514,7 +514,7 @@ function Read-PositionSpecs {
     }
 
     $specs = [System.Collections.Generic.List[object]]::new()
-    foreach ($line in Get-Content -LiteralPath $FenFile) {
+    foreach ($line in Get-Content -LiteralPath $FenFile -Encoding UTF8) {
         $trimmed = $line.Trim()
         if ($trimmed.Length -eq 0 -or $trimmed.StartsWith('#')) {
             continue
@@ -548,7 +548,7 @@ function Read-OpeningSpecs {
     }
 
     $specs = [System.Collections.Generic.List[object]]::new()
-    foreach ($line in Get-Content -LiteralPath $OpeningFile) {
+    foreach ($line in Get-Content -LiteralPath $OpeningFile -Encoding UTF8) {
         $trimmed = $line.Trim()
         if ($trimmed.Length -eq 0 -or $trimmed.StartsWith('#')) {
             continue

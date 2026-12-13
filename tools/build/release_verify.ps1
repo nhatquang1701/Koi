@@ -62,7 +62,7 @@ function Invoke-LoggedCommand([string]$FilePath, [string[]]$Arguments, [string]$
     $lines = @(& $FilePath @Arguments 2> $stderrPath | ForEach-Object { $_.ToString() })
     $exitCode = $LASTEXITCODE
     $stderr = if (Test-Path -LiteralPath $stderrPath -PathType Leaf) {
-        @(Get-Content -LiteralPath $stderrPath)
+        @(Get-Content -LiteralPath $stderrPath -Encoding UTF8)
     } else {
         @()
     }

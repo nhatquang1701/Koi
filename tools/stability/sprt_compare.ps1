@@ -165,7 +165,7 @@ if (-not [string]::IsNullOrWhiteSpace($effectiveCandidateNnue)) {
 if (-not [string]::IsNullOrWhiteSpace($effectiveBaselineNnue)) {
     Assert-FileExists $effectiveBaselineNnue 'baseline NNUE network'
 }
-$openingCount = @(Get-Content -LiteralPath $OpeningFile |
+$openingCount = @(Get-Content -LiteralPath $OpeningFile -Encoding UTF8 |
     Where-Object { $_ -match '\S' -and $_ -notmatch '^\s*#' }).Count
 if ($openingCount -le 0) {
     throw "Opening file contains no positions: $OpeningFile"

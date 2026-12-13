@@ -675,6 +675,25 @@ foreach ($psFile in $psFiles) {
         if ($bomUtf8Writers.Count -gt 0) {
             throw "PowerShell tool script $relPath uses Set-Content/Add-Content/Out-File -Encoding UTF8 (emits UTF-8 BOM in Windows PowerShell 5.1); use [System.IO.File]::WriteAllText/AppendAllText with UTF8Encoding(`$false)."
         }
+        $implicitEncodingReaders = @($ast.FindAll({
+            param($node)
+            if ($node -isnot [System.Management.Automation.Language.CommandAst]) {
+                return $false
+            }
+            if ($node.GetCommandName() -ine 'Get-Content') {
+                return $false
+            }
+            foreach ($element in $node.CommandElements) {
+                $paramAst = $element -as [System.Management.Automation.Language.CommandParameterAst]
+                if ($null -ne $paramAst -and $paramAst.ParameterName -ieq 'Encoding') {
+                    return $false
+                }
+            }
+            return $true
+        }, $true))
+        if ($implicitEncodingReaders.Count -gt 0) {
+            throw "PowerShell tool script $relPath calls Get-Content without explicit -Encoding (defaults to CP1252 ANSI in Windows PowerShell 5.1); specify -Encoding UTF8."
+        }
     }
     $progressCalls = @($ast.FindAll({
         param($node)

@@ -75,7 +75,7 @@ function Add-JsonLine([string]$Path, $Value) {
 
 function Read-OpeningEntries([string]$Path) {
     $entries = [System.Collections.Generic.List[object]]::new()
-    foreach ($line in Get-Content -LiteralPath $Path) {
+    foreach ($line in Get-Content -LiteralPath $Path -Encoding UTF8) {
         $trimmed = $line.Trim()
         if ($trimmed.Length -eq 0 -or $trimmed.StartsWith('#')) {
             continue
@@ -100,7 +100,7 @@ function Read-OpeningEntries([string]$Path) {
 
 function Read-FenEntries([string]$Path) {
     $entries = [System.Collections.Generic.List[object]]::new()
-    foreach ($line in Get-Content -LiteralPath $Path) {
+    foreach ($line in Get-Content -LiteralPath $Path -Encoding UTF8) {
         $trimmed = $line.Trim()
         if ($trimmed.Length -eq 0 -or $trimmed.StartsWith('#')) {
             continue

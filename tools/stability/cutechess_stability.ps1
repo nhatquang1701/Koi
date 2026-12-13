@@ -392,7 +392,7 @@ function Convert-FenToEpdRecord([string]$Name, [string]$FullFen) {
 
 function Convert-FenFileToEpd([string]$SourcePath, [string]$DestinationPath) {
     $records = [System.Collections.Generic.List[string]]::new()
-    foreach ($line in Get-Content -LiteralPath $SourcePath) {
+    foreach ($line in Get-Content -LiteralPath $SourcePath -Encoding UTF8) {
         $trimmed = $line.Trim()
         if ($trimmed.Length -eq 0 -or $trimmed.StartsWith('#')) {
             continue
@@ -406,13 +406,13 @@ function Convert-FenFileToEpd([string]$SourcePath, [string]$DestinationPath) {
     if ($records.Count -eq 0) {
         throw "FEN file contains no positions: $SourcePath"
     }
-    Set-Content -LiteralPath $DestinationPath -Value @($records) -Encoding ASCII
+    Write-Utf8Atomic $DestinationPath (($records -join "`n") + "`n")
 }
 
 function Convert-UciOpeningFileToEpd([string]$SourcePath, [string]$DestinationPath,
                                      [string]$ReplayExecutable) {
     $records = [System.Collections.Generic.List[string]]::new()
-    foreach ($line in Get-Content -LiteralPath $SourcePath) {
+    foreach ($line in Get-Content -LiteralPath $SourcePath -Encoding UTF8) {
         $trimmed = $line.Trim()
         if ($trimmed.Length -eq 0 -or $trimmed.StartsWith('#')) {
             continue
@@ -448,7 +448,7 @@ function Convert-UciOpeningFileToEpd([string]$SourcePath, [string]$DestinationPa
     if ($records.Count -eq 0) {
         throw "Opening file contains no positions: $SourcePath"
     }
-    Set-Content -LiteralPath $DestinationPath -Value @($records) -Encoding ASCII
+    Write-Utf8Atomic $DestinationPath (($records -join "`n") + "`n")
 }
 
 $pgnPath = Join-Path $OutputDirectory 'games.pgn'
@@ -839,7 +839,7 @@ $report = [ordered]@{
 
 $debugRecords = @()
 if (Test-Path -LiteralPath $koiDebugPath -PathType Leaf) {
-    foreach ($debugLine in Get-Content -LiteralPath $koiDebugPath) {
+    foreach ($debugLine in Get-Content -LiteralPath $koiDebugPath -Encoding UTF8) {
         try { $debugRecords += @($debugLine | ConvertFrom-Json) } catch { }
     }
 }

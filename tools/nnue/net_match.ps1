@@ -235,7 +235,7 @@ function Resolve-OpeningFile {
 }
 
 $OpeningFile = Resolve-OpeningFile -RequestedPath $OpeningFile -Root $repositoryRoot
-$openingLines = @(Get-Content -LiteralPath $OpeningFile |
+$openingLines = @(Get-Content -LiteralPath $OpeningFile -Encoding UTF8 |
     Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and -not $_.TrimStart().StartsWith('#') })
 $openingCount = $openingLines.Count
 if ($openingCount -lt 1) {
