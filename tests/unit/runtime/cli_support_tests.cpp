@@ -773,7 +773,7 @@ void test_long_and_short_cli_flag_aliases() {
 void test_zero_network_cli_error_paths_and_env_commands() {
     ScopedCliEnvGuard env;
     koi::test::TempDirectory scratch;
-    const std::string fake_exe = (scratch.path() / "koi").string();
+    const std::string fake_exe = koi::detail::path_to_utf8(scratch.path() / "koi");
     std::array<std::string, 1> storage{{fake_exe}};
     std::array<char*, 1> argv{{storage[0].data()}};
 
@@ -812,7 +812,7 @@ void test_zero_network_cli_error_paths_and_env_commands() {
     {
         koi::cli::CliOptions missing_book;
         missing_book.book = true;
-        missing_book.book_path = (scratch.path() / "absent.bin").string();
+        missing_book.book_path = koi::detail::path_to_utf8(scratch.path() / "absent.bin");
         ScopedStreamCapture out(std::cout);
         koi::test::require(run_zero(missing_book) == std::optional<int>(0) &&
                                out.str().find("unavailable") != std::string::npos,
@@ -821,7 +821,7 @@ void test_zero_network_cli_error_paths_and_env_commands() {
     {
         koi::cli::CliOptions missing_tb;
         missing_tb.tb = true;
-        missing_tb.syzygy_path = (scratch.path() / "absent-tb").string();
+        missing_tb.syzygy_path = koi::detail::path_to_utf8(scratch.path() / "absent-tb");
         ScopedStreamCapture out(std::cout);
         koi::test::require(run_zero(missing_tb) == std::optional<int>(0) &&
                                !out.str().empty(),
@@ -832,7 +832,7 @@ void test_zero_network_cli_error_paths_and_env_commands() {
         set_or_unset_env("KOI_NNUE_AUTODETECT", "0");
         koi::cli::CliOptions missing_nnue;
         missing_nnue.nnue_info = true;
-        missing_nnue.nnue_info_path = (scratch.path() / "absent.nnue").string();
+        missing_nnue.nnue_info_path = koi::detail::path_to_utf8(scratch.path() / "absent.nnue");
         ScopedStreamCapture err(std::cerr);
         koi::test::require(run_zero(missing_nnue) == std::optional<int>(2) &&
                                err.str().find("invalid NNUE network") != std::string::npos,

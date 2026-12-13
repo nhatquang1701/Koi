@@ -304,8 +304,8 @@ void test_transient_open_failure_is_not_cached() {
     OpeningBook book(files.path());
     book.set_file(book_path);
     int handle = -1;
-    const errno_t locked = _sopen_s(&handle, book_path.string().c_str(), _O_RDONLY,
-                                    _SH_DENYRW, _S_IREAD);
+    const errno_t locked = _wsopen_s(&handle, book_path.c_str(), _O_RDONLY,
+                                     _SH_DENYRW, _S_IREAD);
     require(locked == 0 && handle != -1, "the book lock fixture must open");
     require(!book.choose(start, 0, true, 16, 1).has_value(),
             "a locked book must fail closed without caching the failure");

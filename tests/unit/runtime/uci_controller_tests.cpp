@@ -952,7 +952,7 @@ void test_book_options_emit_one_seeded_marker_and_bestmove_for_normal_play() {
         "setoption name OwnBook value false\n"
         "setoption name OwnBook value true\n"
         "setoption name OwnBook value invalid\n"
-        "setoption name BookFile value " + book.string() + "\n"
+        "setoption name BookFile value " + koi::detail::path_to_utf8(book) + "\n"
         "setoption name BookDepth value 0\n"
         "setoption name BookDepth value 41\n"
         "position startpos\n"
@@ -1057,7 +1057,7 @@ void test_book_random_option_accepts_valid_values_and_ignores_invalid_values() {
     });
 
     const ControllerResult result = run_controller(
-        "setoption name BookFile value " + book.string() + "\n"
+        "setoption name BookFile value " + koi::detail::path_to_utf8(book) + "\n"
         "setoption name OwnBook value true\n"
         "setoption name BookRandom value false\n"
         "setoption name BookRandom value invalid\n"
@@ -1086,7 +1086,7 @@ void test_book_safety_options_reject_poisoned_moves_and_fallback_to_search() {
     write_book(book, {{unsafe.polyglot_key(), polyglot_move("e4", "e3"), 100, 0}});
 
     const ControllerResult safe = run_controller(
-        "setoption name BookFile value " + book.string() + "\n"
+        "setoption name BookFile value " + koi::detail::path_to_utf8(book) + "\n"
         "setoption name OwnBook value true\n"
         "setoption name BookSafety value true\n"
         "setoption name BookSafetyDepth value 2\n"
@@ -1095,7 +1095,7 @@ void test_book_safety_options_reject_poisoned_moves_and_fallback_to_search() {
         "stop\n"
         "quit\n");
     const ControllerResult disabled = run_controller(
-        "setoption name BookFile value " + book.string() + "\n"
+        "setoption name BookFile value " + koi::detail::path_to_utf8(book) + "\n"
         "setoption name OwnBook value true\n"
         "setoption name BookSafety value false\n"
         "setoption name BookSafetyDepth value 9\n"
@@ -1124,13 +1124,13 @@ void test_book_fallback_and_analysis_style_commands_search_without_markers() {
         stream.put('x');
     }
     const ControllerResult missing_fallback = run_controller(
-        "setoption name BookFile value " + (files.path() / "missing.bin").string() + "\n"
+        "setoption name BookFile value " + koi::detail::path_to_utf8(files.path() / "missing.bin") + "\n"
         "position startpos\n"
         "go depth 1\n"
         "stop\n"
         "quit\n");
     const ControllerResult malformed_fallback = run_controller(
-        "setoption name BookFile value " + malformed.string() + "\n"
+        "setoption name BookFile value " + koi::detail::path_to_utf8(malformed) + "\n"
         "position startpos\n"
         "go depth 1\n"
         "stop\n"
@@ -1147,7 +1147,7 @@ void test_book_fallback_and_analysis_style_commands_search_without_markers() {
     }
 
     const ControllerResult bypass = run_controller(
-        "setoption name BookFile value " + book.string() + "\n"
+        "setoption name BookFile value " + koi::detail::path_to_utf8(book) + "\n"
         "setoption name UCI_AnalyseMode value true\n"
         "position startpos\n"
         "go depth 1\n"
@@ -1178,7 +1178,7 @@ void test_multipv_search_bypasses_a_matching_book_without_analysis_mode() {
     write_book(book, {{start.polyglot_key(), polyglot_move("e2", "e4"), 1, 0}});
 
     GatedInputBuffer input(
-        "setoption name BookFile value " + book.string() + "\n"
+        "setoption name BookFile value " + koi::detail::path_to_utf8(book) + "\n"
         "setoption name MultiPV value 3\n"
         "position startpos\n"
         "go depth 1\n",
@@ -1230,7 +1230,7 @@ void test_ponderhit_keeps_the_entire_ponder_workflow_out_of_the_book() {
     write_book(book, {{start.polyglot_key(), polyglot_move("e2", "e4"), 1, 0}});
 
     GatedInputBuffer input(
-        "setoption name BookFile value " + book.string() + "\n"
+        "setoption name BookFile value " + koi::detail::path_to_utf8(book) + "\n"
         "position startpos\n"
         "go ponder depth 2\n",
         "ponderhit\n"
@@ -1307,7 +1307,7 @@ void test_book_depth_boundaries_and_invalid_values_preserve_the_previous_limit()
     });
 
     const ControllerResult result = run_controller(
-        "setoption name BookFile value " + book.string() + "\n"
+        "setoption name BookFile value " + koi::detail::path_to_utf8(book) + "\n"
         "setoption name OwnBook value true\n"
         "setoption name BookDepth value 16\n"
         "position startpos moves " + join_moves(first_fifteen) + "\n"
@@ -1497,7 +1497,7 @@ void test_ponderhit_continues_the_ponder_search_in_place() {
     const std::filesystem::path log_path = files.path() / "ponderhit-continuation.log";
     GatedInputBuffer input(
         "setoption name Debug value true\n"
-        "setoption name DebugFile value " + log_path.string() + "\n"
+        "setoption name DebugFile value " + koi::detail::path_to_utf8(log_path) + "\n"
         "position startpos\n"
         "go ponder searchmoves e2e4 depth 2\n",
         "ponderhit\n"
@@ -3013,9 +3013,9 @@ void test_xboard_suppresses_uci_info_strings_across_all_handlers() {
         "memory 999999999\n"
         "cores 9999\n"
         "option EvalFile=does-not-exist-xboard.nnue\n"
-        "option SyzygyPath=" + syzygy_dir.string() + "\n"
+        "option SyzygyPath=" + koi::detail::path_to_utf8(syzygy_dir) + "\n"
         "option SyzygyPath=\n"
-        "option BookFile=" + book.string() + "\n"
+        "option BookFile=" + koi::detail::path_to_utf8(book) + "\n"
         "option OwnBook=true\n"
         "setboard 7k/6Q1/6K1/8/8/8/8/8 b - - 0 1\n"
         "new\n"
@@ -3276,7 +3276,7 @@ void test_interactive_engine_commands_display_eval_compiler_and_bench() {
         {startpos.polyglot_key(), polyglot_move("d2", "d4"), 25, 0},
     });
     std::istringstream book_cmd_in(
-        "setoption name BookFile value " + interactive_book.string() +
+        "setoption name BookFile value " + koi::detail::path_to_utf8(interactive_book) +
         "\nposition startpos\nbook\nquit\n");
     std::ostringstream book_cmd_out;
     std::ostringstream book_cmd_diag;
@@ -4189,8 +4189,8 @@ void test_uci_support_helpers_direct() {
         std::ostringstream out;
         std::ostringstream diag;
         auto ctrl = koi::test::make_uci_controller(in, out, diag);
-        ctrl->set_initial_book_path(book_file.string());
-        ctrl->set_initial_syzygy_path(tb_dir.string());
+        ctrl->set_initial_book_path(koi::detail::path_to_utf8(book_file));
+        ctrl->set_initial_syzygy_path(koi::detail::path_to_utf8(tb_dir));
         require(out.str().empty() && diag.str().empty(),
                 "set_initial_book_path and set_initial_syzygy_path must not emit unsolicited diagnostics");
         require(ctrl->run_options() == 0, "run_options must exit 0");
@@ -4198,7 +4198,8 @@ void test_uci_support_helpers_direct() {
         require(printed.find("OwnBook         : true (explicit: true, available: true") !=
                         std::string::npos &&
                     printed.find("cli-book.bin") != std::string::npos &&
-                    printed.find("SyzygyPath      : " + tb_dir.string()) != std::string::npos &&
+                    printed.find("SyzygyPath      : " + koi::detail::path_to_utf8(tb_dir)) !=
+                        std::string::npos &&
                     printed.find("info string") == std::string::npos,
                 "options output did not reflect set_initial_book_path / set_initial_syzygy_path; got:\n" +
                     printed);

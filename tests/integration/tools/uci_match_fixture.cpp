@@ -11,10 +11,17 @@
 namespace {
 
 std::string lower(std::string value) {
-    std::ranges::transform(value, value.begin(), [](unsigned char character) {
-        return static_cast<char>(std::tolower(character));
-    });
+    for (char& character : value) {
+        if (character >= 'A' && character <= 'Z') {
+            character = static_cast<char>(character - 'A' + 'a');
+        }
+    }
     return value;
+}
+
+std::string path_to_utf8(const std::filesystem::path& path) {
+    const std::u8string utf8 = path.u8string();
+    return std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size());
 }
 
 std::vector<std::string> moves_for(std::string_view name) {
@@ -59,7 +66,7 @@ std::vector<std::string> moves_for(std::string_view name) {
 
 int main(int argument_count, char* arguments[]) {
     const std::filesystem::path executable = argument_count > 0 ? arguments[0] : "fixture.exe";
-    const std::string name = lower(executable.stem().string());
+    const std::string name = lower(path_to_utf8(executable.stem()));
     const std::filesystem::path log_path = executable.parent_path() / (name + ".log");
     std::vector<std::string> moves = moves_for(name);
     std::size_t go_count = 0;
@@ -67,8 +74,11 @@ int main(int argument_count, char* arguments[]) {
 
     std::string line;
     while (std::getline(std::cin, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
         {
-            std::ofstream log(log_path, std::ios::app);
+            std::ofstream log(log_path, std::ios::binary | std::ios::app);
             log << line << '\n';
         }
         if (line == "uci") {

@@ -74,11 +74,10 @@ void test_platform_path_list_is_forwarded_to_fathom() {
         tablebase.write(std::string(80, '\0').data(), 80);
     }
 #if defined(_WIN32)
-    const std::string separator = ";";
+    const std::filesystem::path list(first.native() + L";" + second.native());
 #else
-    const std::string separator = ":";
+    const std::filesystem::path list(first.native() + ":" + second.native());
 #endif
-    const std::string list = first.string() + separator + second.string();
     const koi::SyzygyTablebase tablebase(list, 5, 1, true);
     require(tablebase.enabled(), "a platform SyzygyPath list must reach Fathom and load tables");
     require(tablebase.load_status() == koi::SyzygyLoadStatus::loaded,
