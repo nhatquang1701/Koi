@@ -3140,7 +3140,7 @@ void test_interim_publication_preserves_serial_search_results() {
     public:
         [[nodiscard]] int evaluate(const koi::GameState& state,
                                    const koi::Color perspective) const override {
-            if ((++evaluations_ % 64u) == 0u) {
+            if (((evaluations_.fetch_add(1, std::memory_order_relaxed) + 1u) % 64u) == 0u) {
                 std::this_thread::sleep_for(std::chrono::milliseconds{1});
             }
             return inner_.evaluate(state, perspective);
@@ -3152,7 +3152,7 @@ void test_interim_publication_preserves_serial_search_results() {
 
     private:
         koi::test::MaterialEvaluator inner_;
-        mutable std::uint64_t evaluations_ = 0;
+        mutable std::atomic<std::uint64_t> evaluations_{0};
     };
 
     const auto run = [](std::chrono::milliseconds interval) {

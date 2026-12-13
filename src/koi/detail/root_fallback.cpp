@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <utility>
 
 #include "koi/detail/search_context_support.hpp"
@@ -1167,9 +1168,9 @@ void scan_deep_fallback_consequences(
     std::array<const MoveMetadata*, 6>& selected_replies) noexcept {
     std::size_t selected_count = 0;
     const auto already_selected = [&](const MoveMetadata& move) noexcept {
-        return std::find(selected_replies.begin(),
-                         selected_replies.begin() + selected_count,
-                         &move) != selected_replies.begin() + selected_count;
+        return std::ranges::contains(
+            std::span<const MoveMetadata* const>{selected_replies.data(), selected_count},
+            &move);
     };
     const auto has_check_from_source = [&](const Square from) noexcept {
         return std::any_of(selected_replies.begin(),

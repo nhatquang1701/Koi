@@ -108,14 +108,11 @@ struct ParsedSanMove {
 };
 
 [[nodiscard]] Promotion parse_san_promotion_char(const char raw) noexcept {
-    const char upper = (raw >= 'a' && raw <= 'z')
-        ? static_cast<char>(raw - 'a' + 'A')
-        : raw;
-    switch (upper) {
-    case 'Q': return Promotion::queen;
-    case 'R': return Promotion::rook;
-    case 'B': return Promotion::bishop;
-    case 'N': return Promotion::knight;
+    switch (ascii_lower(raw)) {
+    case 'q': return Promotion::queen;
+    case 'r': return Promotion::rook;
+    case 'b': return Promotion::bishop;
+    case 'n': return Promotion::knight;
     default: return Promotion::none;
     }
 }
