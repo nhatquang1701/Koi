@@ -795,6 +795,21 @@ constexpr std::array<std::uint64_t, 781> kPolyglotRandom{
     0xF8D626AAAF278509ULL,
 };
 
+static_assert([]() constexpr {
+    if (kPolyglotRandom[0] != 0x9D39247E33776D41ULL ||
+        kPolyglotRandom[768] != 0x31D71DCE64B2C310ULL ||
+        kPolyglotRandom[772] != 0x70CC73D90BC26E24ULL ||
+        kPolyglotRandom[780] != 0xF8D626AAAF278509ULL) {
+        return false;
+    }
+    for (const std::uint64_t entry : kPolyglotRandom) {
+        if (entry == 0ULL) {
+            return false;
+        }
+    }
+    return true;
+}());
+
 } // namespace
 
 std::uint64_t compute_polyglot_key(const Position& position) noexcept {

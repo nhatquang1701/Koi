@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 
@@ -367,5 +368,46 @@ inline constexpr PawnMaskTable kConnectedPawnMask = make_connected_pawn_masks();
 inline constexpr std::array<std::uint64_t, 8> kAdjacentFileMask = make_adjacent_file_masks();
 inline constexpr std::array<std::uint64_t, 64> kPhalanxMask = make_phalanx_masks();
 inline constexpr PawnMaskTable kBehindAdjacentMask = make_behind_adjacent_masks();
+
+static_assert([]() constexpr {
+    // Score arithmetic and Chebyshev square distance invariants.
+    const Score sum = Score{10, -5} + Score{4, 15};
+    if (sum.mg != 14 || sum.eg != 10 || percent_of(Score{200, -100}, 50).mg != 100 ||
+        percent_of(Score{200, -100}, 50).eg != -50 || square_distance(0, 63) != 7 ||
+        square_distance(28, 28) != 0) {
+        return false;
+    }
+    // Pawn mask geometry: empty past promotion rank, exact bit counts on e2/a-file/e4,
+    // and White/Black vertical symmetry across rank mirroring (sq ^ 56).
+    for (int file = 0; file < 8; ++file) {
+        if (kPassedPawnMask[kWhite][static_cast<std::size_t>(56 + file)] != 0ULL ||
+            kPassedPawnMask[kBlack][static_cast<std::size_t>(file)] != 0ULL ||
+            kForwardFileMask[kWhite][static_cast<std::size_t>(56 + file)] != 0ULL ||
+            kForwardFileMask[kBlack][static_cast<std::size_t>(file)] != 0ULL) {
+            return false;
+        }
+    }
+    if (std::popcount(kPassedPawnMask[kWhite][12]) != 18 ||
+        std::popcount(kForwardFileMask[kWhite][12]) != 6 ||
+        std::popcount(kAdjacentFileMask[0]) != 8 ||
+        std::popcount(kAdjacentFileMask[4]) != 16 ||
+        kPhalanxMask[28] != (bit_of(27) | bit_of(29)) ||
+        std::popcount(kPhalanxMask[0]) != 1) {
+        return false;
+    }
+    for (std::size_t sq = 0; sq < 64; ++sq) {
+        if (std::popcount(kPassedPawnMask[kWhite][sq]) !=
+                std::popcount(kPassedPawnMask[kBlack][sq ^ 56U]) ||
+            std::popcount(kForwardFileMask[kWhite][sq]) !=
+                std::popcount(kForwardFileMask[kBlack][sq ^ 56U]) ||
+            std::popcount(kConnectedPawnMask[kWhite][sq]) !=
+                std::popcount(kConnectedPawnMask[kBlack][sq ^ 56U]) ||
+            std::popcount(kBehindAdjacentMask[kWhite][sq]) !=
+                std::popcount(kBehindAdjacentMask[kBlack][sq ^ 56U])) {
+            return false;
+        }
+    }
+    return true;
+}());
 
 } // namespace koi::detail::hce

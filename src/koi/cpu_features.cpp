@@ -137,6 +137,27 @@ namespace {
     }
     return false;
 }
+
+static_assert([]() constexpr {
+    constexpr std::uint32_t kBmi2 = 1U << 8U;
+    // "GenuineIntel" -> EBX='Genu', EDX='ineI', ECX='ntel'
+    constexpr std::uint32_t kIntelEbx = 0x756E6547U;
+    constexpr std::uint32_t kIntelEdx = 0x49656E69U;
+    constexpr std::uint32_t kIntelEcx = 0x6C65746EU;
+    // "AuthenticAMD" -> EBX='Auth', EDX='enti', ECX='cAMD'
+    constexpr std::uint32_t kAmdEbx = 0x68747541U;
+    constexpr std::uint32_t kAmdEdx = 0x69746E65U;
+    constexpr std::uint32_t kAmdEcx = 0x444D4163U;
+    constexpr std::uint32_t kZen2Eax1 = (0xFU << 8U) | (0x8U << 20U);  // family 0x17
+    constexpr std::uint32_t kZen3Eax1 = (0xFU << 8U) | (0xAU << 20U);  // family 0x19
+
+    return vendor_has_fast_pext(kIntelEbx, kIntelEcx, kIntelEdx, 0U, kBmi2) &&
+           !vendor_has_fast_pext(kIntelEbx, kIntelEcx, kIntelEdx, 0U, 0U) &&
+           !vendor_has_fast_pext(kAmdEbx, kAmdEcx, kAmdEdx, kZen2Eax1, kBmi2) &&
+           vendor_has_fast_pext(kAmdEbx, kAmdEcx, kAmdEdx, kZen3Eax1, kBmi2) &&
+           !vendor_has_fast_pext(kAmdEbx, kAmdEcx, kAmdEdx, kZen3Eax1, 0U) &&
+           !vendor_has_fast_pext(0U, 0U, 0U, kZen3Eax1, kBmi2);
+}());
 #endif
 
 [[nodiscard]] bool detect_fast_pext_support() noexcept {

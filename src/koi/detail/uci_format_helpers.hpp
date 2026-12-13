@@ -149,4 +149,15 @@ inline void append_optional(std::string& out, const std::optional<T>& value) {
         : hi + lo;
 }
 
+static_assert(is_ascii_space(' ') && is_ascii_space('\t') && is_ascii_space('\r') &&
+              is_ascii_space('\n') && !is_ascii_space('a') && !is_ascii_space('\0'));
+static_assert(ascii_lower('A') == 'a' && ascii_lower('Z') == 'z' &&
+              ascii_lower('a') == 'a' && ascii_lower('9') == '9');
+static_assert(compute_nps(0ULL, 0) == 0ULL &&
+              compute_nps(500ULL, 0) == 500'000ULL &&
+              compute_nps(500ULL, -5) == 500'000ULL &&
+              compute_nps(1'500ULL, 1'000) == 1'500ULL &&
+              compute_nps(std::numeric_limits<std::uint64_t>::max(), 1) ==
+                  std::numeric_limits<std::uint64_t>::max());
+
 } // namespace koi::detail

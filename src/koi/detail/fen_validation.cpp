@@ -162,6 +162,48 @@ bool valid_counter(std::string_view counter, bool allow_zero, std::uint32_t maxi
            value <= maximum;
 }
 
+static_assert([]() constexpr {
+    std::array<std::string_view, 6> fields{};
+    if (!split_fen_fields("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", fields)) {
+        return false;
+    }
+    FenLayout layout{};
+    if (!valid_piece_placement(fields[0], layout) || !valid_castling(fields[2], layout) ||
+        !valid_en_passant(fields[3], fields[1], fields[4], layout)) {
+        return false;
+    }
+    if (layout.white_king_square != 4 || layout.black_king_square != 60 ||
+        layout.white_pawns != 8 || layout.black_pawns != 8 ||
+        layout.white_pieces != 16 || layout.black_pieces != 16) {
+        return false;
+    }
+
+    // Reject malformed field counts, adjacent kings, back-rank pawns, duplicate castling,
+    // and mismatched en-passant state.
+    if (split_fen_fields("8/8/8/8/8/8/8/8 w - - 0", fields) ||
+        split_fen_fields("8/8/8/8/8/8/8/8 w - - 0 1 extra", fields)) {
+        return false;
+    }
+    FenLayout bad{};
+    if (valid_piece_placement("8/8/8/8/8/8/4k3/4K3", bad) ||
+        valid_piece_placement("4k3/8/8/8/8/8/8/P3K3", bad) ||
+        valid_piece_placement("p3k3/8/8/8/8/8/8/4K3", bad)) {
+        return false;
+    }
+    if (valid_castling("KK", layout) || valid_castling("KQkqx", layout)) {
+        return false;
+    }
+
+    FenLayout ep_layout{};
+    if (!valid_piece_placement("4k3/8/8/4p3/8/8/8/4K3", ep_layout)) {
+        return false;
+    }
+    return valid_en_passant("e6", "w", "0", ep_layout) &&
+           !valid_en_passant("e6", "w", "1", ep_layout) &&
+           !valid_en_passant("e3", "w", "0", ep_layout) &&
+           !valid_castling("K", ep_layout);
+}());
+
 } // namespace
 
 bool valid_fen_syntax(std::string_view fen) noexcept {

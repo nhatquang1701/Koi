@@ -119,4 +119,25 @@ constexpr bool Move::is_no_move() const noexcept {
     return packed_ == kNoMove;
 }
 
+static_assert(opposite(Color::white) == Color::black &&
+              opposite(Color::black) == Color::white);
+static_assert(Square{}.index() == Square::kInvalid &&
+              Square::from_index(0).file() == 'a' && Square::from_index(0).rank() == '1' &&
+              Square::from_index(63).file() == 'h' && Square::from_index(63).rank() == '8' &&
+              Square::from_index(64).index() == Square::kInvalid);
+static_assert([]() constexpr {
+    const Move empty = Move::no_move();
+    if (!empty.is_no_move() || empty.from().index() != Square::kInvalid ||
+        empty.to().index() != Square::kInvalid || empty.promotion() != Promotion::none) {
+        return false;
+    }
+    const Move bad(Square{}, Square::from_index(0));
+    if (!bad.is_no_move()) {
+        return false;
+    }
+    const Move promo(Square::from_index(48), Square::from_index(56), Promotion::queen);
+    return !promo.is_no_move() && promo.from().index() == 48 && promo.to().index() == 56 &&
+           promo.promotion() == Promotion::queen && Move::from_raw(promo.raw()) == promo;
+}());
+
 } // namespace koi

@@ -37,4 +37,12 @@ inline constexpr int kKingMaterialValue = 20'000;
     return 0;
 }
 
+static_assert(piece_material_value(PieceType::none) == 0 &&
+              piece_material_value(PieceType::pawn) > 0 &&
+              piece_material_value(PieceType::pawn) < piece_material_value(PieceType::knight) &&
+              piece_material_value(PieceType::knight) < piece_material_value(PieceType::bishop) &&
+              piece_material_value(PieceType::bishop) < piece_material_value(PieceType::rook) &&
+              piece_material_value(PieceType::rook) < piece_material_value(PieceType::queen) &&
+              piece_material_value(PieceType::queen) < piece_material_value(PieceType::king));
+
 } // namespace koi
