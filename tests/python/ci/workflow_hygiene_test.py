@@ -1,0 +1,132 @@
+"""Static hygiene checks for GitHub Actions workflows and MkDocs navigation."""
+
+from __future__ import annotations
+
+import pathlib
+import re
+import sys
+import unittest
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO_ROOT / "tests" / "support"))
+import unittest_progress  # noqa: E402,F401
+sys.path.insert(0, str(REPO_ROOT / "tools" / "docs"))
+
+import prepare_pages  # noqa: E402
+
+WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
+MKDOCS_CONFIG = REPO_ROOT / "mkdocs.yml"
+
+EXPECTED_ACTION_PINS = {
+    "actions/checkout": "v7",
+    "actions/setup-python": "v7",
+    "actions/upload-artifact": "v7",
+    "actions/download-artifact": "v8",
+}
+
+
+def _extract_job_blocks(text: str) -> dict[str, list[str]]:
+    """Return top-level job names under `jobs:` mapped to their indented body lines."""
+    lines = text.splitlines()
+    jobs: dict[str, list[str]] = {}
+    in_jobs = False
+    current_job: str | None = None
+    for line in lines:
+        if re.match(r"^jobs:\s*$", line):
+            in_jobs = True
+            current_job = None
+            continue
+        if in_jobs and re.match(r"^[A-Za-z0-9_-]+:", line):
+            in_jobs = False
+            current_job = None
+            continue
+        if not in_jobs:
+            continue
+        job_match = re.match(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$", line)
+        if job_match:
+            current_job = job_match.group(1)
+            jobs[current_job] = []
+        elif current_job is not None:
+            jobs[current_job].append(line)
+    return jobs
+
+
+class WorkflowAndDocsHygieneTests(unittest.TestCase):
+    def test_every_workflow_declares_permissions_concurrency_and_job_timeouts(self) -> None:
+        workflow_files = sorted(WORKFLOWS_DIR.glob("*.yml"))
+        self.assertGreaterEqual(len(workflow_files), 5, "Expected core GitHub workflow files")
+
+        for wf in workflow_files:
+            text = wf.read_text(encoding="utf-8")
+            with self.subTest(workflow=wf.name):
+                self.assertRegex(text, r"(?m)^permissions:", f"{wf.name} must declare top-level permissions")
+                self.assertRegex(text, r"(?m)^concurrency:", f"{wf.name} must declare top-level concurrency")
+                self.assertNotIn("Koi-engine", text, f"{wf.name} contains stale Koi-engine repository reference")
+                self.assertNotIn("codex/", text, f"{wf.name} contains stale codex/ branch reference")
+
+                jobs = _extract_job_blocks(text)
+                self.assertGreater(len(jobs), 0, f"{wf.name} must define at least one job")
+                for job_name, body in jobs.items():
+                    has_timeout = any(re.match(r"^    timeout-minutes:\s*[0-9]+", line) for line in body)
+                    self.assertTrue(
+                        has_timeout,
+                        f"{wf.name} job '{job_name}' must declare job-level timeout-minutes",
+                    )
+
+    def test_github_actions_versions_stay_consistent_across_workflows(self) -> None:
+        uses_re = re.compile(r"uses:\s*(actions/[A-Za-z0-9_-]+)@(v[0-9]+)")
+        for wf in sorted(WORKFLOWS_DIR.glob("*.yml")):
+            text = wf.read_text(encoding="utf-8")
+            for action, version in uses_re.findall(text):
+                expected = EXPECTED_ACTION_PINS.get(action)
+                if expected is not None:
+                    self.assertEqual(
+                        version,
+                        expected,
+                        f"{wf.name} uses {action}@{version}, expected @{expected}",
+                    )
+
+    def test_mkdocs_nav_targets_resolve_to_staged_docs_and_assets_exist(self) -> None:
+        text = MKDOCS_CONFIG.read_text(encoding="utf-8")
+        self.assertIn("site_url: https://nhatquang1701.github.io/Koi/", text)
+        self.assertIn("repo_url: https://github.com/nhatquang1701/Koi", text)
+        self.assertNotIn("Koi-engine", text)
+
+        staged_outputs = {
+            prepare_pages.output_path(path).as_posix()
+            for path in prepare_pages.tracked_markdown_paths()
+        }
+        # Map staged output names back to workspace disk paths so uncommitted docs still check cleanly.
+        special_sources = {
+            "index.md": REPO_ROOT / "docs" / "index.md",
+            "repository.md": REPO_ROOT / "README.md",
+            "docs/overview.md": REPO_ROOT / "docs" / "README.md",
+        }
+        in_nav = False
+        nav_targets: list[str] = []
+        for line in text.splitlines():
+            if re.match(r"^nav:\s*$", line):
+                in_nav = True
+                continue
+            if in_nav and re.match(r"^[A-Za-z0-9_-]+:", line):
+                break
+            if in_nav:
+                match = re.search(r":\s*([A-Za-z0-9_./-]+\.md)\s*$", line)
+                if match:
+                    nav_targets.append(match.group(1))
+
+        self.assertGreaterEqual(len(nav_targets), 10, "Expected populated mkdocs.yml nav entries")
+        for target in nav_targets:
+            disk_source = special_sources.get(target, REPO_ROOT / target)
+            self.assertTrue(
+                target in staged_outputs or disk_source.is_file(),
+                f"mkdocs.yml nav target '{target}' does not exist in staged docs or workspace",
+            )
+
+        for asset_match in re.findall(r"^\s*-\s*(assets/[A-Za-z0-9_./-]+)\s*$", text, re.MULTILINE):
+            asset_disk = REPO_ROOT / "docs" / asset_match
+            self.assertTrue(asset_disk.is_file(), f"mkdocs.yml asset missing on disk: {asset_disk}")
+
+
+if __name__ == "__main__":
+    unittest.main()
