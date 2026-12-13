@@ -403,7 +403,7 @@ if (-not $coreMatch.Success) {
     if ($coreSources -notmatch 'detail/debug_log\.cpp') {
         Fail 'KOI_CORE_SOURCES must contain detail/debug_log.cpp'
     }
-    foreach ($requiredSource in @('detail/uci_support.cpp', 'detail/uci_formatting.cpp', 'detail/uci_san_debug.cpp', 'detail/syzygy_validation.cpp', 'detail/nnue_io.cpp', 'detail/polyglot_key.cpp')) {
+    foreach ($requiredSource in @('detail/uci_support.cpp', 'detail/uci_formatting.cpp', 'detail/uci_san_debug.cpp', 'detail/syzygy_validation.cpp', 'detail/nnue_io.cpp', 'detail/polyglot_key.cpp', 'detail/root_confirmation.cpp')) {
         if ($coreSources -notmatch [regex]::Escape($requiredSource)) {
             Fail "KOI_CORE_SOURCES must contain $requiredSource"
         }

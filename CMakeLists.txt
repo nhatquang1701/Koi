@@ -339,6 +339,7 @@ set(KOI_CORE_SOURCES
     src/koi/detail/fen_validation.cpp
     src/koi/detail/nnue_io.cpp
     src/koi/detail/polyglot_key.cpp
+    src/koi/detail/root_confirmation.cpp
     src/koi/detail/root_fallback.cpp
     src/koi/detail/syzygy_validation.cpp
     src/koi/detail/uci_formatting.cpp
