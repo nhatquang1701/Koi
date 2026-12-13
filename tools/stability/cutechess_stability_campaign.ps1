@@ -236,7 +236,8 @@ if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $OutputDirectory = Join-Path $repositoryRoot ('artifacts/stability/campaign-' +
         (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss'))
 } else {
-    $OutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
+    $OutputDirectory = [System.IO.Path]::GetFullPath(
+        $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory))
 }
 if (Test-Path -LiteralPath $OutputDirectory -PathType Leaf) {
     throw "Output directory points to an existing file: $OutputDirectory"

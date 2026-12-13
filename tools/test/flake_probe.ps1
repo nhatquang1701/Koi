@@ -26,6 +26,14 @@ Set-StrictMode -Version Latest
 
 Import-Module (Join-Path $PSScriptRoot '../stability/EtaSupport.psm1') -Force
 
+function Resolve-PsFullPath {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    return [System.IO.Path]::GetFullPath(
+        $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path))
+}
+
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+
 $ctestCommand = Get-Command $CTestPath -ErrorAction SilentlyContinue
 if (-not $ctestCommand) {
     throw "Required command '$CTestPath' was not found on PATH."
@@ -37,6 +45,7 @@ $includeLabels = @(
 if (-not $TestRegex -and $includeLabels.Count -eq 0) {
     throw "Provide -TestRegex and/or -Label to select the subset."
 }
+$BuildDirectory = Resolve-PsFullPath $BuildDirectory
 if (-not (Test-Path -LiteralPath $BuildDirectory -PathType Container)) {
     throw "Build directory '$BuildDirectory' does not exist or is not a directory."
 }
@@ -45,7 +54,7 @@ if (-not $OutputDirectory) {
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
     $OutputDirectory = Join-Path "artifacts/verification/test-suite-hardening" "flake-probe-$stamp"
 }
-$OutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
+$OutputDirectory = Resolve-PsFullPath $OutputDirectory
 if (Test-Path -LiteralPath $OutputDirectory -PathType Leaf) {
     throw "Output directory '$OutputDirectory' points to an existing file."
 }
@@ -76,8 +85,15 @@ try {
         $previousErrorAction = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
         try {
-            & $ctest @arguments 2>&1 | Tee-Object -FilePath $logPath | Out-Host
+            $capturedLines = [System.Collections.Generic.List[string]]::new()
+            & $ctest @arguments 2>&1 | ForEach-Object {
+                $line = $_.ToString()
+                $capturedLines.Add($line)
+                Write-Host $line
+            }
             $code = $LASTEXITCODE
+            $logText = if ($capturedLines.Count -eq 0) { '' } else { ($capturedLines -join "`n") + "`n" }
+            [System.IO.File]::WriteAllText($logPath, $logText, $utf8NoBom)
         } finally {
             $ErrorActionPreference = $previousErrorAction
         }

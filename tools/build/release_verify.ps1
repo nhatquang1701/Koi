@@ -14,16 +14,21 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function Resolve-PsFullPath([string]$Path) {
+    return [System.IO.Path]::GetFullPath(
+        $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path))
+}
+
 $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+$NnuePath = Resolve-PsFullPath $NnuePath
 if (-not (Test-Path -LiteralPath $NnuePath -PathType Leaf)) {
     throw "NNUE network not found: $NnuePath"
 }
-$NnuePath = [System.IO.Path]::GetFullPath($NnuePath)
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $OutputDirectory = Join-Path $repositoryRoot ('artifacts/verification/release-verify-' +
         [guid]::NewGuid().ToString('N'))
 }
-$verificationRoot = [System.IO.Path]::GetFullPath($OutputDirectory)
+$verificationRoot = Resolve-PsFullPath $OutputDirectory
 $artifactsRoot = [System.IO.Path]::GetFullPath((Join-Path $repositoryRoot 'artifacts/verification'))
 $artifactsPrefix = $artifactsRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
 if ($verificationRoot -ieq $artifactsRoot -or -not $verificationRoot.StartsWith($artifactsPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {

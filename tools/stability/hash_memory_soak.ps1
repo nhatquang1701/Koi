@@ -23,9 +23,14 @@ $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path $PSScriptRoot 'EtaSupport.psm1') -Force
 
+function Resolve-PsFullPath([string]$Path) {
+    return [System.IO.Path]::GetFullPath(
+        $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path))
+}
+
 $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
-$resolvedEnginePath = [System.IO.Path]::GetFullPath($EnginePath)
-$resolvedOutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
+$resolvedEnginePath = Resolve-PsFullPath $EnginePath
+$resolvedOutputDirectory = Resolve-PsFullPath $OutputDirectory
 $parsedHashList = [System.Collections.Generic.List[int]]::new()
 foreach ($token in @($HashValues -split '[,;\s]+' | Where-Object { $_ -ne '' })) {
     [int]$parsedHash = 0
@@ -51,7 +56,7 @@ if ($Hce -and -not [string]::IsNullOrWhiteSpace($NnuePath)) {
 }
 $resolvedNnuePath = ''
 if (-not [string]::IsNullOrWhiteSpace($NnuePath)) {
-    $resolvedNnuePath = [System.IO.Path]::GetFullPath($NnuePath)
+    $resolvedNnuePath = Resolve-PsFullPath $NnuePath
     if (-not (Test-Path -LiteralPath $resolvedNnuePath -PathType Leaf)) {
         throw "NNUE network was not found: $resolvedNnuePath"
     }

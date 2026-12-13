@@ -30,9 +30,15 @@ if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
 if (-not $PSBoundParameters.ContainsKey('BookPath')) {
     $BookPath = Join-Path (Join-Path (Join-Path $PSScriptRoot '../..') 'assets') 'book/koi.bin'
 }
+function Resolve-PsFullPath {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    return [System.IO.Path]::GetFullPath(
+        $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path))
+}
+
 $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
-$buildRoot = [System.IO.Path]::GetFullPath($BuildDirectory)
-$outputRoot = [System.IO.Path]::GetFullPath($OutputDirectory)
+$buildRoot = Resolve-PsFullPath $BuildDirectory
+$outputRoot = Resolve-PsFullPath $OutputDirectory
 $isWindowsHost = $env:OS -eq 'Windows_NT'
 $isMacOSHost = -not $isWindowsHost -and
     [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::OSX)
@@ -164,7 +170,7 @@ $nnueIncluded = $false
 $nnueMetadataSha256 = $null
 $nnueGate = $null
 if (-not [string]::IsNullOrWhiteSpace($NnuePath)) {
-    $resolvedNnue = [System.IO.Path]::GetFullPath($NnuePath)
+    $resolvedNnue = Resolve-PsFullPath $NnuePath
     if (-not (Test-Path -LiteralPath $resolvedNnue -PathType Leaf)) {
         throw "NNUE network is missing: $resolvedNnue"
     }
@@ -174,7 +180,7 @@ if (-not [string]::IsNullOrWhiteSpace($NnuePath)) {
     Copy-Item -LiteralPath $resolvedNnue -Destination $nnueTarget
     $nnueSha = Get-Sha256Hex $nnueTarget
     if (-not [string]::IsNullOrWhiteSpace($NnueMetadataPath)) {
-        $resolvedMetadata = [System.IO.Path]::GetFullPath($NnueMetadataPath)
+        $resolvedMetadata = Resolve-PsFullPath $NnueMetadataPath
         if (-not (Test-Path -LiteralPath $resolvedMetadata -PathType Leaf)) {
             throw "NNUE metadata is missing: $resolvedMetadata"
         }
@@ -183,7 +189,7 @@ if (-not [string]::IsNullOrWhiteSpace($NnuePath)) {
     $nnueIncluded = $true
 
     if (-not [string]::IsNullOrWhiteSpace($NnueGateReport)) {
-        $resolvedGate = [System.IO.Path]::GetFullPath($NnueGateReport)
+        $resolvedGate = Resolve-PsFullPath $NnueGateReport
         if (-not (Test-Path -LiteralPath $resolvedGate -PathType Leaf)) {
             throw "NNUE gate report is missing: $resolvedGate"
         }
@@ -221,7 +227,7 @@ if (-not [string]::IsNullOrWhiteSpace($NnuePath)) {
 $bookIncluded = $false
 $bookSha = $null
 if (-not [string]::IsNullOrWhiteSpace($BookPath)) {
-    $resolvedBook = [System.IO.Path]::GetFullPath($BookPath)
+    $resolvedBook = Resolve-PsFullPath $BookPath
     if (-not (Test-Path -LiteralPath $resolvedBook -PathType Leaf)) {
         throw "Opening book is missing: $resolvedBook"
     }
