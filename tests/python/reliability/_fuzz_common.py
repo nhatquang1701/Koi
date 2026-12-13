@@ -107,9 +107,24 @@ def run_fuzz_suite(
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
 
-    engine = str(Path(args.engine).resolve())
+    if args.cases < 1:
+        print(f"fuzz suite: --cases must be >= 1, got {args.cases}", file=sys.stderr)
+        return 2
+    engine_path = Path(args.engine)
+    if not engine_path.is_file():
+        print(f"fuzz suite: engine executable not found: {engine_path}", file=sys.stderr)
+        return 2
     out_path = Path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if out_path.exists() and not out_path.is_file():
+        print(f"fuzz suite: --out path is not a regular file: {out_path}", file=sys.stderr)
+        return 2
+    try:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(f"fuzz suite: cannot create output directory for {out_path}: {exc}", file=sys.stderr)
+        return 2
+
+    engine = str(engine_path.resolve())
     configs = [{"case": case, "engine": engine} for case in range(args.cases)]
     results: list[dict] = []
     step = max(1, min(progress_step_cap, args.cases // 5))
@@ -144,9 +159,13 @@ def run_fuzz_suite(
         summary.update(extra_summary_fn(results))
     summary["results_file"] = str(out_path)
 
-    out_path.write_text(
-        json.dumps({"summary": summary, "results": results}, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    try:
+        out_path.write_text(
+            json.dumps({"summary": summary, "results": results}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        print(f"fuzz suite: cannot write output report {out_path}: {exc}", file=sys.stderr)
+        return 2
     print(json.dumps(summary, indent=2))
     return 0 if not any(summary.get(key) for key in summary_fail_keys) else 2

@@ -280,6 +280,41 @@ class FuzzCommonTests(unittest.TestCase):
             payload = json.loads(out_path.read_text(encoding="utf-8"))
             self.assertEqual(payload["summary"]["illegal_moves"], 1)
 
+    def test_run_fuzz_suite_rejects_bad_cases_missing_engine_and_bad_out_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            engine_path = root / "koi.exe"
+            engine_path.write_text("", encoding="utf-8")
+            existing_dir = root / "dir"
+            existing_dir.mkdir()
+            blocker = root / "blocker"
+            blocker.write_text("x", encoding="utf-8")
+            out_path = root / "report.json"
+
+            def _should_not_run(_cfg: dict) -> dict:
+                raise AssertionError("worker must not execute on invalid CLI inputs")
+
+            for argv, expected_err in (
+                (["--engine", str(engine_path), "--cases", "0", "--out", str(out_path)], "--cases"),
+                (["--engine", str(engine_path), "--cases", "-3", "--out", str(out_path)], "--cases"),
+                (["--engine", str(root / "missing.exe"), "--cases", "1", "--out", str(out_path)], "engine executable"),
+                (["--engine", str(existing_dir), "--cases", "1", "--out", str(out_path)], "engine executable"),
+                (["--engine", str(engine_path), "--cases", "1", "--out", str(existing_dir)], "not a regular file"),
+                (["--engine", str(engine_path), "--cases", "1", "--out", str(blocker / "report.json")], "cannot create output directory"),
+            ):
+                with self.subTest(argv=argv):
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err):
+                        rc = fc.run_fuzz_suite(
+                            _should_not_run,
+                            default_cases=1,
+                            default_workers=1,
+                            fail_detail_fn=lambda r: "",
+                            argv=argv,
+                        )
+                    self.assertEqual(rc, 2)
+                    self.assertIn(expected_err, err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
