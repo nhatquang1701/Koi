@@ -130,6 +130,7 @@ param(
     [int]$SprtMaxGames = 2000
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path $PSScriptRoot 'EtaSupport.psm1') -Force

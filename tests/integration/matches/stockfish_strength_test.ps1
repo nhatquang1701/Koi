@@ -3,6 +3,7 @@ param(
     [string]$EnginePath
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 # Invoke the match harness with the current PowerShell host instead of a

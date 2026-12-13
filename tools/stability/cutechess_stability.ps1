@@ -28,6 +28,7 @@ param(
     [switch]$EnableDebug
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 
@@ -330,6 +331,7 @@ if (-not [string]::IsNullOrWhiteSpace($ReplayPath)) {
         $replay = (Resolve-Path -LiteralPath $candidateReplay).Path
     }
 }
+$opening = $null
 if (-not [string]::IsNullOrWhiteSpace($OpeningFile)) {
     $opening = Assert-File $OpeningFile 'Opening file'
     $extension = [System.IO.Path]::GetExtension($opening).ToLowerInvariant()
@@ -340,6 +342,7 @@ if (-not [string]::IsNullOrWhiteSpace($OpeningFile)) {
         throw 'A replay executable is required to convert a .txt UCI opening file.'
     }
 }
+$fen = $null
 if (-not [string]::IsNullOrWhiteSpace($FenFile)) {
     $fen = Assert-File $FenFile 'FEN file'
 }
@@ -449,6 +452,9 @@ foreach ($artifactPath in $artifactPaths) {
     }
 }
 
+$convertedOpeningPath = $null
+$openingForMatch = $null
+$openingFormat = $null
 if (-not [string]::IsNullOrWhiteSpace($FenFile)) {
     $convertedOpeningPath = Join-Path $OutputDirectory 'fen-openings.epd'
     Convert-FenFileToEpd $fen $convertedOpeningPath
