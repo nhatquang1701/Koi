@@ -293,12 +293,32 @@ def noise_games(
     log("noise game worker finished")
 
 
+def _same_path(left: Path, right: Path) -> bool:
+    try:
+        return os.path.normcase(str(left.resolve(strict=False))) == os.path.normcase(
+            str(right.resolve(strict=False))
+        )
+    except OSError:
+        return os.path.normcase(os.path.abspath(left)) == os.path.normcase(os.path.abspath(right))
+
+
 def run_games_stage(args: argparse.Namespace) -> int:
     path = Path(args.positions)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and not path.is_file():
+        print(f"Positions path is not a regular file: {path}", file=sys.stderr)
+        return 2
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(f"gen_training_data: cannot create positions directory for {path}: {exc}", file=sys.stderr)
+        return 2
     seen: set[str] = set()
     if args.resume:
-        seen = load_seen_positions(path)
+        try:
+            seen = load_seen_positions(path)
+        except OSError as exc:
+            print(f"gen_training_data: cannot read positions file {path}: {exc}", file=sys.stderr)
+            return 2
         if seen:
             log(f"resume: seeded {len(seen)} existing positions")
     counters = {
@@ -319,7 +339,12 @@ def run_games_stage(args: argparse.Namespace) -> int:
 
     noise_target = int(args.games * args.noise_fraction)
     engine_target = args.games - noise_target
-    with path.open("a", encoding="utf-8") as positions_fh:
+    try:
+        positions_handle = path.open("a", encoding="utf-8")
+    except OSError as exc:
+        print(f"gen_training_data: cannot open positions file {path}: {exc}", file=sys.stderr)
+        return 2
+    with positions_handle as positions_fh:
         if engine_target > 0:
             counters["games_done"] = 0
             counters["games_target"] = engine_target
@@ -407,13 +432,27 @@ def run_label_stage(args: argparse.Namespace) -> int:
         print(f"Positions file not found: {positions_path}", file=sys.stderr)
         return 2
     output_path = Path(args.output)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    rows = _load_positions_file(positions_path)
+    if output_path.exists() and not output_path.is_file():
+        print(f"Output path is not a regular file: {output_path}", file=sys.stderr)
+        return 2
+    if _same_path(positions_path, output_path):
+        print(f"Positions and output paths must differ: {output_path}", file=sys.stderr)
+        return 2
+    try:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        rows = _load_positions_file(positions_path)
+    except OSError as exc:
+        print(f"gen_training_data: cannot prepare label stage: {exc}", file=sys.stderr)
+        return 2
     log(f"loaded {len(rows)} positions")
 
     done: set[str] = set()
     if args.resume:
-        done = load_labeled_fens(output_path)
+        try:
+            done = load_labeled_fens(output_path)
+        except OSError as exc:
+            print(f"gen_training_data: cannot read existing labels {output_path}: {exc}", file=sys.stderr)
+            return 2
         if done:
             log(f"resume: {len(done)} positions already labeled")
 
@@ -434,7 +473,15 @@ def run_label_stage(args: argparse.Namespace) -> int:
     target = args.limit if args.limit > 0 else len(rows)
     label_target = min(target, pending)
 
-    with output_path.open("a", encoding="utf-8", buffering=1) as output_fh:
+    try:
+        output_handle = output_path.open("a", encoding="utf-8", buffering=1)
+    except OSError as exc:
+        print(f"gen_training_data: cannot open output file {output_path}: {exc}", file=sys.stderr)
+        return 2
+    with output_handle as output_fh:
+        if pending == 0:
+            log(f"labeled 0 positions (0 skipped); wrote {output_path}")
+            return 0
         def worker() -> None:
             labeler: Labeler | None = None
             try:
@@ -536,8 +583,11 @@ def main(argv: list[str]) -> int:
         parser.error("--noise-fraction must be between 0.0 and 1.0")
     if args.limit < 0:
         parser.error("--limit must be >= 0")
-    if not args.stockfish.exists():
+    if not args.stockfish.is_file():
         print(f"Stockfish binary not found: {args.stockfish}", file=sys.stderr)
+        return 2
+    if args.stage in ("label", "all") and _same_path(Path(args.positions), Path(args.output)):
+        print(f"Positions and output paths must differ: {args.output}", file=sys.stderr)
         return 2
     if args.stage == "games":
         return run_games_stage(args)

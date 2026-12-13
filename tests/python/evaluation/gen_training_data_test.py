@@ -485,6 +485,126 @@ class GenTrainingDataTest(unittest.TestCase):
                     f"play_games must not write terminal position: {row}",
                 )
 
+    def test_main_rejects_directory_stockfish_same_paths_and_nan_noise(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            temp_dir = Path(temporary)
+            fake_sf = temp_dir / "fake_stockfish.exe"
+            fake_sf.write_bytes(b"")
+            positions = temp_dir / "positions.txt"
+            positions.write_text("4k3/8/8/8/8/8/P7/4K3 w - - 0 1;0.5\n", encoding="utf-8")
+
+            # Directory passed as --stockfish must fail cleanly with code 2.
+            self.assertEqual(
+                gen_training_data.main(
+                    [
+                        "games",
+                        "--stockfish",
+                        str(temp_dir),
+                        "--positions",
+                        str(positions),
+                    ]
+                ),
+                2,
+            )
+
+            # Same --positions and --output path must fail before modifying data.
+            for stage in ("label", "all"):
+                with self.subTest(stage=stage):
+                    self.assertEqual(
+                        gen_training_data.main(
+                            [
+                                stage,
+                                "--stockfish",
+                                str(fake_sf),
+                                "--positions",
+                                str(positions),
+                                "--output",
+                                str(positions),
+                            ]
+                        ),
+                        2,
+                    )
+            self.assertEqual(
+                positions.read_text(encoding="utf-8"),
+                "4k3/8/8/8/8/8/P7/4K3 w - - 0 1;0.5\n",
+            )
+
+            # NaN noise-fraction rejected by argument parser.
+            with self.assertRaises(SystemExit) as ctx:
+                gen_training_data.main(["all", "--noise-fraction", "nan"])
+            self.assertEqual(ctx.exception.code, 2)
+
+    def test_stage_guards_reject_directories_same_path_and_invalid_parents(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            temp_dir = Path(temporary)
+            sub_dir = temp_dir / "existing_dir"
+            sub_dir.mkdir()
+            positions = temp_dir / "positions.txt"
+            positions.write_text("4k3/8/8/8/8/8/P7/4K3 w - - 0 1;0.5\n", encoding="utf-8")
+            blocker = temp_dir / "blocker_file"
+            blocker.write_text("x", encoding="utf-8")
+
+            games_dir_args = gen_training_data.build_parser().parse_args(
+                ["games", "--positions", str(sub_dir)]
+            )
+            self.assertEqual(gen_training_data.run_games_stage(games_dir_args), 2)
+
+            games_bad_parent_args = gen_training_data.build_parser().parse_args(
+                ["games", "--positions", str(blocker / "positions.txt")]
+            )
+            self.assertEqual(gen_training_data.run_games_stage(games_bad_parent_args), 2)
+
+            label_dir_args = gen_training_data.build_parser().parse_args(
+                ["label", "--positions", str(positions), "--output", str(sub_dir)]
+            )
+            self.assertEqual(gen_training_data.run_label_stage(label_dir_args), 2)
+
+            label_same_args = gen_training_data.build_parser().parse_args(
+                ["label", "--positions", str(positions), "--output", str(positions)]
+            )
+            self.assertEqual(gen_training_data.run_label_stage(label_same_args), 2)
+
+            label_bad_parent_args = gen_training_data.build_parser().parse_args(
+                ["label", "--positions", str(positions), "--output", str(blocker / "labels.txt")]
+            )
+            self.assertEqual(gen_training_data.run_label_stage(label_bad_parent_args), 2)
+
+    def test_run_label_stage_skips_spawning_engines_when_all_positions_resumed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            temp_dir = Path(temporary)
+            fen = "4k3/8/8/8/8/8/P7/4K3 w - - 0 1"
+            positions = temp_dir / "positions.txt"
+            output = temp_dir / "labels.txt"
+            positions.write_text(f"{fen};0.5\n", encoding="utf-8")
+            output.write_text(f"{fen};15;e1d1;0.5\n", encoding="utf-8")
+
+            spawned = {"count": 0}
+
+            class _MustNotSpawnLabeler:
+                def __init__(self, *_a, **_kw):
+                    spawned["count"] += 1
+                    raise AssertionError("Labeler should not spawn when pending == 0")
+
+            original = gen_training_data.Labeler
+            try:
+                gen_training_data.Labeler = _MustNotSpawnLabeler
+                args = gen_training_data.build_parser().parse_args(
+                    [
+                        "label",
+                        "--positions",
+                        str(positions),
+                        "--output",
+                        str(output),
+                        "--workers",
+                        "2",
+                        "--resume",
+                    ]
+                )
+                self.assertEqual(gen_training_data.run_label_stage(args), 0)
+            finally:
+                gen_training_data.Labeler = original
+            self.assertEqual(spawned["count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
