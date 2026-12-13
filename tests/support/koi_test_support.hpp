@@ -48,15 +48,14 @@
 #include <exception>
 #include <expected>
 #include <filesystem>
-#include <iomanip>
 #include <iostream>
 #include <optional>
 #include <span>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -118,8 +117,8 @@ inline T require_value(std::expected<T, E> value, std::string_view message) {
 // registers the absolute directory so the result is independent of the current
 // working directory and of `__FILE__` layouts (unity builds, relative paths).
 inline std::filesystem::path fixture_path(std::string_view relative) {
-    return std::filesystem::path(std::string(KOI_TEST_DATA_DIR)) /
-        std::filesystem::path(std::string(relative));
+    return koi::detail::path_from_utf8(KOI_TEST_DATA_DIR) /
+        koi::detail::path_from_utf8(relative);
 }
 
 // ---------------------------------------------------------------------------
@@ -232,6 +231,15 @@ private:
         }
         std::error_code error;
         std::filesystem::remove_all(path_, error);
+#ifdef _WIN32
+        // Windows antivirus or departing child processes can hold a transient
+        // handle lock for a few milliseconds right after a test closes files.
+        for (int attempt = 0; error && attempt < 4; ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            error.clear();
+            std::filesystem::remove_all(path_, error);
+        }
+#endif
         path_.clear();
     }
 
@@ -271,17 +279,16 @@ struct Selection {
     bool list = false;
 };
 
-inline std::optional<std::size_t> parse_size(std::string_view text) {
-    try {
-        std::size_t consumed = 0;
-        const auto value = std::stoull(std::string(text), &consumed);
-        if (consumed != text.size()) {
-            return std::nullopt;
-        }
-        return static_cast<std::size_t>(value);
-    } catch (const std::exception&) {
+inline std::optional<std::size_t> parse_size(std::string_view text) noexcept {
+    if (text.empty()) {
         return std::nullopt;
     }
+    std::size_t value = 0;
+    const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (ec != std::errc{} || end != text.data() + text.size()) {
+        return std::nullopt;
+    }
+    return value;
 }
 
 inline Selection parse_arguments(int argc, char** argv) {
@@ -306,9 +313,9 @@ inline Selection parse_arguments(int argc, char** argv) {
             selection.list = true;
         } else if (argument == "--quiet" || argument == "-q") {
             selection.quiet = true;
-        } else if (argument.rfind("--filter=", 0) == 0) {
+        } else if (argument.starts_with("--filter=")) {
             selection.filter = std::string(argument.substr(std::string_view("--filter=").size()));
-        } else if (argument.rfind("--shard=", 0) == 0) {
+        } else if (argument.starts_with("--shard=")) {
             const auto value = argument.substr(std::string_view("--shard=").size());
             const auto separator = value.find('/');
             if (separator != std::string_view::npos) {
@@ -326,7 +333,12 @@ inline Selection parse_arguments(int argc, char** argv) {
 }
 
 inline bool contains(std::span<const std::string_view> values, std::string_view name) {
-    return std::find(values.begin(), values.end(), name) != values.end();
+    return std::ranges::contains(values, name);
+}
+
+inline std::string format_two_digits(long long value) {
+    const std::string digits = std::to_string(value);
+    return value < 10 ? ("0" + digits) : digits;
 }
 
 inline std::string format_duration(double seconds) {
@@ -334,9 +346,8 @@ inline std::string format_duration(double seconds) {
         return "n/a";
     }
     if (seconds < 10.0) {
-        std::ostringstream out;
-        out << std::fixed << std::setprecision(1) << seconds << 's';
-        return out.str();
+        const auto tenths = static_cast<long long>(std::llround(seconds * 10.0));
+        return std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + "s";
     }
     const auto whole = static_cast<long long>(std::llround(seconds));
     if (whole < 60) {
@@ -345,23 +356,17 @@ inline std::string format_duration(double seconds) {
     const auto minutes = whole / 60;
     const auto rem_seconds = whole % 60;
     if (whole < 3600) {
-        std::ostringstream out;
-        out << minutes << 'm' << std::setw(2) << std::setfill('0') << rem_seconds << 's';
-        return out.str();
+        return std::to_string(minutes) + "m" + format_two_digits(rem_seconds) + "s";
     }
     const auto hours = whole / 3600;
     const auto rem_minutes = (whole % 3600) / 60;
     if (whole < 86400) {
-        std::ostringstream out;
-        out << hours << 'h' << std::setw(2) << std::setfill('0') << rem_minutes << 'm';
-        return out.str();
+        return std::to_string(hours) + "h" + format_two_digits(rem_minutes) + "m";
     }
     const auto days = whole / 86400;
     const auto rem_hours = (whole % 86400) / 3600;
-    std::ostringstream out;
-    out << days << 'd' << std::setw(2) << std::setfill('0') << rem_hours << 'h'
-        << std::setw(2) << std::setfill('0') << rem_minutes << 'm';
-    return out.str();
+    return std::to_string(days) + "d" + format_two_digits(rem_hours) + "h" +
+        format_two_digits(rem_minutes) + "m";
 }
 
 inline std::string format_progress_eta(std::size_t completed, std::size_t total,
