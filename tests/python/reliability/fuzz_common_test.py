@@ -1,0 +1,97 @@
+"""Unit tests for the shared reliability fuzzer harness (_fuzz_common.py)."""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO_ROOT / "tests" / "support"))
+import unittest_progress  # noqa: E402,F401
+sys.path.insert(0, str(REPO_ROOT / "tests" / "python" / "reliability"))
+
+import _fuzz_common as fc  # noqa: E402
+
+
+class FuzzCommonTests(unittest.TestCase):
+    def test_bestmove_regex_matches_legal_and_null_and_rejects_malformed(self) -> None:
+        for valid in (
+            "bestmove e2e4",
+            "bestmove a7a8q",
+            "bestmove e2e4 ponder e7e5",
+            "bestmove h7h8n ponder g8f6",
+            "bestmove 0000",
+        ):
+            self.assertIsNotNone(fc.BESTMOVE_RE.fullmatch(valid), valid)
+
+        for invalid in (
+            "bestmove",
+            "bestmove e2e9",
+            "bestmove a7a8k",
+            "bestmove e2e4 extra",
+            "bestmove e2e4 ponder 0000",
+        ):
+            self.assertIsNone(fc.BESTMOVE_RE.fullmatch(invalid), invalid)
+
+    def test_load_fixture_lines_strips_blanks_and_handles_missing_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            fixture = root / "fens.txt"
+            fixture.write_text("  line one  \n\n   \nline two\n", encoding="utf-8")
+            self.assertEqual(fc.load_fixture_lines(fixture), ["line one", "line two"])
+            self.assertEqual(fc.load_fixture_lines(root / "missing.txt"), [])
+
+    def test_check_uci_stdout_and_extra_validator(self) -> None:
+        valid_out = "\n".join(
+            [
+                "id name Koi 1.2.0",
+                "option name Hash type spin default 512 min 1 max 32768",
+                "uciok",
+                "readyok",
+                "info depth 1 score cp 12 nodes 20 pv e2e4",
+                "bestmove e2e4",
+            ]
+        )
+        self.assertEqual(fc.check_uci_stdout(valid_out), [])
+
+        mixed_out = valid_out + "\nCUSTOM_MARKER\nstray junk\n"
+        self.assertEqual(len(fc.check_uci_stdout(mixed_out)), 2)
+        errors = fc.check_uci_stdout(mixed_out, extra_validator=lambda line: line == "CUSTOM_MARKER")
+        self.assertEqual(errors, ["non-UCI stdout: 'stray junk'"])
+
+    def test_check_bestmoves_exact_and_multi_modes(self) -> None:
+        moves, errs = fc.check_bestmoves("uciok\nbestmove e2e4\n", exact_one=True)
+        self.assertEqual(moves, ["bestmove e2e4"])
+        self.assertEqual(errs, [])
+
+        _, zero_errs = fc.check_bestmoves("uciok\n", exact_one=True)
+        self.assertEqual(len(zero_errs), 1)
+
+        _, two_errs = fc.check_bestmoves("bestmove e2e4\nbestmove d2d4\n", exact_one=True)
+        self.assertEqual(len(two_errs), 1)
+
+        multi_moves, multi_errs = fc.check_bestmoves("bestmove e2e4\nbestmove d2d4\n", exact_one=False)
+        self.assertEqual(len(multi_moves), 2)
+        self.assertEqual(multi_errs, [])
+
+        _, bad_move_errs = fc.check_bestmoves("bestmove z9z9\n", exact_one=False)
+        self.assertEqual(len(bad_move_errs), 1)
+
+    def test_check_stderr_separates_expected_position_errors_from_unexpected(self) -> None:
+        bad, saw_pos = fc.check_stderr("UCI position error: bad fen\n")
+        self.assertEqual(bad, [])
+        self.assertTrue(saw_pos)
+
+        bad2, saw_pos2 = fc.check_stderr("UCI position error: bad fen\nAssertion failed\n")
+        self.assertEqual(bad2, ["Assertion failed"])
+        self.assertTrue(saw_pos2)
+
+        bad3, saw_pos3 = fc.check_stderr("")
+        self.assertEqual(bad3, [])
+        self.assertFalse(saw_pos3)
+
+
+if __name__ == "__main__":
+    unittest.main()

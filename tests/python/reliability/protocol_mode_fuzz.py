@@ -95,10 +95,18 @@ XBOARD_OPS = [
     "option Threads=9999",
     "option Hash=999999999",
     "option EvalFile=does-not-exist-xboard.nnue",
+    "option EvalMode=hce",
+    "option EvalMode=nnue",
+    "option Dynamic Overhead=true",
+    "option Contempt=25",
+    "option UCI_ShowWDL=true",
     "option SyzygyPath=missing-syzygy-xboard",
     "option SyzygyPath=",
     "option OwnBook=false",
     "option BogusOption=1",
+    "usermove e1g1",
+    "usermove a7a8q",
+    "setboard 8/8/8/KPp4r/8/8/8/7k w - c6 0 1",
     "perft 1",
     "position fen malformed",
 ]
@@ -206,6 +214,9 @@ def _check_cli_error_case(engine: str, case: int, env: dict[str, str], result: d
         3: ([engine, "--protocol", "invalid_proto"], 2, "unknown protocol"),
         4: ([engine, "--protocol=shogi"], 2, "unknown protocol"),
         5: ([engine, "--bogus-cli-flag"], 2, "unknown option"),
+        7: ([engine, "perft", "0"], 2, "invalid perft depth"),
+        8: ([engine, "see", "not-a-move"], 2, "illegal move"),
+        9: ([engine, "d", "not-a-fen"], 2, "invalid FEN"),
     }
     argv, expected_rc, expected_err = cli_cases[case]
     proc = subprocess.run(argv, input=b"", capture_output=True, env=env, timeout=15)
@@ -218,6 +229,24 @@ def _check_cli_error_case(engine: str, case: int, env: dict[str, str], result: d
         result["bad_stdout"].append(f"expected empty stdout on CLI error, got {stdout!r}")
     if expected_err not in stderr:
         result["bad_stderr"].append(f"expected {expected_err!r} in stderr, got {stderr!r}")
+
+
+def _check_cli_readonly_subcommand_case(engine: str, case: int, env: dict[str, str], result: dict) -> None:
+    subcommands = {
+        10: ([engine, "key"], "Position key :"),
+        11: ([engine, "compiler"], "Koi "),
+    }
+    argv, expected_out = subcommands[case]
+    proc = subprocess.run(argv, input=b"", capture_output=True, env=env, timeout=15)
+    result["exit"] = proc.returncode
+    stdout = proc.stdout.decode("utf-8", errors="replace")
+    stderr = proc.stderr.decode("utf-8", errors="replace")
+    if proc.returncode != 0:
+        result["bad_stderr"].append(f"expected exit 0 for {argv[1]}, got {proc.returncode}")
+    if expected_out not in stdout:
+        result["bad_stdout"].append(f"expected {expected_out!r} in stdout for {argv[1]}, got {stdout!r}")
+    if stderr:
+        result["bad_stderr"].append(f"unexpected stderr on {argv[1]}: {stderr!r}")
 
 
 def _run_cli_contract_case(engine: str, case: int) -> dict:
@@ -237,6 +266,8 @@ def _run_cli_contract_case(engine: str, case: int) -> dict:
             _check_engine_json_cli_case(engine, env, result)
         elif case == 6:
             _check_unavailable_stderr_case(engine, env, result)
+        elif case in (10, 11):
+            _check_cli_readonly_subcommand_case(engine, case, env, result)
         else:
             _check_cli_error_case(engine, case, env, result)
     except subprocess.TimeoutExpired:
@@ -335,7 +366,7 @@ def _validate_fuzz_process_output(
 def run_case(config: dict) -> dict:
     case = int(config["case"])
     engine = str(config["engine"])
-    if case < 7:
+    if case < 12:
         return _run_cli_contract_case(engine, case)
 
     argv, env, payload, mode_label, end_mode, pure_xboard = _build_fuzz_invocation(engine, case)

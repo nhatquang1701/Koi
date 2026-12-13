@@ -136,6 +136,8 @@ def make_command(rng: random.Random, work_dir: Path) -> str:
         # Keep the transcript in UCI mode; cross-protocol switching is covered
         # by protocol_mode_fuzz.py.
         value = rng.choice(["uci", "UCI", "invalid", "", "maybe", "xboardx"])
+    elif base == "evalmode":
+        value = rng.choice(["hce", "nnue", "HCE", "NNUE", "invalid", ""])
     elif base == "debugfile":
         # Keep every openable DebugFile path absolute inside work_dir so
         # DebugLog never writes beside the engine binary or races across workers.
@@ -168,6 +170,8 @@ def run_case(config: dict) -> dict:
         "bad_stderr": [],
         "bad_stdout": [],
     }
+    debug_leak_path = Path(config["engine"]).parent / "koi-debug.log"
+    before_stat = debug_leak_path.stat() if debug_leak_path.exists() else None
     try:
         with tempfile.TemporaryDirectory(prefix="koi-opt-fuzz-") as tmpdir:
             work_dir = Path(tmpdir) / "run"
@@ -205,6 +209,13 @@ def run_case(config: dict) -> dict:
         result["bad_stdout"].extend(check_uci_stdout(proc.stdout))
         bad_stderr, _ = check_stderr(proc.stderr)
         result["bad_stderr"].extend(bad_stderr)
+        after_stat = debug_leak_path.stat() if debug_leak_path.exists() else None
+        if after_stat is not None and (
+            before_stat is None
+            or after_stat.st_mtime_ns != before_stat.st_mtime_ns
+            or after_stat.st_size != before_stat.st_size
+        ):
+            result["bad_stderr"].append("leaked koi-debug.log beside engine binary")
     except subprocess.TimeoutExpired:
         result["timeout"] = True
         result["bad_stderr"].append("timeout")

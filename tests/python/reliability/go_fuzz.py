@@ -35,6 +35,11 @@ LIFECYCLE = [
     "isready", "ucinewgame", "stop", "ponderhit", "setoption name MultiPV value 2",
     "setoption name MultiPV value 1", "setoption name Ponder value true",
     "setoption name UCI_AnalyseMode value true", "setoption name UCI_AnalyseMode value false",
+    "setoption name EvalMode value hce", "setoption name EvalMode value nnue",
+    "setoption name Dynamic Overhead value true", "setoption name Dynamic Overhead value false",
+    "setoption name Contempt value 25", "setoption name Contempt value 0",
+    "setoption name UCI_ShowWDL value true", "setoption name UCI_ShowWDL value false",
+    "setoption name Syzygy50MoveRule value false", "setoption name Syzygy50MoveRule value true",
 ]
 MOVES = ["e2e4", "e7e5", "g1f3", "b8c6", "a2a3", "h7h6"]
 
