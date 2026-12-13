@@ -4,6 +4,7 @@
 // _dupenv_s / _putenv_s on Windows (avoiding MSVC C4996 and shared-buffer
 // races) and std::getenv / setenv / unsetenv on POSIX.
 
+#include <cstddef>
 #include <cstdlib>
 #include <memory>
 #include <optional>

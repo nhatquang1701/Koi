@@ -468,7 +468,7 @@ std::string format_eval_summary(const GameState& position,
         const NnueNetwork& net = *nnue->network();
         const NnueManifest& m = net.manifest;
         buffer += "Network SHA256 : ";
-        buffer += hex_bytes(m.network_sha256.data(), 6);
+        buffer += hex_bytes(std::span{m.network_sha256}.first<6>());
         buffer.push_back('\n');
         if (m.layer_sizes[2] == kKoiNnueOutputBucketCount) {
             const std::size_t missing =
@@ -606,7 +606,7 @@ std::string format_nnue_info(const std::string_view display_path, const NnueNetw
     buffer += "\nPayload bytes  : ";
     append_int(buffer, manifest.payload_size);
     buffer += "\nPayload SHA256 : ";
-    buffer += hex_bytes(manifest.network_sha256.data(), manifest.network_sha256.size());
+    buffer += hex_bytes(manifest.network_sha256);
     buffer += "\nStatus         : valid (checksum verified)\n";
     return buffer;
 }

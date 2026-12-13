@@ -5,7 +5,6 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <span>
 #include <string>
 #include <string_view>
@@ -16,16 +15,16 @@ namespace koi::detail {
 // integrity verification without external cryptographic dependencies.
 class Sha256 final {
 public:
-    Sha256() noexcept
+    constexpr Sha256() noexcept
         : state_{0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU,
                  0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U} {}
 
-    void update(std::span<const std::uint8_t> bytes) noexcept {
+    constexpr void update(std::span<const std::uint8_t> bytes) noexcept {
         std::size_t offset = 0;
         if (buffer_size_ > 0) {
             const std::size_t take = std::min(bytes.size(), 64U - buffer_size_);
             if (take > 0) {
-                std::memcpy(buffer_.data() + buffer_size_, bytes.data(), take);
+                std::copy_n(bytes.data(), take, buffer_.data() + buffer_size_);
                 buffer_size_ += take;
                 offset += take;
             }
@@ -42,12 +41,12 @@ public:
         }
         const std::size_t remaining = bytes.size() - offset;
         if (remaining > 0) {
-            std::memcpy(buffer_.data(), bytes.data() + offset, remaining);
+            std::copy_n(bytes.data() + offset, remaining, buffer_.data());
             buffer_size_ = remaining;
         }
     }
 
-    [[nodiscard]] std::array<std::uint8_t, 32> finish() noexcept {
+    [[nodiscard]] constexpr std::array<std::uint8_t, 32> finish() noexcept {
         const std::uint64_t original_bits = bit_count_ + buffer_size_ * 8U;
         buffer_[buffer_size_++] = 0x80U;
         if (buffer_size_ > 56U) {
@@ -76,7 +75,7 @@ public:
     }
 
 private:
-    void transform(const std::uint8_t* block) noexcept {
+    constexpr void transform(const std::uint8_t* block) noexcept {
         static constexpr std::array<std::uint32_t, 64> kRoundConstants{
             0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U,
             0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
@@ -156,12 +155,20 @@ private:
     std::uint64_t bit_count_ = 0;
 };
 
-[[nodiscard]] inline std::array<std::uint8_t, 32> sha256(
+[[nodiscard]] constexpr std::array<std::uint8_t, 32> sha256(
     std::span<const std::uint8_t> bytes) noexcept {
     Sha256 hasher;
     hasher.update(bytes);
     return hasher.finish();
 }
+
+static_assert(
+    sha256({}) == std::array<std::uint8_t, 32>{
+        0xe3U, 0xb0U, 0xc4U, 0x42U, 0x98U, 0xfcU, 0x1cU, 0x14U,
+        0x9aU, 0xfbU, 0xf4U, 0xc8U, 0x99U, 0x6fU, 0xb9U, 0x24U,
+        0x27U, 0xaeU, 0x41U, 0xe4U, 0x64U, 0x9bU, 0x93U, 0x4cU,
+        0xa4U, 0x95U, 0x99U, 0x1bU, 0x78U, 0x52U, 0xb8U, 0x55U},
+    "FIPS 180-4 empty SHA-256 vector must verify at compile time");
 
 [[nodiscard]] inline std::string sha256_hex(std::span<const std::uint8_t> bytes) {
     static constexpr std::string_view kHex = "0123456789abcdef";

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -108,23 +109,29 @@ inline void append_optional(std::string& out, const std::optional<T>& value) {
     return hex;
 }
 
-[[nodiscard]] inline std::string hex_bytes(const std::uint8_t* const data,
-                                           const std::size_t count) {
-    if (data == nullptr || count == 0U) {
+[[nodiscard]] inline std::string hex_bytes(const std::span<const std::uint8_t> bytes) {
+    if (bytes.empty()) {
         return {};
     }
     std::string hex;
-    hex.reserve(count * 2U);
-    for (std::size_t index = 0; index < count; ++index) {
-        const std::uint8_t byte = data[index];
+    hex.reserve(bytes.size() * 2U);
+    for (const std::uint8_t byte : bytes) {
         hex.push_back(kHexDigits[(byte >> 4U) & 0x0fU]);
         hex.push_back(kHexDigits[byte & 0x0fU]);
     }
     return hex;
 }
 
-[[nodiscard]] inline std::uint64_t compute_nps(const std::uint64_t total_nodes,
-                                               const std::int64_t elapsed_ms) noexcept {
+[[nodiscard]] inline std::string hex_bytes(const std::uint8_t* const data,
+                                           const std::size_t count) {
+    if (data == nullptr || count == 0U) {
+        return {};
+    }
+    return hex_bytes(std::span<const std::uint8_t>(data, count));
+}
+
+[[nodiscard]] constexpr std::uint64_t compute_nps(const std::uint64_t total_nodes,
+                                                  const std::int64_t elapsed_ms) noexcept {
     const auto denom = static_cast<std::uint64_t>(std::max<std::int64_t>(1, elapsed_ms));
     const std::uint64_t q = total_nodes / denom;
     const std::uint64_t r = total_nodes % denom;

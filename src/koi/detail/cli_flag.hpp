@@ -11,7 +11,7 @@ enum class ValueFlagStatus : std::uint8_t {
     missing_value,
 };
 
-[[nodiscard]] inline ValueFlagStatus consume_value_flag(
+[[nodiscard]] constexpr ValueFlagStatus consume_value_flag(
     const std::string_view arg, int& index, const int argc, char* const* const argv,
     const std::string_view long_flag, const std::string_view short_flag,
     std::string_view& value_out) noexcept {
@@ -33,7 +33,7 @@ enum class ValueFlagStatus : std::uint8_t {
     return ValueFlagStatus::not_matched;
 }
 
-[[nodiscard]] inline ValueFlagStatus consume_value_flag(
+[[nodiscard]] constexpr ValueFlagStatus consume_value_flag(
     const std::string_view arg, int& index, const int argc, char* const* const argv,
     const std::string_view long_flag, std::string_view& value_out) noexcept {
     return consume_value_flag(arg, index, argc, argv, long_flag, {}, value_out);
