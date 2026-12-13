@@ -9,7 +9,6 @@
 //! (`eval_scale = 100`), so the raw network output is directly quantizable to
 //! the matching `KOI-NNUE` container version.
 
-use std::path::PathBuf;
 use std::process::ExitCode;
 
 use bullet_lib::nn::optimiser::AdamW;
@@ -18,175 +17,29 @@ use bullet_lib::trainer::schedule::{lr, wdl, TrainingSchedule, TrainingSteps};
 use bullet_lib::trainer::settings::LocalSettings;
 use bullet_lib::value::loader::DirectSequentialDataLoader;
 use bullet_lib::value::ValueTrainerBuilder;
+use koi_bullet_train::cli::{parse_train_args, validate_train_paths, ParseOutcome};
 use koi_bullet_train::{
     KoiHalfkaKingBucket, KoiHalfkaThreat, KoiOutputBuckets, KOI_INPUTS, KOI_OUTPUT_BUCKETS,
     KOI_V5_INPUTS,
 };
 
-struct Config {
-    data: PathBuf,
-    test: Option<PathBuf>,
-    out: PathBuf,
-    net_id: String,
-    arch: String,
-    hidden: usize,
-    l1_units: usize,
-    batch: usize,
-    batches_per_superbatch: usize,
-    superbatches: usize,
-    lr: f32,
-    final_lr: f32,
-    seed: u64,
-    threads: usize,
-    save_rate: usize,
-    wdl: f32,
-}
-
-fn usage() -> String {
-    [
-        "usage: bullet_train --data <file.data> --out <dir> [options]",
-        "",
-        "options:",
-        "  --test <file.data>            validation dataset (optional)",
-        "  --arch <v4|v5>                architecture (default v5)",
-        "  --net-id <name>               checkpoint name (default koi-v5)",
-        "  --hidden <n>                  hidden units, even (default 1536 for v5, 1024 for v4)",
-        "  --l1-units <n>                v5 hidden layer units (default 32)",
-        "  --batch <n>                   batch size (default 8192)",
-        "  --batches-per-superbatch <n>  batches per superbatch (default 610)",
-        "  --superbatches <n>            total superbatches (default 100)",
-        "  --lr <f>                      initial learning rate (default 0.002)",
-        "  --final-lr <f>                final learning rate (default 0.0002)",
-        "  --seed <n>                    rng seed (default 20260916)",
-        "  --threads <n>                 data loader threads (default 4)",
-        "  --save-rate <n>               save every N superbatches (default 10)",
-        "  --wdl <f>                     result blend weight, 0 ignores the result (default 0.5)",
-    ]
-    .join("\n")
-}
-
-fn parse_args() -> Result<Config, String> {
-    let mut data = None;
-    let mut test = None;
-    let mut out = None;
-    let mut arch = String::from("v5");
-    let mut net_id = String::from("koi-v5");
-    let mut net_id_set = false;
-    let mut hidden = 1536usize;
-    let mut hidden_set = false;
-    let mut l1_units = 32usize;
-    let mut batch = 8192usize;
-    let mut batches_per_superbatch = 610usize;
-    let mut superbatches = 100usize;
-    let mut lr = 0.002f32;
-    let mut final_lr = 0.0002f32;
-    let mut seed = 20260916u64;
-    let mut threads = 4usize;
-    let mut save_rate = 10usize;
-    let mut wdl = 0.5f32;
-
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut index = 0;
-    while index < args.len() {
-        let flag = args[index].as_str();
-        if flag == "--help" || flag == "-h" {
-            return Err(usage());
-        }
-        let value = args
-            .get(index + 1)
-            .ok_or_else(|| format!("missing value for {flag}"))?;
-        match flag {
-            "--data" => data = Some(PathBuf::from(value)),
-            "--test" => test = Some(PathBuf::from(value)),
-            "--out" => out = Some(PathBuf::from(value)),
-            "--arch" => arch = value.clone(),
-            "--net-id" => {
-                net_id = value.clone();
-                net_id_set = true;
-            }
-            "--hidden" => {
-                hidden = value.parse().map_err(|_| "bad --hidden".to_string())?;
-                hidden_set = true;
-            }
-            "--l1-units" => {
-                l1_units = value.parse().map_err(|_| "bad --l1-units".to_string())?
-            }
-            "--batch" => batch = value.parse().map_err(|_| "bad --batch".to_string())?,
-            "--batches-per-superbatch" => {
-                batches_per_superbatch = value
-                    .parse()
-                    .map_err(|_| "bad --batches-per-superbatch".to_string())?
-            }
-            "--superbatches" => {
-                superbatches = value
-                    .parse()
-                    .map_err(|_| "bad --superbatches".to_string())?
-            }
-            "--lr" => lr = value.parse().map_err(|_| "bad --lr".to_string())?,
-            "--final-lr" => final_lr = value.parse().map_err(|_| "bad --final-lr".to_string())?,
-            "--seed" => seed = value.parse().map_err(|_| "bad --seed".to_string())?,
-            "--threads" => threads = value.parse().map_err(|_| "bad --threads".to_string())?,
-            "--save-rate" => {
-                save_rate = value.parse().map_err(|_| "bad --save-rate".to_string())?
-            }
-            "--wdl" => wdl = value.parse().map_err(|_| "bad --wdl".to_string())?,
-            other => return Err(format!("unknown argument {other}\n\n{}", usage())),
-        }
-        index += 2;
-    }
-
-    if arch != "v4" && arch != "v5" {
-        return Err("--arch must be v4 or v5".to_string());
-    }
-    if arch == "v4" {
-        if !hidden_set {
-            hidden = 1024;
-        }
-        if !net_id_set {
-            net_id = String::from("koi-v4");
-        }
-    }
-    if hidden < 32 || hidden % 2 != 0 || hidden > 8192 {
-        return Err("--hidden must be an even number between 32 and 8192".to_string());
-    }
-    if l1_units < 8 || l1_units > 128 {
-        return Err("--l1-units must be between 8 and 128".to_string());
-    }
-    if batch == 0 || superbatches == 0 || batches_per_superbatch == 0 || save_rate == 0 {
-        return Err("--batch, --batches-per-superbatch, --superbatches and --save-rate must be positive".to_string());
-    }
-    if !(0.0..=1.0).contains(&wdl) {
-        return Err("--wdl must be between 0 and 1".to_string());
-    }
-
-    Ok(Config {
-        data: data.ok_or_else(|| format!("--data is required\n\n{}", usage()))?,
-        test,
-        out: out.ok_or_else(|| format!("--out is required\n\n{}", usage()))?,
-        net_id,
-        arch,
-        hidden,
-        l1_units,
-        batch,
-        batches_per_superbatch,
-        superbatches,
-        lr,
-        final_lr,
-        seed,
-        threads,
-        save_rate,
-        wdl,
-    })
-}
-
 fn main() -> ExitCode {
-    let config = match parse_args() {
-        Ok(config) => config,
+    let config = match parse_train_args(std::env::args().skip(1)) {
+        Ok(ParseOutcome::Run(config)) => config,
+        Ok(ParseOutcome::Help(usage)) => {
+            println!("{usage}");
+            return ExitCode::SUCCESS;
+        }
         Err(message) => {
             eprintln!("{message}");
             return ExitCode::from(2);
         }
     };
+
+    if let Err(message) = validate_train_paths(&config) {
+        eprintln!("bullet_train: {message}");
+        return ExitCode::from(2);
+    }
 
     if let Err(error) = std::fs::create_dir_all(&config.out) {
         eprintln!("bullet_train: cannot create {}: {error}", config.out.display());

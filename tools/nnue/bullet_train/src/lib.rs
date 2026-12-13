@@ -8,6 +8,8 @@ use bulletformat::ChessBoard;
 use bullet_lib::game::inputs::SparseInputType;
 use bullet_lib::game::outputs::OutputBuckets;
 
+pub mod cli;
+
 /// Number of sparse input features (`12 king buckets * 12 planes * 64 squares`).
 pub const KOI_INPUTS: usize = 9216;
 
