@@ -592,4 +592,81 @@ foreach ($psFile in $psFiles) {
     if ($ps7EncodingCommands.Count -gt 0) {
         throw "PowerShell script $relPath uses PS7-only -Encoding utf8NoBOM/utf8BOM; use [System.IO.File]::WriteAllText with UTF8Encoding(`$false) for PS 5.1 compatibility."
     }
+    $progressCalls = @($ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.CommandAst] -and
+            $node.GetCommandName() -ieq 'Write-TestProgress'
+    }, $true))
+    if ($progressCalls.Count -gt 0) {
+        $literalProgress = @()
+        $hasDynamicProgress = $false
+        foreach ($call in $progressCalls) {
+            $stepAst = $null
+            $totalAst = $null
+            $positional = @()
+            $elements = $call.CommandElements
+            for ($i = 1; $i -lt $elements.Count; $i++) {
+                $paramAst = $elements[$i] -as [System.Management.Automation.Language.CommandParameterAst]
+                if ($null -ne $paramAst) {
+                    if ($null -ne $paramAst.Argument) {
+                        $val = $paramAst.Argument
+                    } elseif ($i + 1 -lt $elements.Count) {
+                        $i++
+                        $val = $elements[$i]
+                    } else {
+                        $val = $null
+                    }
+                    if ($paramAst.ParameterName -ieq 'Step') {
+                        $stepAst = $val
+                    } elseif ($paramAst.ParameterName -ieq 'Total') {
+                        $totalAst = $val
+                    }
+                } else {
+                    $positional += $elements[$i]
+                }
+            }
+            if ($null -eq $stepAst -and $positional.Count -ge 1) {
+                $stepAst = $positional[0]
+            }
+            if ($null -eq $totalAst -and $positional.Count -ge 2) {
+                $totalAst = $positional[1]
+            }
+            $stepConst = $stepAst -as [System.Management.Automation.Language.ConstantExpressionAst]
+            $totalConst = $totalAst -as [System.Management.Automation.Language.ConstantExpressionAst]
+            if ($null -ne $stepConst -and $null -ne $totalConst -and
+                $stepConst.Value -is [int] -and $totalConst.Value -is [int]) {
+                $literalProgress += [pscustomobject]@{
+                    Step = [int]$stepConst.Value
+                    Total = [int]$totalConst.Value
+                    Line = $call.Extent.StartLineNumber
+                }
+            } else {
+                $hasDynamicProgress = $true
+            }
+        }
+        if ($literalProgress.Count -gt 0) {
+            $expectedTotal = $literalProgress[0].Total
+            if ($expectedTotal -lt 1) {
+                throw "PowerShell script $relPath line $($literalProgress[0].Line) has invalid Write-TestProgress total $expectedTotal."
+            }
+            foreach ($entry in $literalProgress) {
+                if ($entry.Total -ne $expectedTotal) {
+                    throw "PowerShell script $relPath line $($entry.Line) has mismatched Write-TestProgress total $($entry.Total) (expected $expectedTotal)."
+                }
+                if ($entry.Step -lt 1 -or $entry.Step -gt $expectedTotal) {
+                    throw "PowerShell script $relPath line $($entry.Line) has out-of-range Write-TestProgress step $($entry.Step)/$($entry.Total)."
+                }
+            }
+            if (-not $hasDynamicProgress) {
+                if ($literalProgress.Count -ne $expectedTotal) {
+                    throw "PowerShell script $relPath has $($literalProgress.Count) Write-TestProgress calls but declares total $expectedTotal."
+                }
+                for ($idx = 0; $idx -lt $literalProgress.Count; $idx++) {
+                    if ($literalProgress[$idx].Step -ne ($idx + 1)) {
+                        throw "PowerShell script $relPath line $($literalProgress[$idx].Line) has out-of-order Write-TestProgress step $($literalProgress[$idx].Step) (expected $($idx + 1))."
+                    }
+                }
+            }
+        }
+    }
 }
