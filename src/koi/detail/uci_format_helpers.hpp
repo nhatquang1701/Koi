@@ -1,0 +1,117 @@
+#pragma once
+
+#include <array>
+#include <charconv>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
+
+namespace koi::detail {
+
+inline constexpr std::array<char, 16> kHexDigits{
+    {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'}};
+
+[[nodiscard]] constexpr bool is_ascii_space(const char ch) noexcept {
+    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f';
+}
+
+[[nodiscard]] constexpr char ascii_lower(const char ch) noexcept {
+    return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
+}
+
+template <typename T>
+inline void append_int(std::string& out, const T value) {
+    std::array<char, 32> buf{};
+    const auto [ptr, ec] = std::to_chars(buf.data(), buf.data() + buf.size(), value);
+    if (ec == std::errc{}) {
+        out.append(buf.data(), static_cast<std::size_t>(ptr - buf.data()));
+    }
+}
+
+inline void append_signed_int(std::string& out, const int value) {
+    if (value >= 0) {
+        out.push_back('+');
+    }
+    append_int(out, value);
+}
+
+inline void append_fixed_1(std::string& out, const double value) {
+    std::array<char, 32> buf{};
+    const auto [ptr, ec] =
+        std::to_chars(buf.data(), buf.data() + buf.size(), value, std::chars_format::fixed, 1);
+    if (ec == std::errc{}) {
+        out.append(buf.data(), static_cast<std::size_t>(ptr - buf.data()));
+    }
+}
+
+inline void append_tenths(std::string& out, const int permille) {
+    const std::uint64_t abs_val = permille < 0
+        ? static_cast<std::uint64_t>(-static_cast<std::int64_t>(permille))
+        : static_cast<std::uint64_t>(permille);
+    if (permille < 0) {
+        out.push_back('-');
+    }
+    append_int(out, abs_val / 10U);
+    out.push_back('.');
+    out.push_back(static_cast<char>('0' + (abs_val % 10U)));
+}
+
+inline void append_signed_pawns(std::string& out, const int cp, const std::size_t min_width = 0) {
+    std::string formatted;
+    formatted.reserve(12);
+    const std::uint64_t abs_cp = cp < 0
+        ? static_cast<std::uint64_t>(-static_cast<std::int64_t>(cp))
+        : static_cast<std::uint64_t>(cp);
+    formatted.push_back(cp < 0 ? '-' : '+');
+    append_int(formatted, abs_cp / 100U);
+    formatted.push_back('.');
+    const std::uint64_t rem = abs_cp % 100U;
+    formatted.push_back(static_cast<char>('0' + (rem / 10U)));
+    formatted.push_back(static_cast<char>('0' + (rem % 10U)));
+    if (formatted.size() < min_width) {
+        out.append(min_width - formatted.size(), ' ');
+    }
+    out += formatted;
+}
+
+inline void append_left_padded(std::string& out, const std::string_view text,
+                               const std::size_t width) {
+    out += text;
+    if (text.size() < width) {
+        out.append(width - text.size(), ' ');
+    }
+}
+
+template <typename T>
+inline void append_optional(std::string& out, const std::optional<T>& value) {
+    if (value.has_value()) {
+        append_int(out, *value);
+    } else {
+        out.push_back('-');
+    }
+}
+
+[[nodiscard]] inline std::string debug_hex(const std::uint64_t value) {
+    std::string hex(16, '0');
+    for (int shift = 60, idx = 0; shift >= 0; shift -= 4, ++idx) {
+        hex[static_cast<std::size_t>(idx)] = kHexDigits[(value >> shift) & 0xfU];
+    }
+    return hex;
+}
+
+[[nodiscard]] inline std::string hex_bytes(const std::uint8_t* const data,
+                                           const std::size_t count) {
+    std::string hex;
+    hex.reserve(count * 2U);
+    for (std::size_t index = 0; index < count; ++index) {
+        const std::uint8_t byte = data[index];
+        hex.push_back(kHexDigits[(byte >> 4U) & 0x0fU]);
+        hex.push_back(kHexDigits[byte & 0x0fU]);
+    }
+    return hex;
+}
+
+} // namespace koi::detail

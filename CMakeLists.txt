@@ -337,6 +337,8 @@ set(KOI_CORE_SOURCES
     src/koi/detail/fen_validation.cpp
     src/koi/detail/nnue_io.cpp
     src/koi/detail/root_fallback.cpp
+    src/koi/detail/uci_formatting.cpp
+    src/koi/detail/uci_san_debug.cpp
     src/koi/detail/uci_support.cpp
     src/koi/detail/attack_tables.cpp
     src/koi/detail/evaluation_context.cpp
