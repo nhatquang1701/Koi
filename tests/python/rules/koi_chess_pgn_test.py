@@ -230,6 +230,33 @@ class MovetextTests(unittest.TestCase):
         self.assertEqual(board.san(nodes[0].move), "e4")
         self.assertEqual(board.fen(), STARTING_FEN)
 
+    def test_node_board_replays_from_setup_fen_and_reprs_are_stable(self):
+        fen = "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"
+        game = read_games(f'[Event "Castle"]\n[FEN "{fen}"]\n\n1. 0-0 0-0-0 *\n')[0]
+        self.assertFalse(game.errors)
+        nodes = list(game.mainline())
+        self.assertEqual([node.move.uci() for node in nodes], ["e1g1", "e8c8"])
+        self.assertEqual(repr(game), "<Game 'Castle'>")
+        self.assertEqual(repr(nodes[0]), "<Node 'e1g1'>")
+        mid_board = nodes[0].board()
+        self.assertEqual(mid_board.turn, koi_chess.BLACK)
+        end_board = nodes[1].board()
+        self.assertEqual(end_board.turn, koi_chess.WHITE)
+        self.assertIn("2kr3r", end_board.fen())
+        self.assertIn("R4RK1", end_board.fen())
+
+    def test_variation_comments_with_closing_parens_and_spaced_comments(self):
+        text = (
+            "1. e4 { leading and trailing } "
+            "(1. d4 { ) paren inside brace } d5 ; ) paren inside semicolon\n 2. c4) "
+            "e5 *\n"
+        )
+        game = read_games(text)[0]
+        self.assertFalse(game.errors)
+        nodes = list(game.mainline())
+        self.assertEqual([node.move.uci() for node in nodes], ["e2e4", "e7e5"])
+        self.assertEqual(nodes[0].comment, "leading and trailing")
+
 
 class StreamTests(unittest.TestCase):
     def test_empty_stream_returns_none(self):
@@ -282,6 +309,37 @@ class StreamTests(unittest.TestCase):
         self.assertIs(koi_chess.pgn, pgn)
         self.assertTrue(hasattr(pgn, "Game"))
         self.assertTrue(hasattr(pgn, "Node"))
+
+    def test_consecutive_header_only_games_and_non_weakref_stream(self):
+        text = '[Event "First"]\n[Result "1-0"]\n\n[Event "Second"]\n[Result "0-1"]\n'
+        games = read_games(text)
+        self.assertEqual(len(games), 2)
+        self.assertEqual(games[0].headers["Event"], "First")
+        self.assertEqual(games[0].headers["Result"], "1-0")
+        self.assertEqual(list(games[0].mainline()), [])
+        self.assertEqual(games[1].headers["Event"], "Second")
+        self.assertEqual(games[1].headers["Result"], "0-1")
+
+        class SlottedStream:
+            __slots__ = ("_lines", "_index")
+
+            def __init__(self, lines):
+                self._lines = lines
+                self._index = 0
+
+            def readline(self):
+                if self._index >= len(self._lines):
+                    return ""
+                line = self._lines[self._index]
+                self._index += 1
+                return line
+
+        stream = SlottedStream(['[Event "Slotted"]\n', "\n", "1. e4 e5 *\n"])
+        game = pgn.read_game(stream)
+        self.assertIsNotNone(game)
+        assert game is not None
+        self.assertEqual(game.headers["Event"], "Slotted")
+        self.assertEqual(mainline_ucis(game), ["e2e4", "e7e5"])
 
 
 if __name__ == "__main__":
