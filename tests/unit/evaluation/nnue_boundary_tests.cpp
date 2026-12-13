@@ -4639,6 +4639,51 @@ void emit_v6_fixture(const std::filesystem::path& output_path) {
     std::printf("]}\n");
 }
 
+void test_constexpr_nnue_kernel_helpers() {
+    constexpr auto verify = []() constexpr -> bool {
+        if (koi::detail::clamp_score(42) != 42 ||
+            koi::detail::clamp_score(static_cast<std::int64_t>(std::numeric_limits<int>::max()) + 99) !=
+                std::numeric_limits<int>::max() ||
+            koi::detail::clamp_score(static_cast<std::int64_t>(std::numeric_limits<int>::min()) - 99) !=
+                std::numeric_limits<int>::min()) {
+            return false;
+        }
+
+        const std::array<std::int32_t, 8> own_psqt{0, 2 * koi::kKoiNnuePsqtQuantScale * 15, 0, 0, 0, 0, 0, 0};
+        const std::array<std::int32_t, 8> opp_psqt{0, 2 * koi::kKoiNnuePsqtQuantScale * 5, 0, 0, 0, 0, 0, 0};
+        if (koi::detail::apply_psqt_score(25, own_psqt.data(), opp_psqt.data(), 1U) != 35) {
+            return false;
+        }
+
+        const std::array<std::int32_t, 2> c_vals{255, 64};
+        std::array<std::int8_t, 4> l2_in{};
+        koi::detail::build_v11_dual_l2_inputs(2U, 255U, c_vals.data(), l2_in.data());
+        if (l2_in[0] != 127 || l2_in[1] != 8 || l2_in[2] != 127 || l2_in[3] != 31) {
+            return false;
+        }
+
+        const std::array<std::int32_t, 4> raw_sums{-10, 0, 64, 999};
+        std::array<std::int16_t, 4> clipped{};
+        koi::detail::fill_v5_activations(raw_sums, clipped);
+        if (clipped[0] != 0 || clipped[1] != 0 || clipped[2] != 64 ||
+            clipped[3] != koi::kKoiNnueClippedReluMaximum) {
+            return false;
+        }
+
+        const std::array<std::int16_t, 4> own_act{0, 10, 64, 127};
+        const std::array<std::int16_t, 4> opp_act{5, 20, 32, 100};
+        std::array<std::int16_t, 4> pairs{};
+        std::array<std::int16_t, 4> diff{};
+        koi::detail::compute_cross_pair_products(own_act, opp_act, pairs);
+        koi::detail::compute_activation_diff(own_act, opp_act, diff);
+        return pairs[0] == 0 && pairs[1] == 200 && pairs[2] == 2048 && pairs[3] == 12700 &&
+            diff[0] == -5 && diff[1] == -10 && diff[2] == 32 && diff[3] == 27;
+    };
+
+    static_assert(verify());
+    require(verify(), "constexpr NNUE kernel helpers must agree at compile time and runtime");
+}
+
 int main(int argc, char** argv) {
     if (argc > 2 && argv[1] != nullptr &&
         std::string_view(argv[1]) == "--emit-v4-fixture") {
@@ -4785,6 +4830,8 @@ int main(int argc, char** argv) {
          test_v11_v13_v14_concurrent_workers_are_bit_identical},
         {"NNUE manifest version, layout, and v8 formatting contracts",
          test_nnue_manifest_version_layout_and_formatting_contracts},
+        {"NNUE constexpr kernel helpers",
+         test_constexpr_nnue_kernel_helpers},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

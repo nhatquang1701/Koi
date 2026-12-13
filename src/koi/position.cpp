@@ -8,6 +8,7 @@
 #include <bit>
 #include <cassert>
 #include <charconv>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -111,23 +112,29 @@ constexpr std::uint64_t extend_repetition_history_fingerprint(
     return splitmix64(seed) | 1ULL;
 }
 
-const ZobristKeys& zobrist() noexcept {
-    static const ZobristKeys keys = [] {
-        ZobristKeys result;
-        std::uint64_t state = 0x4b4f492d76312e31ULL;
-        for (std::size_t color = 0; color < 2; ++color) {
-            for (std::size_t piece = 0; piece < 7; ++piece) {
-                for (std::size_t square = 0; square < 64; ++square) {
-                    result.pieces[color][piece][square] = splitmix64(state);
-                }
+constexpr ZobristKeys build_zobrist_keys() noexcept {
+    ZobristKeys result;
+    std::uint64_t state = 0x4b4f492d76312e31ULL;
+    for (std::size_t color = 0; color < 2; ++color) {
+        for (std::size_t piece = 0; piece < 7; ++piece) {
+            for (std::size_t square = 0; square < 64; ++square) {
+                result.pieces[color][piece][square] = splitmix64(state);
             }
         }
-        for (auto& value : result.castling) value = splitmix64(state);
-        for (auto& value : result.en_passant) value = splitmix64(state);
-        result.black_to_move = splitmix64(state);
-        return result;
-    }();
-    return keys;
+    }
+    for (auto& value : result.castling) value = splitmix64(state);
+    for (auto& value : result.en_passant) value = splitmix64(state);
+    result.black_to_move = splitmix64(state);
+    return result;
+}
+
+constexpr ZobristKeys kZobristKeys = build_zobrist_keys();
+
+static_assert(kZobristKeys.black_to_move != 0);
+static_assert(kZobristKeys.pieces[0][1][0] != kZobristKeys.pieces[1][1][0]);
+
+[[nodiscard]] constexpr const ZobristKeys& zobrist() noexcept {
+    return kZobristKeys;
 }
 
 constexpr bool valid_square(int square) noexcept { return square >= 0 && square < 64; }
@@ -180,7 +187,7 @@ bool parse_uint(std::string_view value, std::uint32_t& output, bool allow_zero,
     return true;
 }
 
-bool split_fields(std::string_view fen, std::array<std::string_view, 6>& fields) noexcept {
+constexpr bool split_fields(std::string_view fen, std::array<std::string_view, 6>& fields) noexcept {
     std::size_t count = 0;
     std::size_t cursor = 0;
     while (cursor < fen.size()) {
@@ -193,6 +200,14 @@ bool split_fields(std::string_view fen, std::array<std::string_view, 6>& fields)
     }
     return count == fields.size();
 }
+
+static_assert([]() constexpr {
+    std::array<std::string_view, 6> fields{};
+    const bool ok = split_fields("8/8/8/8/8/8/8/4K2k w - - 0 1", fields);
+    std::array<std::string_view, 6> short_fields{};
+    const bool too_short = split_fields("8/8/8/8/8/8/8/4K2k w - - 0", short_fields);
+    return ok && fields[1] == "w" && fields[5] == "1" && !too_short;
+}());
 
 // Inverse-make undo record: one 64-byte cache line per make. The make paths
 // push one record before mutating the state, and unapply() reconstructs the
