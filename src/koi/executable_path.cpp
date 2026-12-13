@@ -1,6 +1,7 @@
 #include "koi/executable_path.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string_view>
 #include <system_error>

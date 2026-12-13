@@ -1,6 +1,9 @@
 #include "koi/detail/root_coordinator.hpp"
 
 #include <algorithm>
+#include <cstddef>
+#include <span>
+#include <vector>
 
 namespace koi::detail {
 

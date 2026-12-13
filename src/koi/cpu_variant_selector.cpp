@@ -1,8 +1,10 @@
 #include "koi/cpu_variant.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdio>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <system_error>
 

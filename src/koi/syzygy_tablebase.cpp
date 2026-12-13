@@ -4,10 +4,19 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <mutex>
+#include <optional>
+#include <span>
+#include <string>
 #include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
 
 #include <tbprobe.h>
 
@@ -146,7 +155,7 @@ NativeString sanitized_native_path_list(NativeStringView text) {
     return result;
 }
 
-bool is_native_path_list(NativeStringView text) noexcept {
+constexpr bool is_native_path_list(NativeStringView text) noexcept {
     return text.contains(kNativeSyzygySeparator);
 }
 
@@ -244,10 +253,10 @@ std::optional<Move> move_from_fathom(const TbMove move) noexcept {
     return Move{from, to, promotion};
 }
 
-void native_bitboards(const TablebaseSnapshot& snapshot, std::uint64_t& white,
-                      std::uint64_t& black, std::uint64_t& kings, std::uint64_t& queens,
-                      std::uint64_t& rooks, std::uint64_t& bishops, std::uint64_t& knights,
-                      std::uint64_t& pawns) noexcept {
+constexpr void native_bitboards(const TablebaseSnapshot& snapshot, std::uint64_t& white,
+                                std::uint64_t& black, std::uint64_t& kings, std::uint64_t& queens,
+                                std::uint64_t& rooks, std::uint64_t& bishops, std::uint64_t& knights,
+                                std::uint64_t& pawns) noexcept {
     white = black = kings = queens = rooks = bishops = knights = pawns = 0;
     for (std::size_t color = 0; color < 2; ++color) {
         const std::uint64_t color_bits = snapshot.piece_bitboards[color][0] |
@@ -264,12 +273,12 @@ void native_bitboards(const TablebaseSnapshot& snapshot, std::uint64_t& white,
     }
 }
 
-unsigned native_ep(const TablebaseSnapshot& snapshot) noexcept {
+constexpr unsigned native_ep(const TablebaseSnapshot& snapshot) noexcept {
     return snapshot.en_passant_square.index() < Square::kInvalid ?
         static_cast<unsigned>(snapshot.en_passant_square.index()) : 0;
 }
 
-bool valid_snapshot(const TablebaseSnapshot& snapshot) noexcept {
+constexpr bool valid_snapshot(const TablebaseSnapshot& snapshot) noexcept {
     if (snapshot.side_to_move != Color::white && snapshot.side_to_move != Color::black) {
         return false;
     }

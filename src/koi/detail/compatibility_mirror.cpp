@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <limits>
 #include <optional>
@@ -9,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace koi::detail {
 
@@ -41,7 +44,7 @@ constexpr std::uint8_t kBlackQueenSideCastling = 0x8;
     return true;
 }
 
-[[nodiscard]] chess::PieceType native_promotion_type(Promotion promotion) noexcept {
+[[nodiscard]] constexpr chess::PieceType native_promotion_type(Promotion promotion) noexcept {
     switch (promotion) {
     case Promotion::knight:
         return chess::PieceType::KNIGHT;
@@ -105,7 +108,7 @@ struct FenFieldSpan {
     std::size_t end = 0;
 };
 
-[[nodiscard]] std::optional<FenFieldSpan> find_fen_en_passant_span(
+[[nodiscard]] constexpr std::optional<FenFieldSpan> find_fen_en_passant_span(
     const std::string_view fen) noexcept {
     const std::size_t board_end = fen.find(' ');
     if (board_end == std::string_view::npos) {
