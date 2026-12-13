@@ -258,8 +258,13 @@ function Write-SideOptionsJson {
     return $DestinationPath
 }
 
-$root = [System.IO.Path]::GetFullPath(
-    (Join-Path $OutputDirectory ("{0}-{1}" -f $Label, (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))))
+function Resolve-PsFullPath([string]$Path) {
+    return [System.IO.Path]::GetFullPath(
+        $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path))
+}
+
+$root = Resolve-PsFullPath (
+    Join-Path $OutputDirectory ("{0}-{1}" -f $Label, (Get-Date -Format 'yyyyMMdd-HHmmss-fff')))
 New-Item -ItemType Directory -Path $root -Force | Out-Null
 $candidateOptionsCopy = Write-SideOptionsJson `
     -SourceJsonPath $CandidateOptionsJsonPath `

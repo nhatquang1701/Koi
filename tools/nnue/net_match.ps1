@@ -108,6 +108,11 @@ if ([string]::IsNullOrWhiteSpace($TimeControl) -and $MovetimeMs -eq 0 -and $Node
     throw '-Nodes must be at least 1 when neither -TimeControl nor -MovetimeMs is set.'
 }
 Import-Module (Join-Path $PSScriptRoot '../stability/EtaSupport.psm1') -Force
+function Resolve-PsFullPath([string]$Path) {
+    return [System.IO.Path]::GetFullPath(
+        $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path))
+}
+
 $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $binarySuffix = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }
 if ([string]::IsNullOrWhiteSpace($EnginePath)) {
@@ -119,6 +124,11 @@ if ([string]::IsNullOrWhiteSpace($UciMatchPath)) {
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $OutputDirectory = Join-Path (Join-Path $repositoryRoot 'artifacts/matches') ('nnue-net-' +
         (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss-fff'))
+} else {
+    $OutputDirectory = Resolve-PsFullPath $OutputDirectory
+}
+if (-not [string]::IsNullOrWhiteSpace($ReportPath)) {
+    $ReportPath = Resolve-PsFullPath $ReportPath
 }
 
 if (-not (Test-Path -LiteralPath $NnueNet -PathType Leaf)) {
