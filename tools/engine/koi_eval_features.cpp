@@ -18,12 +18,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 #ifndef KOI_ENGINE_BUILD_VERSION
 #define KOI_ENGINE_BUILD_VERSION "1.2.0"
@@ -239,9 +241,17 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    std::filesystem::path input_fs;
     std::ifstream file_input;
     if (!config.input_path.empty()) {
-        file_input.open(koi::detail::path_from_utf8(config.input_path));
+        input_fs = koi::detail::path_from_utf8(config.input_path);
+        std::error_code status_error;
+        if (std::filesystem::is_directory(input_fs, status_error) && !status_error) {
+            std::cerr << "koi-eval-features: --input path is a directory: " << config.input_path
+                      << '\n';
+            return 2;
+        }
+        file_input.open(input_fs);
         if (!file_input) {
             std::cerr << "koi-eval-features: cannot open " << config.input_path << '\n';
             return 2;
@@ -251,7 +261,20 @@ int main(int argc, char** argv) {
 
     std::ofstream file_output;
     if (!config.output_path.empty()) {
-        file_output.open(koi::detail::path_from_utf8(config.output_path), std::ios::trunc);
+        const std::filesystem::path output_fs = koi::detail::path_from_utf8(config.output_path);
+        std::error_code status_error;
+        if (std::filesystem::is_directory(output_fs, status_error) && !status_error) {
+            std::cerr << "koi-eval-features: --output path is a directory: " << config.output_path
+                      << '\n';
+            return 2;
+        }
+        status_error.clear();
+        if (!config.input_path.empty() &&
+            std::filesystem::equivalent(input_fs, output_fs, status_error) && !status_error) {
+            std::cerr << "koi-eval-features: --input and --output must refer to different files\n";
+            return 2;
+        }
+        file_output.open(output_fs, std::ios::trunc);
         if (!file_output) {
             std::cerr << "koi-eval-features: cannot write " << config.output_path << '\n';
             return 2;

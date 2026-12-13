@@ -133,6 +133,23 @@ $missingInput = Invoke-Tool @('--hce', '--input', (Join-Path $scratch 'does-not-
 if ($missingInput.ExitCode -eq 0) {
     throw 'koi-eval-features must exit non-zero for a missing --input file.'
 }
+$dirInput = Invoke-Tool @('--hce', '--input', $scratch)
+if ($dirInput.ExitCode -ne 2 -or $dirInput.Stderr -notmatch 'directory') {
+    throw "koi-eval-features must reject a directory as --input (exit=$($dirInput.ExitCode), stderr=$($dirInput.Stderr))."
+}
+$dirOutput = Invoke-Tool @('--hce', '--input', $inputPath, '--output', $scratch)
+if ($dirOutput.ExitCode -ne 2 -or $dirOutput.Stderr -notmatch 'directory') {
+    throw "koi-eval-features must reject a directory as --output (exit=$($dirOutput.ExitCode), stderr=$($dirOutput.Stderr))."
+}
+$beforeInPlace = Get-Content -LiteralPath $inputPath -Raw
+$samePath = Invoke-Tool @('--hce', '--input', $inputPath, '--output', $inputPath)
+if ($samePath.ExitCode -ne 2 -or $samePath.Stderr -notmatch 'different files') {
+    throw "koi-eval-features must reject in-place overwrite (exit=$($samePath.ExitCode), stderr=$($samePath.Stderr))."
+}
+$afterInPlace = Get-Content -LiteralPath $inputPath -Raw
+if ($afterInPlace -cne $beforeInPlace) {
+    throw 'koi-eval-features must preserve --input contents when rejecting in-place overwrite.'
+}
 } finally {
     if (Test-Path -LiteralPath $scratch) {
         Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
