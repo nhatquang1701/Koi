@@ -71,9 +71,11 @@ The trainer prints structured epoch and quantization progress lines:
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 import contextlib
 import hashlib
 import inspect
+import itertools
 import json
 import math
 import os
@@ -162,6 +164,17 @@ _FEN_PIECE_MAP = {
     "P": (1, True), "N": (2, True), "B": (3, True), "R": (4, True), "Q": (5, True), "K": (6, True),
     "p": (1, False), "n": (2, False), "b": (3, False), "r": (4, False), "q": (5, False), "k": (6, False),
 }
+# Precomputed (white_plane_offset, black_plane_offset, is_white, is_king) per FEN piece char.
+_FEN_PIECE_FAST = {
+    ch: ((pt - 1) * 64 if is_white else (pt + 5) * 64,
+         (pt - 1) * 64 if not is_white else (pt + 5) * 64,
+         is_white,
+         pt == 6)
+    for ch, (pt, is_white) in _FEN_PIECE_MAP.items()
+}
+_STRUCT_H = struct.Struct("<H")
+_STRUCT_4H = struct.Struct("<4H")
+_STRUCT_I = struct.Struct("<i")
 
 
 def _king_bucket_for_sq(king_sq: int | None, perspective_white: bool) -> int:
@@ -175,66 +188,126 @@ def _king_bucket_for_sq(king_sq: int | None, perspective_white: bool) -> int:
     return zone * 4 + (mirrored_file - 4)
 
 
+_KING_BUCKET_WHITE_BASE = tuple(_king_bucket_for_sq(sq, True) * 768 for sq in range(64))
+_KING_BUCKET_BLACK_BASE = tuple(_king_bucket_for_sq(sq, False) * 768 for sq in range(64))
+
+
 def encode_fen_halfka_dual(fen: str) -> tuple[list[int], list[int], int] | None:
     """Fast pure-Python HalfKA encoder for ``halfka-king-bucket-v1`` (own & opp)."""
     fields = fen.split()
     if len(fields) < 2:
         return None
     board_str, turn_str = fields[0], fields[1]
-    if turn_str not in ("w", "b"):
+    if turn_str == "w":
+        stm_white = True
+    elif turn_str == "b":
+        stm_white = False
+    else:
         return None
-    stm_white = turn_str == "w"
     ranks = board_str.split("/")
     if len(ranks) != 8:
         return None
-    pieces: list[tuple[int, int, bool]] = []
-    w_king = None
-    b_king = None
+    piece_fast = _FEN_PIECE_FAST
+    w_entries: list[int] = []
+    b_entries: list[int] = []
+    w_king = -1
+    b_king = -1
     for r_idx, rank_str in enumerate(ranks):
-        rank = 7 - r_idx
+        rank_base = (7 - r_idx) * 8
         file = 0
         for ch in rank_str:
-            if "1" <= ch <= "8":
-                file += ord(ch) - 48
-            elif ch in _FEN_PIECE_MAP:
+            info = piece_fast.get(ch)
+            if info is not None:
                 if file >= 8:
                     return None
-                pt, is_white = _FEN_PIECE_MAP[ch]
-                sq = rank * 8 + file
-                pieces.append((sq, pt, is_white))
-                if pt == 6:
+                sq = rank_base + file
+                w_off, b_off, is_white, is_king = info
+                w_entries.append(w_off + sq)
+                b_entries.append(b_off + (sq ^ 56))
+                if is_king:
                     if is_white:
                         w_king = sq
                     else:
                         b_king = sq
                 file += 1
+            elif "1" <= ch <= "8":
+                file += ord(ch) - 48
             else:
                 return None
         if file != 8:
             return None
-    if w_king is None or b_king is None:
+    if w_king < 0 or b_king < 0:
         return None
-    own_king = w_king if stm_white else b_king
-    opp_king = b_king if stm_white else w_king
-    own_base = _king_bucket_for_sq(own_king, stm_white) * 768
-    opp_base = _king_bucket_for_sq(opp_king, not stm_white) * 768
-    own_mirror = not stm_white
-    opp_mirror = stm_white
-    own_idx: list[int] = []
-    opp_idx: list[int] = []
-    for sq, pt, is_white in pieces:
-        own_plane = (pt - 1) if (is_white == stm_white) else (pt + 5)
-        opp_plane = (pt - 1) if (is_white != stm_white) else (pt + 5)
-        own_idx.append(own_base + own_plane * 64 + (sq ^ 56 if own_mirror else sq))
-        opp_idx.append(opp_base + opp_plane * 64 + (sq ^ 56 if opp_mirror else sq))
-    own_idx.sort()
-    opp_idx.sort()
-    n_pieces = len(pieces)
+    w_base = _KING_BUCKET_WHITE_BASE[w_king]
+    b_base = _KING_BUCKET_BLACK_BASE[b_king]
+    w_idx = [w_base + v for v in w_entries]
+    b_idx = [b_base + v for v in b_entries]
+    w_idx.sort()
+    b_idx.sort()
+    n_pieces = len(w_entries)
     bucket = 0 if n_pieces > 32 else min(7, (32 - n_pieces) // 4)
-    return own_idx, opp_idx, bucket
+    if stm_white:
+        return w_idx, b_idx, bucket
+    return b_idx, w_idx, bucket
 
 
-def load_text_corpus(path: pathlib.Path, limit: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _encode_text_chunk_v4(payload: tuple[list[str], int]) -> tuple[list[list[int]], list[int]]:
+    lines, max_abs_cp = payload
+    chunks: list[list[int]] = []
+    scores: list[int] = []
+    for line in lines:
+        parts = line.strip().split(";")
+        if len(parts) < 2:
+            continue
+        try:
+            cp = int(parts[1])
+        except ValueError:
+            continue
+        if abs(cp) > max_abs_cp:
+            continue
+        encoded = encode_fen_halfka_dual(parts[0])
+        if encoded is None:
+            continue
+        chunks.append(encoded[0])
+        scores.append(cp)
+    return chunks, scores
+
+
+def _encode_text_chunk_v4_dual(
+    payload: tuple[list[str], int]
+) -> tuple[list[list[int]], list[list[int]], list[int], list[int]]:
+    lines, max_abs_cp = payload
+    own_rows: list[list[int]] = []
+    opp_rows: list[list[int]] = []
+    scores: list[int] = []
+    buckets: list[int] = []
+    for line in lines:
+        raw = line.strip()
+        if not raw or raw.startswith("#"):
+            continue
+        parts = raw.split(";")
+        if len(parts) < 2:
+            continue
+        try:
+            cp = int(parts[1])
+        except ValueError:
+            continue
+        if abs(cp) > max_abs_cp:
+            continue
+        encoded = encode_fen_halfka_dual(parts[0])
+        if encoded is None:
+            continue
+        own_idx, opp_idx, bucket = encoded
+        own_rows.append(own_idx)
+        opp_rows.append(opp_idx)
+        scores.append(cp)
+        buckets.append(bucket)
+    return own_rows, opp_rows, scores, buckets
+
+
+def load_text_corpus(
+    path: pathlib.Path, limit: int, workers: int = 1
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Encode a ``FEN;cp;best_move`` corpus into HalfKA sparse indices."""
     max_abs_cp = koi_dataset.MAX_ABS_CP if koi_dataset is not None else 4000
     if not path.is_file():
@@ -246,6 +319,21 @@ def load_text_corpus(path: pathlib.Path, limit: int) -> tuple[np.ndarray, np.nda
     except OSError as exc:
         raise TrainerError(f"cannot open corpus {path}: {exc}") from exc
     with handle_cm as handle:
+        if workers > 1 and not limit:
+            all_lines = handle.readlines()
+            if len(all_lines) >= 4096:
+                chunk_size = max(1024, (len(all_lines) + workers * 4 - 1) // (workers * 4))
+                work = [
+                    (all_lines[i : i + chunk_size], max_abs_cp)
+                    for i in range(0, len(all_lines), chunk_size)
+                ]
+                with ProcessPoolExecutor(max_workers=workers) as pool:
+                    for sub_chunks, sub_scores in pool.map(_encode_text_chunk_v4, work):
+                        chunks.extend(sub_chunks)
+                        scores.extend(sub_scores)
+                return _pack_rows(chunks, scores)
+            sub_chunks, sub_scores = _encode_text_chunk_v4((all_lines, max_abs_cp))
+            return _pack_rows(sub_chunks, sub_scores)
         for line in handle:
             parts = line.strip().split(";")
             if len(parts) < 2:
@@ -268,7 +356,7 @@ def load_text_corpus(path: pathlib.Path, limit: int) -> tuple[np.ndarray, np.nda
 
 
 def load_text_corpus_v4_dual(
-    path: pathlib.Path, limit: int
+    path: pathlib.Path, limit: int, workers: int = 1
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Encode one or more ``FEN;cp;best_move`` files into own/opp HalfKA indices."""
     max_abs_cp = koi_dataset.MAX_ABS_CP if koi_dataset is not None else 4000
@@ -283,29 +371,50 @@ def load_text_corpus_v4_dual(
     except OSError as exc:
         raise TrainerError(f"cannot open corpus {path}: {exc}") from exc
     with handle_cm as handle:
-        for line in handle:
-            raw = line.strip()
-            if not raw or raw.startswith("#"):
-                continue
-            parts = raw.split(";")
-            if len(parts) < 2:
-                continue
-            try:
-                cp = int(parts[1])
-            except ValueError:
-                continue
-            if abs(cp) > max_abs_cp:
-                continue
-            encoded = encode_fen_halfka_dual(parts[0])
-            if encoded is None:
-                continue
-            own_idx, opp_idx, bucket = encoded
-            own_rows.append(own_idx)
-            opp_rows.append(opp_idx)
-            scores.append(cp)
-            buckets.append(bucket)
-            if limit and len(scores) >= limit:
-                break
+        if workers > 1 and not limit:
+            all_lines = handle.readlines()
+            if len(all_lines) >= 4096:
+                chunk_size = max(1024, (len(all_lines) + workers * 4 - 1) // (workers * 4))
+                work = [
+                    (all_lines[i : i + chunk_size], max_abs_cp)
+                    for i in range(0, len(all_lines), chunk_size)
+                ]
+                with ProcessPoolExecutor(max_workers=workers) as pool:
+                    for sub_own, sub_opp, sub_scores, sub_buckets in pool.map(
+                        _encode_text_chunk_v4_dual, work
+                    ):
+                        own_rows.extend(sub_own)
+                        opp_rows.extend(sub_opp)
+                        scores.extend(sub_scores)
+                        buckets.extend(sub_buckets)
+            else:
+                own_rows, opp_rows, scores, buckets = _encode_text_chunk_v4_dual(
+                    (all_lines, max_abs_cp)
+                )
+        else:
+            for line in handle:
+                raw = line.strip()
+                if not raw or raw.startswith("#"):
+                    continue
+                parts = raw.split(";")
+                if len(parts) < 2:
+                    continue
+                try:
+                    cp = int(parts[1])
+                except ValueError:
+                    continue
+                if abs(cp) > max_abs_cp:
+                    continue
+                encoded = encode_fen_halfka_dual(parts[0])
+                if encoded is None:
+                    continue
+                own_idx, opp_idx, bucket = encoded
+                own_rows.append(own_idx)
+                opp_rows.append(opp_idx)
+                scores.append(cp)
+                buckets.append(bucket)
+                if limit and len(scores) >= limit:
+                    break
     if not scores:
         raise TrainerError(f"corpus {path} produced no usable rows")
     own_flat, own_offsets, _ = _pack_rows(own_rows, scores)
@@ -330,7 +439,8 @@ def load_binary_dataset_v4_dual(
         data = path.read_bytes()
     except OSError as exc:
         raise TrainerError(f"cannot read dataset {path}: {exc}") from exc
-    if len(data) < 8 + 4 + 2:
+    data_len = len(data)
+    if data_len < 8 + 4 + 2:
         raise TrainerError(f"{path} is too small to be a koi-dataset file")
     magic, version, group_count = struct.unpack_from("<8sIH", data, 0)
     if magic != b"KOI-DATA":
@@ -339,12 +449,15 @@ def load_binary_dataset_v4_dual(
         raise TrainerError(f"{path} has dataset version {version}; expected 2 for v4-dual")
     position = 14
     groups: list[str] = []
+    unpack_h = _STRUCT_H.unpack_from
+    unpack_4h = _STRUCT_4H.unpack_from
+    unpack_i = _STRUCT_I.unpack_from
     for _ in range(group_count):
-        if position + 2 > len(data):
+        if position + 2 > data_len:
             raise TrainerError(f"{path} is truncated in the group table")
-        length = struct.unpack_from("<H", data, position)[0]
+        length = unpack_h(data, position)[0]
         position += 2
-        if position + length > len(data):
+        if position + length > data_len:
             raise TrainerError(f"{path} is truncated in the group table")
         groups.append(data[position : position + length].decode("utf-8", errors="replace"))
         position += length
@@ -353,12 +466,12 @@ def load_binary_dataset_v4_dual(
         raise TrainerError(
             f"{path} has groups {groups!r}; expected {expected_groups!r}"
         )
-    if position + 8 > len(data):
+    if position + 8 > data_len:
         raise TrainerError(f"{path} is truncated before the record count")
     count = struct.unpack_from("<Q", data, position)[0]
     position += 8
-    if count > len(data):
-        raise TrainerError(f"{path} claims {count} records but is only {len(data)} bytes")
+    if count > data_len:
+        raise TrainerError(f"{path} claims {count} records but is only {data_len} bytes")
     target_count = min(count, limit) if limit else count
     capacity = 32
     own_indices = np.empty(target_count * capacity, dtype=np.int32)
@@ -367,37 +480,41 @@ def load_binary_dataset_v4_dual(
     opp_offsets = np.zeros(target_count + 1, dtype=np.int64)
     scores = np.zeros(target_count, dtype=np.int32)
     buckets = np.zeros(target_count, dtype=np.int64)
+    mv = memoryview(data)
     own_written = 0
     opp_written = 0
     loaded = 0
     for row in range(target_count):
-        if position + 8 > len(data):
+        if position + 8 > data_len:
             raise TrainerError(f"{path} ends early at record {row}")
-        c0, c1, c2, c3 = struct.unpack_from("<4H", data, position)
+        c0, c1, c2, c3 = unpack_4h(data, position)
         position += 8
         if c0 > capacity or c2 > capacity:
             raise TrainerError(f"{path} record {row} has too many HalfKA indices")
         total_own = c0 + c1
         total_opp = c2 + c3
         value_bytes = (total_own + total_opp) * 2
-        if position + value_bytes + 4 > len(data):
+        if position + value_bytes + 4 > data_len:
             raise TrainerError(f"{path} record {row} is truncated")
-        values = struct.unpack_from(f"<{total_own + total_opp}H", data, position)
-        position += value_bytes
-        scores[row] = struct.unpack_from("<i", data, position)[0]
-        position += 4
-        a_own = values[:c0]
-        a_opp = values[total_own : total_own + c2]
-        own_indices[own_written : own_written + c0] = a_own
-        own_written += c0
+        if c0:
+            own_indices[own_written : own_written + c0] = np.frombuffer(
+                mv, dtype="<u2", count=c0, offset=position
+            )
+            own_written += c0
         own_offsets[row + 1] = own_written
-        opp_indices[opp_written : opp_written + c2] = a_opp
-        opp_written += c2
+        if c2:
+            opp_indices[opp_written : opp_written + c2] = np.frombuffer(
+                mv, dtype="<u2", count=c2, offset=position + total_own * 2
+            )
+            opp_written += c2
         opp_offsets[row + 1] = opp_written
+        position += value_bytes
+        scores[row] = unpack_i(data, position)[0]
+        position += 4
         buckets[row] = min(7, (32 - min(c0, 32)) // 4)
         loaded = row + 1
-    if not limit and position != len(data):
-        raise TrainerError(f"{path} has {len(data) - position} trailing bytes")
+    if not limit and position != data_len:
+        raise TrainerError(f"{path} has {data_len - position} trailing bytes")
     own_slice = own_indices[:own_written]
     opp_slice = opp_indices[:opp_written]
     if (own_written > 0 and int(own_slice.max()) >= INPUT_UNITS) or (
@@ -417,7 +534,8 @@ def load_binary_dataset(path: pathlib.Path, limit: int) -> tuple[np.ndarray, np.
         data = path.read_bytes()
     except OSError as exc:
         raise TrainerError(f"cannot read dataset {path}: {exc}") from exc
-    if len(data) < 8 + 4 + 2:
+    data_len = len(data)
+    if data_len < 8 + 4 + 2:
         raise TrainerError(f"{path} is too small to be a koi-dataset-v1 file")
     magic, version, feature_length = struct.unpack_from("<8sIH", data, 0)
     if magic != b"KOI-DATA":
@@ -428,11 +546,11 @@ def load_binary_dataset(path: pathlib.Path, limit: int) -> tuple[np.ndarray, np.
     if feature_set != FEATURE_SET.decode():
         raise TrainerError(f"{path} uses feature set {feature_set!r}; expected {FEATURE_SET.decode()!r}")
     header_end = 14 + feature_length + 8
-    if header_end > len(data):
+    if header_end > data_len:
         raise TrainerError(f"{path} is truncated before the record count")
     count = struct.unpack_from("<Q", data, 14 + feature_length)[0]
-    if count > len(data):
-        raise TrainerError(f"{path} claims {count} records but is only {len(data)} bytes")
+    if count > data_len:
+        raise TrainerError(f"{path} claims {count} records but is only {data_len} bytes")
     cache_path = path.with_suffix(path.suffix + ".npz")
     if not limit and cache_path.exists() and cache_path.stat().st_mtime >= path.stat().st_mtime:
         with np.load(cache_path) as cached:
@@ -441,26 +559,31 @@ def load_binary_dataset(path: pathlib.Path, limit: int) -> tuple[np.ndarray, np.
     indices = np.empty(target_count * 32, dtype=np.int32)
     offsets = np.zeros(target_count + 1, dtype=np.int64)
     scores = np.zeros(target_count, dtype=np.int32)
+    mv = memoryview(data)
+    unpack_h = _STRUCT_H.unpack_from
+    unpack_i = _STRUCT_I.unpack_from
     written = 0
     position = 14 + feature_length + 8
     for row in range(target_count):
-        if position + 2 > len(data):
+        if position + 2 > data_len:
             raise TrainerError(f"{path} ends early at record {row}")
-        features = struct.unpack_from("<H", data, position)[0]
+        features = unpack_h(data, position)[0]
         position += 2
         if features > 32:
             raise TrainerError(f"{path} record {row} has {features} features; maximum is 32")
-        if position + features * 2 + 4 > len(data):
+        if position + features * 2 + 4 > data_len:
             raise TrainerError(f"{path} record {row} is truncated")
-        values = struct.unpack_from(f"<{features}H", data, position)
+        if features:
+            indices[written : written + features] = np.frombuffer(
+                mv, dtype="<u2", count=features, offset=position
+            )
+            written += features
         position += features * 2
-        scores[row] = struct.unpack_from("<i", data, position)[0]
+        scores[row] = unpack_i(data, position)[0]
         position += 4
-        indices[written : written + features] = values
-        written += features
         offsets[row + 1] = written
-    if not limit and position != len(data):
-        raise TrainerError(f"{path} has {len(data) - position} trailing bytes")
+    if not limit and position != data_len:
+        raise TrainerError(f"{path} has {data_len - position} trailing bytes")
     out_indices = indices[:written]
     if written > 0 and int(out_indices.max()) >= INPUT_UNITS:
         raise TrainerError(f"{path} contains a feature index >= {INPUT_UNITS}")
@@ -473,11 +596,18 @@ def load_binary_dataset_v2(
     """Read a ``koi-dataset-v2`` dataset into own/opp indices, offsets, scores, buckets."""
     if not path.is_file():
         raise TrainerError(f"dataset not found: {path}")
+    cache_path = path.with_suffix(path.suffix + ".v2.npz")
+    if not limit and cache_path.is_file() and cache_path.stat().st_mtime >= path.stat().st_mtime:
+        with np.load(cache_path) as cached:
+            return (cached["own_indices"], cached["own_offsets"],
+                    cached["opp_indices"], cached["opp_offsets"],
+                    cached["scores"], cached["buckets"])
     try:
         data = path.read_bytes()
     except OSError as exc:
         raise TrainerError(f"cannot read dataset {path}: {exc}") from exc
-    if len(data) < 8 + 4 + 2:
+    data_len = len(data)
+    if data_len < 8 + 4 + 2:
         raise TrainerError(f"{path} is too small to be a koi-dataset-v2 file")
     magic, version, group_count = struct.unpack_from("<8sIH", data, 0)
     if magic != b"KOI-DATA":
@@ -486,12 +616,15 @@ def load_binary_dataset_v2(
         raise TrainerError(f"{path} has dataset version {version}; expected 2")
     position = 14
     groups: list[str] = []
+    unpack_h = _STRUCT_H.unpack_from
+    unpack_4h = _STRUCT_4H.unpack_from
+    unpack_i = _STRUCT_I.unpack_from
     for _ in range(group_count):
-        if position + 2 > len(data):
+        if position + 2 > data_len:
             raise TrainerError(f"{path} is truncated in the group table")
-        length = struct.unpack_from("<H", data, position)[0]
+        length = unpack_h(data, position)[0]
         position += 2
-        if position + length > len(data):
+        if position + length > data_len:
             raise TrainerError(f"{path} is truncated in the group table")
         name = data[position : position + length].decode("utf-8", errors="replace")
         position += length
@@ -501,12 +634,12 @@ def load_binary_dataset_v2(
         raise TrainerError(
             f"{path} has groups {groups!r}; expected {expected_groups!r}"
         )
-    if position + 8 > len(data):
+    if position + 8 > data_len:
         raise TrainerError(f"{path} is truncated before the record count")
     count = struct.unpack_from("<Q", data, position)[0]
     position += 8
-    if count > len(data):
-        raise TrainerError(f"{path} claims {count} records but is only {len(data)} bytes")
+    if count > data_len:
+        raise TrainerError(f"{path} claims {count} records but is only {data_len} bytes")
     target_count = min(count, limit) if limit else count
     capacity = 160  # group A (<= 32) + group B (<= 128) per side
     own_indices = np.empty(target_count * capacity, dtype=np.int32)
@@ -515,43 +648,49 @@ def load_binary_dataset_v2(
     opp_offsets = np.zeros(target_count + 1, dtype=np.int64)
     scores = np.zeros(target_count, dtype=np.int32)
     buckets = np.zeros(target_count, dtype=np.int64)
+    mv = memoryview(data)
     own_written = 0
     opp_written = 0
     loaded = 0
     for row in range(target_count):
-        if position + 8 > len(data):
+        if position + 8 > data_len:
             raise TrainerError(f"{path} ends early at record {row}")
-        counts = struct.unpack_from("<4H", data, position)
+        c0, c1, c2, c3 = unpack_4h(data, position)
         position += 8
-        total_own = counts[0] + counts[1]
-        total_opp = counts[2] + counts[3]
+        total_own = c0 + c1
+        total_opp = c2 + c3
         if total_own > capacity or total_opp > capacity:
             raise TrainerError(f"{path} record {row} has too many indices")
         value_bytes = (total_own + total_opp) * 2
-        if position + value_bytes + 4 > len(data):
+        if position + value_bytes + 4 > data_len:
             raise TrainerError(f"{path} record {row} is truncated")
-        values = struct.unpack_from(f"<{total_own + total_opp}H", data, position)
-        position += value_bytes
-        scores[row] = struct.unpack_from("<i", data, position)[0]
-        position += 4
-        own_indices[own_written : own_written + total_own] = values[:total_own]
-        own_written += total_own
+        if total_own:
+            own_indices[own_written : own_written + total_own] = np.frombuffer(
+                mv, dtype="<u2", count=total_own, offset=position
+            )
+            own_written += total_own
         own_offsets[row + 1] = own_written
-        opp_indices[opp_written : opp_written + total_opp] = values[total_own:]
-        opp_written += total_opp
+        if total_opp:
+            opp_indices[opp_written : opp_written + total_opp] = np.frombuffer(
+                mv, dtype="<u2", count=total_opp, offset=position + total_own * 2
+            )
+            opp_written += total_opp
         opp_offsets[row + 1] = opp_written
+        position += value_bytes
+        scores[row] = unpack_i(data, position)[0]
+        position += 4
         # Group A holds exactly one feature per piece, so its count is the
         # piece count used by the piece-count output buckets.  Deriving the
         # bucket from the combined A+B feature count (the old behavior)
         # selected the wrong head whenever threat features were present.
-        buckets[row] = min(7, (32 - min(counts[0], 32)) // 4)
+        buckets[row] = min(7, (32 - min(c0, 32)) // 4)
         loaded = row + 1
     own_offsets = own_offsets[: loaded + 1]
     opp_offsets = opp_offsets[: loaded + 1]
     scores = scores[:loaded]
     buckets = buckets[:loaded]
-    if not limit and position != len(data):
-        raise TrainerError(f"{path} has {len(data) - position} trailing bytes")
+    if not limit and position != data_len:
+        raise TrainerError(f"{path} has {data_len - position} trailing bytes")
     own_slice = own_indices[:own_written]
     opp_slice = opp_indices[:opp_written]
     if (own_written > 0 and int(own_slice.max()) >= V5_INPUT_UNITS) or (
@@ -609,7 +748,7 @@ def _pack_rows(rows: list[list[int]], scores: list[int]) -> tuple[np.ndarray, np
     for index, active in enumerate(rows):
         total += len(active)
         offsets[index + 1] = total
-    flat = np.asarray([value for row in rows for value in row], dtype=np.int32)
+    flat = np.fromiter(itertools.chain.from_iterable(rows), dtype=np.int32, count=total)
     return flat, offsets, np.asarray(scores, dtype=np.int32)
 
 
@@ -1412,21 +1551,56 @@ def quantize_v6(model, hidden_shift: int, l1_shift: int, l1_diff_shift: int) -> 
             "l1_shift": l1_shift, "l1_diff_shift": l1_diff_shift}
 
 
+def _sparse_hidden_crelu(
+    weight: np.ndarray,
+    bias: np.ndarray,
+    indices: np.ndarray,
+    offsets: np.ndarray,
+    samples: np.ndarray,
+    hidden_units: int,
+) -> np.ndarray:
+    """Vectorized ``np.add.reduceat`` sparse sum + int32/CReLU clamp (bit-exact int64)."""
+    count = int(samples.size)
+    if count == 0:
+        return np.empty((0, hidden_units), dtype=np.int64)
+    weight_i64 = np.asarray(weight, dtype=np.int64).reshape(-1, hidden_units)
+    bias_i64 = np.asarray(bias, dtype=np.int64).reshape(1, hidden_units)
+    hidden = np.broadcast_to(bias_i64, (count, hidden_units)).copy()
+    # Keep intermediate gathered buffer <= ~64 MiB regardless of hidden width.
+    chunk_rows = max(64, (8 * 1024 * 1024) // max(1, hidden_units * 32))
+    for start in range(0, count, chunk_rows):
+        end_pos = min(count, start + chunk_rows)
+        chunk_samples = samples[start:end_pos]
+        begins = offsets[chunk_samples]
+        ends = offsets[chunk_samples + 1]
+        lengths = ends - begins
+        non_empty = np.flatnonzero(lengths > 0)
+        if non_empty.size == 0:
+            continue
+        ne_begins = begins[non_empty]
+        ne_lengths = lengths[non_empty]
+        total_active = int(ne_lengths.sum())
+        cum = np.empty(ne_lengths.size, dtype=np.int64)
+        cum[0] = 0
+        if ne_lengths.size > 1:
+            np.cumsum(ne_lengths[:-1], out=cum[1:])
+        gather_pos = np.arange(total_active, dtype=np.int64) + np.repeat(ne_begins - cum, ne_lengths)
+        gathered = weight_i64[indices[gather_pos]]
+        hidden[start + non_empty] += np.add.reduceat(gathered, cum, axis=0)
+    np.clip(hidden, INT32_MIN, INT32_MAX, out=hidden)
+    np.clip(hidden, 0, 127, out=hidden)
+    return hidden
+
+
 def hidden_activations_dual(params, own_indices, own_offsets, opp_indices, opp_offsets,
-                           samples, hidden_units):
-    weight = params["feature_weights"].reshape(V5_INPUT_UNITS, hidden_units)
-    bias = params["hidden_bias"].astype(np.int64)
-    results = []
-    for indices, offsets in ((own_indices, own_offsets), (opp_indices, opp_offsets)):
-        hidden = np.empty((samples.size, hidden_units), dtype=np.int64)
-        for row, sample in enumerate(samples):
-            begin, end = offsets[sample], offsets[sample + 1]
-            value = bias.copy()
-            if end > begin:
-                value = value + weight[indices[begin:end], :].sum(axis=0)
-            hidden[row] = np.clip(np.clip(value, INT32_MIN, INT32_MAX), 0, 127)
-        results.append(hidden)
-    return results[0], results[1]
+                            samples, hidden_units):
+    weight = np.asarray(params["feature_weights"], dtype=np.int64).reshape(
+        V5_INPUT_UNITS, hidden_units
+    )
+    bias = params["hidden_bias"]
+    own = _sparse_hidden_crelu(weight, bias, own_indices, own_offsets, samples, hidden_units)
+    opp = _sparse_hidden_crelu(weight, bias, opp_indices, opp_offsets, samples, hidden_units)
+    return own, opp
 
 
 def integer_scores_v5(params, own, opp, buckets):
@@ -1510,17 +1684,12 @@ def saturation_fractions_v6(params) -> tuple[float, float, float, float, float]:
 def hidden_activations(params: dict, indices: np.ndarray, offsets: np.ndarray,
                        samples: np.ndarray, hidden_units: int) -> np.ndarray:
     """Hidden activations clipped to the CReLU range (int64, one row per sample)."""
-    weight = params["feature_weights"].reshape(INPUT_UNITS, hidden_units)
-    count = samples.size
-    hidden = np.tile(params["hidden_bias"], (count, 1))
-    for position, sample in enumerate(samples):
-        begin = offsets[sample]
-        end = offsets[sample + 1]
-        if end > begin:
-            hidden[position, :] += weight[indices[begin:end], :].sum(axis=0)
-    np.clip(hidden, INT32_MIN, INT32_MAX, out=hidden)
-    np.clip(hidden, 0, 127, out=hidden)
-    return hidden
+    weight = np.asarray(params["feature_weights"], dtype=np.int64).reshape(
+        INPUT_UNITS, hidden_units
+    )
+    return _sparse_hidden_crelu(
+        weight, params["hidden_bias"], indices, offsets, samples, hidden_units
+    )
 
 
 def hidden_activations_v4_dual(
@@ -1717,6 +1886,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="use bfloat16 autocast during forward pass on MPS/CUDA (fp32 master weights)")
     parser.add_argument("--device-cache-mb", type=int, default=1536,
                         help="max MiB of compact int32 features staged on MPS/CUDA memory (0 = stream)")
+    parser.add_argument("--workers", type=int, default=1,
+                        help="worker processes for text corpus encoding (default: 1)")
     return parser
 
 
@@ -1872,8 +2043,13 @@ def _load_dual_training_corpus(
         (own_indices, own_offsets, opp_indices, opp_offsets, scores,
          buckets) = binary_loader(pathlib.Path(args.dataset), row_limit)
     else:
-        (own_indices, own_offsets, opp_indices, opp_offsets, scores,
-         buckets) = text_loader(pathlib.Path(args.corpus), row_limit)
+        workers = int(getattr(args, "workers", 1))
+        if "workers" in inspect.signature(text_loader).parameters:
+            (own_indices, own_offsets, opp_indices, opp_offsets, scores,
+             buckets) = text_loader(pathlib.Path(args.corpus), row_limit, workers=workers)
+        else:
+            (own_indices, own_offsets, opp_indices, opp_offsets, scores,
+             buckets) = text_loader(pathlib.Path(args.corpus), row_limit)
     rows = own_offsets.size - 1
     if rows <= 0:
         raise TrainerError("no training rows were loaded")
@@ -2010,39 +2186,65 @@ def _select_v5_quantization(
     hidden_units: int,
     args,
 ):
+    feature_f = model.feature.weight.detach().cpu().numpy().astype(np.float64)
+    hidden_bias_f = model.hidden_bias.detach().cpu().numpy().astype(np.float64)
+    l1_weight_f = model.l1_weight.detach().cpu().numpy().astype(np.float64)
+    l1_bias_f = model.l1_bias.detach().cpu().numpy().astype(np.float64)
     output_weight = model.output_weight.detach().cpu().numpy().astype(np.float64)
     output_bias = model.output_bias.detach().cpu().numpy().astype(np.float64)
+    tune_buckets = buckets[tune_order]
+    tune_scores = scores[tune_order]
     best = None
     best_output_saturated = False
     best_hidden_saturated = False
     for hidden_shift in args.hidden_shifts:
+        scale = float(2**hidden_shift)
+        feature_q = np.clip(np.rint(feature_f * scale), -W1_LIMIT, W1_LIMIT).astype(np.int64)
+        hidden_bias_q = np.rint(hidden_bias_f * scale).astype(np.int64)
+        w1_sat = float(np.mean(np.abs(feature_q) >= W1_LIMIT))
+        feat_params = {"feature_weights": feature_q, "hidden_bias": hidden_bias_q}
+        own_hidden, opp_hidden = hidden_activations_dual(
+            feat_params, own_indices, own_offsets, opp_indices, opp_offsets, tune_order,
+            hidden_units)
+        pairs = own_hidden * opp_hidden
         for l1_shift in args.l1_shifts:
-            params = quantize_v5(model, hidden_shift, l1_shift)
-            own_hidden, opp_hidden = hidden_activations_dual(
-                params, own_indices, own_offsets, opp_indices, opp_offsets, tune_order,
-                hidden_units)
+            l1_scale = float(2**l1_shift)
+            l1_weight_q = np.clip(
+                np.rint(l1_weight_f * l1_scale / 127.0), -L1_LIMIT, L1_LIMIT
+            ).astype(np.int64)
+            l1_bias_q = np.rint(l1_bias_f * 127.0 * l1_scale).astype(np.int64)
+            l1_sat = float(np.mean(np.abs(l1_weight_q) >= L1_LIMIT))
+            l1_act = np.clip((pairs @ l1_weight_q.T + l1_bias_q) >> l1_shift, 0, 127)
             for output_shift in args.output_shifts:
-                params["output_weights"] = np.clip(
+                out_w_q = np.clip(
                     np.rint(output_weight * TARGET_SCALE * float(2**output_shift) / 127.0),
                     -L1_LIMIT, L1_LIMIT).astype(np.int64)
-                params["output_bias"] = np.rint(
+                out_b_q = np.rint(
                     output_bias * TARGET_SCALE * float(2**output_shift)).astype(np.int64)
-                params["output_shift"] = output_shift
-                candidate = integer_scores_v5(params, own_hidden, opp_hidden,
-                                              buckets[tune_order])
-                mae = float(np.mean(np.abs(candidate - scores[tune_order])))
+                candidate = (out_b_q[tune_buckets] + (l1_act * out_w_q[tune_buckets]).sum(axis=1)) >> output_shift
+                mae = float(np.mean(np.abs(candidate - tune_scores)))
                 # An output layer that clips silently destroys the evaluator, so
                 # any candidate without output saturation beats one with it.
                 # Hidden/L1 clipping is only harmful in bulk, so small amounts
                 # (<= 5%) are tolerated instead of discarding a good candidate.
-                w1_sat, l1_sat, w2_sat = saturation_fractions_v5(params)
+                w2_sat = float(np.mean(np.abs(out_w_q) >= L1_LIMIT))
                 output_saturated = w2_sat > 0.0
                 hidden_saturated = max(w1_sat, l1_sat) > 0.05
                 log(f"quantization v5 s1={hidden_shift} s_l1={l1_shift} k3={output_shift} "
                     f"val_mae_cp {mae:.2f} saturation {w1_sat:.4f},{l1_sat:.4f},{w2_sat:.4f}")
                 if best is None or ((output_saturated, hidden_saturated, mae)
                                     < (best_output_saturated, best_hidden_saturated, best[0])):
-                    best = (mae, hidden_shift, l1_shift, output_shift, dict(params))
+                    best = (mae, hidden_shift, l1_shift, output_shift, {
+                        "feature_weights": feature_q,
+                        "hidden_bias": hidden_bias_q,
+                        "l1_weights": l1_weight_q,
+                        "l1_bias": l1_bias_q,
+                        "output_weights": out_w_q,
+                        "output_bias": out_b_q,
+                        "hidden_shift": hidden_shift,
+                        "l1_shift": l1_shift,
+                        "output_shift": output_shift,
+                    })
                     best_output_saturated = output_saturated
                     best_hidden_saturated = hidden_saturated
     if best is None:
@@ -2062,8 +2264,15 @@ def _select_v6_quantization(
     hidden_units: int,
     args,
 ):
+    feature_f = model.feature.weight.detach().cpu().numpy().astype(np.float64)
+    hidden_bias_f = model.hidden_bias.detach().cpu().numpy().astype(np.float64)
+    l1_weight_f = model.l1_weight.detach().cpu().numpy().astype(np.float64)
+    l1_diff_weight_f = model.l1_diff_weight.detach().cpu().numpy().astype(np.float64)
+    l1_bias_f = model.l1_bias.detach().cpu().numpy().astype(np.float64)
     output_weight = model.output_weight.detach().cpu().numpy().astype(np.float64)
     output_bias = model.output_bias.detach().cpu().numpy().astype(np.float64)
+    tune_buckets = buckets[tune_order]
+    tune_scores = scores[tune_order]
     best = None
     best_output_saturated = False
     best_hidden_saturated = False
@@ -2072,34 +2281,57 @@ def _select_v6_quantization(
     # ~2x and shift 8 clips the hidden CReLU at 127.
     if list(args.hidden_shifts) != [7]:
         log("hidden shift pinned to 7 for v6 (only self-consistent value)")
+    # Precompute output-layer candidates once (independent of hidden/L1 shifts).
+    output_candidates = []
+    for output_shift in range(4, 9):
+        out_w_q = np.clip(
+            np.rint(output_weight * TARGET_SCALE * float(2**output_shift) / 127.0),
+            -L1_LIMIT, L1_LIMIT).astype(np.int64)
+        out_b_q = np.rint(
+            output_bias * TARGET_SCALE * float(2**output_shift)).astype(np.int64)
+        w2_sat = float(np.mean(np.abs(out_w_q) >= L1_LIMIT))
+        output_candidates.append((output_shift, out_w_q, out_b_q, out_w_q[tune_buckets], out_b_q[tune_buckets], w2_sat))
+    l1_bias_q = np.rint(l1_bias_f * 127.0).astype(np.int64)
     # The pair and diff channels have independent integer scales, so the export
     # searches their shifts separately: the pair weights need sp >= 8 to stop
     # rounding to zero in bulk, while the diff weights are already 127x finer
     # and need only sd = 8..10.  k3 keeps the historical 4..8 range.
     for hidden_shift in [7]:
-        feature_params = quantize_v6(model, hidden_shift, 8, 8)
+        scale = float(2**hidden_shift)
+        feature_q = np.clip(np.rint(feature_f * scale), -W1_LIMIT, W1_LIMIT).astype(np.int64)
+        hidden_bias_q = np.rint(hidden_bias_f * scale).astype(np.int64)
+        w1_sat = float(np.mean(np.abs(feature_q) >= W1_LIMIT))
+        feat_params = {"feature_weights": feature_q, "hidden_bias": hidden_bias_q}
         own_hidden, opp_hidden = hidden_activations_dual(
-            feature_params, own_indices, own_offsets, opp_indices, opp_offsets,
+            feat_params, own_indices, own_offsets, opp_indices, opp_offsets,
             tune_order, hidden_units)
+        pairs = own_hidden * opp_hidden
+        diff = own_hidden - opp_hidden
+        diff_cache = {}
+        for l1_diff_shift in range(8, 11):
+            diff_w_q = np.clip(
+                np.rint(l1_diff_weight_f * float(2**l1_diff_shift)), -L1_LIMIT, L1_LIMIT
+            ).astype(np.int64)
+            diff_term = (diff @ diff_w_q.T) >> l1_diff_shift
+            l1_diff_sat = float(np.mean(np.abs(diff_w_q) >= L1_LIMIT))
+            diff_cache[l1_diff_shift] = (diff_w_q, diff_term, l1_diff_sat)
         for l1_shift in range(8, 15):
+            pair_w_q = np.clip(
+                np.rint(l1_weight_f * float(2**l1_shift) / 127.0), -L1_LIMIT, L1_LIMIT
+            ).astype(np.int64)
+            pair_term = (pairs @ pair_w_q.T) >> l1_shift
+            l1_pair_sat = float(np.mean(np.abs(pair_w_q) >= L1_LIMIT))
+            pair_zero_sat = float(np.mean(pair_w_q == 0))
             for l1_diff_shift in range(8, 11):
-                params = quantize_v6(model, hidden_shift, l1_shift, l1_diff_shift)
-                l1_sat = l1_saturation_v6(params, own_hidden, opp_hidden)
-                for output_shift in range(4, 9):
-                    params["output_weights"] = np.clip(
-                        np.rint(output_weight * TARGET_SCALE * float(2**output_shift) / 127.0),
-                        -L1_LIMIT, L1_LIMIT).astype(np.int64)
-                    params["output_bias"] = np.rint(
-                        output_bias * TARGET_SCALE * float(2**output_shift)).astype(np.int64)
-                    params["output_shift"] = output_shift
-                    candidate = integer_scores_v6(params, own_hidden, opp_hidden,
-                                                  buckets[tune_order])
-                    mae = float(np.mean(np.abs(candidate - scores[tune_order])))
-                    w1_sat, l1_pair_sat, l1_diff_sat, w2_sat, pair_zero_sat = (
-                        saturation_fractions_v6(params))
+                diff_w_q, diff_term, l1_diff_sat = diff_cache[l1_diff_shift]
+                l1_act = np.clip(pair_term + diff_term + l1_bias_q, 0, 127)
+                l1_sat = float(np.mean((l1_act == 0) | (l1_act == 127)))
+                hidden_saturated = max(w1_sat, l1_pair_sat, l1_diff_sat) > 0.05
+                pair_zero_high = pair_zero_sat > 0.10
+                for output_shift, out_w_q, out_b_q, out_w_b, out_b_b, w2_sat in output_candidates:
+                    candidate = (out_b_b + (l1_act * out_w_b).sum(axis=1)) >> output_shift
+                    mae = float(np.mean(np.abs(candidate - tune_scores)))
                     output_saturated = w2_sat > 0.0
-                    hidden_saturated = max(w1_sat, l1_pair_sat, l1_diff_sat) > 0.05
-                    pair_zero_high = pair_zero_sat > 0.10
                     log(f"quantization v6 s1={hidden_shift} sp={l1_shift} "
                         f"sd={l1_diff_shift} k3={output_shift} val_mae_cp {mae:.2f} "
                         f"saturation {w1_sat:.4f},{l1_pair_sat:.4f},"
@@ -2109,8 +2341,19 @@ def _select_v6_quantization(
                             (output_saturated, hidden_saturated, pair_zero_high, mae)
                             < (best_output_saturated, best_hidden_saturated,
                                best_pair_zero_high, best[0])):
-                        best = (mae, hidden_shift, l1_shift, l1_diff_shift,
-                                output_shift, dict(params))
+                        best = (mae, hidden_shift, l1_shift, l1_diff_shift, output_shift, {
+                            "feature_weights": feature_q,
+                            "hidden_bias": hidden_bias_q,
+                            "l1_weights": pair_w_q,
+                            "l1_diff_weights": diff_w_q,
+                            "l1_bias": l1_bias_q,
+                            "output_weights": out_w_q,
+                            "output_bias": out_b_q,
+                            "hidden_shift": hidden_shift,
+                            "l1_shift": l1_shift,
+                            "l1_diff_shift": l1_diff_shift,
+                            "output_shift": output_shift,
+                        })
                         best_output_saturated = output_saturated
                         best_hidden_saturated = hidden_saturated
                         best_pair_zero_high = pair_zero_high
@@ -2134,37 +2377,46 @@ def _select_v4_dual_quantization(
     best = None
     output_weight = model.output_weight.detach().cpu().numpy().astype(np.float64)
     output_bias = model.output_bias.detach().cpu().numpy().astype(np.float64)
+    tune_buckets = buckets[tune_order]
+    tune_scores = scores[tune_order]
+    half = hidden_units // 2
     for hidden_shift in args.hidden_shifts:
         params = quantize_v4(model, hidden_shift, 0)
+        w1_sat = float(np.mean(np.abs(params["feature_weights"]) >= W1_LIMIT))
         own_hidden, opp_hidden = hidden_activations_v4_dual(
             params, own_indices, own_offsets, opp_indices, opp_offsets,
             tune_order, hidden_units
         )
+        both_pairs = np.concatenate(
+            [own_hidden[:, :half] * own_hidden[:, half:],
+             opp_hidden[:, :half] * opp_hidden[:, half:]],
+            axis=1,
+        )
+        inv_scale_sq = 1.0 / (2.0 ** (2 * hidden_shift))
         for output_shift in args.output_shifts:
+            shift_mult = 2.0**output_shift
             for out_scale in args.output_scales:
-                eff_scale = TARGET_SCALE * float(out_scale)
-                params["output_weights"] = np.clip(
-                    np.rint(output_weight * eff_scale * (2.0**output_shift)
-                            / (2.0 ** (2 * hidden_shift))),
+                eff_scale = TARGET_SCALE * float(out_scale) * shift_mult
+                out_w_q = np.clip(
+                    np.rint(output_weight * eff_scale * inv_scale_sq),
                     -W2_LIMIT, W2_LIMIT
                 ).astype(np.int64)
-                params["output_bias"] = np.rint(
-                    output_bias * eff_scale * (2.0**output_shift)
-                ).astype(np.int64)
-                params["output_shift"] = output_shift
-                candidate = integer_scores_v4_dual(
-                    params, own_hidden, opp_hidden, buckets[tune_order], hidden_units
-                )
-                mae = float(np.mean(np.abs(candidate - scores[tune_order])))
-                w1_sat, w2_sat = saturation_fractions(params, hidden_units)
+                out_b_q = np.rint(output_bias * eff_scale).astype(np.int64)
+                candidate = (out_b_q[tune_buckets] + (both_pairs * out_w_q[tune_buckets]).sum(axis=1)) >> output_shift
+                mae = float(np.mean(np.abs(candidate - tune_scores)))
+                w2_sat = float(np.mean(np.abs(out_w_q) >= W2_LIMIT))
                 output_saturated = w2_sat > 0.0
                 log(f"quantization v4-dual s1={hidden_shift} k3={output_shift} "
                     f"scale={out_scale:.2f} val_mae_cp {mae:.2f} sat {w1_sat:.4f},{w2_sat:.4f}")
                 key_tuple = (output_saturated, mae)
                 if best is None or key_tuple < best[0]:
                     best = (key_tuple, mae, hidden_shift, output_shift, out_scale, {
-                        k: (v.copy() if isinstance(v, np.ndarray) else v)
-                        for k, v in params.items()
+                        "feature_weights": params["feature_weights"],
+                        "hidden_bias": params["hidden_bias"],
+                        "output_weights": out_w_q,
+                        "output_bias": out_b_q,
+                        "hidden_shift": hidden_shift,
+                        "output_shift": output_shift,
                     })
     assert best is not None
     return best[1:]
@@ -2675,28 +2927,34 @@ def _select_v4_quantization(model, indices, offsets, buckets, scores, tune_order
     best = None
     output_weight = model.output_weight.detach().cpu().numpy().astype(np.float64)
     output_bias = model.output_bias.detach().cpu().numpy().astype(np.float64)
+    tune_buckets = buckets[tune_order]
+    tune_scores = scores[tune_order]
+    half = args.hidden_units // 2
     for hidden_shift in args.hidden_shifts:
         params = quantize_v4(model, hidden_shift, 0)
         hidden = hidden_activations(params, indices, offsets, tune_order, args.hidden_units)
+        pairs = hidden[:, :half] * hidden[:, half:]
+        inv_scale_sq = 1.0 / (2.0 ** (2 * hidden_shift))
         for output_shift in args.output_shifts:
+            shift_mult = 2.0**output_shift
             for out_scale in args.output_scales:
-                eff_scale = TARGET_SCALE * float(out_scale)
-                params["output_weights"] = np.clip(
-                    np.rint(output_weight
-                            * eff_scale * (2.0**output_shift) / (2.0 ** (2 * hidden_shift))),
+                eff_scale = TARGET_SCALE * float(out_scale) * shift_mult
+                out_w_q = np.clip(
+                    np.rint(output_weight * eff_scale * inv_scale_sq),
                     -W2_LIMIT, W2_LIMIT,
                 ).astype(np.int64)
-                params["output_bias"] = np.rint(
-                    output_bias * eff_scale * (2.0**output_shift)
-                ).astype(np.int64)
-                params["output_shift"] = output_shift
-                candidate = integer_scores(params, hidden, buckets[tune_order], args.hidden_units)
-                mae = float(np.mean(np.abs(candidate - scores[tune_order])))
+                out_b_q = np.rint(output_bias * eff_scale).astype(np.int64)
+                candidate = (out_b_q[tune_buckets] + (pairs * out_w_q[tune_buckets]).sum(axis=1)) >> output_shift
+                mae = float(np.mean(np.abs(candidate - tune_scores)))
                 log(f"quantization v4 s1={hidden_shift} k3={output_shift} scale={out_scale:.2f} val_mae_cp {mae:.1f}")
                 if best is None or mae < best[0]:
                     best = (mae, hidden_shift, output_shift, {
-                        key: (value.copy() if isinstance(value, np.ndarray) else value)
-                        for key, value in params.items()
+                        "feature_weights": params["feature_weights"],
+                        "hidden_bias": params["hidden_bias"],
+                        "output_weights": out_w_q,
+                        "output_bias": out_b_q,
+                        "hidden_shift": hidden_shift,
+                        "output_shift": output_shift,
                     })
     assert best is not None
     return best
@@ -2708,7 +2966,9 @@ def _load_v4_training_corpus(args):
     if args.dataset is not None:
         indices, offsets, scores = load_binary_dataset(args.dataset, limit)
     else:
-        indices, offsets, scores = load_text_corpus(args.corpus, limit)
+        indices, offsets, scores = load_text_corpus(
+            args.corpus, limit, workers=int(getattr(args, "workers", 1))
+        )
     if offsets.size <= 1:
         raise TrainerError("dataset has no usable rows")
     buckets = piece_count_buckets(offsets)
@@ -2791,6 +3051,8 @@ def validate_cli_args(args: argparse.Namespace) -> None:
         raise TrainerError("--tune-samples must be >= 0")
     if getattr(args, "device_cache_mb", 0) < 0:
         raise TrainerError("--device-cache-mb must be >= 0")
+    if getattr(args, "workers", 1) < 1:
+        raise TrainerError("--workers must be >= 1")
     if not math.isfinite(args.val_fraction) or not (0.0 < args.val_fraction < 1.0):
         raise TrainerError("--val-fraction must be finite and strictly between 0 and 1")
     if not math.isfinite(args.learning_rate) or args.learning_rate <= 0.0:
