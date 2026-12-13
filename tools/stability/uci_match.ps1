@@ -135,6 +135,21 @@ $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path $PSScriptRoot 'EtaSupport.psm1') -Force
 
+function Get-FileSha256Hex([string]$Path) {
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($Path)
+        try {
+            $digest = $sha256.ComputeHash($stream)
+        } finally {
+            $stream.Dispose()
+        }
+    } finally {
+        $sha256.Dispose()
+    }
+    return ([System.BitConverter]::ToString($digest) -replace '-', '').ToLowerInvariant()
+}
+
 function Merge-UciOptionsJson([string]$Path, [hashtable]$Options, [string]$Label) {
     if ([string]::IsNullOrWhiteSpace($Path)) {
         return
@@ -175,6 +190,9 @@ $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $OutputDirectory = Join-Path $repositoryRoot ('artifacts/matches/run-' +
         (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss-fff'))
+}
+if (Test-Path -LiteralPath $OutputDirectory -PathType Leaf) {
+    throw "OutputDirectory points to an existing regular file: $OutputDirectory"
 }
 $KoiOwnBookEnabled = $KoiOwnBook -in @('true', '1')
 $KoiBookRandomEnabled = $KoiBookRandom -in @('true', '1')
@@ -264,7 +282,7 @@ if (-not [string]::IsNullOrWhiteSpace($evalFileValue)) {
         if ($networkVersion -ne $expectedNetworkVersion) {
             throw "Koi EvalFile for '$KoiEvaluatorMode' does not contain NNUE v$expectedNetworkVersion."
         }
-        $koiEvalFileSha256 = (Get-FileHash -LiteralPath $resolvedKoiEvalFile -Algorithm SHA256).Hash.ToLowerInvariant()
+        $koiEvalFileSha256 = Get-FileSha256Hex $resolvedKoiEvalFile
     }
 }
 $opponentEvalFileOption = @($OpponentOptions.Keys | Where-Object { ([string]$_) -ieq 'EvalFile' })
@@ -469,16 +487,16 @@ function Read-KoiPackageBindingInput {
         [string]$entries[0].sha256 -notmatch '^[0-9a-fA-F]{64}$') {
         throw "Package manifest must contain one SHA-256 entry for Koi executable '$relativePath'."
     }
-    $executableSha256 = (Get-FileHash -LiteralPath $koiExecutable -Algorithm SHA256).Hash.ToLowerInvariant()
+    $executableSha256 = Get-FileSha256Hex $koiExecutable
     if ([string]$entries[0].sha256 -ine $executableSha256) {
         throw 'Package manifest executable SHA-256 does not match the Koi executable.'
     }
 
     return [ordered]@{
         package_manifest_path = $manifestPath
-        package_manifest_sha256 = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        package_manifest_sha256 = Get-FileSha256Hex $manifestPath
         package_archive_path = $archivePath
-        package_archive_sha256 = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        package_archive_sha256 = Get-FileSha256Hex $archivePath
         source_commit = ([string]$provenance.source_commit).ToLowerInvariant()
         source_dirty = $false
         executable_package_relative_path = $relativePath

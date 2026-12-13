@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import tempfile
 import unittest
 from pathlib import Path
 import sys
@@ -210,35 +211,75 @@ class StockfishMatchOptionsTests(unittest.TestCase):
             with self.assertRaises(stockfish_match.MatchToolError):
                 stockfish_match._find_powershell()
 
-        completed = mock.Mock(returncode=0)
-        stderr_default = io.StringIO()
-        with (
-            mock.patch.object(stockfish_match, "build_command", return_value=["pwsh", "-File", "x.ps1"]),
-            mock.patch.object(stockfish_match.subprocess, "run", return_value=completed),
-            contextlib.redirect_stderr(stderr_default),
-        ):
-            rc = stockfish_match.main(self.base)
-        self.assertEqual(rc, 0)
-        self.assertIn("--depth 4", stderr_default.getvalue())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            koi = root / "koi.exe"
+            sf = root / "stockfish.exe"
+            koi.write_bytes(b"koi")
+            sf.write_bytes(b"sf")
+            real_base = ["--koi", str(koi), "--stockfish", str(sf), "--output-directory", str(root / "out")]
 
-        stderr_timed = io.StringIO()
-        with (
-            mock.patch.object(stockfish_match, "build_command", return_value=["pwsh", "-File", "x.ps1"]),
-            mock.patch.object(stockfish_match.subprocess, "run", return_value=mock.Mock(returncode=7)),
-            contextlib.redirect_stderr(stderr_timed),
-        ):
-            rc_timed = stockfish_match.main(self.base + ["--movetime-ms", "100"])
-        self.assertEqual(rc_timed, 7)
-        self.assertEqual(stderr_timed.getvalue(), "")
+            completed = mock.Mock(returncode=0)
+            stderr_default = io.StringIO()
+            with (
+                mock.patch.object(stockfish_match, "build_command", return_value=["pwsh", "-File", "x.ps1"]),
+                mock.patch.object(stockfish_match.subprocess, "run", return_value=completed),
+                contextlib.redirect_stderr(stderr_default),
+            ):
+                rc = stockfish_match.main(real_base)
+            self.assertEqual(rc, 0)
+            self.assertIn("--depth 4", stderr_default.getvalue())
 
-        stderr_err = io.StringIO()
-        with (
-            mock.patch.object(stockfish_match, "build_command", side_effect=stockfish_match.MatchToolError("no pwsh")),
-            contextlib.redirect_stderr(stderr_err),
-        ):
-            rc_err = stockfish_match.main(self.base + ["--nodes", "1000"])
-        self.assertEqual(rc_err, 2)
-        self.assertIn("stockfish_match: error: no pwsh", stderr_err.getvalue())
+            stderr_timed = io.StringIO()
+            with (
+                mock.patch.object(stockfish_match, "build_command", return_value=["pwsh", "-File", "x.ps1"]),
+                mock.patch.object(stockfish_match.subprocess, "run", return_value=mock.Mock(returncode=7)),
+                contextlib.redirect_stderr(stderr_timed),
+            ):
+                rc_timed = stockfish_match.main(real_base + ["--movetime-ms", "100"])
+            self.assertEqual(rc_timed, 7)
+            self.assertEqual(stderr_timed.getvalue(), "")
+
+            stderr_err = io.StringIO()
+            with (
+                mock.patch.object(stockfish_match, "build_command", side_effect=stockfish_match.MatchToolError("no pwsh")),
+                contextlib.redirect_stderr(stderr_err),
+            ):
+                rc_err = stockfish_match.main(real_base + ["--nodes", "1000"])
+            self.assertEqual(rc_err, 2)
+            self.assertIn("stockfish_match: error: no pwsh", stderr_err.getvalue())
+
+    def test_main_validates_paths_and_evaluator_mode_upfront(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            koi = root / "koi.exe"
+            sf = root / "stockfish.exe"
+            koi.write_bytes(b"koi")
+            sf.write_bytes(b"sf")
+            out_file = root / "not-a-dir"
+            out_file.write_text("file", encoding="utf-8")
+            subdir = root / "subdir"
+            subdir.mkdir()
+
+            cases = [
+                (["--koi", str(root / "missing.exe"), "--stockfish", str(sf), "--nodes", "100"], "--koi file not found"),
+                (["--koi", str(subdir), "--stockfish", str(sf), "--nodes", "100"], "--koi must be a regular file"),
+                (["--koi", str(koi), "--stockfish", str(subdir), "--nodes", "100"], "--stockfish must be a regular file"),
+                (["--koi", str(koi), "--stockfish", str(sf), "--opening-file", str(subdir), "--nodes", "100"], "--opening-file must be a regular file"),
+                (["--koi", str(koi), "--stockfish", str(sf), "--output-directory", str(out_file), "--nodes", "100"], "--output-directory points to an existing regular file"),
+                (["--koi", str(koi), "--stockfish", str(sf), "--koi-evaluator-mode", "nnue-v11", "--nodes", "100"], "requires --koi-eval-file"),
+            ]
+            for argv, expected_error in cases:
+                with self.subTest(expected_error=expected_error):
+                    stderr_buf = io.StringIO()
+                    with (
+                        mock.patch.object(stockfish_match.subprocess, "run") as run_mock,
+                        contextlib.redirect_stderr(stderr_buf),
+                    ):
+                        rc = stockfish_match.main(argv)
+                    self.assertEqual(rc, 2)
+                    self.assertIn(expected_error, stderr_buf.getvalue())
+                    run_mock.assert_not_called()
 
 
 if __name__ == "__main__":

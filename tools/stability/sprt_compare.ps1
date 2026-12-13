@@ -134,6 +134,19 @@ Assert-FileExists $OpeningFile 'opening file'
 if (-not [string]::IsNullOrWhiteSpace($TimeControl) -and $MovetimeMs -gt 0) {
     throw 'Choose -TimeControl or -MovetimeMs, not both.'
 }
+if (-not [string]::IsNullOrWhiteSpace($TimeControl) -and
+    $TimeControl -notmatch '^[1-9][0-9]*\+[0-9]+$') {
+    throw "Invalid -TimeControl '$TimeControl'; expected '<minutes>+<increment_sec>' with positive integer minutes (for example '1+0' or '5+3')."
+}
+if ([string]::IsNullOrWhiteSpace($Label) -or
+    $Label -match '[/\\]' -or
+    $Label -eq '.' -or $Label -eq '..' -or
+    $Label.IndexOfAny([System.IO.Path]::GetInvalidFileNameChars()) -ge 0) {
+    throw "Invalid -Label '$Label'; expected a single filename-safe label without path separators."
+}
+if (Test-Path -LiteralPath $OutputDirectory -PathType Leaf) {
+    throw "OutputDirectory points to an existing regular file: $OutputDirectory"
+}
 if ([double]::IsNaN($Elo0) -or [double]::IsNaN($Elo1) -or
     [double]::IsInfinity($Elo0) -or [double]::IsInfinity($Elo1) -or
     $Elo1 -le $Elo0) {
@@ -204,8 +217,19 @@ function Write-SideOptionsJson {
     }
     $optionsMap = [ordered]@{}
     if (-not [string]::IsNullOrWhiteSpace($SourceJsonPath)) {
-        $loaded = Get-Content -LiteralPath (Resolve-Path -LiteralPath $SourceJsonPath).Path -Raw | ConvertFrom-Json
+        $resolvedSourceJson = (Resolve-Path -LiteralPath $SourceJsonPath).Path
+        try {
+            $loaded = Get-Content -LiteralPath $resolvedSourceJson -Raw -Encoding UTF8 | ConvertFrom-Json
+        } catch {
+            throw "${RoleLabel} UCI options JSON is invalid: $resolvedSourceJson ($($_.Exception.Message))"
+        }
+        if ($null -eq $loaded -or $loaded -isnot [System.Management.Automation.PSCustomObject]) {
+            throw "${RoleLabel} UCI options JSON must contain an object: $resolvedSourceJson"
+        }
         foreach ($prop in $loaded.PSObject.Properties) {
+            if ([string]::IsNullOrWhiteSpace($prop.Name)) {
+                throw "${RoleLabel} UCI options JSON contains an empty option name: $resolvedSourceJson"
+            }
             $optionsMap[$prop.Name] = $prop.Value
         }
     }

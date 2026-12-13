@@ -3,6 +3,7 @@ param(
     [string]$CMakePath = 'cmake',
     [string]$Generator = 'Ninja',
     [string]$CxxCompiler = $(if ($env:OS -eq 'Windows_NT') { 'cl' } else { '' }),
+    [ValidateRange(1, 256)]
     [int]$BuildJobs = 2,
     [ValidateRange(0, 64)]
     [int]$MinimumTacticalMatches = 56,
@@ -27,6 +28,9 @@ $artifactsRoot = [System.IO.Path]::GetFullPath((Join-Path $repositoryRoot 'artif
 $artifactsPrefix = $artifactsRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
 if ($verificationRoot -ieq $artifactsRoot -or -not $verificationRoot.StartsWith($artifactsPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
     throw "Verification output must be under repository artifacts: $verificationRoot"
+}
+if (Test-Path -LiteralPath $verificationRoot -PathType Leaf) {
+    throw "Verification output points to an existing regular file: $verificationRoot"
 }
 New-Item -ItemType Directory -Path $verificationRoot -Force | Out-Null
 

@@ -271,12 +271,24 @@ foreach ($hash in $parsedHashValues) {
     }
 }
 
+$sha256 = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $engineStream = [System.IO.File]::OpenRead($resolvedEnginePath)
+    try {
+        $engineSha256 = ([System.BitConverter]::ToString($sha256.ComputeHash($engineStream)) -replace '-', '').ToUpperInvariant()
+    } finally {
+        $engineStream.Dispose()
+    }
+} finally {
+    $sha256.Dispose()
+}
+
 $manifest = [ordered]@{
     schema = 'koi-hash-memory-soak-v1'
     generated_utc = (Get-Date).ToUniversalTime().ToString('o')
     repository_root = $repositoryRoot
     engine_path = $resolvedEnginePath
-    engine_sha256 = (Get-FileHash -LiteralPath $resolvedEnginePath -Algorithm SHA256).Hash
+    engine_sha256 = $engineSha256
     evaluator = if ($Hce) { 'hce' } elseif (-not [string]::IsNullOrWhiteSpace($resolvedNnuePath)) { 'nnue' } else { 'default' }
     hash_values_mb = @($parsedHashValues)
     cycles = $Cycles

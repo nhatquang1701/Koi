@@ -101,8 +101,8 @@ if (-not [string]::IsNullOrWhiteSpace($TimeControl) -and $MovetimeMs -gt 0) {
     throw 'Choose -TimeControl or -MovetimeMs, not both.'
 }
 if (-not [string]::IsNullOrWhiteSpace($TimeControl) -and
-    $TimeControl.Trim() -notmatch '^\d+(?:\.\d+)?\+\d+(?:\.\d+)?$') {
-    throw "Invalid -TimeControl '$TimeControl'; expected '<minutes>+<increment_sec>' (for example '1+0' or '0.5+0.2')."
+    $TimeControl -notmatch '^[1-9][0-9]*\+[0-9]+$') {
+    throw "Invalid -TimeControl '$TimeControl'; expected '<minutes>+<increment_sec>' with positive integer minutes (for example '1+0' or '5+3')."
 }
 if ([string]::IsNullOrWhiteSpace($TimeControl) -and $MovetimeMs -eq 0 -and $Nodes -lt 1) {
     throw '-Nodes must be at least 1 when neither -TimeControl nor -MovetimeMs is set.'
@@ -182,10 +182,21 @@ function Read-NnueContainerInfo {
         throw ("$Label uses NNUE container version $containerVersion, but net_match.ps1 only attests " +
             'v4, v5, v6, v8, v9, v10, v11, v12, v13, and v14 containers through uci_match.ps1 -KoiEvaluatorMode.')
     }
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hashStream = [System.IO.File]::OpenRead($Path)
+        try {
+            $sha256Hex = ([System.BitConverter]::ToString($sha256.ComputeHash($hashStream)) -replace '-', '').ToLowerInvariant()
+        } finally {
+            $hashStream.Dispose()
+        }
+    } finally {
+        $sha256.Dispose()
+    }
     return [pscustomobject]@{
         ContainerVersion = $containerVersion
         EvaluatorMode = $evaluatorMode
-        Sha256 = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+        Sha256 = $sha256Hex
     }
 }
 

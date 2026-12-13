@@ -1005,6 +1005,17 @@ try {
 }
 finally {
     if (Test-Path -LiteralPath $outputDirectory) {
-        Remove-Item -LiteralPath $outputDirectory -Recurse -Force
+        for ($cleanupAttempt = 0; $cleanupAttempt -lt 5; ++$cleanupAttempt) {
+            try {
+                Remove-Item -LiteralPath $outputDirectory -Recurse -Force -ErrorAction Stop
+                break
+            } catch {
+                if ($cleanupAttempt -eq 4) {
+                    Remove-Item -LiteralPath $outputDirectory -Recurse -Force -ErrorAction SilentlyContinue
+                } else {
+                    Start-Sleep -Milliseconds 200
+                }
+            }
+        }
     }
 }

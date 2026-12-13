@@ -204,6 +204,41 @@ def build_command(args: argparse.Namespace, powershell: str | None = None) -> li
     return command
 
 
+def validate_args(args: argparse.Namespace) -> None:
+    """Validate CLI filesystem paths and flag combinations before launching PowerShell."""
+
+    required_files: list[tuple[str, Path]] = [
+        ("--koi", args.koi),
+        ("--stockfish", args.stockfish),
+    ]
+    for flag, candidate in (
+        ("--replay-path", args.replay_path),
+        ("--fen-file", args.fen_file),
+        ("--opening-file", args.opening_file),
+        ("--koi-eval-file", getattr(args, "koi_eval_file", None)),
+    ):
+        if candidate is not None:
+            required_files.append((flag, candidate))
+
+    for flag, path in required_files:
+        if path.is_dir():
+            raise MatchToolError(f"{flag} must be a regular file, not a directory: {path}")
+        if not path.is_file():
+            raise MatchToolError(f"{flag} file not found: {path}")
+
+    if args.output_directory.exists() and not args.output_directory.is_dir():
+        raise MatchToolError(
+            f"--output-directory points to an existing regular file: {args.output_directory}"
+        )
+
+    evaluator_mode = getattr(args, "koi_evaluator_mode", None)
+    if evaluator_mode is not None and evaluator_mode != "classical":
+        if getattr(args, "koi_eval_file", None) is None:
+            raise MatchToolError(
+                f"--koi-evaluator-mode '{evaluator_mode}' requires --koi-eval-file"
+            )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     if (args.time_control is None and args.movetime_ms is None and
@@ -211,6 +246,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("warning: no limit given; using --depth 4, which is not strength evidence",
               file=sys.stderr)
     try:
+        validate_args(args)
         completed = subprocess.run(build_command(args), check=False)
     except (MatchToolError, OSError) as error:
         print(f"stockfish_match: error: {error}", file=sys.stderr)

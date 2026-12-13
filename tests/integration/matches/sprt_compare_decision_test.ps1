@@ -282,6 +282,78 @@ try {
     Remove-Item -LiteralPath $progressLog -Force -ErrorAction SilentlyContinue
 }
 
+$writeSideOptionsFunction = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq 'Write-SideOptionsJson'
+    }, $true)
+if ($null -eq $writeSideOptionsFunction) {
+    throw 'sprt_compare.ps1 must expose Write-SideOptionsJson.'
+}
+. ([scriptblock]::Create($writeSideOptionsFunction.Extent.Text))
+$sideOptsDir = Join-Path ([System.IO.Path]::GetTempPath()) ("koi-sprt-opts-$([guid]::NewGuid().ToString('N'))")
+New-Item -ItemType Directory -Path $sideOptsDir -Force | Out-Null
+try {
+    $validJson = Join-Path $sideOptsDir 'valid.json'
+    $arrayJson = Join-Path $sideOptsDir 'array.json'
+    $malformedJson = Join-Path $sideOptsDir 'malformed.json'
+    $outJson = Join-Path $sideOptsDir 'out.json'
+    [System.IO.File]::WriteAllText($validJson, '{"Hash": 64}', [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($arrayJson, '[1, 2, 3]', [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($malformedJson, '{not valid json', [System.Text.UTF8Encoding]::new($false))
+
+    $written = Write-SideOptionsJson -SourceJsonPath $validJson -NnueFilePath '' -DestinationPath $outJson -RoleLabel 'candidate'
+    if ($written -ne $outJson -or -not (Test-Path -LiteralPath $outJson -PathType Leaf)) {
+        throw 'Write-SideOptionsJson must write valid option objects cleanly.'
+    }
+
+    foreach ($badCase in @(
+        @{ path = $arrayJson; expect = 'must contain an object' },
+        @{ path = $malformedJson; expect = 'UCI options JSON is invalid' }
+    )) {
+        $failed = $false
+        try {
+            [void](Write-SideOptionsJson -SourceJsonPath $badCase.path -NnueFilePath '' -DestinationPath $outJson -RoleLabel 'candidate')
+        } catch {
+            if ($_.Exception.Message -like "*$($badCase.expect)*") {
+                $failed = $true
+            } else {
+                throw "Unexpected error for $($badCase.path): $($_.Exception.Message)"
+            }
+        }
+        if (-not $failed) {
+            throw "Write-SideOptionsJson must reject $($badCase.path)."
+        }
+    }
+} finally {
+    Remove-Item -LiteralPath $sideOptsDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# Regression check: production PowerShell scripts under tools/ should compute
+# SHA-256 through .NET rather than invoking the potentially shadowed
+# Get-FileHash cmdlet.
+$toolsScriptsWithGetFileHash = [System.Collections.Generic.List[string]]::new()
+foreach ($toolScript in Get-ChildItem -LiteralPath (Join-Path $repositoryRoot 'tools') -Recurse -Filter '*.ps1' -File) {
+    $toolTokens = $null
+    $toolParseErrors = $null
+    $toolAst = [System.Management.Automation.Language.Parser]::ParseFile(
+        $toolScript.FullName, [ref]$toolTokens, [ref]$toolParseErrors)
+    if ($toolParseErrors.Count -ne 0) {
+        throw "Could not parse $($toolScript.FullName): $($toolParseErrors -join '; ')"
+    }
+    $getFileHashCall = $toolAst.Find({
+            param($node)
+            $node -is [System.Management.Automation.Language.CommandAst] -and
+            $node.GetCommandName() -ieq 'Get-FileHash'
+        }, $true)
+    if ($null -ne $getFileHashCall) {
+        $toolsScriptsWithGetFileHash.Add($toolScript.FullName)
+    }
+}
+if ($toolsScriptsWithGetFileHash.Count -ne 0) {
+    throw "Production PowerShell tools must use .NET SHA256 instead of Get-FileHash: $($toolsScriptsWithGetFileHash -join ', ')"
+}
+
 Write-Output 'PASS combined SPRT decision uses aggregate evidence only'
 Write-Output 'PASS duplicate-game detection and effective-games reporting are covered'
-Write-Output 'PASS ETA estimators and SPRT log progress reader are covered'
+Write-Output 'PASS ETA estimators, option JSON validation, and SHA-256 helper hygiene are covered'
