@@ -55,6 +55,26 @@ constexpr std::uint64_t exchange_square_bit(int square) noexcept {
     return std::uint64_t{1} << square;
 }
 
+static_assert(promotion_piece_type(Promotion::none) == PieceType::pawn &&
+                  promotion_piece_type(Promotion::knight) == PieceType::knight &&
+                  promotion_piece_type(Promotion::bishop) == PieceType::bishop &&
+                  promotion_piece_type(Promotion::rook) == PieceType::rook &&
+                  promotion_piece_type(Promotion::queen) == PieceType::queen &&
+                  promotion_exchange_gain(Promotion::none) == 0 &&
+                  promotion_exchange_gain(Promotion::knight) > 0 &&
+                  promotion_exchange_gain(Promotion::knight) <
+                      promotion_exchange_gain(Promotion::bishop) &&
+                  promotion_exchange_gain(Promotion::bishop) <
+                      promotion_exchange_gain(Promotion::rook) &&
+                  promotion_exchange_gain(Promotion::rook) <
+                      promotion_exchange_gain(Promotion::queen) &&
+                  !exchange_square_valid(-1) && exchange_square_valid(0) &&
+                  exchange_square_valid(63) && !exchange_square_valid(64) &&
+                  exchange_color_index(Color::white) == 0U &&
+                  exchange_color_index(Color::black) == 1U &&
+                  exchange_square_bit(0) == 1ULL && exchange_square_bit(63) == (1ULL << 63),
+              "Static exchange promotion and coordinate helpers must satisfy bounds");
+
 // Lightweight bitboard view for static exchange evaluation.  Exchange evaluation
 // only needs the maintained piece bitboards, combined occupancy, the king
 // squares, and the side to move — avoiding both the 128-byte mailbox copy

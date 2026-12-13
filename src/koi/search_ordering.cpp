@@ -215,6 +215,29 @@ inline constexpr std::array<std::uint8_t, 8> kPromotionTieKey{
     return (from_key * 64U + to_key) * 5U;
 }
 
+static_assert(piece_value(PieceType::king) == 0 &&
+                  piece_value(PieceType::pawn) < piece_value(PieceType::knight) &&
+                  piece_value(PieceType::knight) < piece_value(PieceType::bishop) &&
+                  piece_value(PieceType::bishop) < piece_value(PieceType::rook) &&
+                  piece_value(PieceType::rook) < piece_value(PieceType::queen) &&
+                  promotion_value(Promotion::none) == 0 &&
+                  promotion_value(Promotion::knight) < promotion_value(Promotion::bishop) &&
+                  promotion_value(Promotion::bishop) < promotion_value(Promotion::rook) &&
+                  promotion_value(Promotion::rook) < promotion_value(Promotion::queen),
+              "Ordering material and promotion values must maintain strict ordering");
+static_assert(generated_move_tie_break_key(
+                      Move{Square::from_index(12), Square::from_index(28)}) ==
+                      generated_quiet_tie_break_key(
+                          Move{Square::from_index(12), Square::from_index(28)}) &&
+                  generated_move_tie_break_key(
+                      Move{Square::from_index(48), Square::from_index(56), Promotion::queen}) !=
+                      generated_move_tie_break_key(
+                          Move{Square::from_index(48), Square::from_index(56), Promotion::rook}) &&
+                  generated_move_tie_break_key(
+                      Move{Square::from_index(63), Square::from_index(63), Promotion::rook}) <
+                      (1U << 23U),
+              "Move tie-break keys must stay injective and fit within 23 bits");
+
 } // namespace
 
 std::uint32_t move_tie_break_key(const Move move) noexcept {
@@ -755,6 +778,17 @@ void SearchMovePicker::score_quiescence_quiet_checks() {
 }
 
 void SearchMovePicker::sort_stage_tail(const std::size_t rank) noexcept {
+    static_assert(candidate_priority(pack_candidate(-16384, 7U, 3U)) == -16384 &&
+                      candidate_source_index(pack_candidate(-16384, 7U, 3U)) == 3U &&
+                      candidate_priority(pack_candidate(0, 0U, 0U)) == 0 &&
+                      candidate_priority(pack_candidate(kTtMovePriority, 20000U, 255U)) ==
+                          kTtMovePriority &&
+                      candidate_source_index(pack_candidate(kTtMovePriority, 20000U, 255U)) ==
+                          255U &&
+                      pack_candidate(100, 50U, 2U) < pack_candidate(-100, 0U, 0U) &&
+                      pack_candidate(0, 10U, 5U) < pack_candidate(0, 11U, 0U) &&
+                      pack_candidate(0, 10U, 1U) < pack_candidate(0, 10U, 2U),
+                  "Candidate packing must round-trip signed priority/index and sort high priority first");
     const std::size_t cursor = stage_cursor_[rank];
     const std::size_t end = stage_end_[rank];
     const std::size_t remaining = end - cursor;

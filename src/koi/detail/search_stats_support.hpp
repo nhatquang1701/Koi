@@ -63,4 +63,26 @@ constexpr void accumulate_stats(SearchStats& total, const SearchStats& partial) 
     total.seldepth = std::max(total.seldepth, partial.seldepth);
 }
 
+static_assert([]() constexpr {
+    SearchStats total{};
+    total.nodes = 100;
+    total.qnodes = 40;
+    total.tt_hits = 12;
+    total.tbhits = 3;
+    total.seldepth = 14;
+    SearchStats partial{};
+    partial.nodes = 25;
+    partial.qnodes = 10;
+    partial.tt_hits = 5;
+    partial.tbhits = 2;
+    partial.seldepth = 9;
+    accumulate_stats(total, partial);
+    const bool keeps_higher_seldepth =
+        total.nodes == 125 && total.qnodes == 50 && total.tt_hits == 17 &&
+        total.tbhits == 5 && total.seldepth == 14;
+    partial.seldepth = 21;
+    accumulate_stats(total, partial);
+    return keeps_higher_seldepth && total.nodes == 150 && total.seldepth == 21;
+}(), "accumulate_stats must sum counters and take the maximum seldepth");
+
 } // namespace koi::detail

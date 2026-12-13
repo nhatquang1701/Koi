@@ -283,6 +283,18 @@ private:
     }
 
     void helper_body(std::size_t helper_index) {
+        static_assert(next_helper_depth(1, 5, 0) >= 5 &&
+                          next_helper_depth(1, 5, 1) >= 5 &&
+                          next_helper_depth(kMaximumSearchDepth, kMaximumSearchDepth, 0) ==
+                              kMaximumSearchDepth &&
+                          !build_helper_aspiration(kAspirationMinimumDepth - 1, 0, 50, 0).active &&
+                          !build_helper_aspiration(kAspirationMinimumDepth, 0, std::nullopt, 0).active &&
+                          build_helper_aspiration(kAspirationMinimumDepth, 0, 50, 0).active &&
+                          build_helper_aspiration(kAspirationMinimumDepth, 0, 50, 0).alpha <
+                              build_helper_aspiration(kAspirationMinimumDepth, 3, 50, 0).alpha &&
+                          build_helper_aspiration(kAspirationMinimumDepth, 3, 50, 0).beta >
+                              build_helper_aspiration(kAspirationMinimumDepth, 0, 50, 0).beta,
+                      "LazySmpPool depth-stagger and asymmetric aspiration invariants failed");
         // A helper owns its own position copy, ordering tables and evaluator
         // worker; only the transposition table and the time budget are shared.
         // The published depth is re-read at the top of every iteration so a

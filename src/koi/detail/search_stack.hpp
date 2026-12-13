@@ -112,4 +112,18 @@ private:
     std::array<SearchFrame, kCapacity> frames_{};
 };
 
+static_assert(kSearchStackCapacity >= kPrincipalVariationCapacity,
+              "SearchStack capacity must cover PrincipalVariation capacity");
+static_assert([]() constexpr {
+    SearchStack stack;
+    stack.frame(0).static_eval = 42;
+    stack.frame(SearchStack::kCapacity + 99).move_count = 7;
+    const bool clamped =
+        stack.frame(SearchStack::kCapacity - 1).move_count == 7 &&
+        stack.frame(SearchStack::kCapacity).move_count == 7;
+    stack.reset();
+    return clamped && stack.frame(0).static_eval == 0 &&
+           stack.frame(SearchStack::kCapacity - 1).move_count == 0;
+}(), "SearchStack must clamp out-of-range plies and clear all frames on reset");
+
 } // namespace koi::detail

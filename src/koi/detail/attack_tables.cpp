@@ -310,6 +310,60 @@ struct SliderTables {
 
 const SliderTables kSliderTables{};
 
+[[nodiscard]] constexpr bool verify_fixed_attack_tables(const FixedAttackTables& t) noexcept {
+    if (std::popcount(t.knight[0]) != 2 || std::popcount(t.knight[27]) != 8 ||
+        std::popcount(t.king[0]) != 3 || std::popcount(t.king[27]) != 8 ||
+        t.line[0][17] != 0 || t.between[0][17] != 0) {
+        return false;
+    }
+    for (std::size_t sq = 0; sq < 64; ++sq) {
+        const U64 sq_bit = U64{1} << sq;
+        if (std::popcount(t.rook_pseudo[sq]) != 14) return false;
+        const int bishop_pop = std::popcount(t.bishop_pseudo[sq]);
+        if (bishop_pop < 7 || bishop_pop > 13) return false;
+        if ((t.rook_pseudo[sq] & t.bishop_pseudo[sq]) != 0) return false;
+        if (((t.rook_pseudo[sq] | t.bishop_pseudo[sq] | t.knight[sq] | t.king[sq]) & sq_bit) != 0) {
+            return false;
+        }
+        if (t.line[sq][sq] != 0 || t.between[sq][sq] != 0) return false;
+        if (sq >= 56 && t.pawn[0][sq] != 0) return false;
+        if (sq < 8 && t.pawn[1][sq] != 0) return false;
+
+        for (U64 mask = t.knight[sq]; mask != 0; mask &= mask - 1) {
+            const std::size_t other = static_cast<std::size_t>(std::countr_zero(mask));
+            if ((t.knight[other] & sq_bit) == 0) return false;
+        }
+        for (U64 mask = t.king[sq]; mask != 0; mask &= mask - 1) {
+            const std::size_t other = static_cast<std::size_t>(std::countr_zero(mask));
+            if ((t.king[other] & sq_bit) == 0) return false;
+        }
+        for (std::size_t c = 0; c < 2; ++c) {
+            for (U64 mask = t.pawn[c][sq]; mask != 0; mask &= mask - 1) {
+                const std::size_t target = static_cast<std::size_t>(std::countr_zero(mask));
+                if ((t.pawn_attackers[c][target] & sq_bit) == 0) return false;
+            }
+            for (U64 mask = t.pawn_attackers[c][sq]; mask != 0; mask &= mask - 1) {
+                const std::size_t attacker = static_cast<std::size_t>(std::countr_zero(mask));
+                if ((t.pawn[c][attacker] & sq_bit) == 0) return false;
+            }
+        }
+        for (U64 mask = t.rook_pseudo[sq] | t.bishop_pseudo[sq]; mask != 0; mask &= mask - 1) {
+            const std::size_t other = static_cast<std::size_t>(std::countr_zero(mask));
+            const U64 other_bit = U64{1} << other;
+            const U64 line = t.line[sq][other];
+            const U64 between = t.between[sq][other];
+            if (line != t.line[other][sq] || between != t.between[other][sq]) return false;
+            if ((line & (sq_bit | other_bit)) != (sq_bit | other_bit)) return false;
+            if ((between & (sq_bit | other_bit)) != 0) return false;
+            if ((between & line) != between) return false;
+        }
+    }
+    return true;
+}
+
+static_assert(verify_fixed_attack_tables(build_fixed_attack_tables()),
+              "FixedAttackTables symmetry, pawn-duality, and line/between invariants failed");
+
 } // namespace
 
 constinit const FixedAttackTables kFixedAttackTables = build_fixed_attack_tables();

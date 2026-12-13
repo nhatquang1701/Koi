@@ -179,4 +179,23 @@ inline constexpr int kMinimumSyzygyInteriorDepth = 1;
     return history_score >= kHighHistoryLmrExclusionThreshold;
 }
 
+static_assert(kInfinity > kMateScore && kMateScore > kMateThreshold &&
+                  kMateThreshold > kTablebaseInteriorWinScore &&
+                  kTablebaseInteriorWinScore == -kTablebaseInteriorLossScore,
+              "Search score bands must stay strictly ordered");
+static_assert(kMinimumMultiPv >= 1 && kMinimumMultiPv <= kMaximumMultiPv &&
+                  kMinimumSlowMoverPercent <= 100 && 100 <= kMaximumSlowMoverPercent,
+              "Shared UCI option bounds must keep defaults in range");
+static_assert(kReverseFutilityMinimumDepth >= 1 &&
+                  kReverseFutilityMinimumDepth <= kReverseFutilityMaximumDepth &&
+                  kReverseFutilityBetaBlendWeight + kReverseFutilityEvalBlendWeight ==
+                      kReverseFutilityBlendDenominator,
+              "Reverse futility blend weights must sum to denominator");
+static_assert(kShortTimedFallbackMinimum < kShortTimedFallbackThreshold &&
+                  kShortTimedFallbackThreshold < kShortTimedSerialThreshold,
+              "Short-search timing thresholds must stay strictly ordered");
+static_assert(high_history_move_excluded_from_lmr(kHighHistoryLmrExclusionThreshold) &&
+                  !high_history_move_excluded_from_lmr(kHighHistoryLmrExclusionThreshold - 1),
+              "High-history LMR exclusion threshold must be inclusive");
+
 } // namespace koi::detail
