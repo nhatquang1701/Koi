@@ -302,7 +302,13 @@ foreach ($required in @('src/koi/detail/uci_support.hpp',
                         'src/koi/detail/uci_support.cpp',
                         'src/koi/detail/nnue_manifest.hpp',
                         'src/koi/detail/nnue_io.cpp',
-                        'src/koi/detail/nnue_kernels.hpp')) {
+                        'src/koi/detail/nnue_kernels.hpp',
+                        'src/koi/detail/nnue_kernels_accumulate.hpp',
+                        'src/koi/detail/nnue_kernels_v4_v9.hpp',
+                        'src/koi/detail/nnue_kernels_v10_common.hpp',
+                        'src/koi/detail/nnue_kernels_v10_neon.hpp',
+                        'src/koi/detail/nnue_kernels_v10_avx2.hpp',
+                        'src/koi/detail/nnue_kernels_v5_delta.hpp')) {
     if (-not (Test-Path -LiteralPath (Join-Path $repositoryRoot $required))) {
         Fail "$required is missing"
     }
