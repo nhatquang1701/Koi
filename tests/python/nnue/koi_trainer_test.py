@@ -1420,5 +1420,116 @@ class TrainerPipelineTests(unittest.TestCase):
         self.assertEqual(first_net.read_bytes(), second_net.read_bytes())
 
 
+class TrainerValidationTests(unittest.TestCase):
+    def test_validate_cli_args_rejects_bad_bounds_shifts_and_paths(self):
+        self.assertIsNotNone(train_nnue_koi)
+        with tempfile.TemporaryDirectory() as directory:
+            temp = pathlib.Path(directory)
+            existing_dir = temp / "dir"
+            existing_dir.mkdir()
+            net = temp / "out.nnue"
+            meta = temp / "out.metadata.json"
+
+            bad_cases = (
+                ["--batch-size", "0"],
+                ["--threads", "0"],
+                ["--epochs", "-1"],
+                ["--rows", "-1"],
+                ["--early-stop-patience", "-1"],
+                ["--tune-samples", "-1"],
+                ["--val-fraction", "0"],
+                ["--val-fraction", "1"],
+                ["--val-fraction", "nan"],
+                ["--learning-rate", "0"],
+                ["--learning-rate", "inf"],
+                ["--weight-decay", "-0.1"],
+                ["--wdl-scale", "0"],
+                ["--wdl-power", "-1"],
+                ["--feature-lr-scale", "-0.5"],
+                ["--dual-opp-scale", "nan"],
+                ["--output-scales", "0"],
+                ["--hidden-shifts", "21"],
+                ["--output-shifts", "-1"],
+                ["--l1-shifts", "25"],
+                ["--net-out", str(net), "--meta-out", str(net)],
+                ["--net-out", str(existing_dir), "--meta-out", str(meta)],
+                ["--net-out", str(net), "--meta-out", str(existing_dir)],
+                ["--net-out", str(net), "--meta-out", str(meta), "--float-out", str(net)],
+                ["--net-out", str(net), "--meta-out", str(meta), "--float-out", str(existing_dir)],
+                ["--net-out", str(net), "--meta-out", str(meta), "--float-in", str(temp / "missing.pt")],
+                ["--net-out", str(net), "--meta-out", str(meta), "--init-nnue", str(temp / "missing.nnue")],
+            )
+            for argv in bad_cases:
+                with self.subTest(argv=argv):
+                    args = train_nnue_koi.build_parser().parse_args(argv)
+                    with self.assertRaises(train_nnue_koi.TrainerError):
+                        train_nnue_koi.validate_cli_args(args)
+
+    def test_split_train_val_guards_small_and_invalid_inputs(self):
+        rng = np.random.default_rng(1)
+        scores = np.asarray([10, -20], dtype=np.int32)
+        val_order, train_order, _ = train_nnue_koi.split_train_val(2, 0.9, rng, scores)
+        self.assertEqual(val_order.size, 1)
+        self.assertEqual(train_order.size, 1)
+        with self.assertRaises(train_nnue_koi.TrainerError):
+            train_nnue_koi.split_train_val(1, 0.5, rng, np.asarray([10], dtype=np.int32))
+        for bad_fraction in (0.0, 1.0, -0.1, float("nan")):
+            with self.subTest(val_fraction=bad_fraction):
+                with self.assertRaises(train_nnue_koi.TrainerError):
+                    train_nnue_koi.split_train_val(4, bad_fraction, rng, np.zeros(4, dtype=np.int32))
+
+    def test_write_nnue_artifact_and_loaders_reject_directories_and_oob_features(self):
+        with tempfile.TemporaryDirectory() as directory:
+            temp = pathlib.Path(directory)
+            existing_dir = temp / "dir"
+            existing_dir.mkdir()
+            net = temp / "out.nnue"
+            blocker = temp / "blocker"
+            blocker.write_text("x", encoding="utf-8")
+
+            with self.assertRaises(train_nnue_koi.TrainerError):
+                train_nnue_koi.write_nnue_artifact(net, net, b"x", {})
+            with self.assertRaises(train_nnue_koi.TrainerError):
+                train_nnue_koi.write_nnue_artifact(existing_dir, temp / "m.json", b"x", {})
+            with self.assertRaises(train_nnue_koi.TrainerError):
+                train_nnue_koi.write_nnue_artifact(blocker / "net.nnue", temp / "m.json", b"x", {})
+
+            for loader in (
+                train_nnue_koi.load_text_corpus,
+                train_nnue_koi.load_text_corpus_v4_dual,
+                train_nnue_koi.load_binary_dataset,
+                train_nnue_koi.load_binary_dataset_v2,
+                train_nnue_koi.load_binary_dataset_v4_dual,
+            ):
+                with self.subTest(loader=loader.__name__):
+                    with self.assertRaises(train_nnue_koi.TrainerError):
+                        loader(existing_dir, 0)
+
+            # Crafted koi-dataset-v1 with an out-of-range feature index (>= 9216).
+            bad_v1 = temp / "bad_v1.bin"
+            feature_name = b"halfka-king-bucket-v1"
+            payload = (
+                struct.pack("<8sIH", b"KOI-DATA", 1, len(feature_name))
+                + feature_name
+                + struct.pack("<Q", 1)
+                + struct.pack("<HHi", 1, 9216, 0)
+            )
+            bad_v1.write_bytes(payload)
+            with self.assertRaisesRegex(train_nnue_koi.TrainerError, "feature index"):
+                train_nnue_koi.load_binary_dataset(bad_v1, 0)
+
+    def test_resolve_training_device_rejects_unknown_env_value(self):
+        previous = os.environ.get("KOI_NNUE_DEVICE")
+        try:
+            os.environ["KOI_NNUE_DEVICE"] = "tpu"
+            with self.assertRaisesRegex(train_nnue_koi.TrainerError, "unsupported KOI_NNUE_DEVICE"):
+                train_nnue_koi.resolve_training_device()
+        finally:
+            if previous is None:
+                os.environ.pop("KOI_NNUE_DEVICE", None)
+            else:
+                os.environ["KOI_NNUE_DEVICE"] = previous
+
+
 if __name__ == "__main__":  # pragma: no cover - manual runs
     unittest.main()

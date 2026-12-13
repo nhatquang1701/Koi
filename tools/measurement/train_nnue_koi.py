@@ -115,11 +115,25 @@ INT32_MAX = 2**31 - 1
 W1_LIMIT = 32767
 W2_LIMIT = 127
 L1_LIMIT = 127
+MAX_SHIFT = 20
 TARGET_SCALE = 100.0
 
 
 class TrainerError(Exception):
     """A user-facing trainer error."""
+
+
+def _same_path(left: pathlib.Path | str, right: pathlib.Path | str) -> bool:
+    left_path = pathlib.Path(left)
+    right_path = pathlib.Path(right)
+    try:
+        return os.path.normcase(str(left_path.resolve(strict=False))) == os.path.normcase(
+            str(right_path.resolve(strict=False))
+        )
+    except OSError:
+        return os.path.normcase(os.path.abspath(left_path)) == os.path.normcase(
+            os.path.abspath(right_path)
+        )
 
 
 def log(message: str) -> None:
@@ -219,11 +233,15 @@ def encode_fen_halfka_dual(fen: str) -> tuple[list[int], list[int], int] | None:
 def load_text_corpus(path: pathlib.Path, limit: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Encode a ``FEN;cp;best_move`` corpus into HalfKA sparse indices."""
     max_abs_cp = koi_dataset.MAX_ABS_CP if koi_dataset is not None else 4000
-    if not path.exists():
+    if not path.is_file():
         raise TrainerError(f"corpus not found: {path}")
     chunks: list[list[int]] = []
     scores: list[int] = []
-    with path.open("r", encoding="utf-8", errors="replace") as handle:
+    try:
+        handle_cm = path.open("r", encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise TrainerError(f"cannot open corpus {path}: {exc}") from exc
+    with handle_cm as handle:
         for line in handle:
             parts = line.strip().split(";")
             if len(parts) < 2:
@@ -250,13 +268,17 @@ def load_text_corpus_v4_dual(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Encode one or more ``FEN;cp;best_move`` files into own/opp HalfKA indices."""
     max_abs_cp = koi_dataset.MAX_ABS_CP if koi_dataset is not None else 4000
-    if not path.exists():
+    if not path.is_file():
         raise TrainerError(f"corpus not found: {path}")
     own_rows: list[list[int]] = []
     opp_rows: list[list[int]] = []
     scores: list[int] = []
     buckets: list[int] = []
-    with path.open("r", encoding="utf-8", errors="replace") as handle:
+    try:
+        handle_cm = path.open("r", encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise TrainerError(f"cannot open corpus {path}: {exc}") from exc
+    with handle_cm as handle:
         for line in handle:
             raw = line.strip()
             if not raw or raw.startswith("#"):
@@ -292,15 +314,18 @@ def load_binary_dataset_v4_dual(
     path: pathlib.Path, limit: int
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Read a ``koi-dataset-v2`` file, keeping only group A (HalfKA < 9216) indices."""
-    if not path.exists():
+    if not path.is_file():
         raise TrainerError(f"dataset not found: {path}")
     cache_path = path.with_suffix(path.suffix + ".npz")
-    if not limit and cache_path.exists() and cache_path.stat().st_mtime >= path.stat().st_mtime:
+    if not limit and cache_path.is_file() and cache_path.stat().st_mtime >= path.stat().st_mtime:
         with np.load(cache_path) as cached:
             return (cached["own_indices"], cached["own_offsets"],
                     cached["opp_indices"], cached["opp_offsets"],
                     cached["scores"], cached["buckets"])
-    data = path.read_bytes()
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise TrainerError(f"cannot read dataset {path}: {exc}") from exc
     if len(data) < 8 + 4 + 2:
         raise TrainerError(f"{path} is too small to be a koi-dataset file")
     magic, version, group_count = struct.unpack_from("<8sIH", data, 0)
@@ -369,16 +394,25 @@ def load_binary_dataset_v4_dual(
         loaded = row + 1
     if not limit and position != len(data):
         raise TrainerError(f"{path} has {len(data) - position} trailing bytes")
-    return (own_indices[:own_written], own_offsets[: loaded + 1],
-            opp_indices[:opp_written], opp_offsets[: loaded + 1],
+    own_slice = own_indices[:own_written]
+    opp_slice = opp_indices[:opp_written]
+    if (own_written > 0 and int(own_slice.max()) >= INPUT_UNITS) or (
+        opp_written > 0 and int(opp_slice.max()) >= INPUT_UNITS
+    ):
+        raise TrainerError(f"{path} contains a HalfKA feature index >= {INPUT_UNITS}")
+    return (own_slice, own_offsets[: loaded + 1],
+            opp_slice, opp_offsets[: loaded + 1],
             scores[:loaded], buckets[:loaded])
 
 
 def load_binary_dataset(path: pathlib.Path, limit: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Read a ``koi-dataset-v1`` dataset into flat indices/offsets/scores."""
-    if not path.exists():
+    if not path.is_file():
         raise TrainerError(f"dataset not found: {path}")
-    data = path.read_bytes()
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise TrainerError(f"cannot read dataset {path}: {exc}") from exc
     if len(data) < 8 + 4 + 2:
         raise TrainerError(f"{path} is too small to be a koi-dataset-v1 file")
     magic, version, feature_length = struct.unpack_from("<8sIH", data, 0)
@@ -423,16 +457,22 @@ def load_binary_dataset(path: pathlib.Path, limit: int) -> tuple[np.ndarray, np.
         offsets[row + 1] = written
     if not limit and position != len(data):
         raise TrainerError(f"{path} has {len(data) - position} trailing bytes")
-    return indices[:written], offsets, scores
+    out_indices = indices[:written]
+    if written > 0 and int(out_indices.max()) >= INPUT_UNITS:
+        raise TrainerError(f"{path} contains a feature index >= {INPUT_UNITS}")
+    return out_indices, offsets, scores
 
 
 def load_binary_dataset_v2(
     path: pathlib.Path, limit: int
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Read a ``koi-dataset-v2`` dataset into own/opp indices, offsets, scores, buckets."""
-    if not path.exists():
+    if not path.is_file():
         raise TrainerError(f"dataset not found: {path}")
-    data = path.read_bytes()
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise TrainerError(f"cannot read dataset {path}: {exc}") from exc
     if len(data) < 8 + 4 + 2:
         raise TrainerError(f"{path} is too small to be a koi-dataset-v2 file")
     magic, version, group_count = struct.unpack_from("<8sIH", data, 0)
@@ -508,8 +548,14 @@ def load_binary_dataset_v2(
     buckets = buckets[:loaded]
     if not limit and position != len(data):
         raise TrainerError(f"{path} has {len(data) - position} trailing bytes")
-    return (own_indices[:own_written], own_offsets,
-            opp_indices[:opp_written], opp_offsets, scores, buckets)
+    own_slice = own_indices[:own_written]
+    opp_slice = opp_indices[:opp_written]
+    if (own_written > 0 and int(own_slice.max()) >= V5_INPUT_UNITS) or (
+        opp_written > 0 and int(opp_slice.max()) >= V5_INPUT_UNITS
+    ):
+        raise TrainerError(f"{path} contains a feature index >= {V5_INPUT_UNITS}")
+    return (own_slice, own_offsets,
+            opp_slice, opp_offsets, scores, buckets)
 
 
 def load_text_corpus_v5(
@@ -517,13 +563,17 @@ def load_text_corpus_v5(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Read a ``FEN;cp`` corpus into own/opp feature packs and buckets for v5."""
     module = _require_dataset_module()
-    if not path.exists():
+    if not path.is_file():
         raise TrainerError(f"corpus not found: {path}")
     own_rows: list[list[int]] = []
     opp_rows: list[list[int]] = []
     scores: list[int] = []
     buckets: list[int] = []
-    with path.open("r", encoding="utf-8", errors="replace") as handle:
+    try:
+        handle_cm = path.open("r", encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise TrainerError(f"cannot open corpus {path}: {exc}") from exc
+    with handle_cm as handle:
         for raw in handle:
             raw = raw.strip()
             if not raw or raw.startswith("#"):
@@ -1391,6 +1441,12 @@ def build_parser() -> argparse.ArgumentParser:
 def resolve_training_device() -> "torch.device":
     """Select the training device; set KOI_NNUE_DEVICE=cpu|cuda|mps to override."""
     preference = os.environ.get("KOI_NNUE_DEVICE", "auto").strip().lower()
+    if preference == "":
+        preference = "auto"
+    if preference not in ("auto", "cpu", "cuda", "mps"):
+        raise TrainerError(
+            f"unsupported KOI_NNUE_DEVICE={preference!r}; expected auto, cpu, cuda, or mps"
+        )
     if preference == "cuda" and not torch.cuda.is_available():
         raise TrainerError("KOI_NNUE_DEVICE=cuda was set but CUDA is not available")
     if preference == "mps" and not torch.backends.mps.is_available():
@@ -1425,8 +1481,12 @@ def prepare_dual_training(args, *, check_l1: bool = False) -> tuple["torch.devic
 def split_train_val(rows: int, val_fraction: float, rng, scores: np.ndarray, *,
                     target_dtype=np.float32) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Shuffle row indices, split out validation rows, and scale CP targets."""
+    if not math.isfinite(val_fraction) or not (0.0 < val_fraction < 1.0):
+        raise TrainerError("--val-fraction must be finite and strictly between 0 and 1")
+    if rows < 2:
+        raise TrainerError("at least 2 usable rows are required to split train and validation sets")
     order = rng.permutation(rows)
-    val_count = max(1, int(rows * val_fraction))
+    val_count = min(rows - 1, max(1, int(rows * val_fraction)))
     return order[:val_count], order[val_count:], scores.astype(target_dtype) / TARGET_SCALE
 
 
@@ -1445,11 +1505,20 @@ def write_nnue_artifact(net_out: pathlib.Path | str, meta_out: pathlib.Path | st
                         container: bytes, metadata: dict) -> None:
     """Write the quantized container and its JSON metadata sidecar cleanly."""
     net_path = pathlib.Path(net_out)
-    net_path.parent.mkdir(parents=True, exist_ok=True)
-    net_path.write_bytes(container)
     meta_path = pathlib.Path(meta_out)
-    meta_path.parent.mkdir(parents=True, exist_ok=True)
-    meta_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+    if net_path.exists() and not net_path.is_file():
+        raise TrainerError(f"--net-out is not a regular file: {net_path}")
+    if meta_path.exists() and not meta_path.is_file():
+        raise TrainerError(f"--meta-out is not a regular file: {meta_path}")
+    if _same_path(net_path, meta_path):
+        raise TrainerError(f"--net-out and --meta-out must differ: {net_path}")
+    try:
+        net_path.parent.mkdir(parents=True, exist_ok=True)
+        net_path.write_bytes(container)
+        meta_path.parent.mkdir(parents=True, exist_ok=True)
+        meta_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+    except OSError as exc:
+        raise TrainerError(f"failed to write NNUE artifact: {exc}") from exc
     log(f"wrote {net_path} ({len(container)} bytes) and {meta_path}")
 
 
@@ -1493,8 +1562,13 @@ class BestCheckpointTracker:
                 f"mae {self.best_val_mae:.2f})")
         if float_out is not None:
             float_path = pathlib.Path(float_out)
-            float_path.parent.mkdir(parents=True, exist_ok=True)
-            torch.save(model.state_dict(), float_path)
+            if float_path.exists() and not float_path.is_file():
+                raise TrainerError(f"--float-out is not a regular file: {float_path}")
+            try:
+                float_path.parent.mkdir(parents=True, exist_ok=True)
+                torch.save(model.state_dict(), float_path)
+            except OSError as exc:
+                raise TrainerError(f"failed to save float checkpoint {float_path}: {exc}") from exc
             log(f"{saved_prefix} {float_out}")
 
 
@@ -2325,6 +2399,64 @@ def main_v4(args, rng, *, v8_halfka: bool) -> int:
     return 0
 
 
+def validate_cli_args(args: argparse.Namespace) -> None:
+    """Fail closed on invalid CLI arguments before loading corpora or training."""
+    if args.rows < 0:
+        raise TrainerError("--rows must be >= 0")
+    if args.epochs < 0:
+        raise TrainerError("--epochs must be >= 0")
+    if args.early_stop_patience < 0:
+        raise TrainerError("--early-stop-patience must be >= 0")
+    if args.batch_size < 1:
+        raise TrainerError("--batch-size must be >= 1")
+    if args.threads < 1:
+        raise TrainerError("--threads must be >= 1")
+    if args.tune_samples < 0:
+        raise TrainerError("--tune-samples must be >= 0")
+    if not math.isfinite(args.val_fraction) or not (0.0 < args.val_fraction < 1.0):
+        raise TrainerError("--val-fraction must be finite and strictly between 0 and 1")
+    if not math.isfinite(args.learning_rate) or args.learning_rate <= 0.0:
+        raise TrainerError("--learning-rate must be finite and > 0")
+    if not math.isfinite(args.weight_decay) or args.weight_decay < 0.0:
+        raise TrainerError("--weight-decay must be finite and >= 0")
+    if not math.isfinite(args.wdl_scale) or args.wdl_scale <= 0.0:
+        raise TrainerError("--wdl-scale must be finite and > 0")
+    if not math.isfinite(args.wdl_power) or args.wdl_power <= 0.0:
+        raise TrainerError("--wdl-power must be finite and > 0")
+    if not math.isfinite(args.feature_lr_scale) or args.feature_lr_scale < 0.0:
+        raise TrainerError("--feature-lr-scale must be finite and >= 0")
+    if not math.isfinite(args.dual_opp_scale):
+        raise TrainerError("--dual-opp-scale must be finite")
+    for scale in args.output_scales:
+        if not math.isfinite(scale) or scale <= 0.0:
+            raise TrainerError("--output-scales values must be finite and > 0")
+    for flag, shifts in (
+        ("--hidden-shifts", args.hidden_shifts),
+        ("--output-shifts", args.output_shifts),
+        ("--l1-shifts", args.l1_shifts),
+    ):
+        for shift in shifts:
+            if shift < 0 or shift > MAX_SHIFT:
+                raise TrainerError(f"{flag} values must be in 0..{MAX_SHIFT}, got {shift}")
+    if args.net_out.exists() and not args.net_out.is_file():
+        raise TrainerError(f"--net-out is not a regular file: {args.net_out}")
+    if args.meta_out.exists() and not args.meta_out.is_file():
+        raise TrainerError(f"--meta-out is not a regular file: {args.meta_out}")
+    if _same_path(args.net_out, args.meta_out):
+        raise TrainerError(f"--net-out and --meta-out must differ: {args.net_out}")
+    if args.float_out is not None:
+        if args.float_out.exists() and not args.float_out.is_file():
+            raise TrainerError(f"--float-out is not a regular file: {args.float_out}")
+        if _same_path(args.float_out, args.net_out) or _same_path(args.float_out, args.meta_out):
+            raise TrainerError(f"--float-out must differ from --net-out and --meta-out: {args.float_out}")
+    if args.float_in is not None and not args.float_in.is_file():
+        raise TrainerError(f"float checkpoint not found: {args.float_in}")
+    if args.init_nnue is not None:
+        for path in args.init_nnue:
+            if not path.is_file():
+                raise TrainerError(f"--init-nnue file not found: {path}")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if torch is None:
@@ -2334,13 +2466,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.dataset is None and args.corpus is None:
         print("train_nnue_koi.py: pass --dataset or --corpus", file=sys.stderr)
         return 2
-    torch.set_num_threads(max(1, args.threads))
-    rng = np.random.default_rng(args.seed)
-    torch.manual_seed(args.seed)
-    # `--arch v8` is the halfka-only layout in the version-8 container.  The
-    # threat-input form (v6 math) lost three straight matches against the
-    # halfka-only nets, so it is no longer what "v8" means.
     try:
+        validate_cli_args(args)
+        torch.set_num_threads(max(1, args.threads))
+        rng = np.random.default_rng(args.seed)
+        torch.manual_seed(args.seed)
+        # `--arch v8` is the halfka-only layout in the version-8 container.  The
+        # threat-input form (v6 math) lost three straight matches against the
+        # halfka-only nets, so it is no longer what "v8" means.
         if args.arch == "v4-dual":
             return main_v4_dual(args, rng)
         if args.arch == "v6":
