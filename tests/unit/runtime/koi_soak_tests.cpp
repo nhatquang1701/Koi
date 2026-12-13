@@ -209,6 +209,34 @@ void test_thread_count_sweep_keeps_every_result_legal() {
     }
 }
 
+void test_rapid_start_stop_generation_storm_completes_cleanly() {
+    SearchService service = make_service(8);
+    GameState root = GameState::startpos();
+    SearchOptions options;
+    options.threads = 4;
+    SearchLimits limits;
+    limits.infinite = true;
+
+    for (std::uint64_t gen = 1; gen <= 20; ++gen) {
+        options.generation = gen;
+        CompletionSpy spy;
+        SearchHandle handle = service.start(root, limits, spy.sink(), options);
+        if (gen % 3 == 0) {
+            std::this_thread::sleep_for(2ms);
+        }
+        handle.stop();
+        handle.wait();
+        koi::test::require(spy.completions.load() == 1,
+                           "every rapid start/stop search must publish exactly one completion");
+        koi::test::require(spy.result.has_value() && !spy.result->failed,
+                           "rapid start/stop storm must never fail");
+        if (spy.result->best_move.has_value()) {
+            koi::test::require(root.is_legal(*spy.result->best_move),
+                               "any best move published during rapid stop must be legal");
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -217,6 +245,7 @@ int main(int argc, char** argv) {
         {"hash resize soak", test_hash_resize_during_a_live_search},
         {"ponder cycle soak", test_ponder_cycles_stop_exactly_once},
         {"thread sweep soak", test_thread_count_sweep_keeps_every_result_legal},
+        {"rapid start/stop generation storm", test_rapid_start_stop_generation_storm_completes_cleanly},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

@@ -949,6 +949,57 @@ void test_evaluator_worker_pool_reuses_and_trims_multi_thread_workers() {
             "clear_hash must invalidate all multi-thread pooled workers");
 }
 
+void test_search_service_move_operations_and_impossible_searchmoves() {
+    auto eval = std::make_shared<koi::test::MaterialEvaluator>();
+    SearchService original(eval, {}, 4);
+    SearchLimits depth2;
+    depth2.depth = 2;
+    SearchOptions opts;
+    opts.threads = 1;
+
+    // Warm original service before moving it.
+    std::optional<SearchResult> first;
+    SearchEventSink sink1;
+    sink1.on_complete = [&](const SearchResult& res) { first = res; };
+    original.start(GameState::startpos(), depth2, sink1, opts).wait();
+    require(first.has_value() && first->best_move.has_value(),
+            "original service must complete before move");
+
+    // Move construction transfers hash size and live search capability.
+    SearchService moved_ctor(std::move(original));
+    require(moved_ctor.hash_size_mb() == 4,
+            "move-constructed SearchService must retain configured hash size");
+    std::optional<SearchResult> second;
+    SearchEventSink sink2;
+    sink2.on_complete = [&](const SearchResult& res) { second = res; };
+    moved_ctor.start(GameState::startpos(), depth2, sink2, opts).wait();
+    require(second.has_value() && second->best_move.has_value() &&
+                GameState::startpos().is_legal(*second->best_move),
+            "move-constructed SearchService must execute searches cleanly");
+
+    // Move assignment transfers ownership into an existing service.
+    SearchService target(eval, {}, 1);
+    target = std::move(moved_ctor);
+    require(target.hash_size_mb() == 4,
+            "move-assigned SearchService must adopt source hash size");
+
+    // Impossible searchmoves filter must complete cleanly with no best_move.
+    SearchLimits impossible;
+    impossible.depth = 2;
+    impossible.search_moves_specified = true;
+    impossible.search_moves = {koi::test::require_value(koi::Move::parse_uci("e1e8"), "e1e8")};
+    int completions = 0;
+    std::optional<SearchResult> third;
+    SearchEventSink sink3;
+    sink3.on_complete = [&](const SearchResult& res) {
+        ++completions;
+        third = res;
+    };
+    target.start(GameState::startpos(), impossible, sink3, opts).wait();
+    require(completions == 1 && third.has_value() && !third->best_move.has_value(),
+            "impossible searchmoves must complete exactly once with no best_move");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -979,6 +1030,8 @@ int main(int argc, char** argv) {
          test_evaluator_worker_pool_reuses_and_resets_across_moves},
         {"search service multi-thread worker pool reuse and trim",
          test_evaluator_worker_pool_reuses_and_trims_multi_thread_workers},
+        {"search service move operations and impossible searchmoves",
+         test_search_service_move_operations_and_impossible_searchmoves},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

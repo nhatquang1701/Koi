@@ -1,17 +1,21 @@
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #include "koi/detail/root_coordinator.hpp"
 #include "koi/detail/search_context.hpp"
 #include "koi/detail/search_session.hpp"
 #include "koi/detail/search_stack.hpp"
+#include "koi/detail/search_table_access.hpp"
 #include "koi/detail/thread_stack.hpp"
+#include "koi/transposition_table.hpp"
 
 #include "koi_test_support.hpp"
 
@@ -155,6 +159,138 @@ void test_worker_thread_spawns_joinable_workers_with_stack_headroom() {
             "every spawned worker must complete its work");
 }
 
+void test_search_transposition_key_clock_and_null_domain_separation() {
+    const std::uint64_t base_key = 0x123456789ABCDEF0ULL;
+
+    // Halfmove clocks 0..79 must map to the identical key so quiet transpositions hit TT.
+    const std::uint64_t key0 = koi::detail::search_transposition_key(base_key, 0, false);
+    for (int h = 1; h < 80; ++h) {
+        require(koi::detail::search_transposition_key(base_key, h, false) == key0,
+                "halfmove clocks below 80 must share the normalized search TT key");
+    }
+
+    // Halfmove clocks 80..150 must all separate from key0 and from one another.
+    std::unordered_set<std::uint64_t> late_keys;
+    late_keys.insert(key0);
+    for (int h = 80; h <= 150; ++h) {
+        const std::uint64_t late = koi::detail::search_transposition_key(base_key, h, false);
+        require(late_keys.insert(late).second,
+                "each halfmove clock >= 80 must produce a distinct search TT key");
+    }
+
+    // Null-move suppression must isolate its domain across both early and late clocks.
+    for (const int h : {0, 42, 79, 80, 100, 150}) {
+        const std::uint64_t legal = koi::detail::search_transposition_key(base_key, h, false);
+        const std::uint64_t null_dom = koi::detail::search_transposition_key(base_key, h, true);
+        require(legal != null_dom,
+                "null-move suppressed branch must never collide with regular search TT domain");
+    }
+}
+
+void test_search_table_access_modes_pins_and_resize_refresh() {
+    koi::TranspositionTable table(1);
+    const std::uint64_t key = 0xCAFEBABE11223344ULL;
+    const koi::Move e2e4 = require_move("e2e4");
+    const koi::Move d2d4 = require_move("d2d4");
+
+    // Disabled view must be a strict no-op.
+    {
+        koi::detail::SearchTableAccess disabled(table, false);
+        require(!disabled.enabled(), "disabled view must report enabled() == false");
+        disabled.new_generation();
+        disabled.prefetch(key);
+        disabled.store(key, 4, 120, koi::TranspositionBound::exact, e2e4, 0, true, 110);
+        require(!disabled.probe(key, 0).has_value(), "disabled probe must always return nullopt");
+        require(!table.probe(key, 0).has_value(), "disabled store must not mutate the shared table");
+    }
+
+    // Exclusive mode round-trips entries and releases its pin cleanly for subsequent resize.
+    {
+        koi::detail::SearchTableAccess exclusive(table, true);
+        exclusive.set_exclusive(true);
+        require(exclusive.is_session_pinned(), "exclusive mode must hold a session pin");
+        exclusive.prefetch(key);
+        exclusive.store(key, 6, 85, koi::TranspositionBound::exact, e2e4, 0, true, 70);
+        const auto hit = exclusive.probe(key, 0);
+        require(hit.has_value() && hit->score == 85 && hit->best_move == e2e4 && hit->pv,
+                "exclusive mode must round-trip stored entries");
+        exclusive.set_exclusive(false);
+        require(!exclusive.is_session_pinned(), "disabling exclusive mode must drop the pin");
+    }
+    const auto resize_after_excl = table.set_size_mb(2);
+    require(resize_after_excl.status == koi::HashResizeStatus::applied &&
+                resize_after_excl.effective_mb == 2,
+            "table resize must succeed once exclusive pin is released");
+
+    // ScopedSessionPin nesting + refresh_pin_if_resized across a live resize.
+    {
+        koi::detail::SearchTableAccess shared(table, true);
+        {
+            koi::detail::SearchTableAccess::ScopedSessionPin outer(shared);
+            require(shared.is_session_pinned(), "outer ScopedSessionPin must pin the view");
+            {
+                koi::detail::SearchTableAccess::ScopedSessionPin inner(shared);
+                require(shared.is_session_pinned(), "nested ScopedSessionPin must keep pin active");
+            }
+            require(shared.is_session_pinned(), "inner destructor must not drop outer pin");
+            shared.store(key, 5, -40, koi::TranspositionBound::lower, d2d4, 0, false, -50);
+            const auto before = shared.probe(key, 0);
+            require(before.has_value() && before->best_move == d2d4,
+                    "pinned shared view must serve probes/stores");
+            // Non-blocking resize publishes new storage while old storage stays pinned.
+            const auto resize_res = table.try_set_size_mb(1);
+            require(resize_res.status == koi::HashResizeStatus::applied &&
+                        resize_res.effective_mb == 1 && resize_res.reclamation_deferred,
+                    "try_set_size_mb must succeed and defer reclamation under an active shared pin");
+            shared.refresh_pin_if_resized();
+            shared.store(key, 7, 15, koi::TranspositionBound::exact, e2e4, 0, true, 12);
+            const auto after = shared.probe(key, 0);
+            require(after.has_value() && after->depth == 7 && after->best_move == e2e4,
+                    "refresh_pin_if_resized must migrate worker pin to the resized storage");
+        }
+        require(!shared.is_session_pinned(), "outer ScopedSessionPin destructor must release pin");
+    }
+}
+
+void test_principal_variation_saturation_stack_clamp_and_failure_names() {
+    koi::detail::PrincipalVariation child;
+    const koi::Move e2e4 = require_move("e2e4");
+    const koi::Move e7e5 = require_move("e7e5");
+    for (std::size_t i = 0; i < koi::detail::kPrincipalVariationCapacity; ++i) {
+        child.moves[i] = (i % 2 == 0) ? e2e4 : e7e5;
+    }
+    child.length = static_cast<std::uint8_t>(koi::detail::kPrincipalVariationCapacity);
+
+    // Prepending onto a full 64-move PV must clamp at kPrincipalVariationCapacity without overflow.
+    koi::detail::PrincipalVariation parent;
+    parent.prepend(require_move("d2d4"), child);
+    require(parent.length == koi::detail::kPrincipalVariationCapacity,
+            "PV prepend must saturate cleanly at capacity");
+    require(parent.moves[0] == require_move("d2d4") && parent.moves[1] == e2e4,
+            "PV prepend must shift child prefix accurately");
+
+    koi::detail::PrincipalVariation copied(parent);
+    koi::detail::PrincipalVariation moved(std::move(copied));
+    require(moved.to_vector() == parent.to_vector(),
+            "PrincipalVariation copy and move constructors must preserve live prefix");
+    moved.clear();
+    require(moved.length == 0 && moved.to_vector().empty(),
+            "PrincipalVariation::clear must reset length to zero");
+
+    // SearchStack out-of-bounds ply clamps defensively to kCapacity - 1.
+    koi::detail::SearchStack stack;
+    stack.frame(koi::detail::SearchStack::kCapacity + 50).move_count = 17;
+    require(stack.frame(koi::detail::SearchStack::kCapacity - 1).move_count == 17,
+            "out-of-bounds SearchStack::frame must clamp to kCapacity - 1");
+
+    // Failure reason strings must cover every enum variant.
+    require(std::string_view(koi::search_failure_reason_name(koi::SearchFailureReason::none)) == "none" &&
+                std::string_view(koi::search_failure_reason_name(koi::SearchFailureReason::setup_failed)) == "setup_failed" &&
+                std::string_view(koi::search_failure_reason_name(koi::SearchFailureReason::helper_failed)) == "helper_failed" &&
+                std::string_view(koi::search_failure_reason_name(koi::SearchFailureReason::internal_error)) == "internal_error",
+            "search_failure_reason_name must map every SearchFailureReason cleanly");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -165,6 +301,9 @@ int main(int argc, char** argv) {
         {"session ownership", test_session_snapshot_and_completion_are_single_owner_operations},
         {"context stack boundary", test_search_context_exposes_fixed_stack_boundary},
         {"worker thread spawn", test_worker_thread_spawns_joinable_workers_with_stack_headroom},
+        {"search TT key clock and null domains", test_search_transposition_key_clock_and_null_domain_separation},
+        {"search table access modes and resize refresh", test_search_table_access_modes_pins_and_resize_refresh},
+        {"PV saturation, stack clamp, and failure names", test_principal_variation_saturation_stack_clamp_and_failure_names},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

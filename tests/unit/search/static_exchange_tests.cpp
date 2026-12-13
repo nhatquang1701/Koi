@@ -557,6 +557,48 @@ void test_randomized_differential_matches_the_mailbox_reference() {
             "the randomized playouts must compare a meaningful number of captures");
 }
 
+void test_xray_batteries_and_piece_value_monotonicity() {
+    // Vertical rook-behind-rook x-ray battery: d2xd4 (P), d6xd4 (R), d1xd4 (R), d7xd4 (R).
+    // Net gain for White: +P - R + R - R = +100 - 500 = -400.
+    const koi::GameState losing_battery = require_state("4k3/3r4/3r4/8/3p4/8/3R4/3RK3 w - - 0 1");
+    const koi::Move d2d4 = koi::test::require_value(koi::Move::parse_uci("d2d4"), "d2d4");
+    const int losing_gain = koi::detail::static_exchange_gain(losing_battery, d2d4);
+    require(losing_gain == koi::detail::exchange_piece_value(koi::PieceType::pawn) -
+                               koi::detail::exchange_piece_value(koi::PieceType::rook),
+            "doubled black rooks defending d4 must reveal the x-ray rook behind d6");
+
+    // Diagonal queen-behind-bishop x-ray battery: c3xe5 (P), f6xe5 (B), b2xe5 (Q).
+    // Net gain for White: +P - B + B = +P.
+    const koi::GameState diagonal_battery = require_state("4k3/8/5b2/4p3/8/2B5/1Q6/4K3 w - - 0 1");
+    const koi::Move c3e5 = koi::test::require_value(koi::Move::parse_uci("c3e5"), "c3e5");
+    const int diag_gain = koi::detail::static_exchange_gain(diagonal_battery, c3e5);
+    require(diag_gain == koi::detail::exchange_piece_value(koi::PieceType::pawn),
+            "queen behind bishop on a1-h8 diagonal must x-ray recapture e5");
+
+    // Null or illegal moves return 0 cleanly.
+    require(koi::detail::static_exchange_gain(diagonal_battery, koi::Move::no_move()) == 0,
+            "no_move SEE must return 0");
+    const koi::Move illegal = koi::test::require_value(koi::Move::parse_uci("e1e8"), "e1e8");
+    require(koi::detail::static_exchange_gain(diagonal_battery, illegal) == 0,
+            "illegal move SEE must return 0");
+
+    // Piece value and promotion gain ordering.
+    using koi::detail::exchange_piece_value;
+    using koi::detail::promotion_exchange_gain;
+    require(exchange_piece_value(koi::PieceType::pawn) > 0 &&
+                exchange_piece_value(koi::PieceType::pawn) < exchange_piece_value(koi::PieceType::knight) &&
+                exchange_piece_value(koi::PieceType::knight) <= exchange_piece_value(koi::PieceType::bishop) &&
+                exchange_piece_value(koi::PieceType::bishop) < exchange_piece_value(koi::PieceType::rook) &&
+                exchange_piece_value(koi::PieceType::rook) < exchange_piece_value(koi::PieceType::queen),
+            "exchange piece values must be strictly ordered P < N <= B < R < Q");
+    require(promotion_exchange_gain(koi::Promotion::none) == 0 &&
+                promotion_exchange_gain(koi::Promotion::knight) > 0 &&
+                promotion_exchange_gain(koi::Promotion::bishop) >= promotion_exchange_gain(koi::Promotion::knight) &&
+                promotion_exchange_gain(koi::Promotion::rook) > promotion_exchange_gain(koi::Promotion::bishop) &&
+                promotion_exchange_gain(koi::Promotion::queen) > promotion_exchange_gain(koi::Promotion::rook),
+            "promotion exchange gains must be monotonic N <= B < R < Q");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -575,6 +617,8 @@ int main(int argc, char** argv) {
          test_tactical_metadata_does_not_build_evaluation_features_for_exchange_scoring},
         {"randomized differential against the mailbox reference",
          test_randomized_differential_matches_the_mailbox_reference},
+        {"x-ray batteries and piece-value monotonicity",
+         test_xray_batteries_and_piece_value_monotonicity},
     };
     return koi::test::run_tests(tests, argc, argv);
 }
