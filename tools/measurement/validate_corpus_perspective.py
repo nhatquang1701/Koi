@@ -42,6 +42,8 @@ def material_stm(board: chess.Board) -> int:
 
 def pearson(xs: list[float], ys: list[float]) -> float:
     n = len(xs)
+    if n == 0 or len(ys) != n:
+        return 0.0
     mx = sum(xs) / n
     my = sum(ys) / n
     cov = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
@@ -72,30 +74,37 @@ def main(argv: list[str] | None = None) -> int:
     if not args.corpus.exists():
         print(f"corpus not found: {args.corpus}", file=sys.stderr)
         return 2
+    if not args.corpus.is_file():
+        print(f"corpus is not a regular file: {args.corpus}", file=sys.stderr)
+        return 2
 
     reservoir: list[tuple[chess.Board, int]] = []
     rng = random.Random(args.seed)
     seen = 0
-    with args.corpus.open("r", encoding="utf-8", errors="replace") as handle:
-        for raw in handle:
-            raw = raw.strip()
-            if not raw or raw.startswith("#"):
-                continue
-            parts = raw.split(";")
-            if len(parts) < 2:
-                continue
-            try:
-                board = chess.Board(parts[0])
-                score = int(parts[1])
-            except ValueError:
-                continue
-            seen += 1
-            if len(reservoir) < args.sample:
-                reservoir.append((board, score))
-            else:
-                j = rng.randrange(seen)
-                if j < args.sample:
-                    reservoir[j] = (board, score)
+    try:
+        with args.corpus.open("r", encoding="utf-8", errors="replace") as handle:
+            for raw in handle:
+                raw = raw.strip()
+                if not raw or raw.startswith("#"):
+                    continue
+                parts = raw.split(";")
+                if len(parts) < 2:
+                    continue
+                try:
+                    board = chess.Board(parts[0])
+                    score = int(parts[1])
+                except ValueError:
+                    continue
+                seen += 1
+                if len(reservoir) < args.sample:
+                    reservoir.append((board, score))
+                else:
+                    j = rng.randrange(seen)
+                    if j < args.sample:
+                        reservoir[j] = (board, score)
+    except OSError as error:
+        print(f"unable to read corpus {args.corpus}: {error}", file=sys.stderr)
+        return 2
 
     if not reservoir:
         print("no usable rows", file=sys.stderr)

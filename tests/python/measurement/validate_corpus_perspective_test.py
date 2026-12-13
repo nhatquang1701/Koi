@@ -38,6 +38,8 @@ class ValidateCorpusPerspectiveTests(unittest.TestCase):
         self.assertAlmostEqual(validator.pearson([1.0, 2.0, 3.0], [-2.0, -4.0, -6.0]), -1.0, places=9)
         self.assertEqual(validator.pearson([5.0, 5.0, 5.0], [1.0, 2.0, 3.0]), 0.0)
         self.assertEqual(validator.pearson([1.0, 2.0, 3.0], [0.0, 0.0, 0.0]), 0.0)
+        self.assertEqual(validator.pearson([], []), 0.0)
+        self.assertEqual(validator.pearson([1.0], [1.0, 2.0]), 0.0)
 
     def test_accepts_stm_corpus_and_ignores_comments_and_malformed_lines(self) -> None:
         rows = [
@@ -122,6 +124,7 @@ class ValidateCorpusPerspectiveTests(unittest.TestCase):
 
             for argv, expected_rc in (
                 ([str(missing)], 2),
+                ([str(tmp_path)], 2),
                 ([str(empty), "--sample", "0"], 2),
                 ([str(empty), "--threshold", "1.5"], 2),
                 ([str(empty), "--threshold", "-1.5"], 2),
@@ -135,6 +138,17 @@ class ValidateCorpusPerspectiveTests(unittest.TestCase):
                     rc = validator.main(argv)
                 self.assertEqual(rc, expected_rc, f"argv={argv}")
                 self.assertTrue(stderr.getvalue().strip(), f"expected diagnostic for argv={argv}")
+
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT), str(tmp_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("not a regular file", proc.stderr)
+            self.assertNotIn("Traceback", proc.stderr)
 
 
 if __name__ == "__main__":
