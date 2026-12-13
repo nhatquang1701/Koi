@@ -486,6 +486,8 @@ def _run_one(engine_name: str, command: list[str], executable: Path, threads: in
         env = os.environ.copy()
         env.update(extra_env)
         popen_kwargs["env"] = env
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     process = subprocess.Popen(command, **popen_kwargs)
     rss = _PeakRss(process.pid)
     lines: queue.Queue[Any] = queue.Queue()
@@ -522,12 +524,17 @@ def _run_one(engine_name: str, command: list[str], executable: Path, threads: in
                 process.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 process.kill()
-                process.wait()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
         reader.join(timeout=1)
-        if process.stdin:
-            process.stdin.close()
-        if process.stdout:
-            process.stdout.close()
+        for stream in (process.stdin, process.stdout):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
         peak_rss = rss.close()
     completed_depth = min((position["completed_depth"] for position in results), default=0)
     return {

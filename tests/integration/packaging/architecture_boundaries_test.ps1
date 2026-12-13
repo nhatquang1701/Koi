@@ -448,10 +448,22 @@ if (-not (Test-Path -LiteralPath (Join-Path $repositoryRoot 'src/koi/move_choose
     Fail 'src/koi/move_chooser.hpp should not exist (dead code)'
 }
 
-# 4b. The build/test graph must never reference the evidence tree.
+# 4b. The build/test graph must never reference the evidence tree, and Windows
+# manifests must keep long-path and UTF-8 activeCodePage declarations wired to
+# both shipping engine binaries and CLI developer tools.
 $cmakeForArtifacts = Read-RepositoryFile 'CMakeLists.txt'
 if ($cmakeForArtifacts -match 'artifacts/') {
     Fail 'CMakeLists.txt must not reference artifacts/ (evidence is not a build input)'
+}
+$winManifest = Read-RepositoryFile 'src/koi/resources/koi_engine.manifest'
+if ($winManifest -notmatch '<longPathAware\b[^>]*>true</longPathAware>') {
+    Fail 'src/koi/resources/koi_engine.manifest must declare longPathAware=true'
+}
+if ($winManifest -notmatch '<activeCodePage\b[^>]*>UTF-8</activeCodePage>') {
+    Fail 'src/koi/resources/koi_engine.manifest must declare activeCodePage=UTF-8'
+}
+if ($cmakeForArtifacts -notmatch 'koi_configure_windows_manifest\(') {
+    Fail 'CMakeLists.txt must wire koi_engine.manifest onto Windows binaries via koi_configure_windows_manifest()'
 }
 
 # 5. Reliability fuzzers live in the test tree, not under artifacts.

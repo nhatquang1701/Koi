@@ -716,6 +716,14 @@ class EloEstimateTests(unittest.TestCase):
             with self.assertRaisesRegex(elo_estimate.EloEstimateError, "must not overwrite opening corpus"):
                 elo_estimate._validate_arguments(args_overwrite)
 
+            anchors = elo_estimate.load_anchor_manifest(manifest_path, paths["stockfish.exe"], 1500).anchors
+            openings = tuple(f"opening-{index:02d}" for index in range(1, 33))
+            schedule = elo_estimate.plan_schedule(
+                anchors, prior_elo=1500, target_games=128, opening_names=openings
+            )
+            with self.assertRaisesRegex(elo_estimate.EloEstimateError, "schedule artifact path is a directory"):
+                elo_estimate.export_schedule(out_dir, schedule, prior_elo=1500, opening_names=openings)
+
 
 if __name__ == "__main__":
     unittest.main()

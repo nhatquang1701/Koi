@@ -124,14 +124,16 @@ def _open_pgn_lines(path: pathlib.Path) -> Iterable[str]:
                     with io.TextIOWrapper(reader, encoding="utf-8", errors="replace") as text_stream:
                         yield from text_stream
             return
-        proc = subprocess.Popen(
-            ["zstd", "-dc", str(path)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
+        zstd_kwargs: dict[str, object] = {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+        }
+        if sys.platform == "win32":
+            zstd_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.Popen(["zstd", "-dc", str(path)], **zstd_kwargs)
         assert proc.stdout is not None
         stderr_chunks: list[str] = []
 
@@ -160,7 +162,10 @@ def _open_pgn_lines(path: pathlib.Path) -> Iterable[str]:
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     proc.kill()
-                    proc.wait()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass
             else:
                 proc.wait()
             stderr_thread.join(timeout=5)
@@ -550,16 +555,18 @@ def _eval_worker_chunk(
     worker_args: tuple[str, list[tuple[int, str]], int, int, int]
 ) -> list[tuple[int, int, str | None]]:
     engine_path, items, nodes_limit, depth_limit, hash_mb = worker_args
-    proc = subprocess.Popen(
-        [engine_path],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        bufsize=1,
-    )
+    popen_kwargs: dict[str, object] = {
+        "stdin": subprocess.PIPE,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.DEVNULL,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "bufsize": 1,
+    }
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.Popen([engine_path], **popen_kwargs)
     assert proc.stdin is not None and proc.stdout is not None
 
     def send(cmd: str) -> None:
@@ -625,7 +632,10 @@ def _eval_worker_chunk(
                 pass
         if proc.poll() is None:
             proc.kill()
-            proc.wait()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
     return results
 
 

@@ -636,6 +636,36 @@ for raw in sys.stdin:
             self.assertFalse(marker.exists(), "first engine must never launch when upfront validation fails")
             self.assertEqual(corpus_path.read_text(encoding="utf-8"), "8/8/8/8/8/8/8/K6k w - - 0 1\n")
 
+    @unittest.skipUnless(sys.platform == "win32", "CREATE_NO_WINDOW is Windows-only")
+    def test_windows_engine_spawn_uses_create_no_window(self):
+        import subprocess
+
+        seen_flags: list[int] = []
+        real_popen = subprocess.Popen
+
+        def spy_popen(*args, **kwargs):
+            seen_flags.append(int(kwargs.get("creationflags", 0)))
+            return real_popen(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            engine_path = root / "fake_uci_engine.py"
+            engine_path.write_text(FAKE_ENGINE, encoding="utf-8")
+            corpus_path = root / "one.fen"
+            corpus_path.write_text("8/8/8/8/8/8/8/K6k w - - 0 1\n", encoding="utf-8")
+            with mock.patch.object(uci_benchmark.subprocess, "Popen", side_effect=spy_popen):
+                uci_benchmark.run_benchmark(
+                    engines=[("koi", [sys.executable, str(engine_path)])],
+                    corpus_path=corpus_path,
+                    source_revision="abc1234",
+                    hash_mb=16,
+                    depth=1,
+                    timeout_seconds=5,
+                )
+        self.assertTrue(seen_flags)
+        for flags in seen_flags:
+            self.assertTrue(flags & subprocess.CREATE_NO_WINDOW)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -478,6 +478,8 @@ def export_schedule(
     """Write an external schedule artifact that can be reused for both runs."""
 
     destination = _output_is_external(path)
+    if destination.exists() and destination.is_dir():
+        raise EloEstimateError(f"schedule artifact path is a directory: {destination}")
     payload = build_schedule_manifest(
         schedule,
         prior_elo=prior_elo,
@@ -486,8 +488,7 @@ def export_schedule(
         include_all_anchors=include_all_anchors,
     )
     try:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        _write_text_atomic(destination, json.dumps(payload, indent=2, sort_keys=True) + "\n")
     except OSError as error:
         raise EloEstimateError(f"unable to write schedule artifact: {destination}") from error
     return payload
