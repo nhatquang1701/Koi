@@ -20,7 +20,7 @@ function Fail([string]$Message) {
 }
 
 function Read-RepositoryFile([string]$RelativePath) {
-    return Get-Content -LiteralPath (Join-Path $repositoryRoot $RelativePath) -Raw
+    return Get-Content -LiteralPath (Join-Path $repositoryRoot $RelativePath) -Raw -Encoding UTF8
 }
 
 $script:repoPrefix = $repositoryRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
@@ -64,7 +64,7 @@ $engineSources = Get-ChildItem -LiteralPath (Join-Path $repositoryRoot 'src/koi'
 foreach ($source in $engineSources) {
     $relative = Get-RepoRelativePath $source.FullName
     if ($relative -eq 'src/koi/uci_controller.cpp') { continue }
-    $content = Get-Content -LiteralPath $source.FullName -Raw
+    $content = Get-Content -LiteralPath $source.FullName -Raw -Encoding UTF8
     foreach ($literal in $protocolLiterals) {
         if ($content.Contains($literal)) {
             Fail "protocol literal $literal found outside uci_controller.cpp in $relative"
@@ -76,7 +76,7 @@ foreach ($source in $engineSources) {
 $heavyPublicIncludes = @('<fstream>', '<iostream>', '"chess.hpp"', '"tbprobe.h"')
 foreach ($header in Get-ChildItem -LiteralPath (Join-Path $repositoryRoot 'src/koi') -File -Filter '*.hpp') {
     $relative = Get-RepoRelativePath $header.FullName
-    $content = Get-Content -LiteralPath $header.FullName -Raw
+    $content = Get-Content -LiteralPath $header.FullName -Raw -Encoding UTF8
     foreach ($include in $heavyPublicIncludes) {
         if ($content.Contains("#include $include")) {
             Fail "public header $relative must not include $include"
@@ -97,7 +97,7 @@ $allowedDetailIncludes = @{
 $publicHeaders = Get-ChildItem -LiteralPath (Join-Path $repositoryRoot 'src/koi') -File -Filter '*.hpp'
 foreach ($header in $publicHeaders) {
     $relative = Get-RepoRelativePath $header.FullName
-    $content = Get-Content -LiteralPath $header.FullName -Raw
+    $content = Get-Content -LiteralPath $header.FullName -Raw -Encoding UTF8
     foreach ($match in [regex]::Matches($content, '#include\s+"(koi/detail/[^"]+)"')) {
         $include = $match.Groups[1].Value
         $allowed = $allowedDetailIncludes.ContainsKey($relative) -and
@@ -112,7 +112,7 @@ foreach ($header in $publicHeaders) {
 Write-Output '[2/4] check UCI controller firewall, option catalog, and test-support separation'
 $controllerIncludes = Get-ChildItem -LiteralPath (Join-Path $repositoryRoot 'src') -Recurse -File |
     Where-Object { $_.Extension -in '.hpp', '.cpp' } |
-    Where-Object { (Get-Content -LiteralPath $_.FullName -Raw) -match '#include\s+"koi/uci_controller\.hpp"' }
+    Where-Object { (Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8) -match '#include\s+"koi/uci_controller\.hpp"' }
 foreach ($file in $controllerIncludes) {
     $relative = Get-RepoRelativePath $file.FullName
     if ($relative -notin @('src/koi/uci_controller.cpp', 'src/main.cpp')) {
@@ -158,7 +158,7 @@ $optionTablePath = Join-Path $repositoryRoot 'src/koi/detail/uci_option_table.hp
 if (-not (Test-Path -LiteralPath $optionTablePath)) {
     Fail 'src/koi/detail/uci_option_table.hpp is missing'
 } else {
-    $optionTable = Get-Content -LiteralPath $optionTablePath -Raw
+    $optionTable = Get-Content -LiteralPath $optionTablePath -Raw -Encoding UTF8
     if ($optionTable -notmatch 'array<UciOptionDescriptor, 28>') {
         Fail 'the option catalog must declare the 28-entry table'
     }
@@ -348,7 +348,7 @@ if ($controllerImpl -match '#include\s*<sstream>|\bstd::[io]?stringstream\b') {
 }
 foreach ($koiFile in $engineSources) {
     $koiRel = Get-RepoRelativePath $koiFile.FullName
-    $koiText = Get-Content -LiteralPath $koiFile.FullName -Raw
+    $koiText = Get-Content -LiteralPath $koiFile.FullName -Raw -Encoding UTF8
     if ($koiText -match '#include\s*<(?:sstream|iomanip)>|\bstd::[io]?stringstream\b') {
         Fail "$koiRel must use locale-independent <charconv>/string formatting instead of <sstream>/<iomanip>"
     }
@@ -403,19 +403,49 @@ if ($cliSupportImpl -notmatch 'discover_opening_book\(' -or $cliSupportImpl.Cont
     Fail 'src/cli_support.cpp must delegate book discovery to discover_opening_book() instead of hardcoding candidate paths'
 }
 
-# 3k. Production engine and CLI tool sources stay locale-independent (no <cctype>)
-# and read environment variables through detail/env_var.hpp (no raw std::getenv).
+# 3k. Production engine and CLI tool sources stay locale-independent (no <cctype>),
+# read environment variables through detail/env_var.hpp (no raw std::getenv), avoid
+# legacy shell/ANSI C file APIs, avoid Windows-unsafe path::string() outside POSIX
+# branches, and guard every <windows.h> include with WIN32_LEAN_AND_MEAN + NOMINMAX.
 $cctypePattern = '#include\s*<cctype>|\b(?:std::)?(?:is(?:space|upper|lower|digit|alpha|alnum|xdigit|print|cntrl|punct|graph)|to(?:upper|lower))\s*\('
+$unsafeLegacyIoPattern = '(?<![.\w>])(?:std::)?(?:_?popen|_?sopen_s|fopen|system)\s*\('
+$posixPathStringAllowlist = @(
+    'src/koi/cpu_variant_selector.cpp',
+    'src/koi/syzygy_tablebase.cpp'
+)
 foreach ($scanRoot in @('src', 'tools/engine')) {
     $cppFiles = Get-ChildItem -LiteralPath (Join-Path $repositoryRoot $scanRoot) -Recurse -File -Include '*.cpp','*.hpp'
     foreach ($cppFile in $cppFiles) {
-        $cppContent = Get-Content -LiteralPath $cppFile.FullName -Raw
+        $cppContent = Get-Content -LiteralPath $cppFile.FullName -Raw -Encoding UTF8
         $rel = $cppFile.FullName.Substring($repositoryRoot.Length + 1).Replace('\', '/')
         if ($cppContent -match $cctypePattern) {
             Fail "$rel must not depend on locale-sensitive <cctype> functions"
         }
         if ($rel -ne 'src/koi/detail/env_var.hpp' -and $cppContent -match '\b(?:(?:std::)?getenv|_dupenv_s|_wdupenv_s|_putenv_s|_wputenv_s|setenv|unsetenv)\s*\(') {
             Fail "$rel must access environment variables via koi/detail/env_var.hpp instead of raw getenv/_dupenv_s/_wdupenv_s/_putenv_s/_wputenv_s/setenv/unsetenv"
+        }
+        if ($cppContent -match $unsafeLegacyIoPattern) {
+            Fail "$rel must not call legacy shell/ANSI C I/O (_popen/popen/_sopen_s/fopen/system)"
+        }
+        if ($rel -notin $posixPathStringAllowlist -and $cppContent -match '\.string\s*\(\s*\)') {
+            Fail "$rel calls .string() (use koi::detail::path_to_utf8 on std::filesystem::path for Windows UTF-8 safety)"
+        }
+    }
+}
+foreach ($winScanRoot in @('src', 'tools/engine', 'tests')) {
+    $winCppFiles = Get-ChildItem -LiteralPath (Join-Path $repositoryRoot $winScanRoot) -Recurse -File -Include '*.cpp','*.hpp'
+    foreach ($cppFile in $winCppFiles) {
+        $cppContent = Get-Content -LiteralPath $cppFile.FullName -Raw -Encoding UTF8
+        $winMatch = [regex]::Match($cppContent, '(?i)#include\s*<windows\.h>')
+        if ($winMatch.Success) {
+            $rel = $cppFile.FullName.Substring($repositoryRoot.Length + 1).Replace('\', '/')
+            $beforeInclude = $cppContent.Substring(0, $winMatch.Index)
+            if ($beforeInclude -notmatch '#define\s+WIN32_LEAN_AND_MEAN\b') {
+                Fail "$rel includes <windows.h> without defining WIN32_LEAN_AND_MEAN first"
+            }
+            if ($beforeInclude -notmatch '#define\s+NOMINMAX\b') {
+                Fail "$rel includes <windows.h> without defining NOMINMAX first"
+            }
         }
     }
 }
@@ -500,7 +530,7 @@ $markdownFiles = Get-ChildItem -LiteralPath $repositoryRoot -Recurse -File -Filt
         -not $rel.StartsWith('.superpowers/')
     }
 foreach ($mdFile in $markdownFiles) {
-    $mdContent = Get-Content -LiteralPath $mdFile.FullName -Raw
+    $mdContent = Get-Content -LiteralPath $mdFile.FullName -Raw -Encoding UTF8
     if ($mdContent -match 'github\.(com|io)/nhatquang1701/Koi-engine') {
         $rel = $mdFile.FullName.Substring($repositoryRoot.Length + 1).Replace('\', '/')
         Fail "$rel contains stale Koi-engine repository/site URL"
