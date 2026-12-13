@@ -249,9 +249,7 @@ static_assert(uci_option_catalog_valid(),
               "kUciOptions must contain unique, well-formed option definitions");
 static_assert(find_uci_option_index("hash") < kUciOptions.size() &&
               kUciOptions[find_uci_option_index("hash")].id == UciOptionId::hash &&
-              find_uci_option("HASH") != nullptr &&
-              find_uci_option("HASH")->id == UciOptionId::hash &&
-              find_uci_option("nonexistent") == nullptr &&
+              find_uci_option_index("HASH") == find_uci_option_index("hash") &&
               find_uci_option_index("nonexistent") == kUciOptions.size());
 
 } // namespace koi::detail

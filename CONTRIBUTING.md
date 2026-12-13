@@ -92,7 +92,7 @@ python tools/docs/prepare_pages.py && mkdocs build --strict
 3. **Commit** with a clear, imperative summary (e.g., `Fix mate score normalization at root`).
 4. **Verify** the CI matrix checks (with `-DKOI_WARNINGS_AS_ERRORS=ON` enforced across all warning-clean jobs):
    - **Windows (`.github/workflows/windows.yml`):** Full Release CTest, Debug smoke (`-LE heavy`), MSVC AddressSanitizer (`-DKOI_SANITIZE=ON`), shadow-diff oracle (`-DKOI_BUILD_SHADOW_DIFF=ON`), package verification, and a 3-pass no-retry flake gate.
-   - **Linux (`.github/workflows/linux.yml`):** GCC 14 and Clang 18 Release suites, Clang 18 ASan+UBSan (`linux-asan-ubsan`), modules-off build, Ubuntu 22.04 portable tarball smoke, no-retry flake gate, and GCC ThreadSanitizer (`linux-tsan`).
+   - **Linux (`.github/workflows/linux.yml`):** GCC 14 and Clang 18 Release suites, GCC 14 ASan+UBSan (`linux-asan-ubsan`), modules-off build, Ubuntu 22.04 portable tarball smoke, no-retry flake gate, and GCC ThreadSanitizer (`linux-tsan`).
    - **macOS (`.github/workflows/macos.yml`):** Apple Silicon Release suite and `macos-arm64` tarball verification.
    - **Docs (`.github/workflows/docs.yml`):** `prepare_pages.py` + `mkdocs build --strict`.
 
