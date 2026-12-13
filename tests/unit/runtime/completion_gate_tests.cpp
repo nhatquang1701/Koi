@@ -2,8 +2,8 @@
 
 #include <array>
 #include <atomic>
-#include <cstdlib>
-#include <string>
+#include <cstdint>
+#include <string_view>
 #include <thread>
 #include <vector>
 

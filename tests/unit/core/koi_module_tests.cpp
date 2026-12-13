@@ -1,8 +1,7 @@
 import koi;
 
 #include <cstdint>
-#include <iostream>
-#include <stdexcept>
+#include <vector>
 
 #include "koi/move.hpp"
 #include "koi/search_types.hpp"
@@ -56,42 +55,61 @@ void test_module_contracts() {
             "all partition boundary versions must remain stable");
     const koi::module_api::TablebaseContract tb{};
     require(tb.probe_limit == 7 && tb.probe_depth == 1 && tb.interior_depth == 0 &&
-                !tb.enabled && tb.fifty_move_rule,
+                tb.large_table_limit == 0 && !tb.enabled && tb.fifty_move_rule && tb.hits == 0,
             "tablebase contract defaults must stay aligned with Syzygy policy");
     const koi::module_api::EvaluationContract eval_contract{};
     require(eval_contract.score_cp == 0 && !eval_contract.insufficient_material,
             "evaluation contract must default-initialize cleanly");
     const koi::module_api::UciRuntimeContract runtime_contract{};
-    require(runtime_contract.protocol_clean && runtime_contract.single_completion &&
+    require(runtime_contract.architecture_version == koi::module_api::architecture_version &&
+                runtime_contract.protocol_clean && runtime_contract.single_completion &&
                 runtime_contract.supports_ponder && runtime_contract.supports_multi_pv &&
                 runtime_contract.diagnostics_are_out_of_band,
             "runtime contract invariants must hold");
+    require(koi::module_api::MoveKind::quiet != koi::module_api::MoveKind::capture &&
+                koi::module_api::MoveKind::en_passant != koi::module_api::MoveKind::castling &&
+                koi::module_api::MoveKind::promotion != koi::module_api::MoveKind::quiet,
+            "module MoveKind variants must stay distinct");
+
     koi::module_api::PositionContract position{};
+    require(position.en_passant_square == koi::Square::kInvalid &&
+                position.fullmove_number == 1 && !position.in_check && !position.terminal,
+            "position contract defaults must match invalid ep square and move 1");
     position.zobrist_key = 0x1234;
     position.piece_count = 32;
     require(position.zobrist_key == 0x1234 && position.piece_count == 32,
             "position contract must be value-oriented");
 
     koi::module_api::SearchSessionContract session{};
-    session.thread_count = 1;
-    require(!session.cancelled && session.thread_count == 1,
-            "search session contract must expose cancellation and thread state");
+    require(!session.running && !session.completion_emitted && !session.cancelled &&
+                session.thread_count == 1,
+            "search session contract must default to idle single-threaded state");
     koi::module_api::SearchLimitsContract limits{};
+    require(!limits.has_depth && !limits.has_node_budget && !limits.has_movetime &&
+                !limits.infinite && !limits.ponder,
+            "search limits contract must default to unbounded non-ponder state");
     limits.depth = 12;
     limits.node_budget = 50'000;
     require(limits.depth == 12 && limits.node_budget == 50'000,
             "search limits contract must carry deterministic limits");
     koi::module_api::SearchWorkerContextContract worker{};
+    require(!worker.cancelled && worker.nodes == 0 && worker.qnodes == 0,
+            "worker context contract must default to zeroed active state");
     worker.worker_id = 2;
     worker.nodes = 128;
     require(worker.worker_id == 2 && worker.nodes == 128,
             "worker context contract must expose local counters");
     koi::module_api::RootCoordinatorContract coordinator{};
+    require(coordinator.multi_pv == 1 && coordinator.deterministic_tiebreak &&
+                coordinator.full_window_root_search,
+            "root coordinator contract must default to deterministic full-window single-PV");
     coordinator.root_move_count = 20;
-    coordinator.deterministic_tiebreak = true;
     require(coordinator.root_move_count == 20 && coordinator.deterministic_tiebreak,
             "root coordinator contract must expose stable ordering");
     koi::module_api::SearchResultContract result{};
+    require(result.best_move.is_null() && !result.has_best_move &&
+                result.statistics.nodes == 0 && result.statistics.seldepth == 0,
+            "search result contract must default to empty move and zeroed stats");
     result.score_cp = 34;
     result.completed_depth = 8;
     require(result.score_cp == 34 && result.completed_depth == 8,
