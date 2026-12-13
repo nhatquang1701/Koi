@@ -302,7 +302,8 @@ class StreamTests(unittest.TestCase):
     def test_game_board_returns_an_isolated_copy(self):
         game = read_games("1. e4 *\n")[0]
         board = game.board()
-        board.push(koi_chess.Move.from_uci("e7e5"))
+        board.push(koi_chess.Move.from_uci("d2d4"))
+        self.assertNotEqual(board.fen(), STARTING_FEN)
         self.assertEqual(game.board().fen(), STARTING_FEN)
 
     def test_pgn_module_is_exported(self):

@@ -251,10 +251,10 @@ class Board:
             f"{self.halfmove_clock} {self.fullmove_number}"
         )
 
-    def _set_board_fen(self, board_part: str) -> None:
-        for name in _PIECE_BB_NAMES.values():
-            setattr(self, name, [0, 0])
-        self.occupied_co = [0, 0]
+    @staticmethod
+    def _parse_board_fen(board_part: str) -> tuple[dict[str, list[int]], list[int]]:
+        bitboards = {name: [0, 0] for name in _PIECE_BB_NAMES.values()}
+        occupied_co = [0, 0]
         rows = board_part.split("/")
         if len(rows) != 8:
             raise ValueError(f"expected 8 rows in the board part of the fen: {board_part!r}")
@@ -262,18 +262,22 @@ class Board:
             rank_index = 7 - row_index
             file_index = 0
             for char in row:
-                if char.isdigit():
-                    if char == "0":
-                        raise ValueError(f"invalid digit in the board part of the fen: {char!r}")
+                if "1" <= char <= "8":
                     file_index += int(char)
+                    if file_index > 8:
+                        raise ValueError(
+                            f"too many files in the board part of the fen: {board_part!r}"
+                        )
                 elif char.lower() in _CHAR_PIECES:
                     if file_index > 7:
-                        raise ValueError(f"too many files in the board part of the fen: {board_part!r}")
-                    self._add_piece(
-                        rank_index * 8 + file_index,
-                        WHITE if char.isupper() else BLACK,
-                        _CHAR_PIECES[char.lower()],
-                    )
+                        raise ValueError(
+                            f"too many files in the board part of the fen: {board_part!r}"
+                        )
+                    color = WHITE if char.isupper() else BLACK
+                    piece_type = _CHAR_PIECES[char.lower()]
+                    bb = BB_SQUARES[rank_index * 8 + file_index]
+                    bitboards[_PIECE_BB_NAMES[piece_type]][color] |= bb
+                    occupied_co[color] |= bb
                     file_index += 1
                 else:
                     raise ValueError(f"invalid piece character in the fen: {char!r}")
@@ -281,31 +285,32 @@ class Board:
                 raise ValueError(
                     f"expected 8 files in rank {8 - rank_index} of the fen: {board_part!r}"
                 )
+        return bitboards, occupied_co
 
-    def _set_castling(self, castling_part: str) -> None:
-        rights = 0
+    @staticmethod
+    def _parse_castling(castling_part: str) -> int:
         if castling_part == "-":
-            rights = 0
-        else:
-            for char in castling_part:
-                if char == "K":
-                    rights |= WHITE_OO
-                elif char == "Q":
-                    rights |= WHITE_OOO
-                elif char == "k":
-                    rights |= BLACK_OO
-                elif char == "q":
-                    rights |= BLACK_OOO
-                else:
-                    raise ValueError(f"invalid castling rights: {castling_part!r}")
-        self.castling_rights = rights
+            return 0
+        rights = 0
+        flag_map = {
+            "K": WHITE_OO,
+            "Q": WHITE_OOO,
+            "k": BLACK_OO,
+            "q": BLACK_OOO,
+        }
+        for char in castling_part:
+            flag = flag_map.get(char)
+            if flag is None or (rights & flag):
+                raise ValueError(f"invalid castling rights: {castling_part!r}")
+            rights |= flag
+        return rights
 
-    def _set_en_passant(self, ep_part: str) -> None:
+    @staticmethod
+    def _parse_en_passant(ep_part: str) -> int | None:
         if ep_part == "-":
-            self.ep_square = None
-            return
+            return None
         try:
-            self.ep_square = parse_square(ep_part)
+            return parse_square(ep_part)
         except ValueError:
             raise ValueError(f"invalid en passant square: {ep_part!r}") from None
 
@@ -317,31 +322,46 @@ class Board:
             raise ValueError("empty fen")
         if len(parts) > 6:
             raise ValueError("expected fen to have at most 6 fields")
-        self._set_board_fen(parts[0])
+        bitboards, occupied_co = self._parse_board_fen(parts[0])
         turn_part = parts[1] if len(parts) > 1 else "w"
         if turn_part == "w":
-            self.turn = WHITE
+            turn = WHITE
         elif turn_part == "b":
-            self.turn = BLACK
+            turn = BLACK
         else:
             raise ValueError(f"expected 'w' or 'b' for turn, got {turn_part!r}")
-        self._set_castling(parts[2] if len(parts) > 2 else "-")
-        self._set_en_passant(parts[3] if len(parts) > 3 else "-")
+        castling_rights = self._parse_castling(parts[2] if len(parts) > 2 else "-")
+        ep_square = self._parse_en_passant(parts[3] if len(parts) > 3 else "-")
         halfmove_part = parts[4] if len(parts) > 4 else "0"
-        try:
-            halfmove_clock = int(halfmove_part)
-        except ValueError:
-            raise ValueError(f"expected a halfmove clock, got {halfmove_part!r}") from None
-        if halfmove_clock < 0:
+        if (
+            halfmove_part.startswith("-")
+            and halfmove_part[1:].isascii()
+            and halfmove_part[1:].isdigit()
+        ):
             raise ValueError("expected a non-negative halfmove clock")
-        self.halfmove_clock = halfmove_clock
+        if not (halfmove_part.isascii() and halfmove_part.isdigit()):
+            raise ValueError(f"expected a halfmove clock, got {halfmove_part!r}")
+        halfmove_clock = int(halfmove_part)
         fullmove_part = parts[5] if len(parts) > 5 else "1"
-        try:
-            fullmove_number = int(fullmove_part)
-        except ValueError:
-            raise ValueError(f"expected a fullmove number, got {fullmove_part!r}") from None
+        if (
+            fullmove_part.startswith("-")
+            and fullmove_part[1:].isascii()
+            and fullmove_part[1:].isdigit()
+        ):
+            raise ValueError("expected a positive fullmove number")
+        if not (fullmove_part.isascii() and fullmove_part.isdigit()):
+            raise ValueError(f"expected a fullmove number, got {fullmove_part!r}")
+        fullmove_number = int(fullmove_part)
         if fullmove_number < 1:
             raise ValueError("expected a positive fullmove number")
+
+        for name, values in bitboards.items():
+            setattr(self, name, values)
+        self.occupied_co = occupied_co
+        self.turn = turn
+        self.castling_rights = castling_rights
+        self.ep_square = ep_square
+        self.halfmove_clock = halfmove_clock
         self.fullmove_number = fullmove_number
         self.move_stack = []
         self._undo_stack = []
@@ -570,8 +590,12 @@ class Board:
         from_square = move.from_square
         to_square = move.to_square
         piece_type = self._piece_type_at(from_square)
-        if piece_type is None:
-            raise ValueError(f"no piece at {square_name(from_square)}")
+        if piece_type is None or not (self.occupied_co[us] & BB_SQUARES[from_square]):
+            raise ValueError(
+                f"no {'white' if us == WHITE else 'black'} piece at {square_name(from_square)}"
+            )
+        if self.occupied_co[us] & BB_SQUARES[to_square]:
+            raise ValueError(f"cannot capture own piece at {square_name(to_square)}")
         captured_type = self._piece_type_at(to_square)
         captured_square = to_square
         if (
@@ -708,6 +732,8 @@ class Board:
     def is_capture(self, move: Move) -> bool:
         if not isinstance(move, Move):
             return False
+        if not (self.occupied_co[self.turn] & BB_SQUARES[move.from_square]):
+            return False
         if self.occupied_co[not self.turn] & BB_SQUARES[move.to_square]:
             return True
         return (
@@ -726,9 +752,12 @@ class Board:
     def is_castling(self, move: Move) -> bool:
         if not isinstance(move, Move):
             return False
-        if not (self.kings[WHITE] | self.kings[BLACK]) & BB_SQUARES[move.from_square]:
+        if not (self.kings[self.turn] & BB_SQUARES[move.from_square]):
             return False
-        return abs(square_file(move.to_square) - square_file(move.from_square)) > 1
+        return (
+            square_rank(move.to_square) == square_rank(move.from_square)
+            and abs(square_file(move.to_square) - square_file(move.from_square)) > 1
+        )
 
     # -- repetition and termination ----------------------------------------
 
@@ -781,10 +810,10 @@ class Board:
         return self.is_repetition(5)
 
     def is_fifty_moves(self) -> bool:
-        return self.halfmove_clock >= 100 and not self.is_checkmate()
+        return self.halfmove_clock >= 100 and any(self.generate_legal_moves())
 
     def is_seventyfive_moves(self) -> bool:
-        return self.halfmove_clock >= 150 and not self.is_checkmate()
+        return self.halfmove_clock >= 150 and any(self.generate_legal_moves())
 
     def is_insufficient_material(self) -> bool:
         if (

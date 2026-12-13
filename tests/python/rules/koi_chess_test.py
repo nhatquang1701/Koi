@@ -117,10 +117,36 @@ class FenTests(unittest.TestCase):
         self.assertEqual(missing_rook.board_fen(), "4k3/8/8/8/8/8/8/4K3")
 
     def test_invalid_fen_is_rejected(self):
-        for fen in ("", "not a fen", "8/8/8/8/8/8/8 w - - 0 1"):
+        for fen in (
+            "",
+            "not a fen",
+            "8/8/8/8/8/8/8 w - - 0 1",
+            "4k3/8/8/8/8/8/8/4K3 w KK - 0 1",
+            "4k3/8/8/8/8/8/8/4K3 w - - +0 1",
+            "4k3/8/8/8/8/8/8/4K3 w - - 1_0 1",
+            "4k3/8/8/8/8/8/8/4K3 w - - 0 0",
+            "4k3/²6/8/8/8/8/8/4K3 w - - 0 1",
+        ):
             with self.subTest(fen=fen):
                 with self.assertRaises(ValueError):
                     chess.Board(fen)
+
+    def test_failed_set_fen_leaves_existing_board_unchanged(self):
+        board = chess.Board()
+        board.push(chess.Move.from_uci("e2e4"))
+        before_fen = board.fen()
+        before_ply = board.ply()
+        for bad_fen in (
+            "4k3/8/8/8/8/8/8/4K3 w Z - 0 1",
+            "4k3/8/8/8/8/8/8/4K3 w - z9 0 1",
+            "4k3/8/8/8/8/8/8/4K3 w - - -1 1",
+            "4k3/8/8/8/8/8/8/4K3 w - - 0 0",
+        ):
+            with self.subTest(bad_fen=bad_fen):
+                with self.assertRaises(ValueError):
+                    board.set_fen(bad_fen)
+                self.assertEqual(board.fen(), before_fen)
+                self.assertEqual(board.ply(), before_ply)
 
 
 class AttackTests(unittest.TestCase):
@@ -351,6 +377,15 @@ class OutcomeTests(unittest.TestCase):
         self.assertIsNotNone(outcome)
         self.assertEqual(outcome.termination, chess.Termination.SEVENTYFIVE_MOVES)
 
+    def test_fifty_and_seventyfive_move_predicates_are_false_on_stalemate(self):
+        stalemate_100 = chess.Board("7k/5Q2/6K1/8/8/8/8/8 b - - 100 60")
+        self.assertTrue(stalemate_100.is_stalemate())
+        self.assertFalse(stalemate_100.is_fifty_moves())
+        stalemate_150 = chess.Board("7k/5Q2/6K1/8/8/8/8/8 b - - 150 85")
+        self.assertTrue(stalemate_150.is_stalemate())
+        self.assertFalse(stalemate_150.is_fifty_moves())
+        self.assertFalse(stalemate_150.is_seventyfive_moves())
+
     def test_threefold_repetition_claim(self):
         board = chess.Board()
         for uci in ("g1f3", "g8f6", "f3g1", "f6g8", "g1f3", "g8f6", "f3g1", "f6g8"):
@@ -437,8 +472,24 @@ class CoreTypeTests(unittest.TestCase):
         castle_check = chess.Board("5k2/8/8/8/8/8/8/4K2R w K - 0 1")
         self.assertTrue(castle_check.is_castling(chess.Move.from_uci("e1g1")))
         self.assertFalse(castle_check.is_castling(chess.Move.from_uci("e1f1")))
+        self.assertFalse(castle_check.is_castling(chess.Move.from_uci("e1g3")))
+        self.assertFalse(chess.Board(CASTLING_FEN).is_castling(chess.Move.from_uci("e8g8")))
         self.assertTrue(castle_check.gives_check(chess.Move.from_uci("e1g1")))
         self.assertFalse(castle_check.gives_check(chess.Move.from_uci("e1d1")))
+
+        # Pushing an opponent piece or capturing a friendly piece fails without corrupting state.
+        start = chess.Board()
+        start_fen = start.fen()
+        with self.assertRaises(ValueError):
+            start.push(chess.Move.from_uci("e7e5"))
+        with self.assertRaises(ValueError):
+            start.push(chess.Move.from_uci("a1a2"))
+        with self.assertRaises(ValueError):
+            start.push(chess.Move.null())
+        self.assertEqual(start.fen(), start_fen)
+        self.assertFalse(
+            chess.Board("4k3/8/8/8/8/8/8/r3K3 w - - 0 1").is_capture(chess.Move.null())
+        )
 
         disc_check = chess.Board("4k3/8/8/8/4B3/8/4R3/4K3 w - - 0 1")
         self.assertTrue(disc_check.gives_check(chess.Move.from_uci("e4b1")))
