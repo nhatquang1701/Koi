@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "koi/detail/search_budget.hpp"
+#include "koi/detail/search_stats_support.hpp"
 #include "koi/detail/search_table_access.hpp"
 #include "koi/detail/search_worker_pools.hpp"
 #include "koi/game_state.hpp"
@@ -165,8 +166,8 @@ void test_root_worker_pool_single_pv_aspiration_handles_selective_bounds() {
         const auto [lines, stats, failed_low, failed_high] = run_window(-50, 50);
         require(!failed_low && !failed_high,
                 "selective in-window RootWorkerPool iteration must not trigger spurious aspiration retries");
-        const bool has_completed = std::any_of(
-            lines.begin(), lines.end(), [](const koi::detail::RootLine& line) {
+        const bool has_completed = std::ranges::any_of(
+            lines, [](const koi::detail::RootLine& line) {
                 return line.completed && line.score > -50 && line.score < 50;
             });
         require(has_completed, "in-window RootWorkerPool run must retain a completed root line");
@@ -348,6 +349,232 @@ void test_root_worker_pool_progress_tick_leader_pv_and_exception_containment() {
     }
 }
 
+void test_search_transposition_key_boundaries() {
+    constexpr std::uint64_t base_key = 0x123456789abcdef0ULL;
+    // Halfmove clocks below 80 normalize to the raw position key.
+    require(koi::detail::search_transposition_key(base_key, 0, false) == base_key,
+            "halfmove 0 must preserve raw position key");
+    require(koi::detail::search_transposition_key(base_key, 79, false) == base_key,
+            "halfmove 79 must normalize to raw position key");
+
+    // Halfmove clocks >= 80 must separate buckets for 50/75-move accuracy.
+    const std::uint64_t key80 = koi::detail::search_transposition_key(base_key, 80, false);
+    const std::uint64_t key81 = koi::detail::search_transposition_key(base_key, 81, false);
+    const std::uint64_t key100 = koi::detail::search_transposition_key(base_key, 100, false);
+    require(key80 != base_key && key80 != key81 && key81 != key100 && key80 != key100,
+            "halfmove clocks >= 80 must produce distinct search TT keys");
+
+    // Null-move suppressed repetition domain must be distinct for all clocks.
+    require(koi::detail::search_transposition_key(base_key, 0, true) != base_key,
+            "null-branch suppression must domain-separate the search TT key");
+    require(koi::detail::search_transposition_key(base_key, 80, true) != key80,
+            "null-branch suppression must domain-separate high-halfmove keys too");
+
+    const koi::GameState start = koi::GameState::startpos();
+    require(koi::detail::search_transposition_key(start) == start.position_key(),
+            "startpos GameState overload must match raw position key");
+}
+
+void test_table_access_exclusive_pinned_and_resize_refresh() {
+    koi::TranspositionTable table(1);
+    koi::detail::SearchTableAccess access(table);
+    const koi::Move move = require_move("d2d4");
+    constexpr std::uint64_t key = 0xdeadbeefcafebabeULL;
+
+    require(!access.is_session_pinned(), "fresh table access must start unpinned");
+
+    // Nested ScopedSessionPin must stay pinned until the outermost guard exits.
+    {
+        koi::detail::SearchTableAccess::ScopedSessionPin outer(access);
+        require(access.is_session_pinned(), "outer ScopedSessionPin must pin the session");
+        {
+            koi::detail::SearchTableAccess::ScopedSessionPin inner(access);
+            require(access.is_session_pinned(), "inner ScopedSessionPin must preserve pin");
+        }
+        require(access.is_session_pinned(),
+                "inner ScopedSessionPin exit must not drop outer session pin");
+
+        access.prefetch(key);
+        access.store(key, 5, 42, koi::TranspositionBound::exact, move);
+        const auto hit = access.probe(key);
+        require(hit.has_value() && hit->score == 42 && hit->best_move == move,
+                "pinned SearchTableAccess must store and probe cleanly");
+
+        // Concurrent non-blocking resize while disabled must still refresh pin cleanly.
+        access.set_enabled(false);
+        const auto resized = table.try_set_size_mb(2);
+        require(resized.status == koi::HashResizeStatus::applied && table.size_mb() == 2U,
+                "non-blocking TT resize must apply while another view holds a shared pin");
+        access.refresh_pin_if_resized();
+        access.set_enabled(true);
+        require(!access.probe(key).has_value(),
+                "refreshed pin must observe the new resized table storage");
+        access.store(key, 6, 77, koi::TranspositionBound::lower, move);
+        const auto post_resize = access.probe(key);
+        require(post_resize.has_value() && post_resize->score == 77,
+                "stores after refresh_pin_if_resized must target the new storage");
+    }
+    require(!access.is_session_pinned(), "exiting outermost ScopedSessionPin must unpin");
+
+    // Exclusive mode pins eagerly, skips locks, and is idempotent.
+    access.set_exclusive(true);
+    access.set_exclusive(true);
+    require(access.is_session_pinned(), "exclusive mode must report session pinned");
+    access.prefetch(key + 1ULL);
+    access.store(key + 1ULL, 7, -15, koi::TranspositionBound::upper, move);
+    const auto exclusive_hit = access.probe(key + 1ULL);
+    require(exclusive_hit.has_value() && exclusive_hit->score == -15 &&
+                exclusive_hit->bound == koi::TranspositionBound::upper,
+            "exclusive SearchTableAccess must round-trip TT entries");
+    access.set_exclusive(false);
+    require(!access.is_session_pinned(), "disabling exclusive mode must release session pin");
+}
+
+void test_accumulate_stats_sums_all_counters_and_takes_max_seldepth() {
+    koi::SearchStats total{};
+    koi::SearchStats partial{};
+    total.nodes = 100;
+    partial.nodes = 25;
+    total.qnodes = 40;
+    partial.qnodes = 15;
+    total.qsearch_cache_hits = 1;
+    partial.qsearch_cache_hits = 2;
+    total.qsearch_tt_cutoffs = 3;
+    partial.qsearch_tt_cutoffs = 4;
+    total.qsearch_move_generations = 5;
+    partial.qsearch_move_generations = 6;
+    total.qsearch_stand_pat_cutoffs = 7;
+    partial.qsearch_stand_pat_cutoffs = 8;
+    total.has_legal_move_calls = 9;
+    partial.has_legal_move_calls = 10;
+    total.position_feature_extractions = 11;
+    partial.position_feature_extractions = 12;
+    total.lmr_parent_feature_reuses = 13;
+    partial.lmr_parent_feature_reuses = 14;
+    total.evaluation_cache_hits = 15;
+    partial.evaluation_cache_hits = 16;
+    total.evaluation_cache_misses = 17;
+    partial.evaluation_cache_misses = 18;
+    total.evaluation_feature_cache_misses = 19;
+    partial.evaluation_feature_cache_misses = 20;
+    total.correction_history_updates = 21;
+    partial.correction_history_updates = 22;
+    total.tt_hits = 23;
+    partial.tt_hits = 24;
+    total.pvs_searches = 25;
+    partial.pvs_searches = 26;
+    total.pvs_researches = 27;
+    partial.pvs_researches = 28;
+    total.root_pvs_searches = 29;
+    partial.root_pvs_searches = 30;
+    total.root_pvs_researches = 31;
+    partial.root_pvs_researches = 32;
+    total.root_selective_candidates = 33;
+    partial.root_selective_candidates = 34;
+    total.root_selective_researches = 35;
+    partial.root_selective_researches = 36;
+    total.short_fallback_invocations = 37;
+    partial.short_fallback_invocations = 38;
+    total.short_fallback_candidates = 39;
+    partial.short_fallback_candidates = 40;
+    total.short_fallback_overdue_candidates = 41;
+    partial.short_fallback_overdue_candidates = 42;
+    total.quiet_forcing_extensions = 43;
+    partial.quiet_forcing_extensions = 44;
+    total.aspiration_researches = 45;
+    partial.aspiration_researches = 46;
+    total.check_extensions = 47;
+    partial.check_extensions = 48;
+    total.king_safety_extensions = 49;
+    partial.king_safety_extensions = 50;
+    total.qchecks = 51;
+    partial.qchecks = 52;
+    total.see_prunes = 53;
+    partial.see_prunes = 54;
+    total.delta_prunes = 55;
+    partial.delta_prunes = 56;
+    total.null_cutoffs = 57;
+    partial.null_cutoffs = 58;
+    total.null_verifications = 59;
+    partial.null_verifications = 60;
+    total.null_repetition_skips = 61;
+    partial.null_repetition_skips = 62;
+    total.lmr_reductions = 63;
+    partial.lmr_reductions = 64;
+    total.lmr_verifications = 65;
+    partial.lmr_verifications = 66;
+    total.lmr_king_zone_exclusions = 67;
+    partial.lmr_king_zone_exclusions = 68;
+    total.lmr_high_history_exclusions = 69;
+    partial.lmr_high_history_exclusions = 70;
+    total.quiet_futility_prunes = 71;
+    partial.quiet_futility_prunes = 72;
+    total.reverse_futility_prunes = 73;
+    partial.reverse_futility_prunes = 74;
+    total.razoring_prunes = 75;
+    partial.razoring_prunes = 76;
+    total.internal_iterative_deepening = 77;
+    partial.internal_iterative_deepening = 78;
+    total.probcut_searches = 79;
+    partial.probcut_searches = 80;
+    total.probcut_cutoffs = 81;
+    partial.probcut_cutoffs = 82;
+    total.singular_searches = 83;
+    partial.singular_searches = 84;
+    total.singular_extensions = 85;
+    partial.singular_extensions = 86;
+    total.multi_cut_prunes = 87;
+    partial.multi_cut_prunes = 88;
+    total.capture_history_updates = 89;
+    partial.capture_history_updates = 90;
+    total.quiet_history_updates = 91;
+    partial.quiet_history_updates = 92;
+    total.continuation_history_updates = 93;
+    partial.continuation_history_updates = 94;
+    total.tbhits = 95;
+    partial.tbhits = 96;
+    total.seldepth = 12;
+    partial.seldepth = 19;
+
+    koi::detail::accumulate_stats(total, partial);
+
+    require(total.nodes == 125 && total.qnodes == 55 &&
+                total.qsearch_cache_hits == 3 && total.qsearch_tt_cutoffs == 7 &&
+                total.qsearch_move_generations == 11 && total.qsearch_stand_pat_cutoffs == 15 &&
+                total.has_legal_move_calls == 19 && total.position_feature_extractions == 23 &&
+                total.lmr_parent_feature_reuses == 27 && total.evaluation_cache_hits == 31 &&
+                total.evaluation_cache_misses == 35 &&
+                total.evaluation_feature_cache_misses == 39 &&
+                total.correction_history_updates == 43 && total.tt_hits == 47 &&
+                total.pvs_searches == 51 && total.pvs_researches == 55 &&
+                total.root_pvs_searches == 59 && total.root_pvs_researches == 63 &&
+                total.root_selective_candidates == 67 && total.root_selective_researches == 71 &&
+                total.short_fallback_invocations == 75 && total.short_fallback_candidates == 79 &&
+                total.short_fallback_overdue_candidates == 83 &&
+                total.quiet_forcing_extensions == 87 && total.aspiration_researches == 91 &&
+                total.check_extensions == 95 && total.king_safety_extensions == 99 &&
+                total.qchecks == 103 && total.see_prunes == 107 && total.delta_prunes == 111 &&
+                total.null_cutoffs == 115 && total.null_verifications == 119 &&
+                total.null_repetition_skips == 123 && total.lmr_reductions == 127 &&
+                total.lmr_verifications == 131 && total.lmr_king_zone_exclusions == 135 &&
+                total.lmr_high_history_exclusions == 139 && total.quiet_futility_prunes == 143 &&
+                total.reverse_futility_prunes == 147 && total.razoring_prunes == 151 &&
+                total.internal_iterative_deepening == 155 && total.probcut_searches == 159 &&
+                total.probcut_cutoffs == 163 && total.singular_searches == 167 &&
+                total.singular_extensions == 171 && total.multi_cut_prunes == 175 &&
+                total.capture_history_updates == 179 && total.quiet_history_updates == 183 &&
+                total.continuation_history_updates == 187 && total.tbhits == 191,
+            "accumulate_stats must sum every SearchStats counter");
+    require(total.seldepth == 19,
+            "accumulate_stats must update seldepth to the larger value");
+
+    koi::SearchStats shallower{};
+    shallower.seldepth = 7;
+    koi::detail::accumulate_stats(total, shallower);
+    require(total.seldepth == 19,
+            "accumulate_stats must preserve a deeper existing seldepth");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -355,6 +582,11 @@ int main(int argc, char** argv) {
         {"enabled table access", test_enabled_table_access_delegates_probe_and_store},
         {"disabled table access", test_disabled_table_access_is_a_noop_and_does_not_hide_existing_storage},
         {"table access generation", test_table_access_owns_the_generation_advance},
+        {"search transposition key boundaries", test_search_transposition_key_boundaries},
+        {"table access exclusive, pinned, and resize refresh",
+         test_table_access_exclusive_pinned_and_resize_refresh},
+        {"accumulate_stats merges all counters and max seldepth",
+         test_accumulate_stats_sums_all_counters_and_takes_max_seldepth},
         {"local node budget", test_local_budget_rejects_the_first_node_at_the_limit},
         {"shared node budget", test_shared_budget_reservation_is_capped_by_the_global_limit},
         {"RootWorkerPool selective single-PV aspiration",

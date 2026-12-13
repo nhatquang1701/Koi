@@ -154,8 +154,8 @@ void SearchSession::request_stop_after(std::chrono::milliseconds delay) {
             if (token.stop_requested() || stop_requested_.load(std::memory_order_acquire)) {
                 return;
             }
-            const auto slice = remaining < kMaxSlice ? remaining : kMaxSlice;
-            std::unique_lock<std::mutex> lock(wait_mutex);
+            const auto slice = std::min(remaining, kMaxSlice);
+            std::unique_lock lock(wait_mutex);
             const bool already_stopped = wait_cv.wait_for(lock, token, slice, [this] {
                 return stop_requested_.load(std::memory_order_acquire);
             });

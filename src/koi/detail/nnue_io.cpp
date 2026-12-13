@@ -439,8 +439,8 @@ struct ParsedContainerHeader {
         return std::unexpected(make_error(NnueErrorCode::malformed_manifest,
                                           "NNUE checksum metadata is truncated"));
     }
-    std::copy_n(container.begin() + static_cast<std::ptrdiff_t>(offset),
-                manifest.network_sha256.size(), manifest.network_sha256.begin());
+    std::ranges::copy(container.subspan(offset, manifest.network_sha256.size()),
+                      manifest.network_sha256.begin());
     offset += manifest.network_sha256.size();
     if (container.size() - offset < static_cast<std::size_t>(quantization_size) + feature_set_size) {
         return std::unexpected(invalid_file_size_error());

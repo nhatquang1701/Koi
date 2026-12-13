@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -17,8 +18,8 @@ std::vector<std::string> sorted_native_move_strings(const Position& position) {
     std::vector<std::string> moves;
     moves.reserve(move_count);
     std::array<char, 5> uci_buffer{};
-    for (std::size_t index = 0; index < move_count; ++index) {
-        moves.emplace_back(raw_moves[index].format_uci(uci_buffer));
+    for (const Move move : std::span{raw_moves}.first(move_count)) {
+        moves.emplace_back(move.format_uci(uci_buffer));
     }
     std::ranges::sort(moves);
     return moves;
