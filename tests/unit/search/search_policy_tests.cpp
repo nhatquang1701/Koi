@@ -467,6 +467,69 @@ void test_lmr_constexpr_ln_and_dynamic_modifier_matrix() {
             "quiescence_capture 1 cp below delta boundary (< alpha) must delta-prune");
 }
 
+void test_aspiration_retry_cap_delta_cap_and_full_window_noop() {
+    using koi::detail::AspirationState;
+    using koi::detail::SearchPolicy;
+
+    // next_aspiration_mean_squared_score seeds then exponentially averages.
+    const std::int64_t ms1 = SearchPolicy::next_aspiration_mean_squared_score(false, 999'999, 100);
+    require(ms1 == 10'000, "first aspiration mean-squared score must be score^2");
+    const std::int64_t ms2 = SearchPolicy::next_aspiration_mean_squared_score(true, ms1, -200);
+    require(ms2 == 25'000, "subsequent aspiration mean-squared score must average (prev + s^2)/2");
+
+    // begin_aspiration rejects shallow depth, missing score, and mate-band scores.
+    require(!SearchPolicy::begin_aspiration(koi::detail::kAspirationMinimumDepth - 1, true, 50, 0).active,
+            "aspiration must stay inactive below minimum depth");
+    require(!SearchPolicy::begin_aspiration(koi::detail::kAspirationMinimumDepth, false, 50, 0).active,
+            "aspiration must stay inactive without a previous score");
+    require(!SearchPolicy::begin_aspiration(koi::detail::kAspirationMinimumDepth, true,
+                                            koi::detail::kMateThreshold - 1'000, 0).active,
+            "aspiration must stay inactive at positive mate threshold boundary");
+    require(!SearchPolicy::begin_aspiration(koi::detail::kAspirationMinimumDepth, true,
+                                            -(koi::detail::kMateThreshold - 1'000), 0).active,
+            "aspiration must stay inactive at negative mate threshold boundary");
+
+    // Variance bonus clamps at kAspirationMaximumDynamicExtra and honors extra_delta.
+    const AspirationState wide_var = SearchPolicy::begin_aspiration(
+        koi::detail::kAspirationMinimumDepth, true, 40, 1'000'000'000'000LL, 15);
+    require(wide_var.active &&
+                wide_var.delta == koi::detail::kAspirationBaseDelta +
+                    koi::detail::kAspirationMaximumDynamicExtra + 15,
+            "aspiration variance bonus must clamp and add extra_delta");
+
+    // step_aspiration no-ops cleanly on inactive, neutral, and full-window states.
+    AspirationState inactive{};
+    require(!SearchPolicy::step_aspiration(inactive, true, false, 0, true),
+            "step_aspiration must return false when inactive");
+    AspirationState state = SearchPolicy::begin_aspiration(
+        koi::detail::kAspirationMinimumDepth, true, 100, 0);
+    require(!SearchPolicy::step_aspiration(state, false, false, 100, true),
+            "step_aspiration must return false when neither bound failed");
+
+    // Fail-high increments failed_high_count; fail-low shrinks beta to midpoint and resets it.
+    require(SearchPolicy::step_aspiration(state, false, true, state.beta + 10, true) &&
+                state.failed_high_count == 1,
+            "fail-high must increment failed_high_count");
+    const int expected_mid = (state.alpha + state.beta) / 2;
+    require(SearchPolicy::step_aspiration(state, true, false, state.alpha - 10, true) &&
+                state.beta == expected_mid && state.failed_high_count == 0,
+            "fail-low must contract beta to midpoint and clear failed_high_count");
+
+    // Exceeding kAspirationMaxRetries opens full window, and any further step returns false.
+    int guard = 0;
+    while (state.alpha > -koi::detail::kInfinity || state.beta < koi::detail::kInfinity) {
+        require(SearchPolicy::step_aspiration(state, false, true, state.beta + 5, true),
+                "aspiration must keep widening until full window");
+        require(++guard <= koi::detail::kAspirationMaxRetries + 4,
+                "aspiration widening must reach full window within retry bound");
+    }
+    require(state.alpha == -koi::detail::kInfinity && state.beta == koi::detail::kInfinity &&
+                state.failed_high_count == 0,
+            "full-window fallback must set [-kInfinity, kInfinity] and reset failed_high_count");
+    require(!SearchPolicy::step_aspiration(state, true, false, 0, true),
+            "step_aspiration must return false once already at full window");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -486,6 +549,8 @@ int main(int argc, char** argv) {
         {"dynamic aspiration policy", test_dynamic_aspiration_policy_scales_and_widens_cleanly},
         {"LMR constexpr ln, modifier matrix, RF/qsearch boundaries",
          test_lmr_constexpr_ln_and_dynamic_modifier_matrix},
+        {"aspiration retry cap, delta cap, and full-window noop",
+         test_aspiration_retry_cap_delta_cap_and_full_window_noop},
     };
 
     return koi::test::run_tests(tests, argc, argv);

@@ -518,6 +518,55 @@ void test_halfka_hm_v2_and_hm32_v1_buckets_finny_slots_and_symmetry() {
     }
 }
 
+void test_v4_bucket_coverage_and_stm_default_sparse_overloads() {
+    // 1. halfka-king-bucket-v1 covers all 12 buckets with horizontal (file<4 mirrored
+    //    into file+4) and vertical (sq^56 across colors) symmetry.
+    std::array<bool, koi::kNnueKingBucketCount> seen_buckets{};
+    for (std::uint8_t sq_idx = 0; sq_idx < 64U; ++sq_idx) {
+        const koi::Square sq = koi::Square::from_index(sq_idx);
+        const koi::Square v_mirror = koi::Square::from_index(sq_idx ^ 56U);
+        const std::size_t b_white =
+            EvaluationFeatureExtractor::halfka_king_bucket_for_square(sq, Color::white);
+        const std::size_t b_black =
+            EvaluationFeatureExtractor::halfka_king_bucket_for_square(v_mirror, Color::black);
+        require(b_white < koi::kNnueKingBucketCount && b_white == b_black,
+                "v4 king bucket must stay in [0, 12) and match across vertical mirror");
+        seen_buckets[b_white] = true;
+    }
+    for (const bool seen : seen_buckets) {
+        require(seen, "every one of the 12 v4 king buckets must be reachable");
+    }
+    require(EvaluationFeatureExtractor::halfka_king_bucket_for_square(
+                koi::Square{}, Color::white) == 0U,
+            "invalid king square must map safely to bucket 0");
+
+    // 2. Default side-to-move sparse overloads match explicit perspective overloads
+    //    and emit strictly increasing index sequences for both White and Black to move.
+    for (const char* fen : {
+             "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+             "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 4 4",
+             "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 b - - 0 1",
+         }) {
+        const EvaluationFeatures f = features_from(fen);
+        const Color stm = f.position.side_to_move;
+        const auto s4_def = sparse_indices(EvaluationFeatureExtractor::encode_sparse_v4(f));
+        const auto s4_exp = sparse_indices(EvaluationFeatureExtractor::encode_sparse_v4(f, stm));
+        const auto s5_def = sparse_indices(EvaluationFeatureExtractor::encode_sparse_v5(f));
+        const auto s5_exp = sparse_indices(EvaluationFeatureExtractor::encode_sparse_v5(f, stm));
+        const auto s9_def = sparse_indices(EvaluationFeatureExtractor::encode_sparse_v9(f));
+        const auto s9_exp = sparse_indices(EvaluationFeatureExtractor::encode_sparse_v9(f, stm));
+        const auto s14_def = sparse_indices(EvaluationFeatureExtractor::encode_sparse_v14(f));
+        const auto s14_exp = sparse_indices(EvaluationFeatureExtractor::encode_sparse_v14(f, stm));
+        require(s4_def == s4_exp && s5_def == s5_exp && s9_def == s9_exp && s14_def == s14_exp,
+                "default STM sparse encoders must match explicit perspective overloads");
+        for (const auto* vec : {&s4_def, &s5_def, &s9_def, &s14_def}) {
+            require(!vec->empty() &&
+                        std::ranges::adjacent_find(*vec, std::greater_equal<>{}) == vec->end(),
+                    "every sparse feature list must be strictly increasing with no duplicates");
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -539,6 +588,8 @@ int main(int argc, char** argv) {
         {"evaluation features v5 merge", test_v5_sparse_merges_halfka_and_threats},
         {"evaluation features halfka-hm-v2 and halfka-hm32-v1",
          test_halfka_hm_v2_and_hm32_v1_buckets_finny_slots_and_symmetry},
+        {"evaluation features v4 bucket coverage and STM overloads",
+         test_v4_bucket_coverage_and_stm_default_sparse_overloads},
     };
     return koi::test::run_tests(tests, argc, argv);
 }
