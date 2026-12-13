@@ -16,6 +16,7 @@ import unittest_progress  # noqa: E402,F401
 sys.path.insert(0, str(ROOT / "tools" / "stability"))
 from validate_release_candidate_games import (  # noqa: E402
     GIT_SHA_HEX,
+    NNUE_EVALUATOR_MODES,
     _opening_fens,
     _opening_match,
     chess,
@@ -639,6 +640,71 @@ class ReleaseCandidateGamesTest(unittest.TestCase):
         self.assertIsNotNone(GIT_SHA_HEX.fullmatch("0123456789abcdef" * 4))
         self.assertIsNone(GIT_SHA_HEX.fullmatch("a" * 39))
         self.assertIsNone(GIT_SHA_HEX.fullmatch("a" * 63))
+
+    def test_cli_accepts_all_supported_nnue_versions_and_classical_hash_rules(self):
+        expected_hash = "9" * 64
+        for mode in sorted(NNUE_EVALUATOR_MODES):
+            with self.subTest(mode=mode):
+                self.write_evaluator_attestation(mode=mode, sha256=expected_hash)
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    rc = main([
+                        "--pgn", str(self.pgn), "--report", str(self.report),
+                        "--openings", str(self.openings), "--expected-games", "1",
+                        "--expected-color", "white", "--expected-time-control", "1+0",
+                        "--expected-threads", "1", "--expected-max-moves", "1",
+                        "--expected-opening-count", "0", "--expected-evaluator-mode", mode,
+                        "--expected-evalfile-sha256", expected_hash,
+                    ])
+                self.assertEqual(rc, 0)
+                self.assertIn(f"evaluator={mode}", output.getvalue())
+
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
+                    main([
+                        "--pgn", str(self.pgn), "--report", str(self.report),
+                        "--openings", str(self.openings), "--expected-games", "1",
+                        "--expected-color", "white", "--expected-time-control", "1+0",
+                        "--expected-threads", "1", "--expected-max-moves", "1",
+                        "--expected-opening-count", "0", "--expected-evaluator-mode", mode,
+                    ])
+                self.assertEqual(ctx.exception.code, 2)
+
+        # Classical mode accepts reports with no EvalFile SHA-256 and rejects explicit hashes.
+        self.write_uci_match()
+        data = json.loads(self.report.read_text(encoding="utf-8"))
+        data["configuration"]["koi_evaluator_mode"] = "classical"
+        self.report.write_text(json.dumps(data), encoding="utf-8")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            rc = main([
+                "--pgn", str(self.pgn), "--report", str(self.report),
+                "--openings", str(self.openings), "--expected-games", "1",
+                "--expected-color", "white", "--expected-time-control", "1+0",
+                "--expected-threads", "1", "--expected-max-moves", "1",
+                "--expected-opening-count", "0", "--expected-evaluator-mode", "classical",
+            ])
+        self.assertEqual(rc, 0)
+        self.assertIn("evaluator=classical", output.getvalue())
+
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
+            main([
+                "--pgn", str(self.pgn), "--report", str(self.report),
+                "--openings", str(self.openings), "--expected-games", "1",
+                "--expected-color", "white", "--expected-time-control", "1+0",
+                "--expected-threads", "1", "--expected-max-moves", "1",
+                "--expected-opening-count", "0", "--expected-evaluator-mode", "classical",
+                "--expected-evalfile-sha256", expected_hash,
+            ])
+        self.assertEqual(ctx.exception.code, 2)
+
+        data["configuration"]["koi_evalfile_sha256"] = expected_hash
+        self.report.write_text(json.dumps(data), encoding="utf-8")
+        errors = self.validate(
+            expected_max_moves=1,
+            expected_opening_count=0,
+            expected_evaluator_mode="classical",
+        )
+        self.assertTrue(any("must not claim an evalfile sha-256" in err.lower() for err in errors), errors)
 
 
 if __name__ == "__main__":

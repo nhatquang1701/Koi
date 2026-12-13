@@ -425,6 +425,54 @@ class CoreTypeTests(unittest.TestCase):
         self.assertEqual(board.fen(), STARTING_FEN)
         self.assertNotEqual(copy.fen(), board.fen())
 
+    def test_move_predicates_copy_stack_and_rank_or_square_san_disambiguation(self):
+        # Capture predicate covers regular captures, en passant, and quiet pushes.
+        ep_board = chess.Board("8/8/8/3pP3/8/8/8/4K2k w - d6 0 2")
+        self.assertTrue(ep_board.is_capture(chess.Move.from_uci("e5d6")))
+        self.assertFalse(ep_board.is_capture(chess.Move.from_uci("e5e6")))
+        self.assertTrue(ep_board.is_attacked_by(chess.WHITE, chess.parse_square("d6")))
+        self.assertFalse(ep_board.is_attacked_by(chess.WHITE, chess.parse_square("a8")))
+
+        # Castling predicate and check-giving via castling / discovered check / promotion.
+        castle_check = chess.Board("5k2/8/8/8/8/8/8/4K2R w K - 0 1")
+        self.assertTrue(castle_check.is_castling(chess.Move.from_uci("e1g1")))
+        self.assertFalse(castle_check.is_castling(chess.Move.from_uci("e1f1")))
+        self.assertTrue(castle_check.gives_check(chess.Move.from_uci("e1g1")))
+        self.assertFalse(castle_check.gives_check(chess.Move.from_uci("e1d1")))
+
+        disc_check = chess.Board("4k3/8/8/8/4B3/8/4R3/4K3 w - - 0 1")
+        self.assertTrue(disc_check.gives_check(chess.Move.from_uci("e4b1")))
+
+        # Rank-only disambiguation and full file+rank disambiguation (three queens).
+        rank_ambig = chess.Board("4k3/8/8/8/8/1N6/8/1N2K3 w - - 0 1")
+        self.assertEqual(rank_ambig.san(chess.Move.from_uci("b1d2")), "N1d2")
+        self.assertEqual(rank_ambig.san(chess.Move.from_uci("b3d2")), "N3d2")
+        self.assertEqual(rank_ambig.parse_san("N1d2"), chess.Move.from_uci("b1d2"))
+        self.assertEqual(rank_ambig.parse_san("N3d2"), chess.Move.from_uci("b3d2"))
+
+        full_ambig = chess.Board("7k/8/8/Q7/8/8/8/Q3Q2K w - - 0 1")
+        self.assertEqual(full_ambig.san(chess.Move.from_uci("a1e5")), "Qa1e5+")
+        self.assertEqual(full_ambig.parse_san("Qa1e5+"), chess.Move.from_uci("a1e5"))
+
+        # copy(stack=False) drops repetition history while copy(stack=True) preserves it.
+        rep = chess.Board()
+        for uci in ("g1f3", "g8f6", "f3g1", "f6g8"):
+            rep.push(chess.Move.from_uci(uci))
+        self.assertTrue(rep.is_repetition(2))
+        with_stack = rep.copy(stack=True)
+        without_stack = rep.copy(stack=False)
+        self.assertTrue(with_stack.is_repetition(2))
+        self.assertFalse(without_stack.is_repetition(2))
+        self.assertEqual(without_stack.ply(), 0)
+
+        # Outcome value equality and hashing.
+        mate_a = chess.Outcome(chess.Termination.CHECKMATE, chess.WHITE)
+        mate_b = chess.Outcome(chess.Termination.CHECKMATE, chess.WHITE)
+        stale = chess.Outcome(chess.Termination.STALEMATE, None)
+        self.assertEqual(mate_a, mate_b)
+        self.assertEqual(hash(mate_a), hash(mate_b))
+        self.assertNotEqual(mate_a, stale)
+
 
 class RandomPlayoutTests(unittest.TestCase):
     def test_legal_playouts_stay_consistent(self):
