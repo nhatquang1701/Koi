@@ -124,6 +124,39 @@ class PreparePagesTest(unittest.TestCase):
         # Image links (![...](...)) are deliberately untouched by the negative lookbehind.
         self.assertIn("![Logo](assets/logo.svg)", rewritten)
 
+    def test_github_url_encodes_blob_tree_and_special_characters(self) -> None:
+        self.assertEqual(
+            self.mod.github_url(PurePosixPath("tools/build/my script.ps1"), False, "#L10"),
+            f"{self.mod.REPOSITORY_URL}/blob/{self.mod.BRANCH}/tools/build/my%20script.ps1#L10",
+        )
+        self.assertEqual(
+            self.mod.github_url(PurePosixPath("tools/measurement"), True, ""),
+            f"{self.mod.REPOSITORY_URL}/tree/{self.mod.BRANCH}/tools/measurement",
+        )
+
+    def test_rewrite_links_preserves_unmapped_same_location_relative_links_and_directory_targets(self) -> None:
+        source_to_output = {
+            PurePosixPath("docs/CLI.md"): PurePosixPath("docs/CLI.md"),
+            PurePosixPath("docs/USER_GUIDE.md"): PurePosixPath("docs/USER_GUIDE.md"),
+        }
+        repo_paths = {
+            *source_to_output.keys(),
+            PurePosixPath("tools"),
+        }
+        sample = "[Guide](USER_GUIDE.md#install)\n[Tools](../tools)\n"
+        rewritten = self.mod.rewrite_links(
+            sample,
+            PurePosixPath("docs/CLI.md"),
+            PurePosixPath("docs/CLI.md"),
+            source_to_output,
+            repo_paths,
+        )
+        self.assertIn("[Guide](USER_GUIDE.md#install)", rewritten)
+        self.assertIn(
+            f"[Tools]({self.mod.REPOSITORY_URL}/tree/{self.mod.BRANCH}/tools)",
+            rewritten,
+        )
+
     def test_refuses_unsafe_output_directories(self) -> None:
         for unsafe in (ROOT, ROOT.parent):
             with self.assertRaisesRegex(RuntimeError, "Refusing to clear unsafe output directory"):
@@ -140,6 +173,15 @@ class PreparePagesTest(unittest.TestCase):
             self.assertTrue((out / "docs" / "CLI.md").is_file())
             self.assertTrue((out / "docs" / "CODEBASE_WALKTHROUGH.md").is_file())
             self.assertTrue((out / "docs" / "VERSIONING.md").is_file())
+            # Static assets under docs/assets/ must be copied under assets/.
+            for asset in self.mod.tracked_asset_paths():
+                staged_asset = out.joinpath(*asset.relative_to("docs").parts)
+                self.assertTrue(staged_asset.is_file(), f"Missing staged asset {staged_asset}")
+            # Re-staging over an existing directory removes stale files cleanly.
+            stale = out / "stale-file.md"
+            stale.write_text("stale", encoding="utf-8")
+            self.assertEqual(self.mod.main(["--output", str(out)]), 0)
+            self.assertFalse(stale.exists())
             # Excluded trees must never leak into the staged site.
             self.assertFalse((out / "AGENTS.md").exists())
             self.assertFalse((out / "third_party").exists())

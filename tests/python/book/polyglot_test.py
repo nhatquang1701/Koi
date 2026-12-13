@@ -134,15 +134,48 @@ class PolyglotTests(unittest.TestCase):
 
         startpos_key = polyglot.polyglot_key(chess.Board())
         prev_key = 0
-        startpos_moves = []
+        entries_by_key: dict[int, list[tuple[int, int]]] = {}
         for offset in range(0, len(data), 16):
             key, move, weight, _ = struct.unpack_from(">QHHI", data, offset)
             self.assertGreaterEqual(key, prev_key, "Polyglot book keys must be sorted ascending")
             prev_key = key
-            if key == startpos_key:
-                startpos_moves.append((move, weight))
+            entries_by_key.setdefault(key, []).append((move, weight))
+
+        startpos_moves = entries_by_key.get(startpos_key, [])
         self.assertGreater(len(startpos_moves), 0, "Bundled book must contain startpos entries")
         self.assertTrue(all(weight > 0 for _, weight in startpos_moves))
+
+        # Every entry at startpos and major 1-ply openings must match a legal move encoding.
+        for opening_line in ([], ["e2e4"], ["d2d4"], ["g1f3"], ["c2c4"]):
+            board = chess.Board()
+            for uci in opening_line:
+                board.push(chess.Move.from_uci(uci))
+            legal_encoded = {polyglot.encode_move(board, m) for m in board.legal_moves}
+            book_entries = entries_by_key.get(polyglot.polyglot_key(board), [])
+            self.assertGreater(len(book_entries), 0, f"Bundled book must cover {opening_line}")
+            for encoded_move, weight in book_entries:
+                self.assertIn(
+                    encoded_move,
+                    legal_encoded,
+                    f"Illegal Polyglot move {encoded_move:#x} in bundled book after {opening_line}",
+                )
+                self.assertGreater(weight, 0)
+
+    def test_write_book_masks_field_widths_and_handles_empty_input(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            empty_path = pathlib.Path(tmp) / "empty.bin"
+            self.assertEqual(polyglot.write_book(empty_path, []), b"")
+            self.assertEqual(empty_path.read_bytes(), b"")
+
+            masked_path = pathlib.Path(tmp) / "masked.bin"
+            payload = polyglot.write_book(
+                masked_path,
+                [(0x123456789ABCDEF0, 0x1FFFF, 0x10005, 0x100000007)],
+            )
+            self.assertEqual(
+                struct.unpack(">QHHI", payload),
+                (0x123456789ABCDEF0, 0xFFFF, 5, 7),
+            )
 
 
 if __name__ == "__main__":
