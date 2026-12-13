@@ -79,12 +79,12 @@ public:
     std::unique_ptr<koi::EvaluatorWorker> create_worker() const override {
         ++worker_creations;
         auto worker = std::make_unique<CountingWorker>(17);
-        last_worker = worker.get();
+        last_worker.store(worker.get(), std::memory_order_relaxed);
         return worker;
     }
 
     mutable std::atomic<int> worker_creations{0};
-    mutable CountingWorker* last_worker = nullptr;
+    mutable std::atomic<CountingWorker*> last_worker{nullptr};
 };
 
 class BaseOnlyEvaluator final : public koi::Evaluator {
@@ -126,7 +126,8 @@ void test_search_context_owns_evaluation_execution_boundary() {
 void test_evaluation_context_forwards_advisory_notifications() {
     WorkerEvaluator evaluator;
     koi::detail::EvaluationContext context(evaluator, nullptr);
-    require(evaluator.last_worker != nullptr,
+    CountingWorker* worker = evaluator.last_worker.load(std::memory_order_relaxed);
+    require(worker != nullptr,
             "notification forwarding requires a private worker");
 
     koi::GameState state = koi::GameState::startpos();
@@ -139,10 +140,10 @@ void test_evaluation_context_forwards_advisory_notifications() {
     context.notify_unmake_move(1);
     context.notify_make_null_move(state, 1, state.position_key());
     context.notify_unmake_null_move(2);
-    require(evaluator.last_worker->make_moves == 1 &&
-                evaluator.last_worker->unmake_moves == 1 &&
-                evaluator.last_worker->make_nulls == 1 &&
-                evaluator.last_worker->unmake_nulls == 1,
+    require(worker->make_moves == 1 &&
+                worker->unmake_moves == 1 &&
+                worker->make_nulls == 1 &&
+                worker->unmake_nulls == 1,
             "evaluation context must forward every advisory notification");
 
     BaseOnlyEvaluator base_only;
