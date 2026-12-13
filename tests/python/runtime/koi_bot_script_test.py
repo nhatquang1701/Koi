@@ -64,6 +64,7 @@ class KoiBotScriptTests(unittest.TestCase):
             ["bash", "-n", str(BOT_SCRIPT)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         self.assertEqual(syntax.returncode, 0, syntax.stderr)
@@ -72,6 +73,7 @@ class KoiBotScriptTests(unittest.TestCase):
             ["bash", str(BOT_SCRIPT), "--help"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         self.assertEqual(help_proc.returncode, 0, help_proc.stderr)
@@ -82,6 +84,7 @@ class KoiBotScriptTests(unittest.TestCase):
             ["bash", str(BOT_SCRIPT), "not-a-real-subcommand"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         self.assertNotEqual(bad_proc.returncode, 0)
@@ -118,6 +121,7 @@ class KoiBotScriptTests(unittest.TestCase):
                 env=env,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=False,
             )
             self.assertEqual(reconf.returncode, 0, reconf.stderr)
@@ -155,6 +159,7 @@ class KoiBotScriptTests(unittest.TestCase):
                 env=env,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=False,
             )
             self.assertEqual(reconf2.returncode, 0, reconf2.stderr)
@@ -168,6 +173,7 @@ class KoiBotScriptTests(unittest.TestCase):
                 env=env,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=False,
             )
             self.assertEqual(sprt_status.returncode, 0, sprt_status.stderr)

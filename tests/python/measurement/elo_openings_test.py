@@ -69,6 +69,7 @@ class EloOpeningCorpusTests(unittest.TestCase):
                     [str(replay), "startpos", "moves", *moves],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
                     check=False,
                     timeout=REPLAY_TIMEOUT_SECONDS,
                 )

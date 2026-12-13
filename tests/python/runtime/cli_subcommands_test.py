@@ -415,6 +415,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(roundtrip_bench.returncode, 0, roundtrip_bench.stderr)
@@ -875,11 +876,11 @@ class CliSubcommandsTest(unittest.TestCase):
     def test_koi_perft_cli_subcommands(self) -> None:
         perft_exe = _resolve_tool("KOI_PERFT_EXE", "koi-perft", self.engine)
 
-        help_perft = subprocess.run([str(perft_exe), "--help"], capture_output=True, text=True, timeout=15)
+        help_perft = subprocess.run([str(perft_exe), "--help"], capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertEqual(help_perft.returncode, 0, help_perft.stderr)
         self.assertIn("usage: koi-perft", help_perft.stdout)
 
-        perft_plain = subprocess.run([str(perft_exe), "3"], capture_output=True, text=True, timeout=15)
+        perft_plain = subprocess.run([str(perft_exe), "3"], capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertEqual(perft_plain.returncode, 0, perft_plain.stderr)
         self.assertEqual(perft_plain.stdout.strip(), "nodes 8902")
 
@@ -888,6 +889,7 @@ class CliSubcommandsTest(unittest.TestCase):
             [str(perft_exe), "--divide", "2", kiwipete],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=15,
         )
         self.assertEqual(perft_div.returncode, 0, perft_div.stderr)
@@ -897,20 +899,21 @@ class CliSubcommandsTest(unittest.TestCase):
             [str(perft_exe), "--divide", "2", *kiwipete.split()],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=15,
         )
         self.assertEqual(perft_unquoted.returncode, 0, perft_unquoted.stderr)
         self.assertIn("nodes 2039", perft_unquoted.stdout)
 
-        bad_fen = subprocess.run([str(perft_exe), "1", "bad fen"], capture_output=True, text=True, timeout=15)
+        bad_fen = subprocess.run([str(perft_exe), "1", "bad fen"], capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertNotEqual(bad_fen.returncode, 0)
         self.assertIn("invalid FEN", bad_fen.stderr)
 
-        perft_moves = subprocess.run([str(perft_exe), "1", "moves", "e2e4"], capture_output=True, text=True, timeout=15)
+        perft_moves = subprocess.run([str(perft_exe), "1", "moves", "e2e4"], capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertEqual(perft_moves.returncode, 0, perft_moves.stderr)
         self.assertEqual(perft_moves.stdout.strip(), "nodes 20")
 
-        perft_san = subprocess.run([str(perft_exe), "1", "moves", "e4"], capture_output=True, text=True, timeout=15)
+        perft_san = subprocess.run([str(perft_exe), "1", "moves", "e4"], capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertEqual(perft_san.returncode, 0, perft_san.stderr)
         self.assertEqual(perft_san.stdout.strip(), "nodes 20")
 
@@ -918,12 +921,13 @@ class CliSubcommandsTest(unittest.TestCase):
             [str(perft_exe), "1", "r3k2r/8/8/8/8/8/8/R3K2R w KQkq -"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=15,
         )
         self.assertEqual(perft_4field.returncode, 0, perft_4field.stderr)
         self.assertEqual(perft_4field.stdout.strip(), "nodes 26")
 
-        perft_suite = subprocess.run([str(perft_exe), "--suite"], capture_output=True, text=True, timeout=60)
+        perft_suite = subprocess.run([str(perft_exe), "--suite"], capture_output=True, text=True, encoding="utf-8", timeout=60)
         self.assertEqual(perft_suite.returncode, 0, perft_suite.stderr)
         self.assertEqual(perft_suite.stderr, "")
         self.assertIn("PASS startpos depth 4 nodes 197281", perft_suite.stdout)
@@ -935,6 +939,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 [str(perft_exe), *bad_suite_args],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertNotEqual(bad_suite.returncode, 0, bad_suite.stdout)
@@ -943,6 +948,7 @@ class CliSubcommandsTest(unittest.TestCase):
             [str(perft_exe), "suite"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=60,
         )
         self.assertEqual(perft_suite_alias.returncode, 0, perft_suite_alias.stderr)
@@ -953,6 +959,7 @@ class CliSubcommandsTest(unittest.TestCase):
             [str(perft_exe), "--bogus"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=15,
         )
         self.assertEqual(bad_perft_opt.returncode, 2, bad_perft_opt.stdout)
@@ -962,6 +969,7 @@ class CliSubcommandsTest(unittest.TestCase):
             [str(perft_exe), "-1"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=15,
         )
         self.assertEqual(neg_perft.returncode, 1, neg_perft.stdout)
@@ -970,7 +978,7 @@ class CliSubcommandsTest(unittest.TestCase):
     def test_koi_replay_cli_subcommands(self) -> None:
         replay_exe = _resolve_tool("KOI_REPLAY_EXE", "koi-replay", self.engine)
 
-        help_replay = subprocess.run([str(replay_exe), "--help"], capture_output=True, text=True, timeout=15)
+        help_replay = subprocess.run([str(replay_exe), "--help"], capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertEqual(help_replay.returncode, 0, help_replay.stderr)
         self.assertIn("usage: koi-replay", help_replay.stdout)
 
@@ -978,6 +986,7 @@ class CliSubcommandsTest(unittest.TestCase):
             [str(replay_exe), "startpos", "moves", "e2e4", "e7e5"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=15,
         )
         self.assertEqual(replay_ok.returncode, 0, replay_ok.stderr)
@@ -988,6 +997,7 @@ class CliSubcommandsTest(unittest.TestCase):
             [str(replay_exe), "--pgn", "startpos", "moves", "e4", "e5", "Nf3", "Nc6", "Bb5"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=15,
         )
         self.assertEqual(replay_san_pgn.returncode, 0, replay_san_pgn.stderr)
@@ -999,6 +1009,7 @@ class CliSubcommandsTest(unittest.TestCase):
             [str(replay_exe), "--pgn", "startpos", "moves", "e4", "Qh9"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=15,
         )
         self.assertEqual(replay_bad_pgn.returncode, 2, replay_bad_pgn.stdout)
@@ -1007,7 +1018,7 @@ class CliSubcommandsTest(unittest.TestCase):
     def test_koi_bench_cli_subcommands(self) -> None:
         bench_exe = _resolve_tool("KOI_BENCH_EXE", "koi-bench", self.engine)
 
-        help_bench = subprocess.run([str(bench_exe), "--help"], capture_output=True, text=True, timeout=15)
+        help_bench = subprocess.run([str(bench_exe), "--help"], capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertEqual(help_bench.returncode, 0, help_bench.stderr)
         self.assertIn("usage: koi-bench", help_bench.stdout)
 
@@ -1034,6 +1045,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(bench_hash.returncode, 0, bench_hash.stderr)
@@ -1054,6 +1066,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(bench_eq.returncode, 0, bench_eq.stderr)
@@ -1071,6 +1084,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 [str(bench_exe), *bad_limit_args],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(bad_limit.returncode, 2, bad_limit.stdout)
@@ -1079,6 +1093,7 @@ class CliSubcommandsTest(unittest.TestCase):
             [str(bench_exe), "--hce", "--hash", "0"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=15,
         )
         self.assertEqual(bad_bench_hash.returncode, 2, bad_bench_hash.stdout)
@@ -1087,6 +1102,7 @@ class CliSubcommandsTest(unittest.TestCase):
             [str(bench_exe), "--hce", "--hash="],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=15,
         )
         self.assertEqual(empty_bench_hash.returncode, 2, empty_bench_hash.stdout)
@@ -1117,6 +1133,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(bench_epd.returncode, 0, bench_epd.stderr)
@@ -1145,6 +1162,7 @@ class CliSubcommandsTest(unittest.TestCase):
                     [str(bench_exe), "--hce", "--epd", str(bad_file), "--depth", "1"],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
                     timeout=15,
                 )
                 self.assertNotEqual(bad_proc.returncode, 0)
@@ -1180,6 +1198,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(clocked_bench.returncode, 0, clocked_bench.stderr)
@@ -1205,6 +1224,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(bench_limit1.returncode, 0, bench_limit1.stderr)
@@ -1219,6 +1239,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 [str(bench_exe), "--hce", "--epd", str(epd_file), "--depth", "1", "--limit=2"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(bench_limit2.returncode, 0, bench_limit2.stderr)
@@ -1238,7 +1259,7 @@ class CliSubcommandsTest(unittest.TestCase):
             (nnue_fixture_exe, "usage: koi-nnue-fixture"),
         ):
             for flag in ("-h", "--help"):
-                proc = subprocess.run([str(tool_exe), flag], capture_output=True, text=True, timeout=15)
+                proc = subprocess.run([str(tool_exe), flag], capture_output=True, text=True, encoding="utf-8", timeout=15)
                 self.assertEqual(proc.returncode, 0, f"{tool_exe} {flag}: {proc.stderr}")
                 self.assertIn(expected_prefix, proc.stdout)
 
@@ -1250,7 +1271,7 @@ class CliSubcommandsTest(unittest.TestCase):
             (nnue_fixture_exe, "koi-nnue-fixture"),
         ):
             for flag in ("-v", "--version"):
-                proc = subprocess.run([str(tool_exe), flag], capture_output=True, text=True, timeout=15)
+                proc = subprocess.run([str(tool_exe), flag], capture_output=True, text=True, encoding="utf-8", timeout=15)
                 self.assertEqual(proc.returncode, 0, f"{tool_exe} {flag}: {proc.stderr}")
                 self.assertEqual(proc.stderr, "")
                 line = proc.stdout.strip()
@@ -1266,6 +1287,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 [str(nnue_fixture_exe), "--arch", "v9", "--output", str(v9_path)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(gen.returncode, 0, gen.stderr)
@@ -1285,6 +1307,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 [str(nnue_fixture_exe), "--arch=v9", f"--output={v9_eq_path}"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(gen_eq.returncode, 0, gen_eq.stderr)
@@ -1302,6 +1325,7 @@ class CliSubcommandsTest(unittest.TestCase):
                     [str(nnue_fixture_exe), "--arch", arch, "--output", str(arch_path)],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
                     timeout=15,
                 )
                 self.assertEqual(gen_arch.returncode, 0, gen_arch.stderr)
@@ -1321,6 +1345,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 [str(nnue_fixture_exe), "--arch", "v9", "--output", str(v9_path)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(gen.returncode, 0, gen.stderr)
@@ -1335,6 +1360,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 [str(eval_features_exe), f"--nnue={v9_path}", f"--input={fen_txt}", f"--output={csv_path}"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(eval_nnue.returncode, 0, eval_nnue.stderr)
@@ -1348,6 +1374,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 [str(eval_features_exe), "--hce", f"--input={fen_txt}"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(eval_hce.returncode, 0, eval_hce.stderr)
@@ -1364,6 +1391,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 [str(eval_features_exe), "--hce", f"--input={epd_txt}"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(eval_epd.returncode, 0, eval_epd.stderr)
@@ -1384,6 +1412,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 [str(eval_features_exe), "--hce", f"--input={bom_epd_txt}"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(eval_bom.returncode, 0, eval_bom.stderr)
@@ -1394,6 +1423,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 [str(bench_exe), "--hce", f"--epd={bom_epd_txt}", "--depth", "2"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=20,
             )
             self.assertEqual(bench_bom.returncode, 0, bench_bom.stderr)
@@ -1413,6 +1443,7 @@ class CliSubcommandsTest(unittest.TestCase):
                     input=limit_corpus,
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
                     timeout=15,
                 )
                 self.assertEqual(limited.returncode, 0, limited.stderr)
@@ -1427,6 +1458,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 [str(eval_features_exe), *bad_eval_args],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(bad_eval.returncode, 2, bad_eval.stdout)
@@ -1442,6 +1474,7 @@ class CliSubcommandsTest(unittest.TestCase):
                 [str(nnue_fixture_exe), *bad_fixture_args],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(bad_fixture.returncode, 2, bad_fixture.stdout)

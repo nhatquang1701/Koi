@@ -59,6 +59,7 @@ class NnueTrainingBoundaryTest(unittest.TestCase):
                 "cpu",
             ]
             first = subprocess.run(command, cwd=ROOT, text=True,
+            encoding="utf-8",
                                    capture_output=True, check=False)
             self.assertEqual(first.returncode, 0, first.stderr)
 
@@ -66,6 +67,7 @@ class NnueTrainingBoundaryTest(unittest.TestCase):
             second_command[second_command.index(str(network_a))] = str(network_b)
             second_command[second_command.index(str(metadata_a))] = str(metadata_b)
             second = subprocess.run(second_command, cwd=ROOT, text=True,
+            encoding="utf-8",
                                     capture_output=True, check=False)
             self.assertEqual(second.returncode, 0, second.stderr)
 
@@ -98,6 +100,7 @@ class NnueTrainingBoundaryTest(unittest.TestCase):
                     [boundary_executable, str(network_a)],
                     cwd=ROOT,
                     text=True,
+                    encoding="utf-8",
                     capture_output=True,
                     check=False,
                 )
@@ -120,7 +123,7 @@ class NnueTrainingBoundaryTest(unittest.TestCase):
                  "--output-network", str(output),
                  "--output-metadata", str(metadata),
                  "--backend", "synthetic", "--device", "cpu", "--seed", "1"],
-                cwd=ROOT, text=True, capture_output=True, check=False,
+                cwd=ROOT, text=True, encoding="utf-8", capture_output=True, check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertLess(output.stat().st_size, 1_000_000)
@@ -156,7 +159,7 @@ class NnueTrainingBoundaryTest(unittest.TestCase):
             result = subprocess.run(
                 [sys.executable, str(TOOL), "nnue", "--manifest", str(manifest),
                  "--output-network", str(output), "--seed", "2"],
-                cwd=ROOT, text=True, capture_output=True, check=False,
+                cwd=ROOT, text=True, encoding="utf-8", capture_output=True, check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(output.exists())
@@ -177,7 +180,7 @@ class NnueTrainingBoundaryTest(unittest.TestCase):
                  "--holdout", str(paths["holdout"]),
                  "--output-network", str(directory / "network.nnue"),
                  "--backend", "torch", "--device", "cpu"],
-                cwd=ROOT, text=True, capture_output=True, check=False,
+                cwd=ROOT, text=True, encoding="utf-8", capture_output=True, check=False,
             )
             self.assertEqual(result.returncode, 2)
             self.assertIn("PyTorch is required", result.stderr)
@@ -203,6 +206,7 @@ class NnueTrainingBoundaryTest(unittest.TestCase):
                 "--backend", "torch", "--device", "cpu", "--seed", "3",
             ]
             result = subprocess.run(command, cwd=ROOT, text=True,
+            encoding="utf-8",
                                     capture_output=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             network_bytes = network.read_bytes()
@@ -236,7 +240,7 @@ class NnueTrainingBoundaryTest(unittest.TestCase):
             if boundary_executable:
                 boundary = subprocess.run(
                     [boundary_executable, str(network)],
-                    cwd=ROOT, text=True, capture_output=True, check=False,
+                    cwd=ROOT, text=True, encoding="utf-8", capture_output=True, check=False,
                 )
                 self.assertEqual(boundary.returncode, 0, boundary.stderr + boundary.stdout)
 

@@ -87,7 +87,7 @@ def invoke(white: Path, black: Path, output: Path, *, candidate_hash: str = CAND
         sys.executable, str(SCRIPT), "--white", str(white), "--black", str(black),
         "--candidate-sha256", candidate_hash, "--baseline-sha256", BASELINE,
         "--expected-config", json.dumps(EXPECTED), "--output", str(output),
-    ], capture_output=True, text=True, check=False)
+    ], capture_output=True, text=True, encoding="utf-8", check=False)
 
 
 class StrengthBoundTests(unittest.TestCase):

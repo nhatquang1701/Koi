@@ -127,6 +127,7 @@ class EloOracleExtractionTests(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=False,
             )
 
@@ -155,6 +156,7 @@ class EloOracleExtractionTests(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=False,
             )
 
@@ -189,6 +191,7 @@ class EloOracleExtractionTests(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=False,
             )
 
@@ -279,6 +282,7 @@ class EloOracleExtractionTests(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=False,
             )
 
@@ -353,6 +357,7 @@ class EloOracleExtractionTests(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=False,
             )
 
@@ -440,6 +445,7 @@ class EloOracleExtractionTests(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=False,
             )
 
@@ -462,6 +468,7 @@ class EloOracleExtractionTests(unittest.TestCase):
                 [sys.executable, str(script), "--help"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=False,
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
@@ -500,6 +507,7 @@ class EloOracleExtractionTests(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=False,
             )
 
@@ -538,6 +546,7 @@ class EloOracleExtractionTests(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=False,
             )
 

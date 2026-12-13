@@ -19,6 +19,7 @@ def run_report(*arguments: str) -> subprocess.CompletedProcess[str]:
         [sys.executable, str(REPORT_SCRIPT), *arguments],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
 

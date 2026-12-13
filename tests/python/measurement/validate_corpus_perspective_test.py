@@ -56,6 +56,7 @@ class ValidateCorpusPerspectiveTests(unittest.TestCase):
                 [sys.executable, str(SCRIPT), str(corpus), "--sample", "10", "--threshold", "0.95"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -77,6 +78,7 @@ class ValidateCorpusPerspectiveTests(unittest.TestCase):
                 [sys.executable, str(SCRIPT), str(corpus), "--threshold", "0.8"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=False,
             )
             self.assertEqual(proc.returncode, 1, proc.stdout)

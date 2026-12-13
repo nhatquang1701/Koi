@@ -187,7 +187,6 @@ class WorkflowAndDocsHygieneTests(unittest.TestCase):
         for path in py_files:
             text = path.read_text(encoding="utf-8")
             rel = path.relative_to(REPO_ROOT).as_posix()
-            is_tool = rel.startswith("tools/")
             with self.subTest(file=rel):
                 tree = ast.parse(text, filename=str(path))
                 self.assertIn("from __future__ import annotations", text)
@@ -224,8 +223,7 @@ class WorkflowAndDocsHygieneTests(unittest.TestCase):
                     elif isinstance(node, ast.Call):
                         kw = {k.arg: k.value for k in node.keywords if k.arg}
                         if (
-                            is_tool
-                            and isinstance(node.func, ast.Attribute)
+                            isinstance(node.func, ast.Attribute)
                             and node.func.attr in ("run", "check_output", "check_call", "Popen")
                             and ("text" in kw or "universal_newlines" in kw)
                         ):

@@ -17,6 +17,7 @@ class NnueWrapperTest(unittest.TestCase):
             [sys.executable, str(ROOT / "tools" / "measurement" / "train_nnue.py"), "--help"],
             cwd=ROOT,
             text=True,
+            encoding="utf-8",
             capture_output=True,
             check=False,
         )
@@ -29,6 +30,7 @@ class NnueWrapperTest(unittest.TestCase):
             [sys.executable, str(ROOT / "tools" / "measurement" / "export_nnue.py"), "--help"],
             cwd=ROOT,
             text=True,
+            encoding="utf-8",
             capture_output=True,
             check=False,
         )

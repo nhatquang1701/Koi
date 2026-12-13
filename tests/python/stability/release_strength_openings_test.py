@@ -61,6 +61,7 @@ class ReleaseStrengthOpeningsTest(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(bad_count.returncode, 2, bad_count.stdout)
@@ -81,6 +82,7 @@ class ReleaseStrengthOpeningsTest(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(missing_curated.returncode, 2, missing_curated.stdout)

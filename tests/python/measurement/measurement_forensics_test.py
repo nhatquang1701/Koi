@@ -25,6 +25,7 @@ def run_script(script: Path, *arguments: str) -> subprocess.CompletedProcess[str
         [sys.executable, str(script), *arguments],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
 

@@ -333,6 +333,7 @@ class EncoderParityTests(unittest.TestCase):
                 [executable, "--emit-v4-fixture", str(container_path)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=120,
                 check=False,
             )
@@ -373,6 +374,7 @@ class EncoderParityTests(unittest.TestCase):
                 [executable, "--emit-v5-fixture", str(container_path)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=120,
                 check=False,
             )
@@ -425,6 +427,7 @@ class EncoderParityTests(unittest.TestCase):
                 [executable, "--emit-v6-fixture", str(container_path)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=120,
                 check=False,
             )
@@ -1134,6 +1137,7 @@ class TrainerPipelineTests(unittest.TestCase):
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=600,
             check=False,
         )
@@ -1230,6 +1234,7 @@ class TrainerPipelineTests(unittest.TestCase):
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=600,
             check=False,
         )
