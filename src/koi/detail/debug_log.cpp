@@ -1,6 +1,9 @@
 #include "koi/detail/debug_log.hpp"
 
+#include <cstdint>
+#include <ios>
 #include <string>
+#include <system_error>
 #include <utility>
 
 #include "koi/detail/uci_support.hpp"

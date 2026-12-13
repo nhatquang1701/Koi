@@ -6,10 +6,12 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <ios>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 namespace koi {
 
@@ -20,7 +22,7 @@ using NativeStringView = std::basic_string_view<NativeChar>;
 
 constexpr NativeChar kNativeSyzygySeparator = static_cast<NativeChar>(kSyzygyPathSeparator);
 
-bool is_native_path_list(const NativeStringView text) noexcept {
+constexpr bool is_native_path_list(const NativeStringView text) noexcept {
     return text.contains(kNativeSyzygySeparator);
 }
 

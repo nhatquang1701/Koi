@@ -1,5 +1,5 @@
 #include <array>
-#include <cstdlib>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -140,20 +140,26 @@ std::optional<int> invoke_parse(const std::vector<std::string>& args, koi::cli::
 }
 
 void test_batch_script_builder() {
-    const std::string auto_terminated = koi::cli::build_command_batch_script(
-        {"uci", "isready", "position startpos", "go depth 2"});
+    const std::array<std::string, 4> normal_cmds{
+        {"uci", "isready", "position startpos", "go depth 2"}};
+    const std::string auto_terminated = koi::cli::build_command_batch_script(normal_cmds);
     koi::test::require(auto_terminated == "uci\nisready\nposition startpos\ngo depth 2\nwait\nquit\n",
                        "normal batch commands must auto-append wait and quit");
 
-    const std::string explicit_quit =
-        koi::cli::build_command_batch_script({"uci", "  quit  \r\n\n"});
+    const std::array<std::string, 2> quit_cmds{{"uci", "  quit  \r\n\n"}};
+    const std::string explicit_quit = koi::cli::build_command_batch_script(quit_cmds);
     koi::test::require(explicit_quit == "uci\n  quit  \n",
                        "trailing quit must suppress duplicate wait/quit even with whitespace or CRLF");
 
-    const std::string multiline =
-        koi::cli::build_command_batch_script({"position startpos\r\ngo depth 1\r\n", "   "});
+    const std::array<std::string, 2> multiline_cmds{
+        {"position startpos\r\ngo depth 1\r\n", "   "}};
+    const std::string multiline = koi::cli::build_command_batch_script(multiline_cmds);
     koi::test::require(multiline == "position startpos\ngo depth 1\nwait\nquit\n",
                        "whitespace-only trailing entries must not hide the last command");
+
+    const std::string empty_script = koi::cli::build_command_batch_script({});
+    koi::test::require(empty_script == "wait\nquit\n",
+                       "empty batch command span must still emit wait and quit");
 }
 
 void test_inline_cmd_parsing_and_env_roundtrip() {

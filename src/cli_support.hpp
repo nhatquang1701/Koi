@@ -1,9 +1,9 @@
 #pragma once
 
 #include <cstddef>
-#include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -70,7 +70,7 @@ struct BootNnueResolution {
     const CliOptions& options, int argc, char* argv[], std::string_view version,
     std::string_view commit);
 
-[[nodiscard]] std::string build_command_batch_script(const std::vector<std::string>& commands);
+[[nodiscard]] std::string build_command_batch_script(std::span<const std::string> commands);
 void clear_cli_forwarding_environment() noexcept;
 
 } // namespace koi::cli

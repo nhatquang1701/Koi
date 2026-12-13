@@ -43,7 +43,7 @@ struct GoClockTokens {
     std::optional<std::chrono::milliseconds> black_increment;
 };
 
-void parse_go_searchmoves(const std::vector<std::string_view>& tokens, std::size_t& index,
+void parse_go_searchmoves(const std::span<const std::string_view> tokens, std::size_t& index,
                           SearchLimits& limits) {
     limits.search_moves_specified = true;
     ++index;

@@ -308,7 +308,7 @@ constexpr std::array<InspectCommandSpec, 9> kInspectCommands{{
     {"tb", "", &CliOptions::tb, "KOI_CLI_TB"},
 }};
 
-[[nodiscard]] const InspectCommandSpec* find_inspect_command(
+[[nodiscard]] constexpr const InspectCommandSpec* find_inspect_command(
     const std::string_view arg) noexcept {
     for (const InspectCommandSpec& spec : kInspectCommands) {
         if (arg == spec.primary || (!spec.alias.empty() && arg == spec.alias)) {
@@ -509,7 +509,7 @@ void restore_deferred_subcommand_env(CliOptions& out, const std::size_t max_benc
     }
 }
 
-[[nodiscard]] bool has_one_shot_subcommand(const CliOptions& out) noexcept {
+[[nodiscard]] constexpr bool has_one_shot_subcommand(const CliOptions& out) noexcept {
     return out.bench_depth.has_value() || out.speedtest || out.compiler || out.nnue_info ||
         out.display || out.fen || out.epd || out.key || out.moves || out.history || out.pgn ||
         out.flip || out.book || out.tb || out.see_move.has_value() || out.eval || out.options ||
@@ -1060,7 +1060,7 @@ void clear_cli_forwarding_environment() noexcept {
     }
 }
 
-std::string build_command_batch_script(const std::vector<std::string>& commands) {
+std::string build_command_batch_script(const std::span<const std::string> commands) {
     std::string script;
     std::string_view last_line;
     for (const std::string& command : commands) {

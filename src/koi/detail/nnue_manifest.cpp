@@ -14,7 +14,7 @@ NnueError make_error(NnueErrorCode code, std::string message) {
     return NnueError{code, std::move(message)};
 }
 
-[[nodiscard]] bool manifest_feature_set_matches(const NnueManifest& manifest) noexcept {
+[[nodiscard]] constexpr bool manifest_feature_set_matches(const NnueManifest& manifest) noexcept {
     if (is_halfka_hm32_v14(manifest)) {
         return manifest.feature_set == kKoiNnueHalfkaHm32V1FeatureSet;
     }
@@ -36,16 +36,16 @@ NnueError make_error(NnueErrorCode code, std::string message) {
     return false;
 }
 
-[[nodiscard]] bool is_valid_even_hidden_units(const std::uint32_t hidden_units) noexcept {
+[[nodiscard]] constexpr bool is_valid_even_hidden_units(const std::uint32_t hidden_units) noexcept {
     return hidden_units >= kKoiNnueMinimumHiddenUnits &&
         hidden_units <= kKoiNnueMaximumHiddenUnits &&
         hidden_units % 2U == 0U;
 }
 
-[[nodiscard]] bool is_valid_layer_units(const std::uint32_t units,
-                                        const std::uint32_t minimum,
-                                        const std::uint32_t maximum,
-                                        const std::uint32_t alignment) noexcept {
+[[nodiscard]] constexpr bool is_valid_layer_units(const std::uint32_t units,
+                                                  const std::uint32_t minimum,
+                                                  const std::uint32_t maximum,
+                                                  const std::uint32_t alignment) noexcept {
     return units >= minimum && units <= maximum && units % alignment == 0U;
 }
 
