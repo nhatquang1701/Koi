@@ -3901,6 +3901,79 @@ void test_uci_support_helpers_direct() {
     require(ambig_pos.has_value() && !parse_move_uci_or_san(*ambig_pos, "Nd2").has_value(),
             "parse_move_uci_or_san must reject ambiguous SAN");
 
+    // JSON escaping, hash status/reason names, CECP mate scores, XBoard terminal
+    // results, and WDL conversion invariants.
+    {
+        using std::string_view;
+        const std::string ctrl_sample(
+            "a\"b\\c\b\f\n\r\t" "\x00\x01\x1f" "z", 14);
+        require(debug_quoted(ctrl_sample) ==
+                    "\"a\\\"b\\\\c\\b\\f\\n\\r\\t\\u0000\\u0001\\u001fz\"",
+                "debug_quoted must escape JSON quotes, backslashes, and all control bytes < 0x20");
+
+        require(string_view(hash_status_name(koi::HashResizeStatus::applied)) == "applied" &&
+                    string_view(hash_status_name(koi::HashResizeStatus::reduced)) == "reduced" &&
+                    string_view(hash_status_name(koi::HashResizeStatus::unchanged)) == "unchanged" &&
+                    string_view(hash_status_name(koi::HashResizeStatus::disabled)) == "disabled",
+                "hash_status_name must map every HashResizeStatus enum value");
+        require(string_view(hash_reason_name(koi::HashResizeReason::none)) == "none" &&
+                    string_view(hash_reason_name(koi::HashResizeReason::request_clamped)) ==
+                        "request_clamped" &&
+                    string_view(hash_reason_name(koi::HashResizeReason::physical_memory_cap)) ==
+                        "physical_memory_cap" &&
+                    string_view(hash_reason_name(koi::HashResizeReason::commit_cap)) ==
+                        "commit_cap" &&
+                    string_view(hash_reason_name(koi::HashResizeReason::allocation_failed)) ==
+                        "allocation_failed" &&
+                    string_view(hash_reason_name(koi::HashResizeReason::startup_unavailable)) ==
+                        "startup_unavailable",
+                "hash_reason_name must map every HashResizeReason enum value");
+
+        require(cecp_mate_score(1) == 99'999 && cecp_mate_score(2) == 99'997 &&
+                    cecp_mate_score(-1) == -99'998 && cecp_mate_score(-2) == -99'996 &&
+                    cecp_mate_score(100'000) == cecp_mate_score(49'999) &&
+                    cecp_mate_score(-100'000) == cecp_mate_score(-49'999),
+                "cecp_mate_score must encode white/black mates and clamp extreme distances");
+
+        const auto black_mates_white =
+            koi::GameState::from_fen("8/8/8/8/8/6k1/6q1/7K w - - 0 1");
+        const auto fifty_move_draw =
+            koi::GameState::from_fen("4k3/8/8/8/8/8/4R3/4K3 w - - 100 60");
+        require(black_mates_white.has_value() && fifty_move_draw.has_value(),
+                "expected valid mate and 50-move draw FENs");
+        require(xboard_terminal_result_line(*mate_pos) == "1-0 {White mates}" &&
+                    xboard_terminal_result_line(*black_mates_white) == "0-1 {Black mates}" &&
+                    xboard_terminal_result_line(*stale_pos) == "1/2-1/2 {Stalemate}" &&
+                    xboard_terminal_result_line(*fifty_move_draw) == "1/2-1/2 {50-move rule}" &&
+                    xboard_terminal_result_line(*dead_pos) == "1/2-1/2 {Insufficient material}",
+                "xboard_terminal_result_line must classify mate, stalemate, 50-move, and dead draws");
+
+        koi::SearchInfo exact_info;
+        exact_info.exact_wdl = std::array<int, 3>{620, 280, 100};
+        const Wdl exact_out = score_to_wdl(exact_info);
+        require(exact_out.win == 620 && exact_out.draw == 280 && exact_out.loss == 100,
+                "score_to_wdl must pass through exact_wdl verbatim");
+
+        koi::SearchInfo mate_win;
+        mate_win.mate = 3;
+        const Wdl wdl_win = score_to_wdl(mate_win);
+        koi::SearchInfo mate_loss;
+        mate_loss.mate = -2;
+        const Wdl wdl_loss = score_to_wdl(mate_loss);
+        require(wdl_win.win == 1'000 && wdl_win.draw == 0 && wdl_win.loss == 0 &&
+                    wdl_loss.win == 0 && wdl_loss.draw == 0 && wdl_loss.loss == 1'000,
+                "score_to_wdl must map decisive mates to 1000/0/0 or 0/0/1000");
+
+        for (const int cp : {-5000, -1000, -300, 0, 300, 1000, 5000}) {
+            koi::SearchInfo cp_info;
+            cp_info.score_cp = cp;
+            const Wdl wdl = score_to_wdl(cp_info);
+            require(wdl.win >= 0 && wdl.draw >= 0 && wdl.loss >= 0 &&
+                        wdl.win + wdl.draw + wdl.loss == 1'000,
+                    "score_to_wdl triplets must stay non-negative and sum to 1000");
+        }
+    }
+
     const std::string history_empty = format_move_history(startpos, {});
     require(history_empty.find("Origin  : startpos\n") != std::string::npos &&
                 history_empty.find("Plies   : 0\n") != std::string::npos &&
