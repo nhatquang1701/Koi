@@ -84,6 +84,14 @@ void test_fixture_differential() {
              "rnbqkbnr/pppp1ppp/8/3Pp3/8/8/PPP1PPPP/RNBQKBNR w KQkq e6 0 2",
              "4k3/P7/8/8/8/8/8/4K3 w - - 0 1",
              "r3k2r/pp2bppp/2p1pn2/8/2B5/2N1PN2/PPPQ1PPP/R3K2R w KQkq - 0 1",
+             // Horizontal en-passant pin (b5c6 must be illegal).
+             "8/8/8/KPp4r/8/8/8/7k w - c6 0 1",
+             // Diagonal en-passant pin.
+             "8/8/5b2/2pP4/8/2K5/8/7k w - c6 0 1",
+             // Double check evasion (only king moves legal).
+             "4k3/8/5N2/1B6/8/8/8/4K3 b - - 0 1",
+             // Promotion-captures and castling rights revocation via rook capture.
+             "1n2k2r/P7/8/8/8/8/1B6/R3K2R w KQk - 0 1",
          }) {
         compare_position(fen);
     }
@@ -156,8 +164,12 @@ void test_special_generated_moves_are_transactional() {
     };
     for (const Fixture fixture : {
              Fixture{"r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "e1g1"},
+             Fixture{"r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "e1c1"},
              Fixture{"rnbqkbnr/pppp1ppp/8/3Pp3/8/8/PPP1PPPP/RNBQKBNR w KQkq e6 0 2", "d5e6"},
              Fixture{"4k3/P7/8/8/8/8/8/4K3 w - - 0 1", "a7a8q"},
+             Fixture{"1n2k2r/P7/8/8/8/8/1B6/R3K2R w KQk - 0 1", "a7b8n"},
+             Fixture{"r3k2r/8/8/8/8/8/1B6/R3K2R w KQkq - 0 1", "b2h8"},
+             Fixture{"4k3/8/5N2/1B6/8/8/8/4K3 b - - 0 1", "e8f8"},
          }) {
         const auto parsed = koi::GameState::from_fen(fixture.fen);
         require(parsed.has_value(), "special-move fixture must be valid");

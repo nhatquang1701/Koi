@@ -18,6 +18,9 @@
 #error "Public Koi rules headers must not include chess.hpp"
 #endif
 
+#include "koi/detail/attack_tables.hpp"
+#include "koi/detail/fen_validation.hpp"
+
 namespace {
 
 using koi::GameState;
@@ -1461,6 +1464,225 @@ void test_quiescence_node_info_matches_search_node_info() {
            "50-move claimable draw");
 }
 
+void test_attack_tables_bounds_symmetry_and_slider_oracle() {
+    namespace d = koi::detail;
+
+    // Out-of-bounds guards must return 0 / -1 without UB.
+    for (const int oob : {-1, 64, 128, -99}) {
+        require(d::knight_attacks(oob) == 0ULL && d::king_attacks(oob) == 0ULL &&
+                    d::pawn_attacks(oob, true) == 0ULL && d::pawn_attacks(oob, false) == 0ULL &&
+                    d::pawn_attackers_of(oob, true) == 0ULL && d::pawn_attackers_of(oob, false) == 0ULL &&
+                    d::bishop_attacks(oob, 0ULL) == 0ULL && d::rook_attacks(oob, 0ULL) == 0ULL &&
+                    d::queen_attacks(oob, 0ULL) == 0ULL && d::bishop_pseudo_attacks(oob) == 0ULL &&
+                    d::rook_pseudo_attacks(oob) == 0ULL && d::ray_attacks(oob, 0) == 0ULL &&
+                    d::line_mask(oob, 0) == 0ULL && d::line_mask(0, oob) == 0ULL &&
+                    d::between_mask(oob, 0) == 0ULL && d::between_mask(0, oob) == 0ULL &&
+                    d::nearest_blocker(oob, 0, ~0ULL) == -1,
+                "attack table functions must guard out-of-range square indices");
+    }
+    require(d::ray_attacks(28, -1) == 0ULL && d::ray_attacks(28, 8) == 0ULL &&
+                d::nearest_blocker(28, -1, ~0ULL) == -1 && d::nearest_blocker(28, 8, ~0ULL) == -1,
+            "ray_attacks and nearest_blocker must guard invalid directions");
+
+    // Knight, king, pawn, line, and between symmetry across all 64x64 square pairs.
+    for (int a = 0; a < 64; ++a) {
+        const std::uint64_t bit_a = 1ULL << a;
+        require((d::knight_attacks(a) & bit_a) == 0ULL && (d::king_attacks(a) & bit_a) == 0ULL,
+                "leaper attacks must never include the origin square");
+        require(d::line_mask(a, a) == 0ULL && d::between_mask(a, a) == 0ULL,
+                "line_mask and between_mask must return 0 for identical squares");
+        for (int b = 0; b < 64; ++b) {
+            const std::uint64_t bit_b = 1ULL << b;
+            require(((d::knight_attacks(a) & bit_b) != 0ULL) ==
+                        ((d::knight_attacks(b) & bit_a) != 0ULL),
+                    "knight attacks must be symmetric");
+            require(((d::king_attacks(a) & bit_b) != 0ULL) ==
+                        ((d::king_attacks(b) & bit_a) != 0ULL),
+                    "king attacks must be symmetric");
+            for (const bool white : {true, false}) {
+                require(((d::pawn_attacks(a, white) & bit_b) != 0ULL) ==
+                            ((d::pawn_attackers_of(b, white) & bit_a) != 0ULL),
+                        "pawn_attacks and pawn_attackers_of must be exact duals");
+            }
+            const std::uint64_t line_ab = d::line_mask(a, b);
+            const std::uint64_t between_ab = d::between_mask(a, b);
+            require(line_ab == d::line_mask(b, a) && between_ab == d::between_mask(b, a),
+                    "line_mask and between_mask must be symmetric");
+            require((between_ab & (bit_a | bit_b)) == 0ULL,
+                    "between_mask must strictly exclude endpoints");
+            if (between_ab != 0ULL) {
+                require((line_ab & bit_a) != 0ULL && (line_ab & bit_b) != 0ULL &&
+                            (between_ab & line_ab) == between_ab,
+                        "between_mask must be a subset of line_mask containing both endpoints");
+            }
+        }
+    }
+
+    // Naive ray-stepping reference oracle for rook, bishop, queen, and nearest_blocker.
+    constexpr std::array<int, 8> kFileDelta = {0, 1, 1, 1, 0, -1, -1, -1};
+    constexpr std::array<int, 8> kRankDelta = {1, 1, 0, -1, -1, -1, 0, 1};
+    const auto reference_ray = [&](int sq, int dir, std::uint64_t occ, int& blocker_out) {
+        std::uint64_t mask = 0ULL;
+        blocker_out = -1;
+        int f = (sq & 7) + kFileDelta[static_cast<std::size_t>(dir)];
+        int r = (sq >> 3) + kRankDelta[static_cast<std::size_t>(dir)];
+        while (f >= 0 && f < 8 && r >= 0 && r < 8) {
+            const int cur = (r << 3) | f;
+            mask |= (1ULL << cur);
+            if ((occ & (1ULL << cur)) != 0ULL) {
+                blocker_out = cur;
+                break;
+            }
+            f += kFileDelta[static_cast<std::size_t>(dir)];
+            r += kRankDelta[static_cast<std::size_t>(dir)];
+        }
+        return mask;
+    };
+
+    std::mt19937_64 rng(0x4B4F494154544143ULL);
+    std::vector<std::uint64_t> occupancies{
+        0ULL,
+        ~0ULL,
+        0xFF818181818181FFULL, // board perimeter
+        0x007E7E7E7E7E7E00ULL, // interior
+        0xAA55AA55AA55AA55ULL, // checkerboard
+        0x55AA55AA55AA55AAULL,
+    };
+    for (int i = 0; i < 32; ++i) {
+        occupancies.push_back(rng() & rng()); // sparse
+        occupancies.push_back(rng());         // dense
+    }
+
+    for (const std::uint64_t occ : occupancies) {
+        for (int sq = 0; sq < 64; ++sq) {
+            std::uint64_t expected_rook = 0ULL;
+            std::uint64_t expected_bishop = 0ULL;
+            for (int dir = 0; dir < 8; ++dir) {
+                int expected_blocker = -1;
+                const std::uint64_t ray = reference_ray(sq, dir, occ, expected_blocker);
+                require(d::nearest_blocker(sq, dir, occ) == expected_blocker,
+                        "nearest_blocker must match ray-stepping oracle");
+                if ((dir & 1) == 0) {
+                    expected_rook |= ray;
+                } else {
+                    expected_bishop |= ray;
+                }
+            }
+            const std::uint64_t actual_rook = d::rook_attacks(sq, occ);
+            const std::uint64_t actual_bishop = d::bishop_attacks(sq, occ);
+            const std::uint64_t actual_queen = d::queen_attacks(sq, occ);
+            require(actual_rook == expected_rook,
+                    "rook_attacks must match ray-stepping oracle across all squares and occupancies");
+            require(actual_bishop == expected_bishop,
+                    "bishop_attacks must match ray-stepping oracle across all squares and occupancies");
+            require(actual_queen == (expected_rook | expected_bishop),
+                    "queen_attacks must equal rook_attacks | bishop_attacks");
+        }
+    }
+}
+
+void test_fen_syntax_validation_boundaries() {
+    using koi::detail::valid_fen_syntax;
+
+    // Valid boundary FENs (min/max clocks, leading/trailing whitespace, valid EP).
+    require(valid_fen_syntax("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"),
+            "startpos FEN must be accepted");
+    require(valid_fen_syntax("  4k3/8/8/8/8/8/8/4K3 b - - 255 32768  "),
+            "maximum valid halfmove (255) and fullmove (32768) must be accepted");
+    require(valid_fen_syntax("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"),
+            "valid black-to-move e3 en-passant FEN with halfmove 0 must be accepted");
+    require(valid_fen_syntax("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2"),
+            "valid white-to-move e6 en-passant FEN with halfmove 0 must be accepted");
+
+    // Invalid boundary FENs.
+    for (const std::string_view bad : {
+             "",
+             "4k3/8/8/8/8/8/8/4K3 w - -",             // 4 fields (syntax validator requires 6)
+             "4k3/8/8/8/8/8/8/4K3 w - - 0",           // 5 fields
+             "4k3/8/8/8/8/8/8/4K3 w - - 0 1 extra",   // 7 fields
+             "4k3/8/8/8/8/8/8/4K3 w - - 256 1",       // halfmove > 255
+             "4k3/8/8/8/8/8/8/4K3 w - - -1 1",        // negative halfmove
+             "4k3/8/8/8/8/8/8/4K3 w - - 0 0",         // fullmove == 0
+             "4k3/8/8/8/8/8/8/4K3 w - - 0 32769",     // fullmove > 32768
+             "4k3/8/8/8/8/8/8/4K3 x - - 0 1",         // invalid side
+             "r3k2r/8/8/8/8/8/8/R3K2R w KK - 0 1",    // duplicate castling char
+             "r3k2r/8/8/8/8/8/8/R3K2R w KQkqK - 0 1", // castling > 4 chars
+             "4k3/8/8/8/8/8/8/4K3 w K - 0 1",         // missing rook for castling right
+             "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 1 1", // EP with halfmove != 0
+             "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e3 0 1", // wrong EP rank for side
+             "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq e3 0 1",   // EP without pushed pawn
+             "4k3/8/8/8/4K3/8/8/8 w - - 0 1/8",       // too many ranks
+             "4k3/7/8/8/8/8/8/4K3 w - - 0 1",         // short rank
+             "4k3/9/8/8/8/8/8/4K3 w - - 0 1",         // invalid digit 9
+             "4k3/4K3/8/8/8/8/8/8 w - - 0 1",         // adjacent kings
+             "P3k3/8/8/8/8/8/8/4K3 w - - 0 1",        // pawn on rank 8
+             "4k3/8/8/8/8/8/8/p3K3 w - - 0 1",        // pawn on rank 1
+         }) {
+        require(!valid_fen_syntax(bad),
+                std::string("malformed FEN must be rejected by valid_fen_syntax: ") +
+                    std::string(bad));
+    }
+}
+
+void test_fide_draw_and_insufficient_material_boundaries() {
+    // Dead positions: KvK, KNvK, KBvK, same-color KBvKB.
+    for (const std::string_view dead_fen : {
+             "4k3/8/8/8/8/8/8/4K3 w - - 0 1",
+             "4k3/8/8/8/8/8/3N4/4K3 w - - 0 1",
+             "4k3/8/8/8/8/8/3B4/4K3 w - - 0 1",
+             "4k3/3b4/8/8/8/8/4B3/4K3 w - - 0 1", // both dark-squared bishops (d7, e2)
+         }) {
+        const GameState s = koi::test::require_value(GameState::from_fen(dead_fen), "dead fen");
+        require(s.is_dead_position() && s.is_forced_draw() && s.is_draw_by_rule() &&
+                    s.draw_status() == koi::DrawStatus::dead_position,
+                std::string("dead material position must be an automatic draw: ") +
+                    std::string(dead_fen));
+    }
+
+    // Opposite-color bishops (d7 dark, d2 light), KNNvK, KBNvK, and KPvK are NOT dead material.
+    for (const std::string_view live_fen : {
+             "4k3/3b4/8/8/8/8/3B4/4K3 w - - 0 1",
+             "4k3/8/8/8/8/8/2NN4/4K3 w - - 0 1",
+             "4k3/8/8/8/8/8/2BN4/4K3 w - - 0 1",
+             "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1",
+         }) {
+        const GameState s = koi::test::require_value(GameState::from_fen(live_fen), "live fen");
+        require(!s.is_dead_position() && !s.is_forced_draw(),
+                std::string("mating-capable material must not be marked dead: ") +
+                    std::string(live_fen));
+    }
+
+    // 75-move automatic draw vs checkmate precedence on move 75.
+    const GameState seventy_five =
+        koi::test::require_value(GameState::from_fen("4k3/8/8/8/8/8/4R3/4K3 w - - 150 90"),
+                                 "75-move fixture");
+    require(seventy_five.is_automatic_seventy_five_move_draw() &&
+                seventy_five.is_forced_draw() && seventy_five.is_draw_by_rule() &&
+                seventy_five.draw_status() == koi::DrawStatus::automatic_seventy_five_move,
+            "halfmove_clock == 150 in non-checkmate must be an automatic 75-move draw");
+
+    const GameState checkmate_at_150 =
+        koi::test::require_value(GameState::from_fen("7k/6Q1/5K2/8/8/8/8/8 b - - 150 90"),
+                                 "checkmate at 150 fixture");
+    require(checkmate_at_150.in_check() && !checkmate_at_150.has_legal_move() &&
+                !checkmate_at_150.is_draw_by_rule(),
+            "checkmate must take precedence over the 75-move rule");
+
+    // Fivefold repetition is automatic draw.
+    GameState fivefold = GameState::startpos();
+    for (int cycle = 0; cycle < 4; ++cycle) {
+        for (const char* uci : {"g1f3", "g8f6", "f3g1", "f6g8"}) {
+            require(fivefold.make_move(require_move(uci)), "fivefold cycle move must apply");
+        }
+    }
+    require(fivefold.repetition_count() == 5 &&
+                fivefold.is_automatic_fivefold_repetition() &&
+                fivefold.is_forced_draw() &&
+                fivefold.draw_status() == koi::DrawStatus::automatic_fivefold &&
+                fivefold.is_draw_by_rule(),
+            "fivefold repetition must be classified as an automatic FIDE draw");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1495,6 +1717,11 @@ int main(int argc, char** argv) {
          test_detached_search_metadata_check_flags_match_move_gives_check},
         {"quiescence node info snapshot parity",
          test_quiescence_node_info_matches_search_node_info},
+        {"attack tables bounds symmetry and slider oracle",
+         test_attack_tables_bounds_symmetry_and_slider_oracle},
+        {"FEN syntax validation boundaries", test_fen_syntax_validation_boundaries},
+        {"FIDE draw and insufficient material boundaries",
+         test_fide_draw_and_insufficient_material_boundaries},
     };
 
     return koi::test::run_tests(tests, argc, argv);

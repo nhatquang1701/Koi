@@ -1,6 +1,8 @@
+#include <chrono>
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "koi/game_state.hpp"
@@ -109,6 +111,66 @@ void test_interruptible_perft_stops_before_generating_moves() {
             "cancelling interruptible perft must preserve the root position");
 }
 
+void test_position_six_terminal_and_divide_invariants() {
+    // CPW position 6 (symmetrical middlegame).
+    const auto pos6 = koi::GameState::from_fen(
+        "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10");
+    require(pos6.has_value(), "CPW position 6 must parse");
+    koi::GameState pos6_state = *pos6;
+    require(koi::perft(pos6_state, 1) == 46, "position 6 depth 1 must have 46 nodes");
+    require(koi::perft(pos6_state, 2) == 2079, "position 6 depth 2 must have 2079 nodes");
+    require(koi::perft(pos6_state, 3) == 89890, "position 6 depth 3 must have 89890 nodes");
+
+    // Perft divide sum must equal total perft at depth 3 on Kiwipete and Position 3.
+    for (const std::string_view fen : {
+             "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+             "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+         }) {
+        koi::GameState root = koi::test::require_value(koi::GameState::from_fen(fen), "divide fixture");
+        const std::uint64_t total = koi::perft(root, 3);
+        std::uint64_t sum = 0;
+        for (const koi::Move& move : root.legal_moves()) {
+            koi::GameState child = root;
+            require(child.make_move(move), "divide child move must apply");
+            sum += koi::perft(child, 2);
+        }
+        require(sum == total, "sum of depth-2 child perfts must equal depth-3 root perft");
+    }
+
+    // Terminal positions (checkmate and stalemate): depth 0 = 1, depth >= 1 = 0.
+    for (const std::string_view terminal_fen : {
+             "7k/6Q1/5K2/8/8/8/8/8 b - - 0 1",
+             "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1",
+         }) {
+        koi::GameState term =
+            koi::test::require_value(koi::GameState::from_fen(terminal_fen), "terminal fixture");
+        require(koi::perft(term, 0) == 1, "terminal depth 0 must have 1 node");
+        require(koi::perft(term, 1) == 0, "terminal depth 1 must have 0 nodes");
+        require(koi::perft(term, 2) == 0, "terminal depth 2 must have 0 nodes");
+        const koi::PerftResult res0 = koi::perft_interruptible(term, 0, {});
+        require(!res0.cancelled && res0.nodes == 1, "interruptible terminal depth 0 must be 1");
+    }
+}
+
+void test_interruptible_perft_cancels_asynchronously_mid_traversal() {
+    koi::GameState state = koi::GameState::startpos();
+    const std::string root_fen = state.fen();
+    std::stop_source stop_source;
+    koi::PerftResult result;
+
+    std::thread worker([&] {
+        result = koi::perft_interruptible(state, 6, stop_source.get_token());
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    stop_source.request_stop();
+    worker.join();
+
+    require(result.cancelled, "mid-traversal stop request must cancel depth-6 perft");
+    require(result.nodes < 119060324ULL, "cancelled depth-6 perft must stop before full count");
+    require(state.fen() == root_fen && state.native_shadow_consistent(),
+            "mid-traversal cancellation must unwind cleanly and restore mirror consistency");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -119,6 +181,9 @@ int main(int argc, char** argv) {
         {"promotion and castling perft", test_promotion_and_castling_perft_fixtures},
         {"interruptible perft count and restore", test_interruptible_perft_matches_standard_count_and_restores_position},
         {"interruptible perft stop", test_interruptible_perft_stops_before_generating_moves},
+        {"position 6, terminal, and divide invariants", test_position_six_terminal_and_divide_invariants},
+        {"interruptible perft async mid-traversal cancel",
+         test_interruptible_perft_cancels_asynchronously_mid_traversal},
     };
 
     return koi::test::run_tests(tests, argc, argv);
