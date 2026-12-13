@@ -925,6 +925,7 @@ if(Python3_Interpreter_FOUND)
             COMMAND "${Python3_EXECUTABLE}" -m unittest "${script_relpath}" -v
         )
         set_tests_properties(${test_name} PROPERTIES
+            LABELS "python"
             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
             ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1"
         )
@@ -1124,7 +1125,11 @@ if(Python3_Interpreter_FOUND)
         measurement_phase_python measurement_forensics_python strength_report_python
         uci_benchmark_python
         koi_trainer_python
-        bullet_data_python bullet_conversion_python validate_corpus_perspective_python book_audit_python tune_eval_python polyglot_python build_verified_book_python prepare_pages_python koi_bot_script_python workflow_hygiene_python fuzz_common_python cli_subcommands_python release_candidate_games_python release_strength_openings_python strength_bound_python
+        bullet_data_python bullet_conversion_python validate_corpus_perspective_python
+        book_audit_python tune_eval_python polyglot_python build_verified_book_python
+        prepare_pages_python koi_bot_script_python workflow_hygiene_python
+        fuzz_common_python cli_subcommands_python release_candidate_games_python
+        release_strength_openings_python strength_bound_python
         PROPERTIES LABELS "python"
     )
     if(TEST elo_oracle_python)

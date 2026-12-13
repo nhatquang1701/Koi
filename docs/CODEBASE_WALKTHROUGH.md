@@ -263,9 +263,9 @@ Inside the move loop (`search_context.cpp:1972-2614`), candidates pass through:
 
 Both evaluators implement `koi::Evaluator` (`src/koi/evaluator.hpp`), which exposes `evaluate(state, perspective)`, `supports_concurrent_evaluation()`, and `create_worker()` for per-thread stateful workers (`EvaluatorWorker`).
 
-### NNUE Subsystem (`nnue.*`, `detail/nnue_io.cpp`, `detail/nnue_manifest.hpp`, `detail/nnue_kernels.hpp`, `evaluation_features.*`)
+### NNUE Subsystem (`nnue.*`, `detail/nnue_io.cpp`, `detail/nnue_manifest.hpp`, `detail/sha256.hpp`, `detail/nnue_kernels.hpp`, `evaluation_features.*`)
 
-- **Supported container formats (`v2`–`v14`):** `NnueLoader` (`src/koi/detail/nnue_io.cpp`) validates the `KOI-NNUE` magic, 72-byte header, 256 MiB size cap, layer dimensions/shifts, and built-in SHA-256 payload digest before constructing an immutable `NnueNetwork`. At load time, `v10`–`v14` also build transposed 4-byte-chunk caches (`l1_weights_transposed`, `l2_weights_transposed`) for SIMD dot products.
+- **Supported container formats (`v2`–`v14`):** `NnueLoader` (`src/koi/detail/nnue_io.cpp`) validates the `KOI-NNUE` magic, 72-byte header, 256 MiB size cap, layer dimensions/shifts, and FIPS 180-4 SHA-256 payload digest (`src/koi/detail/sha256.hpp`) before constructing an immutable `NnueNetwork`. At load time, `v10`–`v14` also build transposed 4-byte-chunk caches (`l1_weights_transposed`, `l2_weights_transposed`) for SIMD dot products.
 - **Production architecture (`v11`, `halfka-hm-v2`):**
   - Input features (`src/koi/evaluation_features.{hpp,cpp}`): `10` horizontally-mirrored king buckets x `12` piece planes x `64` squares = `7680` sparse binary inputs per perspective (at most 32 active features per side).
   - Feature transformer: `7680 -> H` (`H = 256` on the official network) dual-perspective accumulators (`own` concatenated with `opp`, `2*H`), SCReLU activation with `QA = 255`, `QB = 64`, `eval_scale = 400`.
@@ -318,8 +318,8 @@ Both evaluators implement `koi::Evaluator` (`src/koi/evaluator.hpp`), which expo
 - `unit`: Fast C++ unit tests across `core`, `rules`, `evaluation`, `search`, and `runtime` (including `koi_module_tests` when modules are enabled and `koi_soak_tests` for live-resize/ponder concurrency).
 - `unit;search;heavy`: `koi_search_tests` (sharded across 4 parallel CTest entries `1of4..4of4`) and `koi_strength_tests`.
 - `process;uci` & `process;reliability`: End-to-end PowerShell process tests (`uci_process_test.ps1`, `en_croissant_uci_test.ps1`, `time_safety_test.ps1`, `protocol_fuzz_test.ps1`, `protocol_soak_test.ps1`, `protocol_option_churn_test.ps1`, `protocol_broken_pipe_test.ps1`, `engine_variant_process_test.ps1`) plus six dependency-free Python fuzzers under `tests/python/reliability/` (`fen`, `move`, `option`, `go`, `command`, `protocol_mode`).
-- `packaging;architecture`: `koi_architecture_boundaries` (`tests/integration/packaging/architecture_boundaries_test.ps1`) enforces public-header hygiene, protocol writer purity, detail-unit separation, locale-independent ASCII parsing (no `<cctype>`), no `artifacts/` references in CMake, and clean docs URLs. `windows_ci_configuration` (`ci_configuration_test.ps1`) validates workflow and CMake invariants across Windows, Linux, and macOS.
-- `python`: Unittest suites covering `koi_chess`, NNUE training/Bullet parity, Elo/oracle tooling, book builder, and CLI subcommands (`cli_subcommands_test.py`).
+- `packaging;architecture`: `koi_architecture_boundaries` (`tests/integration/packaging/architecture_boundaries_test.ps1`) enforces public-header hygiene, protocol writer purity, detail-unit separation, locale-independent ASCII parsing (no `<cctype>`), no `artifacts/` references in CMake, and clean docs URLs. `windows_ci_configuration` (`ci_configuration_test.ps1`) validates workflow and CMake invariants across Windows, Linux, and macOS plus PowerShell AST syntax, `$ErrorActionPreference = 'Stop'`, and `Set-StrictMode -Version Latest` across every `.ps1` script in `tools/` and `tests/`.
+- `python`: Unittest suites covering `koi_chess`, NNUE training/Bullet parity, Elo/oracle tooling, book builder, workflow/Python AST hygiene (`workflow_hygiene_test.py` enforcing `from __future__ import annotations`, modern PEP 585/604 typing, no bare `except:`, and explicit UTF-8 text I/O in `tools/`), and CLI subcommands (`cli_subcommands_test.py`).
 
 ---
 
