@@ -36,6 +36,7 @@ BOOK_DEPTH = 16
 BOOK_RANDOM = False
 ENGINE_VERSION_RE = re.compile(r"\b(?:v)?(\d+(?:\.\d+)+(?:[-+._A-Za-z0-9]*)?)\b")
 UCI_MOVE_RE = re.compile(r"^(?:[a-h][1-8][a-h][1-8](?:[nbrq])?|0000)$")
+PV_MOVE_RE = re.compile(r"^[a-h][1-8][a-h][1-8][nbrq]?$")
 BOOK_INFO_RE = re.compile(
     r"^info string book move (?P<move>[a-h][1-8][a-h][1-8][nbrq]?)\s+depth\s+(?P<ply>\d+)\s*$"
 )
@@ -162,8 +163,12 @@ def parse_info_line(line: str, root_side: str) -> ParsedInfo | None:
         if token == "string":
             break
         if token == "pv":
-            pv = tokens[index + 1 :]
-            break
+            pv = []
+            index += 1
+            while index < len(tokens) and PV_MOVE_RE.fullmatch(tokens[index]):
+                pv.append(tokens[index])
+                index += 1
+            continue
         if token == "score" and index + 2 < len(tokens):
             kind = tokens[index + 1]
             if kind in {"cp", "mate"}:

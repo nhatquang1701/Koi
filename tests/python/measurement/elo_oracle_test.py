@@ -629,7 +629,29 @@ class EloOracleExtractionTests(unittest.TestCase):
         self.assertEqual(parsed.nodes, 1234)
         self.assertEqual(parsed.score.value, 35)
         self.assertEqual(parsed.bound, "lowerbound")
-        self.assertEqual(parsed.pv[:2], ["e2e4", "e7e5"])
+        self.assertEqual(parsed.pv, ["e2e4", "e7e5"])
+
+        with_trailing_fields = elo_oracle.parse_info_line(
+            "info depth 8 seldepth 11 score cp -14 nodes 900 nps 150000 time 6 pv g1f3 d7d5 tbhits 3",
+            "black",
+        )
+        self.assertIsNotNone(with_trailing_fields)
+        assert with_trailing_fields is not None
+        self.assertEqual(with_trailing_fields.pv, ["g1f3", "d7d5"])
+        self.assertEqual(with_trailing_fields.depth, 8)
+        self.assertEqual(with_trailing_fields.seldepth, 11)
+        self.assertEqual(with_trailing_fields.nodes, 900)
+        self.assertEqual(with_trailing_fields.score.normalized_cp, 14)
+
+        trailing_stats = elo_oracle.parse_info_line(
+            "info depth 7 score cp 20 pv e2e4 e7e5 nodes 777 time 4",
+            "white",
+        )
+        self.assertIsNotNone(trailing_stats)
+        assert trailing_stats is not None
+        self.assertEqual(trailing_stats.pv, ["e2e4", "e7e5"])
+        self.assertEqual(trailing_stats.nodes, 777)
+        self.assertEqual(trailing_stats.time_ms, 4)
 
     def test_uci_engine_start_closes_process_on_handshake_failure(self):
         with tempfile.TemporaryDirectory(prefix="koi oracle failstart ") as temporary_directory:
