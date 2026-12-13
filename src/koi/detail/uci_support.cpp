@@ -15,10 +15,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
-#include <iomanip>
 #include <istream>
 #include <limits>
-#include <sstream>
 #include <utility>
 
 namespace koi::detail {
@@ -41,6 +39,52 @@ void append_signed_int(std::string& out, const int value) {
         out.push_back('+');
     }
     append_int(out, value);
+}
+
+void append_fixed_1(std::string& out, const double value) {
+    std::array<char, 32> buf{};
+    const auto [ptr, ec] =
+        std::to_chars(buf.data(), buf.data() + buf.size(), value, std::chars_format::fixed, 1);
+    if (ec == std::errc{}) {
+        out.append(buf.data(), static_cast<std::size_t>(ptr - buf.data()));
+    }
+}
+
+void append_tenths(std::string& out, const int permille) {
+    const std::uint64_t abs_val = permille < 0
+        ? static_cast<std::uint64_t>(-static_cast<std::int64_t>(permille))
+        : static_cast<std::uint64_t>(permille);
+    if (permille < 0) {
+        out.push_back('-');
+    }
+    append_int(out, abs_val / 10U);
+    out.push_back('.');
+    out.push_back(static_cast<char>('0' + (abs_val % 10U)));
+}
+
+void append_signed_pawns(std::string& out, const int cp, const std::size_t min_width = 0) {
+    std::string formatted;
+    formatted.reserve(12);
+    const std::uint64_t abs_cp = cp < 0
+        ? static_cast<std::uint64_t>(-static_cast<std::int64_t>(cp))
+        : static_cast<std::uint64_t>(cp);
+    formatted.push_back(cp < 0 ? '-' : '+');
+    append_int(formatted, abs_cp / 100U);
+    formatted.push_back('.');
+    const std::uint64_t rem = abs_cp % 100U;
+    formatted.push_back(static_cast<char>('0' + (rem / 10U)));
+    formatted.push_back(static_cast<char>('0' + (rem % 10U)));
+    if (formatted.size() < min_width) {
+        out.append(min_width - formatted.size(), ' ');
+    }
+    out += formatted;
+}
+
+void append_left_padded(std::string& out, const std::string_view text, const std::size_t width) {
+    out += text;
+    if (text.size() < width) {
+        out.append(width - text.size(), ' ');
+    }
 }
 
 template <typename T>
@@ -717,27 +761,39 @@ std::string format_legal_moves_san(const GameState& position) {
 
 std::string format_book_entries(const std::string_view book_name,
                                     const std::vector<BookChoice>& entries) {
-    std::ostringstream buffer;
+    std::string buffer;
+    buffer.reserve(64U + entries.size() * 40U);
     if (entries.empty()) {
-        buffer << "Opening book : " << book_name << " (no moves for position)\n";
-        return buffer.str();
+        buffer += "Opening book : ";
+        buffer += book_name;
+        buffer += " (no moves for position)\n";
+        return buffer;
     }
     std::uint64_t total_weight = 0;
     for (const BookChoice& entry : entries) {
         total_weight += entry.weight;
     }
-    buffer << "Opening book : " << book_name << " (" << entries.size()
-           << " moves, total weight " << total_weight << ")\n"
-           << std::fixed << std::setprecision(1);
+    buffer += "Opening book : ";
+    buffer += book_name;
+    buffer += " (";
+    append_int(buffer, entries.size());
+    buffer += " moves, total weight ";
+    append_int(buffer, total_weight);
+    buffer += ")\n";
     std::array<char, 5> move_buf{};
     for (const BookChoice& entry : entries) {
         const double pct = total_weight > 0
             ? (100.0 * static_cast<double>(entry.weight) / static_cast<double>(total_weight))
             : 0.0;
-        buffer << "  " << entry.move.format_uci(move_buf) << "  weight=" << entry.weight
-               << " (" << pct << "%)\n";
+        buffer += "  ";
+        buffer += entry.move.format_uci(move_buf);
+        buffer += "  weight=";
+        append_int(buffer, entry.weight);
+        buffer += " (";
+        append_fixed_1(buffer, pct);
+        buffer += "%)\n";
     }
-    return buffer.str();
+    return buffer;
 }
 
 std::string format_syzygy_probe(const SyzygyTablebase* const syzygy, const GameState& position) {
@@ -920,19 +976,22 @@ void append_nnue_quantization(std::string& buffer, const NnueNetwork& network,
     }
 }
 
-void append_classical_eval_trace(std::ostringstream& buffer,
+void append_classical_eval_trace(std::string& buffer,
                                  const ClassicalEvalTrace& tr) {
     const int phase = std::clamp(tr.phase, 0, 24);
-    auto write_row = [&buffer, phase](const char* label, const ClassicalScore s) {
+    auto write_row = [&buffer, phase](const std::string_view label, const ClassicalScore s) {
         const int total_cp = (s.mg * phase + s.eg * (24 - phase)) / 24;
-        buffer << std::left << std::setw(15) << label << "| "
-               << std::right << std::showpos << std::fixed << std::setprecision(2)
-               << std::setw(7) << (static_cast<double>(s.mg) / 100.0) << " | "
-               << std::setw(7) << (static_cast<double>(s.eg) / 100.0) << " | "
-               << std::setw(6) << (static_cast<double>(total_cp) / 100.0) << '\n';
+        append_left_padded(buffer, label, 15);
+        buffer += "| ";
+        append_signed_pawns(buffer, s.mg, 7);
+        buffer += " | ";
+        append_signed_pawns(buffer, s.eg, 7);
+        buffer += " | ";
+        append_signed_pawns(buffer, total_cp, 6);
+        buffer.push_back('\n');
     };
-    buffer << "\nTerm           |      MG |      EG |   Total\n"
-           << "---------------+---------+---------+--------\n";
+    buffer += "\nTerm           |      MG |      EG |   Total\n"
+              "---------------+---------+---------+--------\n";
     write_row("Material", tr.material);
     write_row("PST", tr.pst);
     write_row("Mobility", tr.mobility);
@@ -942,17 +1001,19 @@ void append_classical_eval_trace(std::ostringstream& buffer,
     write_row("Pieces", tr.piece_terms);
     write_row("Space & dev", tr.space_dev);
     write_row("Tempo", tr.tempo);
-    buffer << "---------------+---------+---------+--------\n"
-           << std::left << std::setw(15) << "Total (White)" << "| "
-           << std::right << std::showpos << std::fixed << std::setprecision(2)
-           << std::setw(7) << (static_cast<double>(tr.total.mg) / 100.0) << " | "
-           << std::setw(7) << (static_cast<double>(tr.total.eg) / 100.0) << " | "
-           << std::setw(6) << (static_cast<double>(tr.total_white_cp) / 100.0) << '\n'
-           << std::noshowpos;
+    buffer += "---------------+---------+---------+--------\n";
+    append_left_padded(buffer, "Total (White)", 15);
+    buffer += "| ";
+    append_signed_pawns(buffer, tr.total.mg, 7);
+    buffer += " | ";
+    append_signed_pawns(buffer, tr.total.eg, 7);
+    buffer += " | ";
+    append_signed_pawns(buffer, tr.total_white_cp, 6);
+    buffer.push_back('\n');
     if (tr.insufficient_material) {
-        buffer << "Note           : insufficient material draw (score 0 cp)\n";
+        buffer += "Note           : insufficient material draw (score 0 cp)\n";
     } else if (tr.opposite_bishop_draw) {
-        buffer << "Note           : opposite-colored bishops damping applied (1/4)\n";
+        buffer += "Note           : opposite-colored bishops damping applied (1/4)\n";
     }
 }
 
@@ -961,63 +1022,78 @@ void append_classical_eval_trace(std::ostringstream& buffer,
 std::string format_eval_summary(const GameState& position,
                                 const Evaluator* const evaluator,
                                 const bool hce_active) {
-    std::ostringstream buffer;
+    std::string buffer;
+    buffer.reserve(512);
     if (evaluator == nullptr) {
-        buffer << "Evaluator      : unavailable\n";
-        return buffer.str();
+        buffer += "Evaluator      : unavailable\n";
+        return buffer;
     }
     const int score_stm = evaluator->evaluate(position, position.side_to_move());
     const int score_white =
         (position.side_to_move() == Color::white) ? score_stm : -score_stm;
-    auto format_score = [](const int cp) {
-        std::ostringstream out;
-        out << std::showpos << std::fixed << std::setprecision(2)
-            << (static_cast<double>(cp) / 100.0) << " (" << cp << " cp)";
-        return out.str();
+    auto append_score = [&buffer](const int cp) {
+        append_signed_pawns(buffer, cp);
+        buffer += " (";
+        append_signed_int(buffer, cp);
+        buffer += " cp)";
     };
     SearchInfo eval_info;
     eval_info.score_cp = score_stm;
     const Wdl wdl = score_to_wdl(eval_info);
     const NnueEvaluator* const nnue =
         hce_active ? nullptr : dynamic_cast<const NnueEvaluator*>(evaluator);
-    buffer << "Evaluator      : ";
+    buffer += "Evaluator      : ";
     if (hce_active) {
-        buffer << "HCE (classical tapered)";
+        buffer += "HCE (classical tapered)";
     } else if (nnue != nullptr && nnue->network() != nullptr) {
         const NnueManifest& m = nnue->network()->manifest;
-        std::string arch;
-        append_nnue_architecture(arch, m, NnueArchitectureStyle::compact);
-        buffer << "NNUE (v" << m.version << ' ' << m.feature_set << ", " << arch << ')';
+        buffer += "NNUE (v";
+        append_int(buffer, m.version);
+        buffer.push_back(' ');
+        buffer += m.feature_set;
+        buffer += ", ";
+        append_nnue_architecture(buffer, m, NnueArchitectureStyle::compact);
+        buffer.push_back(')');
     } else {
-        buffer << "NNUE";
+        buffer += "NNUE";
     }
-    buffer << '\n'
-           << "Side to move   : " << format_score(score_stm) << '\n'
-           << "White relative : " << format_score(score_white) << '\n'
-           << "WDL (stm)      : " << std::noshowpos << std::fixed << std::setprecision(1)
-           << (static_cast<double>(wdl.win) / 10.0) << "% W / "
-           << (static_cast<double>(wdl.draw) / 10.0) << "% D / "
-           << (static_cast<double>(wdl.loss) / 10.0) << "% L\n"
-           << "Game phase     : " << position.game_phase() << "/24 (pieces: "
-           << position.piece_count() << ")\n";
+    buffer += "\nSide to move   : ";
+    append_score(score_stm);
+    buffer += "\nWhite relative : ";
+    append_score(score_white);
+    buffer += "\nWDL (stm)      : ";
+    append_tenths(buffer, wdl.win);
+    buffer += "% W / ";
+    append_tenths(buffer, wdl.draw);
+    buffer += "% D / ";
+    append_tenths(buffer, wdl.loss);
+    buffer += "% L\nGame phase     : ";
+    append_int(buffer, position.game_phase());
+    buffer += "/24 (pieces: ";
+    append_int(buffer, position.piece_count());
+    buffer += ")\n";
     if (nnue != nullptr && nnue->network() != nullptr) {
         const NnueNetwork& net = *nnue->network();
         const NnueManifest& m = net.manifest;
-        buffer << "Network SHA256 : " << hex_bytes(m.network_sha256.data(), 6) << '\n';
+        buffer += "Network SHA256 : ";
+        buffer += hex_bytes(m.network_sha256.data(), 6);
+        buffer.push_back('\n');
         if (m.layer_sizes[2] == kKoiNnueOutputBucketCount) {
             const std::size_t missing =
                 32U - std::min<std::size_t>(32U, position.piece_count());
             const std::size_t bucket = std::min<std::size_t>(7U, missing / 4U);
-            buffer << "Output bucket  : " << bucket << " (of 8)\n";
+            buffer += "Output bucket  : ";
+            append_int(buffer, bucket);
+            buffer += " (of 8)\n";
         }
-        std::string quant;
-        append_nnue_quantization(quant, net, false);
-        buffer << "Quantization   : " << quant << '\n';
+        buffer += "Quantization   : ";
+        append_nnue_quantization(buffer, net, false);
+        buffer.push_back('\n');
     }
     if (const auto* hce = dynamic_cast<const ClassicalEvaluator*>(evaluator); hce != nullptr) {
         append_classical_eval_trace(buffer, hce->trace(position));
     }
-    return buffer.str();
+    return buffer;
 }
 
 std::string format_interactive_help() {

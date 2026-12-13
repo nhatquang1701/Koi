@@ -314,6 +314,13 @@ if (-not $controllerImpl.Contains('#include "koi/detail/uci_support.hpp"')) {
 if ($controllerImpl -match '#include\s*<sstream>|\bstd::[io]?stringstream\b') {
     Fail 'uci_controller.cpp must parse commands via zero-copy detail/uci_support tokenizers instead of <sstream>'
 }
+foreach ($koiFile in $engineSources) {
+    $koiRel = [System.IO.Path]::GetRelativePath($repositoryRoot, $koiFile.FullName).Replace('\', '/')
+    $koiText = Get-Content -LiteralPath $koiFile.FullName -Raw
+    if ($koiText -match '#include\s*<(?:sstream|iomanip)>|\bstd::[io]?stringstream\b') {
+        Fail "$koiRel must use locale-independent <charconv>/string formatting instead of <sstream>/<iomanip>"
+    }
+}
 if ($controllerImpl -match 'BoundedLineRead read_bounded_protocol_line\(|std::string format_ascii_board\(|std::string format_key_info\(|std::string format_legal_moves\(|std::string format_legal_moves_san\(|std::string format_book_entries\(|std::string format_syzygy_probe\(|std::string format_eval_summary\(|std::string format_nnue_info\(|std::string format_options_summary\(|std::vector<std::string>\s+format_perft_divide_lines\(|PerftSuiteReport\s+run_perft_suite\(|std::string format_bench_summary\(|std::string format_speedtest_summary\(|std::string format_see_result\(|std::optional<std::string>\s+move_to_san\(|std::optional<Move>\s+parse_san_move\(|std::optional<Move>\s+parse_move_uci_or_san\(|std::string format_move_history\(|std::string format_pgn\(|std::string format_epd\(|std::string format_position_debug_json\(|std::string format_hash_resize_debug_json\(|std::string format_go_debug_json\(|std::string format_search_completion_debug_json\(|std::string format_book_completion_debug_json\(|std::string format_search_move_debug_json\(|std::string format_book_move_debug_json\(|std::optional<std::string> flip_position_fen\(|std::optional<ParsedCliPosition>\s+parse_cli_position_with_history\(|std::optional<GameState>\s+parse_cli_position_spec\(|std::optional<ParsedEpdPrefix>\s+parse_epd_prefix\(|std::optional<std::pair<std::string, std::string>>\s+parse_xboard_option_assignment\(|std::optional<std::chrono::milliseconds>\s+parse_xboard_centiseconds_ms\(|bool is_bare_coordinate_move_token\(') {
     Fail 'uci_controller.cpp must not redefine extracted detail/uci_support helpers'
 }
