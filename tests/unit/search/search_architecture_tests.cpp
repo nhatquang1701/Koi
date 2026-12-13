@@ -12,6 +12,7 @@
 #include "koi/detail/search_context.hpp"
 #include "koi/detail/search_session.hpp"
 #include "koi/detail/search_stack.hpp"
+#include "koi/detail/search_stats_support.hpp"
 #include "koi/detail/search_table_access.hpp"
 #include "koi/detail/thread_stack.hpp"
 #include "koi/transposition_table.hpp"
@@ -313,6 +314,80 @@ void test_principal_variation_saturation_stack_clamp_and_failure_names() {
             "search_failure_reason_name must map every SearchFailureReason cleanly");
 }
 
+void test_accumulate_stats_merges_all_counters_and_max_seldepth() {
+    koi::SearchStats total{};
+    total.nodes = 1000;
+    total.qnodes = 400;
+    total.qsearch_cache_hits = 12;
+    total.qsearch_tt_cutoffs = 8;
+    total.qsearch_move_generations = 40;
+    total.qsearch_stand_pat_cutoffs = 25;
+    total.has_legal_move_calls = 3;
+    total.position_feature_extractions = 4;
+    total.lmr_parent_feature_reuses = 5;
+    total.evaluation_cache_hits = 60;
+    total.evaluation_cache_misses = 30;
+    total.evaluation_feature_cache_misses = 2;
+    total.correction_history_updates = 7;
+    total.tt_hits = 90;
+    total.pvs_searches = 50;
+    total.pvs_researches = 6;
+    total.root_pvs_searches = 11;
+    total.root_pvs_researches = 1;
+    total.root_selective_candidates = 2;
+    total.root_selective_researches = 1;
+    total.short_fallback_invocations = 1;
+    total.short_fallback_candidates = 3;
+    total.short_fallback_overdue_candidates = 1;
+    total.quiet_forcing_extensions = 2;
+    total.aspiration_researches = 4;
+    total.check_extensions = 9;
+    total.king_safety_extensions = 1;
+    total.qchecks = 15;
+    total.see_prunes = 22;
+    total.delta_prunes = 18;
+    total.null_cutoffs = 14;
+    total.null_verifications = 2;
+    total.null_repetition_skips = 3;
+    total.lmr_reductions = 33;
+    total.lmr_verifications = 7;
+    total.lmr_king_zone_exclusions = 2;
+    total.lmr_high_history_exclusions = 4;
+    total.quiet_futility_prunes = 19;
+    total.reverse_futility_prunes = 21;
+    total.razoring_prunes = 6;
+    total.internal_iterative_deepening = 5;
+    total.probcut_searches = 8;
+    total.probcut_cutoffs = 3;
+    total.singular_searches = 4;
+    total.singular_extensions = 2;
+    total.multi_cut_prunes = 1;
+    total.capture_history_updates = 13;
+    total.quiet_history_updates = 41;
+    total.continuation_history_updates = 29;
+    total.tbhits = 17;
+    total.seldepth = 18;
+
+    koi::SearchStats delta = total;
+    delta.seldepth = 12;
+    koi::detail::accumulate_stats(total, delta);
+    require(total.nodes == 2000 && total.qnodes == 800 &&
+                total.qsearch_cache_hits == 24 && total.qsearch_tt_cutoffs == 16 &&
+                total.qsearch_move_generations == 80 && total.qsearch_stand_pat_cutoffs == 50 &&
+                total.correction_history_updates == 14 && total.tt_hits == 180 &&
+                total.pvs_searches == 100 && total.pvs_researches == 12 &&
+                total.short_fallback_overdue_candidates == 2 && total.lmr_reductions == 66 &&
+                total.probcut_cutoffs == 6 && total.singular_extensions == 4 &&
+                total.multi_cut_prunes == 2 && total.continuation_history_updates == 58 &&
+                total.tbhits == 34 && total.seldepth == 18,
+            "accumulate_stats must add every counter while keeping max seldepth");
+
+    delta.seldepth = 27;
+    koi::detail::accumulate_stats(total, delta);
+    require(total.nodes == 3000 && total.seldepth == 27,
+            "accumulate_stats must raise seldepth when partial exceeds total");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -326,6 +401,7 @@ int main(int argc, char** argv) {
         {"search TT key clock and null domains", test_search_transposition_key_clock_and_null_domain_separation},
         {"search table access modes and resize refresh", test_search_table_access_modes_pins_and_resize_refresh},
         {"PV saturation, stack clamp, and failure names", test_principal_variation_saturation_stack_clamp_and_failure_names},
+        {"accumulate_stats merges counters and max seldepth", test_accumulate_stats_merges_all_counters_and_max_seldepth},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

@@ -599,6 +599,104 @@ void test_xray_batteries_and_piece_value_monotonicity() {
             "promotion exchange gains must be monotonic N <= B < R < Q");
 }
 
+void test_exchange_check_probe_matches_game_state_across_fixtures_and_playouts() {
+    // 1. Null context and castling must explicitly decline and request fallback.
+    {
+        const koi::GameState castle = require_state("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1");
+        const auto castle_meta =
+            koi::test::require_value(castle.describe_move(require_move("e1g1")), "e1g1");
+        bool gives_check = true;
+        koi::detail::ExchangeContext empty_ctx{};
+        require(!koi::detail::try_exchange_move_gives_check(empty_ctx, castle_meta, gives_check),
+                "null ExchangeContext must return false");
+        const auto ctx = koi::detail::exchange_context_from(castle);
+        require(!koi::detail::try_exchange_move_gives_check(ctx, castle_meta, gives_check),
+                "castling must return false so callers fall back to GameState::move_gives_check");
+    }
+
+    // 2. Targeted edge cases: underpromotion check, en-passant discovered check via
+    // captured pawn square, and normal discovered slider check.
+    struct CheckExpectation {
+        std::string_view fen;
+        std::string_view move_uci;
+        bool expected;
+    };
+    const std::array<CheckExpectation, 7> targeted{{
+        // a7a8n gives knight check to c7 king; a7a8q does not.
+        {"8/P1k5/8/8/8/8/8/4K3 w - - 0 1", "a7a8n", true},
+        {"8/P1k5/8/8/8/8/8/4K3 w - - 0 1", "a7a8q", false},
+        // En-passant d5xe6 removes both d5 and e5, uncovering rank check a5 -> h5.
+        {"8/8/8/R2Pp2k/8/8/8/4K3 w - e6 0 1", "d5e6", true},
+        // En-passant d5xe6 removes only e5 on b2-h8, uncovering diagonal check b2 -> h8.
+        {"7k/8/8/3Pp3/8/8/1B6/4K3 w - e6 0 1", "d5e6", true},
+        // En-passant d5xe6 removes e5 but lands on e6, blocking e1 -> e8.
+        {"4k3/8/8/3Pp3/8/8/8/4R1K1 w - e6 0 1", "d5e6", false},
+        // Discovered check from rook behind moving knight.
+        {"4k3/8/8/8/4N3/8/8/4R1K1 w - - 0 1", "e4c3", true},
+        // Quiet non-check move.
+        {"4k3/8/8/8/8/8/4P3/4K3 w - - 0 1", "e2e4", false},
+    }};
+    for (const auto& item : targeted) {
+        const koi::GameState state = require_state(item.fen);
+        const auto meta =
+            koi::test::require_value(state.describe_move(require_move(item.move_uci)), "targeted");
+        const auto ctx = koi::detail::exchange_context_from(state);
+        bool gives_check = !item.expected;
+        require(koi::detail::try_exchange_move_gives_check(ctx, meta, gives_check),
+                "non-castling legal move must be handled by try_exchange_move_gives_check");
+        require(gives_check == item.expected &&
+                    gives_check == state.move_gives_check(meta.move),
+                "targeted check probe result must match expected and GameState::move_gives_check");
+    }
+
+    // 3. Exhaustive differential across tactical fixtures + deterministic randomized playouts.
+    const std::array<std::string_view, 8> seeds{{
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+        "4k3/8/8/3Pp3/8/8/B7/4R1K1 w - e6 0 1",
+        "4k3/P7/8/8/8/8/1p6/R3K3 w - - 0 1",
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "1r2k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+        "4k3/4n3/8/3p4/2Q5/8/8/4R1K1 w - - 0 1",
+    }};
+    std::mt19937 rng(0xC4EC4001U);
+    std::size_t checked_moves = 0;
+    std::size_t checked_true = 0;
+    for (const std::string_view fen : seeds) {
+        koi::GameState state = require_state(fen);
+        for (int ply = 0; ply < 32; ++ply) {
+            koi::MoveMetadataList moves;
+            state.legal_moves_with_metadata(moves, false, false);
+            if (moves.empty()) {
+                break;
+            }
+            const auto ctx = koi::detail::exchange_context_from(state);
+            for (const koi::MoveMetadata& meta : moves) {
+                bool probe_check = false;
+                const bool handled =
+                    koi::detail::try_exchange_move_gives_check(ctx, meta, probe_check);
+                if (meta.kind == koi::MoveKind::castling) {
+                    require(!handled, "castling must not be handled by zero-magic check probe");
+                    continue;
+                }
+                require(handled, "every non-castling legal move must be handled by check probe");
+                const bool truth = state.move_gives_check(meta.move);
+                require(probe_check == truth,
+                        "try_exchange_move_gives_check must match GameState::move_gives_check");
+                ++checked_moves;
+                if (truth) {
+                    ++checked_true;
+                }
+            }
+            const std::size_t pick = static_cast<std::size_t>(rng()) % moves.size();
+            require(state.make_generated_move(moves[pick]), "random move must apply");
+        }
+    }
+    require(checked_moves > 1000 && checked_true > 20,
+            "differential check probe must cover both checking and non-checking moves");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -619,6 +717,8 @@ int main(int argc, char** argv) {
          test_randomized_differential_matches_the_mailbox_reference},
         {"x-ray batteries and piece-value monotonicity",
          test_xray_batteries_and_piece_value_monotonicity},
+        {"exchange check probe differential against GameState",
+         test_exchange_check_probe_matches_game_state_across_fixtures_and_playouts},
     };
     return koi::test::run_tests(tests, argc, argv);
 }
