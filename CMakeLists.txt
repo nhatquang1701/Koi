@@ -263,6 +263,8 @@ if(MSVC)
     add_link_options("/STACK:16777216")
 else()
     add_compile_options(
+        -Wall
+        -Wextra
         "$<$<CONFIG:Release>:-O3>"
         "$<$<CONFIG:Release>:-DNDEBUG>"
         "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=."
@@ -388,8 +390,9 @@ if(MSVC)
         COMPILE_OPTIONS "/wd4018;/wd4100;/wd4127;/wd4189;/wd4244;/wd4245;/wd4267;/wd4389;/wd4701;/wd4702;/wd4706;/wd4996"
         COMPILE_DEFINITIONS "_SILENCE_CXX20_ATOMIC_INIT_DEPRECATION_WARNING")
 else()
+    # Suppress warnings from vendored C code under -Wall -Wextra.
     set_source_files_properties(third_party/fathom/tbprobe.c
-        PROPERTIES COMPILE_OPTIONS "-Wno-deprecated-declarations")
+        PROPERTIES COMPILE_OPTIONS "-w")
 endif()
 
 # Translates the MSVC /arch flag used by the Windows build into the GCC/Clang
