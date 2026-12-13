@@ -28,6 +28,7 @@ DEFAULT_HEADER_VALUES = {
 }
 RESULT_TOKENS = frozenset({"1-0", "0-1", "1/2-1/2", "*"})
 _HEADER_RE = re.compile(r'^\[([^"\]\s]+)\s+"(.*)"\]\s*$')
+_HEADER_UNESCAPE_RE = re.compile(r'\\(["\\])')
 # Suffix glyphs map to the standard NAGs the way python-chess reads them.
 _GLYPH_NAGS = {"!": 1, "?": 2, "!!": 3, "??": 4, "!?": 5, "?!": 6}
 # Movetext grammar: SAN first, then castling and null moves, then the
@@ -210,18 +211,24 @@ def _tokenize_movetext(text: str):
 class _GameReader:
     """A line reader with a single-line pushback, kept per stream."""
 
-    __slots__ = ("stream", "pending")
+    __slots__ = ("stream", "pending", "started")
 
     def __init__(self, stream):
         self.stream = stream
         self.pending = None
+        self.started = False
 
     def readline(self):
         if self.pending is not None:
             line = self.pending
             self.pending = None
             return line
-        return self.stream.readline()
+        line = self.stream.readline()
+        if not self.started:
+            self.started = True
+            if line.startswith("\ufeff"):
+                line = line[1:]
+        return line
 
     def unread(self, line):
         self.pending = line
@@ -251,7 +258,8 @@ def _read_pgn_headers(reader, line, game):
                 break
             match = _HEADER_RE.match(stripped)
             if match:
-                key, value = match.group(1), match.group(2)
+                key = match.group(1)
+                value = _HEADER_UNESCAPE_RE.sub(r"\1", match.group(2))
                 game.headers[key] = value
                 explicit_headers.add(key)
             line = reader.readline()

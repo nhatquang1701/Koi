@@ -205,6 +205,23 @@ class LimitTests(unittest.TestCase):
         with self.assertRaises(engine.EngineError):
             engine.Limit().go_command()
 
+    def test_invalid_limit_values_are_rejected(self):
+        for bad_limit in (
+            engine.Limit(depth=-1),
+            engine.Limit(nodes=-5),
+            engine.Limit(movetime=-10),
+            engine.Limit(time=-1),
+            engine.Limit(inc=-1),
+            engine.Limit(mate=-2),
+            engine.Limit(depth=True),
+            engine.Limit(movetime=float("nan")),
+            engine.Limit(nodes=float("inf")),
+            engine.Limit(depth="not-a-number"),
+        ):
+            with self.subTest(limit=bad_limit):
+                with self.assertRaises(engine.EngineError):
+                    bad_limit.go_command()
+
 
 class EngineSessionTests(FakeEngineMixin):
     def test_handshake_and_configure(self):
@@ -282,6 +299,24 @@ class EngineSessionTests(FakeEngineMixin):
     def test_missing_binary_raises_engine_error(self):
         with self.assertRaises(engine.EngineError):
             engine.SimpleEngine.popen_uci("koi-definitely-missing-engine.exe")
+        with self.assertRaises(engine.EngineError):
+            engine.SimpleEngine.popen_uci([])
+        with self.assertRaises(engine.EngineError):
+            engine.SimpleEngine.popen_uci("")
+
+    def test_popen_uci_accepts_bytes_command_and_rejects_newline_injection(self):
+        environment = dict(os.environ)
+        environment["FAKE_SCENARIO"] = "cp"
+        with engine.SimpleEngine.popen_uci(
+            [os.fsencode(sys.executable), os.fsencode(str(self.script_path)), os.fsencode(str(self.log_path))],
+            env=environment,
+        ) as session:
+            with self.assertRaises(engine.EngineError):
+                session.configure({"Hash\nquit": 16})
+            with self.assertRaises(engine.EngineError):
+                session.configure({"DebugFile": "a\rb"})
+            info = session.analyse(chess.Board(), engine.Limit(depth=1))
+            self.assertEqual(info["depth"], 3)
 
     def test_terminated_engine_raises_terminated_error(self):
         session = self.spawn("terminate")

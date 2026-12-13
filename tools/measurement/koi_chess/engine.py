@@ -11,6 +11,7 @@ path. Scores are reported relative to the side to move and wrapped in
 from __future__ import annotations
 
 import math
+import os
 import queue
 import subprocess
 import sys
@@ -218,17 +219,17 @@ class Limit:
         if self.infinite:
             parts.append("infinite")
         if self.depth is not None:
-            parts += ["depth", str(int(self.depth))]
+            parts += ["depth", str(_parse_limit_int("depth", self.depth))]
         if self.nodes is not None:
-            parts += ["nodes", str(int(self.nodes))]
+            parts += ["nodes", str(_parse_limit_int("nodes", self.nodes))]
         if self.movetime is not None:
-            parts += ["movetime", str(int(self.movetime))]
+            parts += ["movetime", str(_parse_limit_int("movetime", self.movetime))]
         if self.time is not None:
-            parts += ["time", str(int(self.time))]
+            parts += ["time", str(_parse_limit_int("time", self.time))]
         if self.inc is not None:
-            parts += ["inc", str(int(self.inc))]
+            parts += ["inc", str(_parse_limit_int("inc", self.inc))]
         if self.mate is not None:
-            parts += ["mate", str(int(self.mate))]
+            parts += ["mate", str(_parse_limit_int("mate", self.mate))]
         if len(parts) == 1:
             raise EngineError("the search limit does not specify depth, nodes, time or movetime")
         return " ".join(parts)
@@ -259,6 +260,20 @@ def _parse_number(token):
         except ValueError:
             return None
         return parsed if math.isfinite(parsed) else None
+
+
+def _parse_limit_int(name: str, value) -> int:
+    if isinstance(value, bool):
+        raise EngineError(f"search limit '{name}' must be a non-negative integer")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise EngineError(f"search limit '{name}' must be a finite non-negative integer")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as error:
+        raise EngineError(f"search limit '{name}' must be a non-negative integer") from error
+    if parsed < 0:
+        raise EngineError(f"search limit '{name}' must be non-negative, got {parsed}")
+    return parsed
 
 
 def _validate_timeout(timeout: float | None, message: str) -> float | None:
@@ -299,11 +314,15 @@ class SimpleEngine:
     def popen_uci(cls, command, *, timeout: float = 10.0, debug: bool = False, **popen_kwargs):
         validated_timeout = _validate_timeout(timeout, "engine timeout must be positive")
         if isinstance(command, (str, bytes)) or hasattr(command, "__fspath__"):
-            args = [str(command)]
+            args = [os.fsdecode(command)]
         else:
-            args = [str(part) for part in command]
+            args = [os.fsdecode(part) for part in command]
+        if not args or not args[0]:
+            raise EngineError("engine command must not be empty")
         if sys.platform == "win32":
-            popen_kwargs.setdefault("creationflags", subprocess.CREATE_NO_WINDOW)
+            create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            if create_no_window:
+                popen_kwargs.setdefault("creationflags", create_no_window)
         try:
             process = subprocess.Popen(
                 args,
@@ -354,6 +373,8 @@ class SimpleEngine:
     def _send(self, command: str):
         if self._closed:
             raise EngineError("the engine has been closed")
+        if "\n" in command or "\r" in command:
+            raise EngineError("UCI command must not contain line breaks")
         try:
             self._process.stdin.write(command + "\n")
             self._process.stdin.flush()
@@ -539,7 +560,10 @@ class SimpleEngine:
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                process.kill()
+                try:
+                    process.kill()
+                except OSError:
+                    pass
                 try:
                     process.wait(timeout=5)
                 except subprocess.TimeoutExpired:

@@ -67,6 +67,30 @@ class HeaderTests(unittest.TestCase):
         game = read_games('[Event "A"]\n[Event "B"]\n')[0]
         self.assertEqual(game.headers["Event"], "B")
 
+    def test_utf8_bom_and_escaped_header_values(self):
+        text = (
+            '\ufeff[Event "Bob \\"The Shark\\" Open"]\n'
+            '[Site "C:\\\\Matches\\\\run1"]\n'
+            '[Annotator "C:\\Raw\\Path"]\n\n'
+            "1. e4 e5 *\n\n"
+            '[Event "Second"]\n\n'
+            "1. d4 d5 *\n"
+        )
+        games = read_games(text)
+        self.assertEqual(len(games), 2)
+        self.assertEqual(games[0].headers["Event"], 'Bob "The Shark" Open')
+        self.assertEqual(games[0].headers["Site"], "C:\\Matches\\run1")
+        self.assertEqual(games[0].headers["Annotator"], "C:\\Raw\\Path")
+        self.assertEqual(mainline_ucis(games[0]), ["e2e4", "e7e5"])
+        self.assertEqual(games[1].headers["Event"], "Second")
+        self.assertEqual(mainline_ucis(games[1]), ["d2d4", "d7d5"])
+
+    def test_utf8_bom_before_percent_escape(self):
+        games = read_games('\ufeff% escape\n[Event "AfterBOM"]\n\n1. e4 *\n')
+        self.assertEqual(len(games), 1)
+        self.assertEqual(games[0].headers["Event"], "AfterBOM")
+        self.assertEqual(mainline_ucis(games[0]), ["e2e4"])
+
 
 class ResultTests(unittest.TestCase):
     def test_result_token_sets_header(self):
