@@ -694,6 +694,14 @@ foreach ($psFile in $psFiles) {
         if ($implicitEncodingReaders.Count -gt 0) {
             throw "PowerShell tool script $relPath calls Get-Content without explicit -Encoding (defaults to CP1252 ANSI in Windows PowerShell 5.1); specify -Encoding UTF8."
         }
+        if ($psText -match '\.RedirectStandardOutput\s*=\s*\$true' -and
+            $psText -notmatch '\.StandardOutputEncoding\s*=') {
+            throw "PowerShell tool script $relPath redirects StandardOutput without setting StandardOutputEncoding = UTF8."
+        }
+        if ($psText -match '\.RedirectStandardError\s*=\s*\$true' -and
+            $psText -notmatch '\.StandardErrorEncoding\s*=') {
+            throw "PowerShell tool script $relPath redirects StandardError without setting StandardErrorEncoding = UTF8."
+        }
     }
     $progressCalls = @($ast.FindAll({
         param($node)

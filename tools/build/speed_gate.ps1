@@ -142,6 +142,8 @@ function Invoke-BenchRun([string]$Label, [string]$Executable, [string]$ReportPat
     Set-ProcessStartArguments $startInfo $arguments
     $startInfo.RedirectStandardOutput = $true
     $startInfo.RedirectStandardError = $true
+    $startInfo.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $startInfo.StandardErrorEncoding = [System.Text.Encoding]::UTF8
 
     $process = [System.Diagnostics.Process]::new()
     $process.StartInfo = $startInfo

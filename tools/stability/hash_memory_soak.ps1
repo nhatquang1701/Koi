@@ -93,6 +93,11 @@ function Invoke-HashProbe {
     $processInfo.RedirectStandardInput = $true
     $processInfo.RedirectStandardOutput = $true
     $processInfo.RedirectStandardError = $true
+    if ($null -ne $processInfo.PSObject.Properties['StandardInputEncoding']) {
+        $processInfo.StandardInputEncoding = [System.Text.UTF8Encoding]::new($false)
+    }
+    $processInfo.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $processInfo.StandardErrorEncoding = [System.Text.Encoding]::UTF8
     if ($Hce) {
         $processInfo.EnvironmentVariables['KOI_EVALUATOR'] = 'hce'
         $processInfo.EnvironmentVariables['KOI_NNUE_AUTODETECT'] = '0'
@@ -106,8 +111,26 @@ function Invoke-HashProbe {
     $process.StartInfo = $processInfo
     $writer = $null
     try {
-        if (-not $process.Start()) {
-            throw "Unable to start engine for Hash=$HashMegabytes cycle=$Cycle"
+        $previousInputEncoding = $null
+        if ($null -eq $processInfo.PSObject.Properties['StandardInputEncoding']) {
+            try {
+                $currentInputEncoding = [Console]::InputEncoding
+                if ($null -ne $currentInputEncoding -and $currentInputEncoding.GetPreamble().Length -gt 0) {
+                    $previousInputEncoding = $currentInputEncoding
+                    [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+                }
+            } catch {
+                $previousInputEncoding = $null
+            }
+        }
+        try {
+            if (-not $process.Start()) {
+                throw "Unable to start engine for Hash=$HashMegabytes cycle=$Cycle"
+            }
+        } finally {
+            if ($null -ne $previousInputEncoding) {
+                try { [Console]::InputEncoding = $previousInputEncoding } catch { }
+            }
         }
 
         $stdoutTask = $process.StandardOutput.ReadToEndAsync()

@@ -79,6 +79,11 @@ function Invoke-BoundedProcess {
     $startInfo.RedirectStandardInput = $true
     $startInfo.RedirectStandardOutput = $true
     $startInfo.RedirectStandardError = $true
+    if ($null -ne $startInfo.PSObject.Properties['StandardInputEncoding']) {
+        $startInfo.StandardInputEncoding = [System.Text.UTF8Encoding]::new($false)
+    }
+    $startInfo.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $startInfo.StandardErrorEncoding = [System.Text.Encoding]::UTF8
     $startInfo.EnvironmentVariables.Remove('KOI_CPU_VARIANT')
     if (-not [string]::IsNullOrWhiteSpace($CpuVariant)) {
         $startInfo.EnvironmentVariables['KOI_CPU_VARIANT'] = $CpuVariant
@@ -92,7 +97,25 @@ function Invoke-BoundedProcess {
     $process = New-Object System.Diagnostics.Process
     $process.StartInfo = $startInfo
     try {
-        if (-not $process.Start()) { throw "Could not start $FilePath" }
+        $previousInputEncoding = $null
+        if ($null -eq $startInfo.PSObject.Properties['StandardInputEncoding']) {
+            try {
+                $currentInputEncoding = [Console]::InputEncoding
+                if ($null -ne $currentInputEncoding -and $currentInputEncoding.GetPreamble().Length -gt 0) {
+                    $previousInputEncoding = $currentInputEncoding
+                    [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+                }
+            } catch {
+                $previousInputEncoding = $null
+            }
+        }
+        try {
+            if (-not $process.Start()) { throw "Could not start $FilePath" }
+        } finally {
+            if ($null -ne $previousInputEncoding) {
+                try { [Console]::InputEncoding = $previousInputEncoding } catch { }
+            }
+        }
         $stdoutTask = $process.StandardOutput.ReadToEndAsync()
         $stderrTask = $process.StandardError.ReadToEndAsync()
         foreach ($line in $InputLines) { $process.StandardInput.WriteLine($line) }

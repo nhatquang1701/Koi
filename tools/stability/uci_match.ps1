@@ -577,6 +577,11 @@ function Start-UciEngine([string]$Path, [string]$Label, [string]$BootEvalFile = 
     $startInfo.RedirectStandardInput = $true
     $startInfo.RedirectStandardOutput = $true
     $startInfo.RedirectStandardError = $true
+    if ($null -ne $startInfo.PSObject.Properties['StandardInputEncoding']) {
+        $startInfo.StandardInputEncoding = [System.Text.UTF8Encoding]::new($false)
+    }
+    $startInfo.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $startInfo.StandardErrorEncoding = [System.Text.Encoding]::UTF8
     if (-not [string]::IsNullOrWhiteSpace($BootEvalFile)) {
         # Default NNUE boot requires seeing a network before UCI `EvalFile`
         # can be applied, unless `KOI_EVALUATOR=hce` is configured.
@@ -585,8 +590,26 @@ function Start-UciEngine([string]$Path, [string]$Label, [string]$BootEvalFile = 
 
     $process = [System.Diagnostics.Process]::new()
     $process.StartInfo = $startInfo
-    if (-not $process.Start()) {
-        throw "Unable to start ${Label} engine."
+    $previousInputEncoding = $null
+    if ($null -eq $startInfo.PSObject.Properties['StandardInputEncoding']) {
+        try {
+            $currentInputEncoding = [Console]::InputEncoding
+            if ($null -ne $currentInputEncoding -and $currentInputEncoding.GetPreamble().Length -gt 0) {
+                $previousInputEncoding = $currentInputEncoding
+                [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+            }
+        } catch {
+            $previousInputEncoding = $null
+        }
+    }
+    try {
+        if (-not $process.Start()) {
+            throw "Unable to start ${Label} engine."
+        }
+    } finally {
+        if ($null -ne $previousInputEncoding) {
+            try { [Console]::InputEncoding = $previousInputEncoding } catch { }
+        }
     }
 
     return [pscustomobject]@{
