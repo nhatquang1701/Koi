@@ -2128,7 +2128,7 @@ void UciController::handle_validated_search_completion(
 
 void UciController::handle_search_start_failure(
     const std::uint64_t generation, const GameState& search_root,
-    const bool has_search_moves, const std::vector<Move>& fallback_search_moves,
+    const bool has_search_moves, const std::span<const Move> fallback_search_moves,
     const ProtocolMode search_protocol, const bool is_ponder_search,
     const bool xboard_analyze_snapshot, const std::string_view error_message) {
     // Defer root legal move generation to the rare setup-failure path so normal
@@ -2141,8 +2141,7 @@ void UciController::handle_search_start_failure(
     std::array<Move, kMaximumLegalMoves> fallback_moves{};
     const std::size_t move_count =
         std::min(search_root.legal_moves_into(fallback_moves), fallback_moves.size());
-    for (std::size_t index = 0; index < move_count; ++index) {
-        const Move& move = fallback_moves[index];
+    for (const Move& move : std::span{fallback_moves}.first(move_count)) {
         if (!has_search_moves || std::ranges::contains(fallback_search_moves, move)) {
             start_failure_fallback.best_move = move;
             start_failure_fallback.pv = {move};

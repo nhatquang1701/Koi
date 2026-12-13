@@ -20,8 +20,8 @@ std::uint64_t perft_detached(GameState& state, const int depth) {
     std::array<Move, kMaximumLegalMoves> moves;
     const std::size_t count = std::min(state.legal_moves_into(moves), moves.size());
     std::uint64_t nodes = 0;
-    for (std::size_t index = 0; index < count; ++index) {
-        if (!state.make_move(moves[index])) {
+    for (const Move move : std::span{moves}.first(count)) {
+        if (!state.make_move(move)) {
             continue;
         }
         nodes += perft_detached(state, depth - 1);
@@ -48,11 +48,11 @@ PerftResult perft_interruptible_detached(GameState& state, const int depth,
     std::array<Move, kMaximumLegalMoves> moves;
     const std::size_t count = std::min(state.legal_moves_into(moves), moves.size());
     std::uint64_t nodes = 0;
-    for (std::size_t index = 0; index < count; ++index) {
+    for (const Move move : std::span{moves}.first(count)) {
         if (stop_token.stop_requested()) {
             return {.nodes = nodes, .cancelled = true};
         }
-        if (!state.make_move(moves[index])) {
+        if (!state.make_move(move)) {
             continue;
         }
         const PerftResult child =

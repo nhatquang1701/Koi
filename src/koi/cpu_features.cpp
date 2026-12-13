@@ -1,5 +1,6 @@
 #include "koi/cpu_features.hpp"
 
+#include <array>
 #include <cstdint>
 
 // CPUID/XGETBV exist only on x86.  On arm64 (Apple Silicon, and any other
@@ -38,22 +39,22 @@ namespace {
 [[nodiscard]] bool x86_leaf7_ebx_with_xcr0(std::uint64_t required_xcr0_mask,
                                            unsigned int& leaf7_ebx) noexcept {
 #if defined(_MSC_VER)
-    int maximum_leaf[4]{};
-    __cpuid(maximum_leaf, 0);
+    std::array<int, 4> maximum_leaf{};
+    __cpuid(maximum_leaf.data(), 0);
     if (maximum_leaf[0] < 7) {
         return false;
     }
 
-    int features[4]{};
-    __cpuidex(features, 1, 0);
+    std::array<int, 4> features{};
+    __cpuidex(features.data(), 1, 0);
     const bool osxsave = (features[2] & (1 << 27)) != 0;
     const bool avx = (features[2] & (1 << 28)) != 0;
     if (!osxsave || !avx || (_xgetbv(0) & required_xcr0_mask) != required_xcr0_mask) {
         return false;
     }
 
-    int extended_features[4]{};
-    __cpuidex(extended_features, 7, 0);
+    std::array<int, 4> extended_features{};
+    __cpuidex(extended_features.data(), 7, 0);
     leaf7_ebx = static_cast<unsigned int>(extended_features[1]);
     return true;
 #elif defined(__GNUC__) || defined(__clang__)
@@ -142,15 +143,15 @@ namespace {
 #if !KOI_CPU_ARCH_X86
     return false;
 #elif defined(_MSC_VER)
-    int leaf0[4]{};
-    __cpuid(leaf0, 0);
+    std::array<int, 4> leaf0{};
+    __cpuid(leaf0.data(), 0);
     if (leaf0[0] < 7) {
         return false;
     }
-    int leaf1[4]{};
-    __cpuid(leaf1, 1);
-    int leaf7[4]{};
-    __cpuidex(leaf7, 7, 0);
+    std::array<int, 4> leaf1{};
+    __cpuid(leaf1.data(), 1);
+    std::array<int, 4> leaf7{};
+    __cpuidex(leaf7.data(), 7, 0);
     return vendor_has_fast_pext(
         static_cast<std::uint32_t>(leaf0[1]),
         static_cast<std::uint32_t>(leaf0[2]),

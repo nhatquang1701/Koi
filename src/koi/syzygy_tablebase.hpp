@@ -2,10 +2,11 @@
 
 #include <array>
 #include <cstdint>
-#include <string_view>
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
+#include <string_view>
 #include <vector>
 
 #include "koi/game_state.hpp"
@@ -154,7 +155,7 @@ public:
     // safe and therefore stays serialised inside this adapter.
     [[nodiscard]] std::optional<SyzygyWdl> probe_wdl(const TablebaseSnapshot& snapshot) const noexcept;
     [[nodiscard]] std::optional<SyzygyRootResult> probe_root(
-        const GameState& state, const std::vector<Move>& allowed_moves = {}) const noexcept;
+        const GameState& state, std::span<const Move> allowed_moves = {}) const noexcept;
     [[nodiscard]] std::uint64_t hits() const noexcept;
 
 private:

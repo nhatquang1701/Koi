@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -178,7 +179,7 @@ private:
         const SearchResult& result);
     void handle_search_start_failure(
         std::uint64_t generation, const GameState& search_root, bool has_search_moves,
-        const std::vector<Move>& fallback_search_moves, ProtocolMode search_protocol,
+        std::span<const Move> fallback_search_moves, ProtocolMode search_protocol,
         bool is_ponder_search, bool xboard_analyze_snapshot, std::string_view error_message);
     [[nodiscard]] bool debug_logging_enabled() const noexcept;
     bool try_install_nnue_file(const std::filesystem::path& path, std::string_view option_label,

@@ -5,7 +5,7 @@
 namespace koi {
 namespace {
 
-bool equals_ignore_case(std::string_view left, std::string_view right) noexcept {
+constexpr bool equals_ignore_case(std::string_view left, std::string_view right) noexcept {
     if (left.size() != right.size()) {
         return false;
     }
@@ -25,7 +25,7 @@ bool equals_ignore_case(std::string_view left, std::string_view right) noexcept 
     return true;
 }
 
-std::string_view trim(std::string_view text) noexcept {
+constexpr std::string_view trim(std::string_view text) noexcept {
     while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
         text.remove_prefix(1);
     }

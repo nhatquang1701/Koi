@@ -22,7 +22,7 @@ bool CompletionGate::allowed_root_move(const SearchLimits& limits,
     return std::ranges::contains(limits.search_moves, move);
 }
 
-bool CompletionGate::contains_uci(const std::vector<std::string>& moves,
+bool CompletionGate::contains_uci(const std::span<const std::string> moves,
                                   const Move& move) noexcept {
     std::array<char, 5> buffer{};
     const std::string_view target = move.format_uci(buffer);
@@ -30,7 +30,7 @@ bool CompletionGate::contains_uci(const std::vector<std::string>& moves,
 }
 
 bool CompletionGate::legal_pv(const GameState& root,
-                              const std::vector<Move>& pv) noexcept {
+                              const std::span<const Move> pv) noexcept {
     if (pv.empty()) {
         return false;
     }

@@ -81,8 +81,8 @@ struct EvalBoard {
     std::array<std::array<Score, 4>, 2> mobility_scores{};
     std::uint8_t phase = 0;
     Color side_to_move = Color::white;
-    std::uint8_t development[2]{};
-    std::uint8_t center_control[2]{};
+    std::array<std::uint8_t, 2> development{};
+    std::array<std::uint8_t, 2> center_control{};
     std::array<std::uint64_t, 2> king_ring{};
     std::array<std::uint64_t, 2> attacked_squares{};
     std::array<std::uint64_t, 2> attacked_by2{};
@@ -678,7 +678,7 @@ void populate_side_attacks_and_mobility(
             return false;
         }
     }
-    int bishop_square[2] = {-1, -1};
+    std::array<int, 2> bishop_square{-1, -1};
     for (std::size_t color = 0; color < 2; ++color) {
         const std::uint64_t bishops = eval.pieces[color][type_index(PieceType::bishop)];
         const std::uint64_t others = eval.colors[color] &

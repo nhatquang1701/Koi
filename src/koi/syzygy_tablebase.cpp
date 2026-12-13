@@ -527,7 +527,7 @@ std::optional<SyzygyWdl> SyzygyTablebase::probe_wdl(
 }
 
 std::optional<SyzygyRootResult> SyzygyTablebase::probe_root(
-    const GameState& state, const std::vector<Move>& allowed_moves) const noexcept {
+    const GameState& state, const std::span<const Move> allowed_moves) const noexcept {
     const TablebaseSnapshot snapshot = state.tablebase_snapshot();
     if (!enabled() || !supports(snapshot)) {
         return std::nullopt;

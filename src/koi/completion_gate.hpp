@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -68,13 +69,13 @@ public:
 private:
     [[nodiscard]] static bool allowed_root_move(const SearchLimits& limits,
                                                 const Move& move) noexcept;
-    [[nodiscard]] static bool contains_uci(const std::vector<std::string>& moves,
+    [[nodiscard]] static bool contains_uci(std::span<const std::string> moves,
                                            const Move& move) noexcept;
     [[nodiscard]] static std::optional<Move> common_fallback(
         const GameState& root, const SearchLimits& limits,
         const PositionConsistencySnapshot& snapshot);
     [[nodiscard]] static bool legal_pv(const GameState& root,
-                                       const std::vector<Move>& pv) noexcept;
+                                       std::span<const Move> pv) noexcept;
 };
 
 } // namespace koi

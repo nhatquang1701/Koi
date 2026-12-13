@@ -751,11 +751,12 @@ void test_no_tables_path_conflict_and_root_probe_filtering() {
         // accept a filtered-out move.
         const koi::GameState kqvk = state_from_fen("4k3/8/8/8/8/8/8/3QK3 w - - 0 1");
         const auto unrestricted = first.probe_root(kqvk);
-        const auto excluded = first.probe_root(
-            kqvk, {*koi::Move::parse_uci("e1e2")});
+        const std::array<koi::Move, 1> allowed_only{*koi::Move::parse_uci("e1e2")};
+        const auto excluded = first.probe_root(kqvk, allowed_only);
         require(!excluded.has_value() ||
-                    std::all_of(excluded->moves.begin(), excluded->moves.end(),
-                                [](const koi::Move& m) { return m == *koi::Move::parse_uci("e1e2"); }),
+                    std::ranges::all_of(
+                        excluded->moves,
+                        [](const koi::Move& m) { return m == *koi::Move::parse_uci("e1e2"); }),
                 "probe_root with allowed_moves must only return moves inside the filter");
         (void)unrestricted;
     }

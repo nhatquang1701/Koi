@@ -1,5 +1,6 @@
 #include "koi/cpu_variant.hpp"
 
+#include <array>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -42,12 +43,12 @@ std::optional<int> launch_variant(const std::filesystem::path& directory, CpuVar
         // Duplicate the standard handles so the child keeps working when the parent
         // inherited non-inheritable pipe handles from a GUI. When duplication is not
         // possible (no console at all), fall back to plain handle inheritance.
-        const HANDLE sources[3] = {::GetStdHandle(STD_INPUT_HANDLE),
-                                   ::GetStdHandle(STD_OUTPUT_HANDLE),
-                                   ::GetStdHandle(STD_ERROR_HANDLE)};
-        HANDLE duplicates[3] = {nullptr, nullptr, nullptr};
+        const std::array<HANDLE, 3> sources{::GetStdHandle(STD_INPUT_HANDLE),
+                                            ::GetStdHandle(STD_OUTPUT_HANDLE),
+                                            ::GetStdHandle(STD_ERROR_HANDLE)};
+        std::array<HANDLE, 3> duplicates{nullptr, nullptr, nullptr};
         bool any_duplicated = false;
-        for (int index = 0; index < 3; ++index) {
+        for (std::size_t index = 0; index < sources.size(); ++index) {
             if (sources[index] == nullptr || sources[index] == INVALID_HANDLE_VALUE) {
                 continue;
             }
@@ -152,8 +153,8 @@ std::optional<int> launch_variant(const std::filesystem::path& directory, CpuVar
         const std::filesystem::path child_path =
             directory / std::filesystem::path(cpu_variant_executable_name(variant));
         std::string path_text = child_path.string();
-        char* arguments[] = {path_text.data(), nullptr};
-        ::execv(path_text.c_str(), arguments);
+        std::array<char*, 2> arguments{path_text.data(), nullptr};
+        ::execv(path_text.c_str(), arguments.data());
         if (explicit_choice) {
             std::fprintf(stderr, "koi: could not start %s.\n", path_text.c_str());
         }
