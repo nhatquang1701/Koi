@@ -5,6 +5,8 @@ default headers, FEN setup games, comment/NAG attachment, variation skipping,
 result handling, illegal-SAN reporting and multi-game streams.
 """
 
+from __future__ import annotations
+
 import io
 import sys
 import unittest

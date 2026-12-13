@@ -5,6 +5,8 @@ current interpreter) so they run without Stockfish.  A separate differential
 harness compared the client against python-chess and the vendored Stockfish.
 """
 
+from __future__ import annotations
+
 import os
 import sys
 import tempfile

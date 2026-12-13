@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import multiprocessing as mp
-import os
 import re
 import sys
 import time
@@ -107,7 +106,7 @@ def run_fuzz_suite(
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
 
-    engine = os.path.abspath(args.engine)
+    engine = str(Path(args.engine).resolve())
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     configs = [{"case": case, "engine": engine} for case in range(args.cases)]

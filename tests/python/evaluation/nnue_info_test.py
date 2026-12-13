@@ -1,5 +1,7 @@
 """Tests for the NNUE container inspector."""
 
+from __future__ import annotations
+
 import hashlib
 import importlib.util
 import pathlib

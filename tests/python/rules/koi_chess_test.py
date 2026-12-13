@@ -6,6 +6,8 @@ generation, move generation (through perft), SAN, game termination and the
 value types, without depending on any third-party package.
 """
 
+from __future__ import annotations
+
 import random
 import sys
 import unittest

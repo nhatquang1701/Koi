@@ -167,6 +167,23 @@ class WorkflowAndDocsHygieneTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, f"cmake --list-presets=all failed:\n{proc.stderr}")
             self.assertIn("Available workflow presets:", proc.stdout)
 
+    def test_all_python_sources_compile_and_declare_future_annotations(self) -> None:
+        import ast
+
+        roots = (REPO_ROOT / "tools", REPO_ROOT / "tests")
+        py_files = sorted(
+            p
+            for root in roots
+            for p in root.rglob("*.py")
+            if "__pycache__" not in p.parts
+        )
+        self.assertGreaterEqual(len(py_files), 60)
+        for path in py_files:
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(file=path.relative_to(REPO_ROOT).as_posix()):
+                ast.parse(text, filename=str(path))
+                self.assertIn("from __future__ import annotations", text)
+
 
 if __name__ == "__main__":
     unittest.main()
