@@ -1,3 +1,4 @@
+#include "koi/detail/env_var.hpp"
 #include "koi/detail/nnue_manifest.hpp"
 
 #include <algorithm>
@@ -1109,8 +1110,8 @@ std::optional<std::filesystem::path> discover_nnue_network(
     if (directory.empty()) {
         return std::nullopt;
     }
-    if (const char* disabled = std::getenv("KOI_NNUE_AUTODETECT");
-        disabled != nullptr && *disabled != '\0' && std::string_view(disabled) == "0") {
+    if (const std::optional<std::string> disabled = detail::read_env_var("KOI_NNUE_AUTODETECT");
+        disabled.has_value() && *disabled == "0") {
         return std::nullopt;
     }
     const auto regular_file = [](const std::filesystem::path& path) {

@@ -618,14 +618,14 @@ void test_uci_handshake_has_identity_and_supported_options_in_order() {
 }
 
 void test_evalfile_load_after_hce_reports_nnue_mode() {
-    const char* network_path = std::getenv("KOI_NNUE_PATH");
-    if (network_path == nullptr || *network_path == '\0') {
+    const std::optional<std::string> network_path = koi::test::environment_value("KOI_NNUE_PATH");
+    if (!network_path.has_value()) {
         return;  // direct runs without the CTest network environment
     }
     const std::string transcript =
         "uci\n"
         "setoption name EvalMode value hce\n"
-        "setoption name EvalFile value " + std::string(network_path) + "\n"
+        "setoption name EvalFile value " + *network_path + "\n"
         "position startpos\n"
         "go depth 1\n"
         "stop\n"

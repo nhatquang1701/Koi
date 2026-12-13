@@ -19,6 +19,7 @@
 #endif
 
 #include "koi/cpu_features.hpp"
+#include "koi/detail/env_var.hpp"
 #include "koi/executable_path.hpp"
 
 namespace koi {
@@ -182,8 +183,9 @@ std::optional<int> run_cpu_selector() noexcept {
         const std::filesystem::path directory = executable.parent_path();
 
         std::optional<CpuVariant> forced;
-        if (const char* text = std::getenv("KOI_CPU_VARIANT"); text != nullptr && *text != '\0') {
-            forced = parse_cpu_variant(text);
+        if (const std::optional<std::string> text = detail::read_env_var("KOI_CPU_VARIANT");
+            text.has_value()) {
+            forced = parse_cpu_variant(*text);
         }
 
         std::error_code exists_error;

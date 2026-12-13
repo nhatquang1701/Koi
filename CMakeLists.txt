@@ -240,14 +240,18 @@ if(MSVC)
             "$<$<CONFIG:Release>:/PDBALTPATH:%_PDB%>"
         )
     endif()
-    # CMake's MSVC Release default injects /Ob2; strip it so /Ob3 below does not
-    # emit D9025 override warnings on every translation unit.
+    # CMake's MSVC default injects /W3 and Release injects /Ob2; strip both so
+    # /W4 and /Ob3 below do not emit D9025 override warnings on every TU.
+    string(REGEX REPLACE "/W[0-4]" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+    string(REGEX REPLACE "/W[0-4]" "" CMAKE_C_FLAGS "${CMAKE_C_FLAGS}")
     string(REPLACE "/Ob2" "" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
     string(REPLACE "/Ob2" "" CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE}")
     add_compile_options(
         /EHsc
         /permissive-
         /utf-8
+        /W4
+        /wd4324
         "$<$<CONFIG:Release>:/O2>"
         "$<$<CONFIG:Release>:/Ob3>"
         "$<$<CONFIG:Release>:/DNDEBUG>"
@@ -376,7 +380,12 @@ set(KOI_MODULE_SOURCES
 
 # Fathom is vendored C; compiling it as C++ keeps the toolchain single-language.
 set_source_files_properties(third_party/fathom/tbprobe.c PROPERTIES LANGUAGE CXX)
-if(NOT MSVC)
+if(MSVC)
+    # Suppress warnings from vendored C code without triggering D9025 (/W4 -> /W0).
+    set_source_files_properties(third_party/fathom/tbprobe.c PROPERTIES
+        COMPILE_OPTIONS "/wd4018;/wd4100;/wd4127;/wd4189;/wd4244;/wd4245;/wd4267;/wd4389;/wd4701;/wd4702;/wd4706;/wd4996"
+        COMPILE_DEFINITIONS "_SILENCE_CXX20_ATOMIC_INIT_DEPRECATION_WARNING")
+else()
     set_source_files_properties(third_party/fathom/tbprobe.c
         PROPERTIES COMPILE_OPTIONS "-Wno-deprecated-declarations")
 endif()
@@ -449,7 +458,7 @@ function(koi_add_core_target target arch_option)
     target_include_directories(${target} PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
-    target_include_directories(${target} PRIVATE
+    target_include_directories(${target} SYSTEM PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/chess-library
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fathom
     )
@@ -577,7 +586,7 @@ if(KOI_BUILD_SHADOW_DIFF)
         tests/integration/rules/native_shadow_diff_tests.cpp
     )
     target_link_libraries(koi_shadow_diff_tests PRIVATE koi_core koi_test_support)
-    target_include_directories(koi_shadow_diff_tests PRIVATE
+    target_include_directories(koi_shadow_diff_tests SYSTEM PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/chess-library
     )
     add_test(NAME koi_shadow_diff_tests COMMAND koi_shadow_diff_tests)
@@ -615,7 +624,7 @@ endif()
 koi_add_unit_test(syzygy_tablebase_tests tests/unit/runtime/syzygy_tablebase_tests.cpp)
 koi_add_unit_test(koi_rules_tests tests/unit/rules/koi_rules_tests.cpp)
 koi_add_unit_test(native_rule_state_tests tests/unit/rules/native_rule_state_tests.cpp)
-target_include_directories(native_rule_state_tests PRIVATE
+target_include_directories(native_rule_state_tests SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/chess-library
 )
 koi_add_unit_test(opening_book_tests tests/unit/runtime/opening_book_tests.cpp)

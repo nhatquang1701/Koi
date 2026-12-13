@@ -10,6 +10,7 @@
 #include <string_view>
 
 #include "koi/detail/attack_tables.hpp"
+#include "koi/detail/env_var.hpp"
 #include "koi/detail/search_constants.hpp"
 
 namespace koi {
@@ -58,11 +59,11 @@ struct HceTuning {
 };
 
 [[nodiscard]] int tuning_percent(const char* name, int fallback) noexcept {
-    const char* value = std::getenv(name);
-    if (value == nullptr || *value == '\0') {
+    const std::optional<std::string> value = detail::read_env_var(name);
+    if (!value.has_value()) {
         return fallback;
     }
-    const std::string_view text{value};
+    const std::string_view text{*value};
     int parsed = 0;
     const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), parsed);
     if (ec != std::errc{} || end != text.data() + text.size() || parsed < 0 || parsed > 400) {

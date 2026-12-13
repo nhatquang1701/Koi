@@ -75,8 +75,9 @@ class ScopedCliEnvGuard final {
 public:
     ScopedCliEnvGuard() {
         for (std::size_t idx = 0; idx < kCliEnvVars.size(); ++idx) {
-            if (const char* current = std::getenv(kCliEnvVars[idx]); current != nullptr) {
-                saved_[idx] = std::string(current);
+            if (std::optional<std::string> current = koi::test::environment_value(kCliEnvVars[idx]);
+                current.has_value()) {
+                saved_[idx] = std::move(*current);
             }
         }
         clear_all();
@@ -237,8 +238,8 @@ void test_evaluator_and_asset_flags() {
     koi::test::require(!invoke_parse({"--nnue=/tmp/test.nnue", "eval"}, nnue_options).has_value() &&
                            nnue_options.eval && !koi::cli::hce_requested_from_environment(),
                        "--nnue= must override KOI_EVALUATOR=hce");
-    const char* env_nnue = std::getenv("KOI_NNUE_PATH");
-    koi::test::require(env_nnue != nullptr && std::string_view(env_nnue) == "/tmp/test.nnue",
+    const std::optional<std::string> env_nnue = koi::test::environment_value("KOI_NNUE_PATH");
+    koi::test::require(env_nnue.has_value() && *env_nnue == "/tmp/test.nnue",
                        "--nnue= must export KOI_NNUE_PATH");
 
     {

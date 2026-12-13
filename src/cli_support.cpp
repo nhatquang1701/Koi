@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "koi/detail/env_var.hpp"
 #include "koi/detail/static_exchange.hpp"
 #include "koi/detail/uci_support.hpp"
 #include "koi/executable_path.hpp"
@@ -110,10 +111,10 @@ void restore_env_bounded_uint(std::optional<IntT>& field, const char* name,
                               const std::uint64_t minimum,
                               const std::uint64_t maximum) noexcept {
     if (!field.has_value()) {
-        if (const char* env_value = std::getenv(name);
-            env_value != nullptr && *env_value != '\0') {
+        if (const std::optional<std::string> env_value = detail::read_env_var(name);
+            env_value.has_value()) {
             std::uint64_t parsed = 0;
-            if (detail::parse_uint64(env_value, parsed) &&
+            if (detail::parse_uint64(*env_value, parsed) &&
                 parsed >= minimum && parsed <= maximum) {
                 field = static_cast<IntT>(parsed);
             }
@@ -165,8 +166,8 @@ ValueFlagStatus consume_value_flag(std::string_view arg, int& index, int argc, c
 
 void restore_env_flag(bool& field, const char* name) noexcept {
     if (!field) {
-        if (const char* env_value = std::getenv(name);
-            env_value != nullptr && std::string_view(env_value) == "1") {
+        if (const std::optional<std::string> env_value = detail::read_env_var(name);
+            env_value.has_value() && *env_value == "1") {
             field = true;
         }
     }
@@ -174,19 +175,19 @@ void restore_env_flag(bool& field, const char* name) noexcept {
 
 void restore_env_string(std::optional<std::string>& field, const char* name) {
     if (!field.has_value()) {
-        if (const char* env_value = std::getenv(name);
-            env_value != nullptr && *env_value != '\0') {
-            field = env_value;
+        if (std::optional<std::string> env_value = detail::read_env_var(name);
+            env_value.has_value()) {
+            field = std::move(*env_value);
         }
     }
 }
 
 void restore_env_bounded_size(std::size_t& field, const char* name, std::size_t minimum,
                               std::size_t maximum) noexcept {
-    if (const char* env_value = std::getenv(name);
-        env_value != nullptr && *env_value != '\0') {
+    if (const std::optional<std::string> env_value = detail::read_env_var(name);
+        env_value.has_value()) {
         std::size_t parsed = 0;
-        if (parse_bounded_uint(env_value, minimum, maximum, parsed)) {
+        if (parse_bounded_uint(*env_value, minimum, maximum, parsed)) {
             field = parsed;
         }
     }
@@ -243,9 +244,9 @@ BootNnueResolution resolve_boot_nnue_path(
     if (explicit_override.has_value() && !explicit_override->empty()) {
         return {std::filesystem::path(*explicit_override), false};
     }
-    if (const char* env_path = std::getenv("KOI_NNUE_PATH");
-        env_path != nullptr && *env_path != '\0') {
-        return {std::filesystem::path(env_path), false};
+    if (const std::optional<std::string> env_path = detail::read_env_var("KOI_NNUE_PATH");
+        env_path.has_value()) {
+        return {std::filesystem::path(*env_path), false};
     }
     if (const auto discovered = discover_nnue_network(engine_directory); discovered.has_value()) {
         return {*discovered, true};
@@ -262,11 +263,11 @@ BootNnueResolution resolve_boot_nnue_path(
 }
 
 bool hce_requested_from_environment() noexcept {
-    const char* value = std::getenv("KOI_EVALUATOR");
-    if (value == nullptr) {
+    const std::optional<std::string> value = detail::read_env_var("KOI_EVALUATOR");
+    if (!value.has_value()) {
         return false;
     }
-    const std::string_view requested(value);
+    const std::string_view requested(*value);
     return detail::equals_ignore_case(requested, "hce") ||
         detail::equals_ignore_case(requested, "classical");
 }
@@ -493,9 +494,9 @@ constexpr std::array<InspectCommandSpec, 9> kInspectCommands{{
 
 void restore_deferred_subcommand_env(CliOptions& out, const std::size_t max_bench_threads) {
     if (out.commands.empty()) {
-        if (const char* env_commands = std::getenv("KOI_CLI_COMMANDS");
-            env_commands != nullptr && *env_commands != '\0') {
-            std::string_view remaining(env_commands);
+        if (const std::optional<std::string> env_commands = detail::read_env_var("KOI_CLI_COMMANDS");
+            env_commands.has_value()) {
+            std::string_view remaining(*env_commands);
             while (!remaining.empty()) {
                 const std::size_t newline = remaining.find('\n');
                 const std::string_view segment =
@@ -933,10 +934,9 @@ struct CliArgResult {
     }
 
     if (!out.initial_protocol.has_value()) {
-        if (const char* env_protocol = std::getenv("KOI_PROTOCOL");
-            env_protocol != nullptr && *env_protocol != '\0' &&
-            is_valid_protocol(env_protocol)) {
-            out.initial_protocol = env_protocol;
+        if (std::optional<std::string> env_protocol = detail::read_env_var("KOI_PROTOCOL");
+            env_protocol.has_value() && is_valid_protocol(*env_protocol)) {
+            out.initial_protocol = std::move(*env_protocol);
         }
     }
     restore_env_bounded_uint(out.initial_hash_mb, "KOI_CLI_HASH", 1ULL, kMaximumBenchHashMb);

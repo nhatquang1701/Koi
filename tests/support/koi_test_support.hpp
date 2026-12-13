@@ -139,12 +139,29 @@ private:
 // Environment helpers
 // ---------------------------------------------------------------------------
 
-inline std::optional<std::string_view> environment_value(const char* name) {
+inline std::optional<std::string> environment_value(const char* name) {
+    if (name == nullptr || *name == '\0') {
+        return std::nullopt;
+    }
+#if defined(_WIN32)
+    char* raw = nullptr;
+    std::size_t length = 0;
+    if (::_dupenv_s(&raw, &length, name) != 0 || raw == nullptr) {
+        return std::nullopt;
+    }
+    std::string value(raw);
+    std::free(raw);
+    if (value.empty()) {
+        return std::nullopt;
+    }
+    return value;
+#else
     const char* raw = std::getenv(name);
     if (raw == nullptr || *raw == '\0') {
         return std::nullopt;
     }
-    return std::string_view(raw);
+    return std::string(raw);
+#endif
 }
 
 inline std::size_t environment_uint(const char* name, std::size_t fallback) {
@@ -264,7 +281,7 @@ std::span<const std::string_view> intermittent{};
 namespace detail {
 
 struct Selection {
-    std::optional<std::string_view> filter;
+    std::optional<std::string> filter;
     std::size_t shard_index = 0;
     std::size_t shard_count = 1;
     bool quiet = false;
@@ -307,7 +324,7 @@ inline Selection parse_arguments(int argc, char** argv) {
         } else if (argument == "--quiet" || argument == "-q") {
             selection.quiet = true;
         } else if (argument.rfind("--filter=", 0) == 0) {
-            selection.filter = argument.substr(std::string_view("--filter=").size());
+            selection.filter = std::string(argument.substr(std::string_view("--filter=").size()));
         } else if (argument.rfind("--shard=", 0) == 0) {
             const auto value = argument.substr(std::string_view("--shard=").size());
             const auto separator = value.find('/');

@@ -370,15 +370,19 @@ if ($cliSupportImpl -notmatch 'discover_opening_book\(' -or $cliSupportImpl.Cont
     Fail 'src/cli_support.cpp must delegate book discovery to discover_opening_book() instead of hardcoding candidate paths'
 }
 
-# 3k. Production engine and CLI tool sources stay locale-independent (no <cctype>).
+# 3k. Production engine and CLI tool sources stay locale-independent (no <cctype>)
+# and read environment variables through detail/env_var.hpp (no raw std::getenv).
 $cctypePattern = '#include\s*<cctype>|\b(?:std::)?(?:is(?:space|upper|lower|digit|alpha|alnum|xdigit|print|cntrl|punct|graph)|to(?:upper|lower))\s*\('
 foreach ($scanRoot in @('src', 'tools/engine')) {
     $cppFiles = Get-ChildItem -LiteralPath (Join-Path $repositoryRoot $scanRoot) -Recurse -File -Include '*.cpp','*.hpp'
     foreach ($cppFile in $cppFiles) {
         $cppContent = Get-Content -LiteralPath $cppFile.FullName -Raw
+        $rel = $cppFile.FullName.Substring($repositoryRoot.Length + 1).Replace('\', '/')
         if ($cppContent -match $cctypePattern) {
-            $rel = $cppFile.FullName.Substring($repositoryRoot.Length + 1).Replace('\', '/')
             Fail "$rel must not depend on locale-sensitive <cctype> functions"
+        }
+        if ($rel -ne 'src/koi/detail/env_var.hpp' -and $cppContent -match '\b(?:std::)?getenv\s*\(') {
+            Fail "$rel must read environment variables via koi/detail/env_var.hpp instead of raw std::getenv"
         }
     }
 }
