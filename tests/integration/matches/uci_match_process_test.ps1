@@ -961,6 +961,47 @@ try {
         ($sprtDuplicateOutput -join ' ') -match '\{[0-9]\}') {
         throw 'A color-paired SPRT run with repeated deterministic games must report distinct effective games, the requested per-opening count, and a duplicate warning with real counts.'
     }
+
+    # Verify uci_match.ps1 Parse-InfoLine (stops PV at trailing fields like tbhits,
+    # ignores info-string lines) and Merge-UciOptionsJson (normalizes JSON booleans).
+    $uciMatchTokens = $null
+    $uciMatchParseErrors = $null
+    $uciMatchAst = [System.Management.Automation.Language.Parser]::ParseFile(
+        $matchScript, [ref]$uciMatchTokens, [ref]$uciMatchParseErrors)
+    if ($uciMatchParseErrors.Count -ne 0) {
+        throw "Could not parse uci_match.ps1: $($uciMatchParseErrors -join '; ')"
+    }
+    foreach ($fnName in @('Parse-InfoLine', 'Merge-UciOptionsJson')) {
+        $fnAst = $uciMatchAst.Find({
+                param($node)
+                $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+                $node.Name -eq $fnName
+            }, $true)
+        if ($null -eq $fnAst) {
+            throw "uci_match.ps1 must expose $fnName."
+        }
+        . ([scriptblock]::Create($fnAst.Extent.Text))
+    }
+    if ($null -ne (Parse-InfoLine 'info string depth 99 score cp -500 pv a2a3')) {
+        throw 'Parse-InfoLine must ignore info string diagnostic lines.'
+    }
+    $parsedWithTbhits = Parse-InfoLine 'info depth 8 seldepth 11 score cp 24 nodes 1234 nps 500000 time 12 pv e2e4 e7e5 g1f3 tbhits 0'
+    if ($null -eq $parsedWithTbhits -or $parsedWithTbhits.depth -ne 8 -or $parsedWithTbhits.score -ne 24 -or
+        ($parsedWithTbhits.pv -join ' ') -cne 'e2e4 e7e5 g1f3') {
+        throw "Parse-InfoLine must stop PV scanning before trailing tokens like tbhits; got pv='$($parsedWithTbhits.pv -join ' ')'"
+    }
+    $parsedWithStringTail = Parse-InfoLine 'info depth 6 score cp 12 pv e2e4 string depth 99 score cp -500'
+    if ($null -eq $parsedWithStringTail -or $parsedWithStringTail.depth -ne 6 -or $parsedWithStringTail.score -ne 12 -or
+        ($parsedWithStringTail.pv -join ' ') -cne 'e2e4') {
+        throw 'Parse-InfoLine must ignore fields after an inline string token.'
+    }
+    $boolOptionsJson = Join-Path $outputDirectory 'bool-options.json'
+    [System.IO.File]::WriteAllText($boolOptionsJson, '{"OwnBook": false, "UCI_ShowWDL": true, "Hash": 32}', [System.Text.UTF8Encoding]::new($false))
+    $mergedOptions = @{}
+    Merge-UciOptionsJson $boolOptionsJson $mergedOptions 'Test'
+    if ($mergedOptions['OwnBook'] -cne 'false' -or $mergedOptions['UCI_ShowWDL'] -cne 'true' -or $mergedOptions['Hash'] -cne '32') {
+        throw "Merge-UciOptionsJson must serialize JSON booleans in lowercase UCI form; got OwnBook=$($mergedOptions['OwnBook']) UCI_ShowWDL=$($mergedOptions['UCI_ShowWDL'])."
+    }
 }
 finally {
     if (Test-Path -LiteralPath $outputDirectory) {

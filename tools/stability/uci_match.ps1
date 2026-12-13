@@ -157,6 +157,8 @@ function Merge-UciOptionsJson([string]$Path, [hashtable]$Options, [string]$Label
         $value = $property.Value
         if ($null -eq $value) {
             $value = ''
+        } elseif ($value -is [bool]) {
+            $value = $value.ToString().ToLowerInvariant()
         } elseif ($value -is [System.Collections.IDictionary] -or
                   $value -is [System.Array] -or
                   $value -is [System.Management.Automation.PSCustomObject]) {
@@ -905,17 +907,28 @@ function Update-Clock($Clock, [string]$Side, [int64]$ElapsedMilliseconds) {
 }
 
 function Parse-InfoLine([string]$Line) {
-    if ($Line -notmatch '^info(?:\s|$)' -or $Line -match '^info string book move\s+') {
+    if ($Line -notmatch '^info(?:\s|$)' -or $Line -match '^info\s+string(?:\s|$)') {
         return $null
     }
 
-    $depthMatch = [regex]::Match($Line, '(?:^|\s)depth\s+(-?\d+)')
-    $seldepthMatch = [regex]::Match($Line, '(?:^|\s)seldepth\s+(-?\d+)')
-    $scoreMatch = [regex]::Match($Line, '(?:^|\s)score\s+(cp|mate)\s+(-?\d+)')
-    $nodesMatch = [regex]::Match($Line, '(?:^|\s)nodes\s+(\d+)')
-    $npsMatch = [regex]::Match($Line, '(?:^|\s)nps\s+(\d+)')
-    $timeMatch = [regex]::Match($Line, '(?:^|\s)time\s+(\d+)')
-    $pvMatch = [regex]::Match($Line, '(?:^|\s)pv\s+(.+)$')
+    $structured = [regex]::Replace($Line, '(?:^|\s)string(?:\s.*)?$', '')
+    $depthMatch = [regex]::Match($structured, '(?:^|\s)depth\s+(-?\d+)')
+    $seldepthMatch = [regex]::Match($structured, '(?:^|\s)seldepth\s+(-?\d+)')
+    $scoreMatch = [regex]::Match($structured, '(?:^|\s)score\s+(cp|mate)\s+(-?\d+)')
+    $nodesMatch = [regex]::Match($structured, '(?:^|\s)nodes\s+(\d+)')
+    $npsMatch = [regex]::Match($structured, '(?:^|\s)nps\s+(\d+)')
+    $timeMatch = [regex]::Match($structured, '(?:^|\s)time\s+(\d+)')
+    $pvMoves = [System.Collections.Generic.List[string]]::new()
+    $pvMatch = [regex]::Match($structured, '(?:^|\s)pv\s+(.+)$')
+    if ($pvMatch.Success) {
+        foreach ($token in ($pvMatch.Groups[1].Value.Trim() -split '\s+')) {
+            if ($token -match '^[a-h][1-8][a-h][1-8][nbrq]?$') {
+                $pvMoves.Add($token)
+            } else {
+                break
+            }
+        }
+    }
 
     return [pscustomobject][ordered]@{
         depth = if ($depthMatch.Success) { [int]$depthMatch.Groups[1].Value } else { $null }
@@ -925,7 +938,7 @@ function Parse-InfoLine([string]$Line) {
         nodes = if ($nodesMatch.Success) { [uint64]$nodesMatch.Groups[1].Value } else { $null }
         nps = if ($npsMatch.Success) { [uint64]$npsMatch.Groups[1].Value } else { $null }
         time_ms = if ($timeMatch.Success) { [int64]$timeMatch.Groups[1].Value } else { $null }
-        pv = if ($pvMatch.Success) { @($pvMatch.Groups[1].Value.Trim() -split '\s+') } else { @() }
+        pv = @($pvMoves.ToArray())
         raw = $Line
     }
 }
@@ -968,14 +981,14 @@ function Search-UciEngine($Engine, $Position, $Moves, $Clock, [string]$Side) {
             $allInfoLines.Add($line)
             continue
         }
+        if ($line -match '^info\s+string(?:\s|$)') {
+            $allInfoLines.Add($line)
+            continue
+        }
         $info = Parse-InfoLine $line
         if ($null -ne $info) {
             if ($CompactSearchInfo) {
-                if ($line -match '^info string(?:\s|$)') {
-                    $allInfoLines.Add($line)
-                } else {
-                    $lastInfo = $info
-                }
+                $lastInfo = $info
             } else {
                 $infos.Add($info)
                 $allInfoLines.Add($line)
