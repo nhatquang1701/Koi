@@ -480,8 +480,6 @@ void restore_deferred_subcommand_env(CliOptions& out, const std::size_t max_benc
     restore_env_flag(out.tb, "KOI_CLI_TB");
     restore_env_flag(out.nnue_info, "KOI_CLI_NNUE_INFO");
     restore_env_string(out.nnue_info_path, "KOI_CLI_NNUE_INFO_PATH");
-    restore_env_string(out.book_path, "KOI_CLI_BOOK_PATH");
-    restore_env_string(out.syzygy_path, "KOI_CLI_SYZYGY_PATH");
     restore_env_string(out.see_move, "KOI_CLI_SEE_MOVE");
     restore_env_string(out.inspect_fen, "KOI_CLI_FEN");
     restore_env_flag(out.eval, "KOI_CLI_EVAL");
@@ -943,7 +941,11 @@ struct CliArgResult {
             set_environment_value("KOI_SPEEDTEST_HASH", std::to_string(out.speedtest_hash_mb));
         }
     }
-    restore_deferred_subcommand_env(out, max_bench_threads);
+    restore_env_string(out.book_path, "KOI_CLI_BOOK_PATH");
+    restore_env_string(out.syzygy_path, "KOI_CLI_SYZYGY_PATH");
+    if (!has_one_shot_subcommand(out) && out.commands.empty()) {
+        restore_deferred_subcommand_env(out, max_bench_threads);
+    }
     if (count_one_shot_subcommands(out) > 1) {
         std::cerr << "koi: multiple one-shot subcommands cannot be combined.\n";
         return 2;

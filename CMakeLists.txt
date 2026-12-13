@@ -752,7 +752,16 @@ add_dependencies(koi_nnue_fixture_tests koi_nnue_fixture)
 
 # Embed PE VersionInfo metadata and an asInvoker application manifest on Windows
 # shipping binaries so Defender, SmartScreen, and file Properties identify them
-# cleanly as Koi Chess Engine without heuristic elevation guesses.
+# cleanly as Koi Chess Engine without heuristic elevation guesses, and set the
+# UTF-8 active code page + long-path awareness for CLI path handling.
+function(koi_configure_windows_manifest target)
+    if(MSVC)
+        target_sources(${target} PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/koi/resources/koi_engine.manifest"
+        )
+    endif()
+endfunction()
+
 function(koi_configure_shipping_metadata target file_description output_filename)
     if(MSVC)
         set(KOI_PE_FILE_DESCRIPTION "${file_description}")
@@ -766,10 +775,14 @@ function(koi_configure_shipping_metadata target file_description output_filename
         )
         target_sources(${target} PRIVATE
             "${generated_rc}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/src/koi/resources/koi_engine.manifest"
         )
+        koi_configure_windows_manifest(${target})
     endif()
 endfunction()
+
+foreach(koi_cli_tool IN ITEMS koi_perft koi_bench koi_replay koi_eval_features koi_nnue_fixture)
+    koi_configure_windows_manifest(${koi_cli_tool})
+endforeach()
 
 # Engine flavors: the baseline `koi` selects the best sibling at startup,
 # while on x86-64 the AVX2/AVX-512 binaries gate themselves when launched

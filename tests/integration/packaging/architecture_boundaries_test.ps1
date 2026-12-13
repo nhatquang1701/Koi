@@ -414,8 +414,8 @@ foreach ($scanRoot in @('src', 'tools/engine')) {
         if ($cppContent -match $cctypePattern) {
             Fail "$rel must not depend on locale-sensitive <cctype> functions"
         }
-        if ($rel -ne 'src/koi/detail/env_var.hpp' -and $cppContent -match '\b(?:(?:std::)?getenv|_putenv_s|setenv|unsetenv)\s*\(') {
-            Fail "$rel must access environment variables via koi/detail/env_var.hpp instead of raw getenv/_putenv_s/setenv/unsetenv"
+        if ($rel -ne 'src/koi/detail/env_var.hpp' -and $cppContent -match '\b(?:(?:std::)?getenv|_dupenv_s|_wdupenv_s|_putenv_s|_wputenv_s|setenv|unsetenv)\s*\(') {
+            Fail "$rel must access environment variables via koi/detail/env_var.hpp instead of raw getenv/_dupenv_s/_wdupenv_s/_putenv_s/_wputenv_s/setenv/unsetenv"
         }
     }
 }

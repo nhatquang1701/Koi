@@ -70,7 +70,7 @@ class ScopedCliEnvGuard final {
 public:
     ScopedCliEnvGuard() {
         for (std::size_t idx = 0; idx < kCliEnvVars.size(); ++idx) {
-            if (std::optional<std::string> current = koi::test::environment_value(kCliEnvVars[idx]);
+            if (std::optional<std::string> current = koi::detail::read_env_var(kCliEnvVars[idx]);
                 current.has_value()) {
                 saved_[idx] = std::move(*current);
             }
@@ -959,8 +959,10 @@ void test_cli_flag_and_env_var_helpers() {
         koi::test::require(!koi::detail::read_env_var("KOI_CLI_HASH").has_value(),
                            "unset_env_var must remove the variable");
 
-        // UTF-8 Unicode paths must round-trip cleanly through resolve_boot_nnue_path.
-        const std::string utf8_net = "caf\xC3\xA9/koi-\xE2\x99\x94.nnue";
+        // UTF-8 Unicode paths (BMP + astral) must round-trip cleanly through
+        // resolve_boot_nnue_path and environment variables.
+        const std::string utf8_net =
+            "caf\xC3\xA9/Nguy\xE1\xBB\x85n/koi-\xE2\x99\x94-\xF0\x9F\xA6\x80.nnue";
         const auto override_res =
             koi::cli::resolve_boot_nnue_path({}, std::optional<std::string>(utf8_net));
         koi::test::require(!override_res.autodiscovered &&
@@ -971,6 +973,22 @@ void test_cli_flag_and_env_var_helpers() {
         koi::test::require(!env_res.autodiscovered &&
                                koi::detail::path_to_utf8(env_res.path) == utf8_net,
                            "UTF-8 KOI_NNUE_PATH must round-trip without codepage loss");
+#if defined(_WIN32)
+        // Simulate a Windows host setting a UTF-16 environment variable directly
+        // (such as Python, PowerShell, or a GUI launcher) with characters outside
+        // CP-1252. Legacy ANSI _dupenv_s would mangle these to '?'.
+        koi::test::require(
+            ::_wputenv_s(L"KOI_NNUE_PATH",
+                         L"caf\u00E9/Nguy\u1EC5n/koi-\u2654-\U0001F980.nnue") == 0,
+            "_wputenv_s must store UTF-16 Unicode environment value");
+        const auto win_wide_env = koi::detail::read_env_var("KOI_NNUE_PATH");
+        koi::test::require(win_wide_env == std::optional<std::string>(utf8_net),
+                           "read_env_var must decode native Windows UTF-16 env vars to UTF-8");
+        const auto win_wide_res = koi::cli::resolve_boot_nnue_path({}, std::nullopt);
+        koi::test::require(!win_wide_res.autodiscovered &&
+                               koi::detail::path_to_utf8(win_wide_res.path) == utf8_net,
+                           "resolve_boot_nnue_path must preserve native Windows UTF-16 paths");
+#endif
     }
 }
 

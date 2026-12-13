@@ -1602,6 +1602,78 @@ class CliSubcommandsTest(unittest.TestCase):
         self.assertEqual(replay_bad.returncode, 2, replay_bad.stdout)
         self.assertIn("unknown option", replay_bad.stderr)
 
+    def test_unicode_paths_across_cli_argv_and_env(self) -> None:
+        nnue_fixture_exe = _resolve_tool("KOI_NNUE_FIXTURE_EXE", "koi-nnue-fixture", self.engine)
+        eval_features_exe = _resolve_tool("KOI_EVAL_FEATURES_EXE", "koi-eval-features", self.engine)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            unicode_dir = pathlib.Path(tmpdir) / "caf\u00e9-Nguy\u1ec5n-\u2654"
+            unicode_dir.mkdir(parents=True, exist_ok=True)
+            net_path = unicode_dir / "koi-\u2654.nnue"
+            csv_path = unicode_dir / "eval-\u2654.csv"
+
+            gen = subprocess.run(
+                [str(nnue_fixture_exe), "--arch", "v4", "--output", str(net_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(gen.returncode, 0, gen.stderr)
+            self.assertTrue(net_path.is_file(), f"expected generated fixture at {net_path}")
+
+            # Direct CLI argv Unicode path (verifies UTF-8 activeCodePage on Windows).
+            inspect_argv = self._run(["nnue", str(net_path)], disable_nnue=True)
+            self.assertEqual(inspect_argv.returncode, 0, inspect_argv.stderr)
+            self.assertIn("Status         : valid (checksum verified)", inspect_argv.stdout)
+
+            # Environment variable Unicode path across CPU-selector re-exec.
+            inspect_env = self._run(["nnue"], extra_env={"KOI_NNUE_PATH": str(net_path)})
+            self.assertEqual(inspect_env.returncode, 0, inspect_env.stderr)
+            self.assertIn("Status         : valid (checksum verified)", inspect_env.stdout)
+
+            # --nnue flag forwarded through CPU selector into eval.
+            eval_argv = self._run(["--nnue", str(net_path), "eval"], disable_nnue=True)
+            self.assertEqual(eval_argv.returncode, 0, eval_argv.stderr)
+            self.assertIn("Evaluator      : NNUE", eval_argv.stdout)
+
+            # Companion tool reading and writing Unicode paths via argv.
+            features_proc = subprocess.run(
+                [str(eval_features_exe), "--nnue", str(net_path), "--output", str(csv_path)],
+                input="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1\n",
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(features_proc.returncode, 0, features_proc.stderr)
+            self.assertTrue(csv_path.is_file(), f"expected CSV output at {csv_path}")
+            self.assertIn("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", csv_path.read_text(encoding="utf-8"))
+
+            # Polyglot opening book and Syzygy path handling under Unicode directories.
+            book_path = unicode_dir / "book-\u2654.bin"
+            key_proc = self._run(["key"], disable_nnue=True)
+            self.assertEqual(key_proc.returncode, 0, key_proc.stderr)
+            polyglot_key = None
+            for line in key_proc.stdout.splitlines():
+                if line.startswith("Polyglot key : "):
+                    polyglot_key = int(line.split(":", 1)[1].strip(), 16)
+                    break
+            self.assertIsNotNone(polyglot_key, key_proc.stdout)
+            book_path.write_bytes(struct.pack(">QHHI", polyglot_key, (12 << 6) | 28, 100, 0))
+            book_proc = self._run(["--book", str(book_path), "book"], disable_nnue=True)
+            self.assertEqual(book_proc.returncode, 0, book_proc.stderr)
+            self.assertIn("e2e4  weight=100 (100.0%)", book_proc.stdout)
+
+            tb_dir = unicode_dir / "syzygy-\u2654"
+            tb_dir.mkdir(parents=True, exist_ok=True)
+            (tb_dir / "KQvK.rtbw").write_bytes(b"\x71\xe8\x23\x5d\x01" + b"\x00" * 267)
+            tb_proc = self._run(["--syzygy", str(tb_dir), "tb"], disable_nnue=True)
+            self.assertEqual(tb_proc.returncode, 0, tb_proc.stderr)
+            self.assertIn("Syzygy : loaded (max 3 pieces", tb_proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

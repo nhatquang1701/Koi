@@ -70,6 +70,25 @@ std::optional<std::string> try_wide_to_acp_lossless(const std::wstring& wide) {
     if (wide.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         return std::nullopt;
     }
+    if (::GetACP() == CP_UTF8) {
+        // When the process active code page is UTF-8 (via application manifest),
+        // WideCharToMultiByte rejects WC_NO_BEST_FIT_CHARS and non-null
+        // lpUsedDefaultChar with ERROR_INVALID_FLAGS.
+        const int needed = ::WideCharToMultiByte(
+            CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(), static_cast<int>(wide.size()),
+            nullptr, 0, nullptr, nullptr);
+        if (needed <= 0) {
+            return std::nullopt;
+        }
+        std::string out(static_cast<std::size_t>(needed), '\0');
+        const int written = ::WideCharToMultiByte(
+            CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(), static_cast<int>(wide.size()),
+            out.data(), needed, nullptr, nullptr);
+        if (written != needed) {
+            return std::nullopt;
+        }
+        return out;
+    }
     BOOL used_default = FALSE;
     const int needed = ::WideCharToMultiByte(
         CP_ACP, WC_NO_BEST_FIT_CHARS, wide.data(), static_cast<int>(wide.size()),

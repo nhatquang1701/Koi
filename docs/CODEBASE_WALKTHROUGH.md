@@ -54,7 +54,7 @@ On GCC and Clang x86-64, static initializers in `koi-avx2` and `koi-avx512` can 
 | `KOI_BUILD_MODULES` | Auto (`ON` on MSVC, GCC 14+, Clang 18+; `OFF` on AppleClang) | Compiles the optional C++26 named-module interface in `src/koi/modules/` (`types.ixx`, `position.ixx`, `eval.ixx`, `tablebase.ixx`, `search.ixx`, `runtime.ixx`, aggregate `koi.ixx`) and registers `koi_module_tests`. Engine `.cpp` files never import these modules, so `-DKOI_BUILD_MODULES=OFF` is always supported. |
 | `KOI_BUILD_SHADOW_DIFF` | `OFF` | Builds `koi_shadow_diff_tests` (`tests/integration/rules/native_shadow_diff_tests.cpp`) comparing native rules against `third_party/chess-library`. |
 
-Windows release binaries additionally enable Control Flow Guard (`/guard:cf`, `/GUARD:CF`), `/CETCOMPAT`, `/DYNAMICBASE`, `/HIGHENTROPYVA`, `/NXCOMPAT`, `/PDBALTPATH:%_PDB%`, and embed PE `VERSIONINFO` plus an `asInvoker` manifest via `koi_configure_shipping_metadata`.
+Windows release binaries additionally enable Control Flow Guard (`/guard:cf`, `/GUARD:CF`), `/CETCOMPAT`, `/DYNAMICBASE`, `/HIGHENTROPYVA`, `/NXCOMPAT`, `/PDBALTPATH:%_PDB%`, and embed an `asInvoker` + `longPathAware` + UTF-8 `activeCodePage` application manifest (`src/koi/resources/koi_engine.manifest` via `koi_configure_windows_manifest` on all engine and CLI binaries, plus PE `VERSIONINFO` via `koi_configure_shipping_metadata` on the shipping engine flavors). Environment lookups use UTF-16 `_wdupenv_s` / `_wputenv_s` on Windows (`src/koi/detail/env_var.hpp`) so Unicode paths round-trip cleanly across CLI arguments, environment variables, CPU-selector re-exec, opening books, and Syzygy tablebases.
 
 ---
 
