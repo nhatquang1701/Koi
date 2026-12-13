@@ -197,6 +197,8 @@ try {
         ForEach-Object { $_.FullName.Substring($extractionDirectory.Length + 1).Replace('\', '/') } |
         Sort-Object)
     Assert-True (($actualExtractedPaths -join "`n") -ceq ($expectedPackagePaths -join "`n")) "extracted archive file list mismatch: $($actualExtractedPaths -join ', ')"
+    $extractedBookSize = (Get-Item -LiteralPath (Join-Path $extractionDirectory 'book.bin')).Length
+    Assert-True ($extractedBookSize -gt 0 -and ($extractedBookSize % 16) -eq 0) "extracted book.bin must be a positive multiple of 16-byte Polyglot records (got $extractedBookSize bytes)"
     foreach ($tool in $developerTools) {
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $extractionDirectory $tool))) "extracted release archive must not ship developer tool $tool"
     }
@@ -297,11 +299,30 @@ try {
         -NnuePath $netSource -NnueGateReport $badGate 2>$null | Out-Null
     Assert-True ($LASTEXITCODE -ne 0) 'packaging must refuse a network whose gate report rejected it'
 
+    $mismatchGate = Join-Path $netSourceDirectory 'nnue-gate-mismatch.json'
+    [ordered]@{
+        schema = 'koi-nnue-gate-test-v1'
+        decision = 'accept'
+        candidate_sha256 = ('0' * 64)
+    } | ConvertTo-Json | Set-Content -LiteralPath $mismatchGate -Encoding UTF8
+    $mismatchOutputDirectory = Join-Path $outputDirectory 'with-mismatch-net'
+    & $powerShellExecutable -NoProfile -ExecutionPolicy Bypass -File $PackageScript `
+        -BuildDirectory $BuildDirectory -OutputDirectory $mismatchOutputDirectory `
+        -NnuePath $netSource -NnueGateReport $mismatchGate 2>$null | Out-Null
+    Assert-True ($LASTEXITCODE -ne 0) 'packaging must refuse a gate report whose candidate_sha256 does not match the network'
+
     $unbundledOutputDirectory = Join-Path $outputDirectory 'release-without-net'
     & $powerShellExecutable -NoProfile -ExecutionPolicy Bypass -File $PackageScript `
         -BuildDirectory $BuildDirectory -OutputDirectory $unbundledOutputDirectory `
         -ReleasePackage 2>$null | Out-Null
     Assert-True ($LASTEXITCODE -ne 0) 'a release package must refuse to ship without a gated network'
+
+    $noBookReleaseDirectory = Join-Path $outputDirectory 'release-without-book'
+    & $powerShellExecutable -NoProfile -ExecutionPolicy Bypass -File $PackageScript `
+        -BuildDirectory $BuildDirectory -OutputDirectory $noBookReleaseDirectory `
+        -NnuePath $netSource -NnueGateReport $gateReport -BookPath '' `
+        -ReleasePackage 2>$null | Out-Null
+    Assert-True ($LASTEXITCODE -ne 0) 'a release package must refuse to ship without the bundled CC0 book'
 
     Write-Output 'PASS v1.2.0 release package manifest, checksums, provenance, and extracted archive smoke'
 } finally {

@@ -44,6 +44,11 @@ Assert-CombinedResult 3.2 -6.3 'reject' 'opposed color decisions with combined r
 # Positive combined evidence still accepts when the aggregate crosses its bound.
 Assert-CombinedResult 1.6 1.5 'accept' 'combined acceptance'
 
+# Exact boundary conditions and balanced zero evidence.
+Assert-CombinedResult $threshold 0.0 'accept' 'exact upper threshold acceptance'
+Assert-CombinedResult (-$threshold) 0.0 'reject' 'exact lower threshold rejection'
+Assert-CombinedResult 0.0 0.0 'inconclusive' 'zero aggregate LLR'
+
 $eloFunction = $ast.Find({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
@@ -55,10 +60,11 @@ if ($null -eq $eloFunction) {
 . ([scriptblock]::Create($eloFunction.Extent.Text))
 if ([Math]::Abs((Get-CombinedElo -ScoreRate 0.5 -Games 40) - 0.0) -gt 1e-6 -or
     [Math]::Abs((Get-CombinedElo -ScoreRate 0.75 -Games 40) - 190.8485) -gt 0.01 -or
+    [Math]::Abs((Get-CombinedElo -ScoreRate 0.75 -Games 40) + (Get-CombinedElo -ScoreRate 0.25 -Games 40)) -gt 1e-6 -or
     (Get-CombinedElo -ScoreRate 1.0 -Games 10) -ne 3000.0 -or
     (Get-CombinedElo -ScoreRate 0.0 -Games 10) -ne -3000.0 -or
     (Get-CombinedElo -ScoreRate 0.5 -Games 0) -ne 0.0) {
-    throw 'Get-CombinedElo must compute logistic Elo from aggregate score rate rather than averaging per-color Elo.'
+    throw 'Get-CombinedElo must compute antisymmetric logistic Elo from aggregate score rate rather than averaging per-color Elo.'
 }
 
 Write-Output '[2/5] verify Start-ColorRun deterministic seed and disabled-book arguments'
@@ -259,6 +265,15 @@ try {
         $parsedProgress.wins -ne 10 -or $parsedProgress.draws -ne 11 -or $parsedProgress.losses -ne 4 -or
         [Math]::Abs([double]$parsedProgress.llr - 0.412) -gt 0.0001) {
         throw "Read-LatestSprtProgress failed to parse latest SPRT status: $($parsedProgress | ConvertTo-Json -Compress)"
+    }
+    $missingProgress = Read-LatestSprtProgress -LogPath ($progressLog + '.missing')
+    if ($null -ne $missingProgress) {
+        throw 'Read-LatestSprtProgress must return null for a missing log file.'
+    }
+    Set-Content -LiteralPath $progressLog -Value 'only unrelated banner output' -Encoding UTF8
+    $emptyProgress = Read-LatestSprtProgress -LogPath $progressLog
+    if ($null -ne $emptyProgress) {
+        throw 'Read-LatestSprtProgress must return null when no SPRT lines exist in the log.'
     }
 } finally {
     Remove-Item -LiteralPath $progressLog -Force -ErrorAction SilentlyContinue

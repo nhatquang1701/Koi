@@ -41,7 +41,7 @@ function Get-TestSha256 {
     }
 }
 
-Write-Output '[1/4] verify install_book.ps1 source contract'
+Write-Output '[1/6] verify install_book.ps1 source contract'
 Assert-True (Test-Path -LiteralPath $installerPath -PathType Leaf) 'install_book.ps1 must exist.'
 
 if (Test-Path -LiteralPath $installerPath -PathType Leaf) {
@@ -63,7 +63,7 @@ if (Test-Path -LiteralPath $installerPath -PathType Leaf) {
     New-Item -ItemType Directory -Path $tempRoot | Out-Null
 
     try {
-        Write-Output '[2/4] verify missing EnginePath and overwrite refusal'
+        Write-Output '[2/6] verify missing EnginePath and overwrite refusal'
         $missingEngine = Join-Path $tempRoot 'missing.exe'
         $missingFailed = $false
         $missingOutput = ''
@@ -99,7 +99,7 @@ if (Test-Path -LiteralPath $installerPath -PathType Leaf) {
         Assert-True ($currentHash -eq $originalHash) 'Overwrite refusal must leave the existing book unchanged.'
 
         # Successful offline install using the documented test seams.
-        Write-Output '[3/4] verify offline verified install and repeat no-op'
+        Write-Output '[3/6] verify offline verified install and repeat no-op'
         $successRoot = Join-Path $tempRoot 'success'
         New-Item -ItemType Directory -Path $successRoot | Out-Null
         $successEngine = Join-Path $successRoot 'koi.exe'
@@ -121,11 +121,58 @@ if (Test-Path -LiteralPath $installerPath -PathType Leaf) {
         Assert-Contains ($repeatOutput | Out-String) 'already installed' 'Reinstalling a verified book must be a no-op.'
 
         # Force must replace a different existing book with the verified asset.
-        Write-Output '[4/4] verify -Force overwrite replacement'
+        Write-Output '[4/6] verify -Force overwrite replacement'
         [System.IO.File]::WriteAllBytes($installedPath, [byte[]](0xAA, 0xBB))
         $forceOutput = & $installerPath -EnginePath $successEngine -SourceFile $fixturePath -ExpectedSha256 $fixtureHash -Force
         Assert-True ((Get-TestSha256 -Path $installedPath) -eq $fixtureHash) 'Force must replace a different existing book.'
         Assert-Contains ($forceOutput | Out-String) 'Installed' 'A forced install must report the installed path.'
+
+        # SHA-256 mismatch must fail closed, preserve the existing book, and clean up temp downloads.
+        Write-Output '[5/6] verify SHA-256 mismatch rejection and temp cleanup'
+        $badShaFailed = $false
+        $badShaOutput = ''
+        $wrongSha = '0' * 64
+        try {
+            & $installerPath -EnginePath $successEngine -SourceFile $fixturePath -ExpectedSha256 $wrongSha -Force | Out-Null
+        }
+        catch {
+            $badShaFailed = $true
+            $badShaOutput = ($_ | Out-String)
+        }
+        Assert-True $badShaFailed 'A SHA-256 mismatch must fail.'
+        Assert-Contains $badShaOutput 'SHA-256 verification failed' 'SHA-256 mismatch must report a verification failure.'
+        Assert-True ((Get-TestSha256 -Path $installedPath) -eq $fixtureHash) 'A failed SHA-256 check must leave the existing book intact.'
+        $leftoverTemps = @(Get-ChildItem -LiteralPath $successRoot -Force -Filter '.koi-book-*')
+        $leftoverNames = ($leftoverTemps | ForEach-Object { $_.Name }) -join ', '
+        Assert-True ($leftoverTemps.Count -eq 0) "Failed install left temporary files behind: $leftoverNames"
+
+        # Empty source files and missing SourceFile paths must both fail closed.
+        Write-Output '[6/6] verify empty and missing SourceFile rejection'
+        $emptyRoot = Join-Path $tempRoot 'empty-check'
+        New-Item -ItemType Directory -Path $emptyRoot | Out-Null
+        $emptyEngine = Join-Path $emptyRoot 'koi.exe'
+        [System.IO.File]::WriteAllBytes($emptyEngine, [byte[]](0x4B, 0x4F, 0x49))
+        $emptySource = Join-Path $tempRoot 'empty-book.bin'
+        [System.IO.File]::WriteAllBytes($emptySource, [byte[]]@())
+        $emptyHash = Get-TestSha256 -Path $emptySource
+        $emptyFailed = $false
+        try {
+            & $installerPath -EnginePath $emptyEngine -SourceFile $emptySource -ExpectedSha256 $emptyHash | Out-Null
+        }
+        catch {
+            $emptyFailed = $true
+        }
+        Assert-True $emptyFailed 'An empty 0-byte source book must be rejected.'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $emptyRoot 'book.bin'))) 'Rejected empty source must not publish book.bin.'
+
+        $missingSourceFailed = $false
+        try {
+            & $installerPath -EnginePath $emptyEngine -SourceFile (Join-Path $tempRoot 'no-such-book.bin') -ExpectedSha256 $fixtureHash | Out-Null
+        }
+        catch {
+            $missingSourceFailed = $true
+        }
+        Assert-True $missingSourceFailed 'A missing SourceFile must fail closed.'
     }
     finally {
         if (Test-Path -LiteralPath $tempRoot) {

@@ -30,7 +30,18 @@ try {
 
     Write-Output '[2/2] verify hash memory manifest and telemetry records'
     $report = Get-Content -LiteralPath $manifest.FullName -Raw | ConvertFrom-Json
-    foreach ($record in @($report.records)) {
+    if ($report.status -cne 'pass' -or @($report.failures).Count -ne 0) {
+        throw "Hash memory soak manifest reported failure status '$($report.status)'."
+    }
+    $records = @($report.records)
+    if ($records.Count -ne 2) {
+        throw "Expected 2 hash memory records for HashValues='1,2' Cycles=1, got $($records.Count)."
+    }
+    $requestedMb = @($records | ForEach-Object { [int]$_.hash_requested_mb } | Sort-Object)
+    if (($requestedMb -join ',') -cne '1,2') {
+        throw "Expected requested hash records for 1,2 MB; got $($requestedMb -join ',')."
+    }
+    foreach ($record in $records) {
         if ($record.exit_code -ne 0 -or $record.bestmove_count -ne 2) {
             throw "Hash memory record failed for requested hash $($record.hash_requested_mb) MB (exit=$($record.exit_code), bestmoves=$($record.bestmove_count))"
         }
@@ -42,6 +53,10 @@ try {
         }
         if (-not (Test-Path -LiteralPath $record.diagnostics -PathType Leaf)) {
             throw "Hash memory record is missing diagnostics for requested hash $($record.hash_requested_mb) MB"
+        }
+        $diagText = Get-Content -LiteralPath $record.diagnostics -Raw
+        if ([string]::IsNullOrWhiteSpace($diagText) -or $diagText -match 'AddressSanitizer|Assertion failed') {
+            throw "Hash memory diagnostics for $($record.hash_requested_mb) MB are empty or contain error markers."
         }
     }
 } finally {
