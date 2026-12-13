@@ -498,16 +498,27 @@ Require-WindowsFlakePattern '(?i)type\s+"build\\ci-flake\\ctest-flake-%ATTEMPT%\
 Deny-WindowsFlakePattern '(?i)--repeat' 'CTest retry behavior'
 
 Write-Output '[6/6] verify PowerShell AST syntax and hygiene across tools/ and tests/'
+$repoPrefix = $repositoryRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+$pathComparison = if ($env:OS -eq 'Windows_NT') {
+    [System.StringComparison]::OrdinalIgnoreCase
+} else {
+    [System.StringComparison]::Ordinal
+}
 $psFiles = @(Get-ChildItem -Path (Join-Path $repositoryRoot 'tools'), (Join-Path $repositoryRoot 'tests') `
     -Recurse -File -Include '*.ps1', '*.psm1')
 if ($psFiles.Count -eq 0) {
     throw 'Expected PowerShell scripts under tools/ and tests/.'
 }
 foreach ($psFile in $psFiles) {
-    $relPath = [System.IO.Path]::GetRelativePath($repositoryRoot, $psFile.FullName).Replace('\', '/')
+    $fullPath = [System.IO.Path]::GetFullPath($psFile.FullName)
+    $relPath = if ($fullPath.StartsWith($repoPrefix, $pathComparison)) {
+        $fullPath.Substring($repoPrefix.Length).Replace('\', '/')
+    } else {
+        $fullPath.Replace('\', '/')
+    }
     $tokens = $null
     $parseErrors = $null
-    $null = [System.Management.Automation.Language.Parser]::ParseFile($psFile.FullName, [ref]$tokens, [ref]$parseErrors)
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($psFile.FullName, [ref]$tokens, [ref]$parseErrors)
     if ($parseErrors.Count -gt 0) {
         throw "PowerShell syntax error in ${relPath}: $($parseErrors[0].Message)"
     }
@@ -521,7 +532,22 @@ foreach ($psFile in $psFiles) {
     if ($psText -match 'github\.(com|io)/nhatquang1701/Koi-engine') {
         throw "PowerShell file $relPath contains a stale Koi-engine URL."
     }
-    if ($relPath.StartsWith('tools/') -and $psText -match '\$(?:IsWindows|IsLinux|IsMacOS)\b') {
-        throw "PowerShell tool $relPath uses PS7-only automatic OS variable (`$IsWindows/`$IsLinux/`$IsMacOS); use `$env:OS or RuntimeInformation for PS 5.1 compatibility."
+    $ps7OsVars = @($ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.VariableExpressionAst] -and
+            $node.VariablePath.UserPath -in @('IsWindows', 'IsLinux', 'IsMacOS')
+    }, $true))
+    if ($ps7OsVars.Count -gt 0) {
+        throw "PowerShell script $relPath uses PS7-only automatic OS variable (`$$($ps7OsVars[0].VariablePath.UserPath)); use `$env:OS or RuntimeInformation for PS 5.1 compatibility."
+    }
+    $getRelPathCalls = @($ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+            $node.Static -and
+            $node.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+            $node.Member.Value -eq 'GetRelativePath'
+    }, $true))
+    if ($getRelPathCalls.Count -gt 0) {
+        throw "PowerShell script $relPath calls .NET Core-only Path::GetRelativePath; compute relative paths with Substring for PS 5.1 compatibility."
     }
 }

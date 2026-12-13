@@ -9,7 +9,10 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-if (-not $IsLinux) {
+$isLinuxHost = (-not ($env:OS -eq 'Windows_NT')) -and
+    [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform(
+        [System.Runtime.InteropServices.OSPlatform]::Linux)
+if (-not $isLinuxHost) {
     Write-Output 'SKIP: OS-level memory-limit test is Linux-only'
     exit 0
 }

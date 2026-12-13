@@ -44,6 +44,7 @@ def tracked_paths(pathspec: str | None = None) -> list[PurePosixPath]:
         cwd=REPOSITORY_ROOT,
         check=True,
         capture_output=True,
+        timeout=30,
     )
     paths = [
         PurePosixPath(item.decode("utf-8"))

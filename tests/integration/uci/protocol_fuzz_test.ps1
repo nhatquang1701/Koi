@@ -15,6 +15,7 @@
 #   * malformed commands never crash or hang the engine.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$script:IsWindowsHost = $env:OS -eq 'Windows_NT'
 # ASan builds are roughly 2-3x slower and CI runners can be loaded; 45 s is
 # still a firm hang bound while keeping the deterministic corpus non-flaky.
 $TimeoutMilliseconds = if ($env:KOI_UCI_TIMEOUT_MS) {
@@ -703,7 +704,7 @@ try {
     $bookLock = $null
     $bookPermissionDenied = $false
     try {
-        if ($IsWindows) {
+        if ($script:IsWindowsHost) {
             $bookLock = [System.IO.File]::Open($lockBook, [System.IO.FileMode]::Open,
                 [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
         } else {
@@ -724,7 +725,7 @@ try {
         Send-UciCommand $lockSession 'go depth 1'
         [void](Read-UciUntil $lockSession { param($line) $line -match '^bestmove ' } 'locked-book first bestmove' -ValidateUciOutput)
 
-        if ($IsWindows) {
+        if ($script:IsWindowsHost) {
             $bookLock.Dispose()
             $bookLock = $null
         } else {
@@ -970,7 +971,7 @@ try {
     [System.IO.File]::WriteAllBytes($permBook, $permBytes)
     $permissionDenied = $false
     try {
-        if ($IsWindows) {
+        if ($script:IsWindowsHost) {
             & icacls $permBook /deny "${env:USERNAME}:R" | Out-Null
             if ($LASTEXITCODE -ne 0) {
                 throw 'failed to apply the read-deny ACL to the book'
@@ -1007,13 +1008,13 @@ try {
         }
 
         # Replace the unreadable file with a readable one (no negative cache).
-        if ($IsWindows) {
+        if ($script:IsWindowsHost) {
             [System.IO.File]::Delete($permBook)
         } else {
             Remove-Item -LiteralPath $permBook -Force
         }
         [System.IO.File]::WriteAllBytes($permBook, $permBytes)
-        if (-not $IsWindows) {
+        if (-not $script:IsWindowsHost) {
             & chmod 644 $permBook
         }
         $permissionDenied = $false
@@ -1037,7 +1038,7 @@ try {
     } finally {
         if ($permissionDenied) {
             try {
-                if ($IsWindows) {
+                if ($script:IsWindowsHost) {
                     [System.IO.File]::Delete($permBook)
                 } else {
                     Remove-Item -LiteralPath $permBook -Force -ErrorAction SilentlyContinue
@@ -1061,7 +1062,7 @@ try {
     [System.IO.File]::WriteAllBytes($syzygyPermTable, $syzygyTableBytes)
     $syzygyDenied = $false
     try {
-        if ($IsWindows) {
+        if ($script:IsWindowsHost) {
             & icacls $syzygyPermTable /deny "${env:USERNAME}:R" | Out-Null
             if ($LASTEXITCODE -ne 0) {
                 throw 'failed to apply the read-deny ACL to the Syzygy table'
@@ -1108,7 +1109,7 @@ try {
     } finally {
         if ($syzygyDenied) {
             try {
-                if ($IsWindows) {
+                if ($script:IsWindowsHost) {
                     [System.IO.File]::Delete($syzygyPermTable)
                 } else {
                     Remove-Item -LiteralPath $syzygyPermTable -Force -ErrorAction SilentlyContinue
@@ -1131,7 +1132,7 @@ try {
     Copy-Item -LiteralPath $env:KOI_NNUE_PATH -Destination $deniedNet
     $evalDenied = $false
     try {
-        if ($IsWindows) {
+        if ($script:IsWindowsHost) {
             & icacls $deniedNet /deny "${env:USERNAME}:R" | Out-Null
             if ($LASTEXITCODE -ne 0) {
                 throw 'failed to apply the read-deny ACL to the network'
@@ -1175,7 +1176,7 @@ try {
     } finally {
         if ($evalDenied) {
             try {
-                if ($IsWindows) {
+                if ($script:IsWindowsHost) {
                     [System.IO.File]::Delete($deniedNet)
                 } else {
                     Remove-Item -LiteralPath $deniedNet -Force -ErrorAction SilentlyContinue
@@ -1201,7 +1202,7 @@ try {
     $linkBytes[10] = 0x00
     $linkBytes[11] = 100
     [System.IO.File]::WriteAllBytes($linkTarget, $linkBytes)
-    if ($IsWindows) {
+    if ($script:IsWindowsHost) {
         New-Item -ItemType HardLink -Path $linkBook -Target $linkTarget | Out-Null
     } else {
         & ln -s $linkTarget $linkBook
@@ -1217,7 +1218,7 @@ try {
     Send-UciCommand $linkSession 'position startpos'
     Send-UciCommand $linkSession 'go depth 1'
     [void](Read-UciUntil $linkSession { param($line) $line -match '^bestmove ' } 'linked-book bestmove' -ValidateUciOutput)
-    if (-not $IsWindows) {
+    if (-not $script:IsWindowsHost) {
         Remove-Item -LiteralPath $linkTarget -Force
         Send-UciCommand $linkSession 'isready'
         [void](Read-UciUntil $linkSession { param($line) $line -eq 'readyok' } 'broken-link readyok' -ValidateUciOutput)
@@ -1227,7 +1228,7 @@ try {
     }
     Send-UciCommand $linkSession 'quit'
     $linkLines = Complete-UciSession $linkSession $false
-    $expectedBestmoves = if ($IsWindows) { 1 } else { 2 }
+    $expectedBestmoves = if ($script:IsWindowsHost) { 1 } else { 2 }
     if (@($linkLines | Where-Object { $_ -match '^bestmove ' }).Count -ne $expectedBestmoves) {
         throw 'the linked-book case must complete the expected number of searches'
     }
@@ -1308,7 +1309,7 @@ try {
     $assetSpecial = Join-Path $assetRoot 'engine-special-evalfile'
     New-Item -ItemType Directory -Path $assetSpecial -Force | Out-Null
     Copy-Item -LiteralPath $EnginePath -Destination (Join-Path $assetSpecial $executableName)
-    if ($IsWindows) {
+    if ($script:IsWindowsHost) {
         $specialEval = '\\.\pipe\koi-fuzz-nnue-' + [guid]::NewGuid().ToString('N')
     } else {
         $specialEval = Join-Path $assetSpecial 'koi.nnue.fifo'
@@ -1337,7 +1338,7 @@ try {
             throw 'the session must keep searching after a non-regular EvalFile'
         }
     } finally {
-        if (-not $IsWindows -and (Test-Path -LiteralPath $specialEval)) {
+        if (-not $script:IsWindowsHost -and (Test-Path -LiteralPath $specialEval)) {
             Remove-Item -LiteralPath $specialEval -Force -ErrorAction SilentlyContinue
         }
     }
@@ -1348,7 +1349,7 @@ try {
     $assetDebugPipe = Join-Path $assetRoot 'engine-special-debug'
     New-Item -ItemType Directory -Path $assetDebugPipe -Force | Out-Null
     Copy-Item -LiteralPath $EnginePath -Destination (Join-Path $assetDebugPipe $executableName)
-    if ($IsWindows) {
+    if ($script:IsWindowsHost) {
         $specialDebug = '\\.\pipe\koi-fuzz-debug-' + [guid]::NewGuid().ToString('N')
     } else {
         $specialDebug = Join-Path $assetDebugPipe 'koi-debug.fifo'
@@ -1375,7 +1376,7 @@ try {
             throw 'the session must keep searching with a non-regular DebugFile'
         }
     } finally {
-        if (-not $IsWindows -and (Test-Path -LiteralPath $specialDebug)) {
+        if (-not $script:IsWindowsHost -and (Test-Path -LiteralPath $specialDebug)) {
             Remove-Item -LiteralPath $specialDebug -Force -ErrorAction SilentlyContinue
         }
     }
@@ -2256,7 +2257,7 @@ $bootHasUnreadable = $false
 if (-not [string]::IsNullOrWhiteSpace($env:KOI_NNUE_PATH) -and
     (Test-Path -LiteralPath $env:KOI_NNUE_PATH -PathType Leaf)) {
     Copy-Item -LiteralPath $env:KOI_NNUE_PATH -Destination $bootUnreadable
-    if ($IsWindows) {
+    if ($script:IsWindowsHost) {
         & icacls $bootUnreadable /deny "${env:USERNAME}:R" | Out-Null
         if ($LASTEXITCODE -ne 0) {
             throw 'failed to apply the read-deny ACL to the boot network'
@@ -2316,7 +2317,7 @@ try {
 } finally {
     if ($bootHasUnreadable) {
         try {
-            if ($IsWindows) {
+            if ($script:IsWindowsHost) {
                 [System.IO.File]::Delete($bootUnreadable)
             } else {
                 Remove-Item -LiteralPath $bootUnreadable -Force -ErrorAction SilentlyContinue

@@ -23,6 +23,21 @@ function Read-RepositoryFile([string]$RelativePath) {
     return Get-Content -LiteralPath (Join-Path $repositoryRoot $RelativePath) -Raw
 }
 
+$script:repoPrefix = $repositoryRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+$script:pathComparison = if ($env:OS -eq 'Windows_NT') {
+    [System.StringComparison]::OrdinalIgnoreCase
+} else {
+    [System.StringComparison]::Ordinal
+}
+
+function Get-RepoRelativePath([string]$FullPath) {
+    $normalized = [System.IO.Path]::GetFullPath($FullPath)
+    if ($normalized.StartsWith($script:repoPrefix, $script:pathComparison)) {
+        return $normalized.Substring($script:repoPrefix.Length).Replace('\', '/')
+    }
+    return $normalized.Replace('\', '/')
+}
+
 # 0a. Public value headers stay light: search_types forward-declares the rules
 # facade instead of pulling the whole GameState header.
 Write-Output '[1/4] check public headers, protocol writer purity, and detail include allowlist'
@@ -47,7 +62,7 @@ $protocolLiterals = @('"bestmove ', '"uciok', '"readyok', '"info string')
 $engineSources = Get-ChildItem -LiteralPath (Join-Path $repositoryRoot 'src/koi') -Recurse -File |
     Where-Object { $_.Extension -in '.cpp', '.hpp' }
 foreach ($source in $engineSources) {
-    $relative = [System.IO.Path]::GetRelativePath($repositoryRoot, $source.FullName).Replace('\', '/')
+    $relative = Get-RepoRelativePath $source.FullName
     if ($relative -eq 'src/koi/uci_controller.cpp') { continue }
     $content = Get-Content -LiteralPath $source.FullName -Raw
     foreach ($literal in $protocolLiterals) {
@@ -60,7 +75,7 @@ foreach ($source in $engineSources) {
 # 0c. Public headers stay lightweight: no heavy implementation/vendor includes.
 $heavyPublicIncludes = @('<fstream>', '<iostream>', '"chess.hpp"', '"tbprobe.h"')
 foreach ($header in Get-ChildItem -LiteralPath (Join-Path $repositoryRoot 'src/koi') -File -Filter '*.hpp') {
-    $relative = [System.IO.Path]::GetRelativePath($repositoryRoot, $header.FullName).Replace('\', '/')
+    $relative = Get-RepoRelativePath $header.FullName
     $content = Get-Content -LiteralPath $header.FullName -Raw
     foreach ($include in $heavyPublicIncludes) {
         if ($content.Contains("#include $include")) {
@@ -81,7 +96,7 @@ $allowedDetailIncludes = @{
 }
 $publicHeaders = Get-ChildItem -LiteralPath (Join-Path $repositoryRoot 'src/koi') -File -Filter '*.hpp'
 foreach ($header in $publicHeaders) {
-    $relative = [System.IO.Path]::GetRelativePath($repositoryRoot, $header.FullName).Replace('\', '/')
+    $relative = Get-RepoRelativePath $header.FullName
     $content = Get-Content -LiteralPath $header.FullName -Raw
     foreach ($match in [regex]::Matches($content, '#include\s+"(koi/detail/[^"]+)"')) {
         $include = $match.Groups[1].Value
@@ -99,7 +114,7 @@ $controllerIncludes = Get-ChildItem -LiteralPath (Join-Path $repositoryRoot 'src
     Where-Object { $_.Extension -in '.hpp', '.cpp' } |
     Where-Object { (Get-Content -LiteralPath $_.FullName -Raw) -match '#include\s+"koi/uci_controller\.hpp"' }
 foreach ($file in $controllerIncludes) {
-    $relative = [System.IO.Path]::GetRelativePath($repositoryRoot, $file.FullName).Replace('\', '/')
+    $relative = Get-RepoRelativePath $file.FullName
     if ($relative -notin @('src/koi/uci_controller.cpp', 'src/main.cpp')) {
         Fail "unexpected include of uci_controller.hpp in $relative"
     }
@@ -332,7 +347,7 @@ if ($controllerImpl -match '#include\s*<sstream>|\bstd::[io]?stringstream\b') {
     Fail 'uci_controller.cpp must parse commands via zero-copy detail/uci_support tokenizers instead of <sstream>'
 }
 foreach ($koiFile in $engineSources) {
-    $koiRel = [System.IO.Path]::GetRelativePath($repositoryRoot, $koiFile.FullName).Replace('\', '/')
+    $koiRel = Get-RepoRelativePath $koiFile.FullName
     $koiText = Get-Content -LiteralPath $koiFile.FullName -Raw
     if ($koiText -match '#include\s*<(?:sstream|iomanip)>|\bstd::[io]?stringstream\b') {
         Fail "$koiRel must use locale-independent <charconv>/string formatting instead of <sstream>/<iomanip>"
