@@ -26,6 +26,54 @@ class PolyglotTests(unittest.TestCase):
         self.assertEqual(len(polyglot.POLYGLOT_RANDOM), 781)
         self.assertEqual(len(set(polyglot.POLYGLOT_RANDOM)), 781)
 
+    def test_white_castling_and_en_passant_encoding(self) -> None:
+        white_castle = chess.Board("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1")
+        self.assertEqual(
+            polyglot.encode_move(white_castle, chess.Move.from_uci("e1g1")),
+            chess.parse_square("h1") | (chess.parse_square("e1") << 6),
+        )
+        self.assertEqual(
+            polyglot.encode_move(white_castle, chess.Move.from_uci("e1c1")),
+            chess.parse_square("a1") | (chess.parse_square("e1") << 6),
+        )
+
+        ep_board = chess.Board("rnbqkbnr/pppp1ppp/8/3Pp3/8/8/PPP1PPPP/RNBQKBNR w KQkq e6 0 2")
+        self.assertEqual(
+            polyglot.encode_move(ep_board, chess.Move.from_uci("d5e6")),
+            chess.parse_square("e6") | (chess.parse_square("d5") << 6),
+        )
+
+    def test_published_polyglot_key_vectors_match_cpp_engine(self) -> None:
+        board = chess.Board()
+        self.assertEqual(polyglot.polyglot_key(board), 0x463B96181691FC9C)
+        expected_sequence = (
+            ("e2e4", 0x823C9B50FD114196),
+            ("d7d5", 0x0756B94461C50FB0),
+            ("e4e5", 0x662FAFB965DB29D4),
+            ("f7f5", 0x22A48B5A8E47FF78),
+            ("e1e2", 0x652A607CA3F242C1),
+        )
+        for uci_move, expected_key in expected_sequence:
+            board.push(chess.Move.from_uci(uci_move))
+            self.assertEqual(polyglot.polyglot_key(board), expected_key, uci_move)
+
+        self.assertEqual(
+            polyglot.polyglot_key(chess.Board("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1")),
+            0xFDA239CC692A6053,
+        )
+        self.assertEqual(
+            polyglot.polyglot_key(
+                chess.Board("rnbqkbnr/pppp1ppp/8/3Pp3/8/8/PPP1PPPP/RNBQKBNR w KQkq e6 0 2")
+            ),
+            0x849991DFA8617835,
+        )
+        self.assertEqual(
+            polyglot.polyglot_key(
+                chess.Board("rnbqkbnr/pppp1ppp/8/3Pp3/8/8/PPP1PPPP/RNBQKBNR w KQkq - 0 2")
+            ),
+            0x4BA8D401A2BC3ABC,
+        )
+
     def test_black_castling_and_all_four_promotion_encodings(self) -> None:
         black_castle = chess.Board("r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1")
         self.assertEqual(

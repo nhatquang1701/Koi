@@ -64,6 +64,11 @@ class PreparePagesTest(unittest.TestCase):
             self.mod.split_destination('docs/CLI.md "Title"'),
             ("docs/CLI.md", ' "Title"'),
         )
+        self.assertEqual(
+            self.mod.split_destination('docs/CLI.md#options "CLI Docs"'),
+            ("docs/CLI.md", '#options "CLI Docs"'),
+        )
+        self.assertEqual(self.mod.split_destination("  CLI.md  "), ("CLI.md", ""))
         for url in ("#anchor", "/root", "http://a", "https://b", "mailto:x@y", "data:text/plain"):
             self.assertTrue(self.mod.is_external(url), url)
         for rel in ("docs/CLI.md", "../README.md", "CMakeLists.txt"):
@@ -89,6 +94,9 @@ class PreparePagesTest(unittest.TestCase):
             "[Build](../CMakeLists.txt)\n"
             "[Web](https://example.com/koi)\n"
             "[Anchor](#section)\n"
+            "[Escape](../../outside.md)\n"
+            "[Missing](does-not-exist-in-repo.md)\n"
+            "[UntrackedDisk](../mkdocs.yml)\n"
             "![Logo](assets/logo.svg)\n"
         )
         rewritten = self.mod.rewrite_links(
@@ -108,6 +116,11 @@ class PreparePagesTest(unittest.TestCase):
         )
         self.assertIn("[Web](https://example.com/koi)", rewritten)
         self.assertIn("[Anchor](#section)", rewritten)
+        self.assertIn("[Escape](../../outside.md)", rewritten)
+        self.assertIn("[Missing](does-not-exist-in-repo.md)", rewritten)
+        # Existing disk files omitted from repository_paths degrade to plain text.
+        self.assertIn("\nUntrackedDisk\n", rewritten)
+        self.assertNotIn("mkdocs.yml", rewritten)
         # Image links (![...](...)) are deliberately untouched by the negative lookbehind.
         self.assertIn("![Logo](assets/logo.svg)", rewritten)
 
@@ -125,6 +138,8 @@ class PreparePagesTest(unittest.TestCase):
             self.assertTrue((out / "repository.md").is_file())
             self.assertTrue((out / "docs" / "overview.md").is_file())
             self.assertTrue((out / "docs" / "CLI.md").is_file())
+            self.assertTrue((out / "docs" / "CODEBASE_WALKTHROUGH.md").is_file())
+            self.assertTrue((out / "docs" / "VERSIONING.md").is_file())
             # Excluded trees must never leak into the staged site.
             self.assertFalse((out / "AGENTS.md").exists())
             self.assertFalse((out / "third_party").exists())
