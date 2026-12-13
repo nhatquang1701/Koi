@@ -587,8 +587,14 @@ def _parse_info_line(tokens):
     while index < len(tokens):
         token = tokens[index]
         if token == "pv":
-            pv = [_move_or_none(move) for move in tokens[index + 1 :]]
-            index = len(tokens)
+            pv = []
+            index += 1
+            while index < len(tokens):
+                move = _move_or_none(tokens[index])
+                if move is None:
+                    break
+                pv.append(move)
+                index += 1
         elif token == "score" and index + 2 < len(tokens):
             kind = tokens[index + 1]
             parsed_value = _parse_number(tokens[index + 2])

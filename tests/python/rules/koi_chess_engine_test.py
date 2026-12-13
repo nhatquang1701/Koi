@@ -95,6 +95,13 @@ for line in sys.stdin:
             print("info depth 2 score mate 1.5 pv d2d4", flush=True)
             print("info depth 4 score cp 17 nodes 321 pv g1f3", flush=True)
             print("bestmove g1f3", flush=True)
+        elif scenario == "pv_with_tbhits":
+            print(
+                "info depth 6 seldepth 8 multipv 1 score cp 150 lowerbound nodes 5000 "
+                "nps 100000 hashfull 12 time 50 pv e2e4 e7e5 tbhits 4",
+                flush=True,
+            )
+            print("bestmove e2e4", flush=True)
         elif scenario == "flood_go":
             deadline = time.monotonic() + 2.0
             while time.monotonic() < deadline:
@@ -387,6 +394,27 @@ class EngineSessionTests(FakeEngineMixin):
             session.analyse(chess.Board(), engine.Limit(depth=2), timeout=0.15)
         elapsed = time.monotonic() - started
         self.assertLess(elapsed, 1.5)
+
+    def test_analyse_parses_uci_fields_after_pv_such_as_tbhits(self):
+        session = self.spawn("pv_with_tbhits")
+        info = session.analyse(chess.Board(), engine.Limit(depth=6))
+        self.assertEqual(info["depth"], 6)
+        self.assertEqual(info["seldepth"], 8)
+        self.assertEqual(info["nodes"], 5000)
+        self.assertEqual(info["tbhits"], 4)
+        self.assertTrue(info.get("lowerbound"))
+        self.assertEqual(info["score"].pov(chess.WHITE).score(), 150)
+        self.assertEqual([move.uci() for move in info["pv"]], ["e2e4", "e7e5"])
+
+        parsed = engine._parse_info_line(
+            "info depth 5 score cp 25 upperbound pv d2d4 d7d5 tbhits 2 string tb probe".split()
+        )
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual([move.uci() for move in parsed["pv"]], ["d2d4", "d7d5"])
+        self.assertEqual(parsed["tbhits"], 2)
+        self.assertTrue(parsed["upperbound"])
+        self.assertEqual(parsed["string"], "tb probe")
 
 
 if __name__ == "__main__":
