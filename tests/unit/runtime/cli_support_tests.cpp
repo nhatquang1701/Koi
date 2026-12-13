@@ -12,6 +12,7 @@
 #include "cli_support.hpp"
 #include "koi/detail/cli_flag.hpp"
 #include "koi/detail/env_var.hpp"
+#include "koi/detail/path_utf8.hpp"
 #include "koi_test_support.hpp"
 
 namespace {
@@ -951,6 +952,19 @@ void test_cli_flag_and_env_var_helpers() {
         koi::detail::unset_env_var("KOI_CLI_HASH");
         koi::test::require(!koi::detail::read_env_var("KOI_CLI_HASH").has_value(),
                            "unset_env_var must remove the variable");
+
+        // UTF-8 Unicode paths must round-trip cleanly through resolve_boot_nnue_path.
+        const std::string utf8_net = "caf\xC3\xA9/koi-\xE2\x99\x94.nnue";
+        const auto override_res =
+            koi::cli::resolve_boot_nnue_path({}, std::optional<std::string>(utf8_net));
+        koi::test::require(!override_res.autodiscovered &&
+                               koi::detail::path_to_utf8(override_res.path) == utf8_net,
+                           "explicit UTF-8 NNUE override must round-trip without codepage loss");
+        koi::detail::set_env_var("KOI_NNUE_PATH", utf8_net);
+        const auto env_res = koi::cli::resolve_boot_nnue_path({}, std::nullopt);
+        koi::test::require(!env_res.autodiscovered &&
+                               koi::detail::path_to_utf8(env_res.path) == utf8_net,
+                           "UTF-8 KOI_NNUE_PATH must round-trip without codepage loss");
     }
 }
 

@@ -4,9 +4,9 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
-#include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <span>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -171,7 +171,7 @@ std::filesystem::path resolve_cli_asset_path(
         return {};
     }
     const bool path_list = allow_path_list && raw_path.contains(kSyzygyPathSeparator);
-    std::filesystem::path resolved(raw_path);
+    std::filesystem::path resolved = detail::path_from_utf8(raw_path);
     if (!path_list && resolved.is_relative() && !resolved.has_root_name()) {
         std::error_code ec;
         if (std::filesystem::exists(resolved, ec) && !ec) {
@@ -195,8 +195,9 @@ std::filesystem::path resolved_executable_path(int argc, char* argv[]) {
     }
 
     std::error_code path_error;
-    if (argc > 0) {
-        const std::filesystem::path path = std::filesystem::absolute(argv[0], path_error);
+    if (argc > 0 && argv != nullptr && argv[0] != nullptr) {
+        const std::filesystem::path path =
+            std::filesystem::absolute(detail::path_from_utf8(argv[0]), path_error);
         if (!path_error) {
             return path;
         }
@@ -212,11 +213,11 @@ BootNnueResolution resolve_boot_nnue_path(
     const std::filesystem::path& engine_directory,
     const std::optional<std::string>& explicit_override) {
     if (explicit_override.has_value() && !explicit_override->empty()) {
-        return {std::filesystem::path(*explicit_override), false};
+        return {detail::path_from_utf8(*explicit_override), false};
     }
     if (const std::optional<std::string> env_path = detail::read_env_var("KOI_NNUE_PATH");
         env_path.has_value()) {
-        return {std::filesystem::path(*env_path), false};
+        return {detail::path_from_utf8(*env_path), false};
     }
     if (const auto discovered = discover_nnue_network(engine_directory); discovered.has_value()) {
         return {*discovered, true};
@@ -663,8 +664,7 @@ void restore_deferred_subcommand_env(CliOptions& out, const std::size_t max_benc
     std::uint64_t total = 0;
     std::vector<std::pair<Move, std::uint64_t>> counts;
     counts.reserve(move_count);
-    for (std::size_t index = 0; index < move_count; ++index) {
-        const Move& move = legal_moves[index];
+    for (const Move move : std::span{legal_moves}.first(move_count)) {
         GameState child = root;
         if (!child.make_move(move)) {
             continue;
