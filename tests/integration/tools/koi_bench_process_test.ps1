@@ -35,6 +35,8 @@ function Invoke-Benchmark([string]$Executable, [string]$Arguments = '', [string]
     $startInfo.Arguments = $Arguments
     $startInfo.RedirectStandardOutput = $true
     $startInfo.RedirectStandardError = $true
+    $startInfo.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $startInfo.StandardErrorEncoding = [System.Text.Encoding]::UTF8
 
     $process = [System.Diagnostics.Process]::new()
     $process.StartInfo = $startInfo

@@ -24,6 +24,11 @@ $info.CreateNoWindow = $true
 $info.RedirectStandardInput = $true
 $info.RedirectStandardOutput = $true
 $info.RedirectStandardError = $true
+if ($null -ne $info.PSObject.Properties['StandardInputEncoding']) {
+    $info.StandardInputEncoding = [System.Text.UTF8Encoding]::new($false)
+}
+$info.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+$info.StandardErrorEncoding = [System.Text.Encoding]::UTF8
 $info.ArgumentList.Add('-c')
 $info.ArgumentList.Add('ulimit -v 300000; echo "KOI_RLIMIT_AS=$(ulimit -v)" >&2; exec "$1"')
 $info.ArgumentList.Add('bash')

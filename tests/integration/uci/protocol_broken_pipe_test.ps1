@@ -42,6 +42,11 @@ function Start-EngineProcess {
     $startInfo.RedirectStandardInput = $true
     $startInfo.RedirectStandardOutput = $true
     $startInfo.RedirectStandardError = $true
+    if ($null -ne $startInfo.PSObject.Properties['StandardInputEncoding']) {
+        $startInfo.StandardInputEncoding = [System.Text.UTF8Encoding]::new($false)
+    }
+    $startInfo.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $startInfo.StandardErrorEncoding = [System.Text.Encoding]::UTF8
     $process = [System.Diagnostics.Process]::new()
     $process.StartInfo = $startInfo
     if (-not $process.Start()) {
@@ -128,6 +133,10 @@ $startInfo.CreateNoWindow = $true
 $startInfo.RedirectStandardInput = $true
 $startInfo.RedirectStandardOutput = $false
 $startInfo.RedirectStandardError = $true
+if ($null -ne $startInfo.PSObject.Properties['StandardInputEncoding']) {
+    $startInfo.StandardInputEncoding = [System.Text.UTF8Encoding]::new($false)
+}
+$startInfo.StandardErrorEncoding = [System.Text.Encoding]::UTF8
 $stderrClosed = [System.Diagnostics.Process]::new()
 $stderrClosed.StartInfo = $startInfo
 if (-not $stderrClosed.Start()) {
@@ -161,6 +170,11 @@ $slowStartInfo.CreateNoWindow = $true
 $slowStartInfo.RedirectStandardInput = $true
 $slowStartInfo.RedirectStandardOutput = $true
 $slowStartInfo.RedirectStandardError = $true
+if ($null -ne $slowStartInfo.PSObject.Properties['StandardInputEncoding']) {
+    $slowStartInfo.StandardInputEncoding = [System.Text.UTF8Encoding]::new($false)
+}
+$slowStartInfo.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+$slowStartInfo.StandardErrorEncoding = [System.Text.Encoding]::UTF8
 $slow = [System.Diagnostics.Process]::new()
 $slow.StartInfo = $slowStartInfo
 if (-not $slow.Start()) {

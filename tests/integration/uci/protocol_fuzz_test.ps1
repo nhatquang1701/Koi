@@ -2288,6 +2288,11 @@ function Invoke-BootFailureProbe([string]$Label, [string]$NetworkPath) {
     $info.RedirectStandardInput = $true
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
+    if ($null -ne $info.PSObject.Properties['StandardInputEncoding']) {
+        $info.StandardInputEncoding = [System.Text.UTF8Encoding]::new($false)
+    }
+    $info.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $info.StandardErrorEncoding = [System.Text.Encoding]::UTF8
     $info.EnvironmentVariables['KOI_NNUE_PATH'] = $NetworkPath
     $info.EnvironmentVariables['KOI_NNUE_AUTODETECT'] = '0'
     $probe = [System.Diagnostics.Process]::Start($info)

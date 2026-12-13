@@ -44,6 +44,8 @@ function Invoke-Bench([string[]]$Arguments, [int]$TimeoutMs = 180000) {
     Set-ProcessStartArguments $startInfo $Arguments
     $startInfo.RedirectStandardOutput = $true
     $startInfo.RedirectStandardError = $true
+    $startInfo.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $startInfo.StandardErrorEncoding = [System.Text.Encoding]::UTF8
     $process = [System.Diagnostics.Process]::new()
     $process.StartInfo = $startInfo
     if (-not $process.Start()) {
