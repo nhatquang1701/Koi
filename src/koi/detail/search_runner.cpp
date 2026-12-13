@@ -895,10 +895,14 @@ void configure_serial_context(RunnerContext& ctx, SearchContext& context,
     }
 
     if (ctx.lazy_pool == nullptr) {
-        // Exclusive TT access contract: one live search per TranspositionTable;
-        // the runner thread is the only TT toucher while an exclusive session
-        // is active (UCI stop+join, koi-bench sequential).
-        context.table_access.set_exclusive(true);
+        // Prefer the exclusive session pin when no other search is live on the
+        // same SearchService; if an overlapping SearchHandle already holds the
+        // debug exclusive claim (e.g., SearchHandle move-assignment or
+        // simultaneous handles), fall back cleanly to the shared lockless
+        // session pin.
+        if (!context.table_access.try_set_exclusive()) {
+            context.table_access.set_session_pin(true);
+        }
     } else {
         // Shared LazySMP session: pin a hazard slot once and refresh on resize
         // inside poll_clock_slow() so the main thread avoids per-node seq_cst

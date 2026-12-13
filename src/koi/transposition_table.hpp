@@ -305,11 +305,12 @@ private:
 
 #ifndef NDEBUG
     // Debug-only exclusive-session enforcement, driven by
-    // detail::SearchTableAccess::set_exclusive.  It asserts (a) at most one
-    // exclusive session exists per table at any time and (b) exclusive
-    // probe()/store() calls run on the thread that claimed the session.
-    // Release builds compile this out and rely on the documented contract
-    // "one live search per table".
+    // detail::SearchTableAccess::set_exclusive and try_set_exclusive.  It
+    // asserts (a) at most one exclusive session exists per table at any time
+    // and (b) exclusive probe()/store() calls run on the thread that claimed
+    // the session.  Release builds compile this out because the underlying
+    // lockless AtomicSlot storage is concurrency-safe.
+    [[nodiscard]] bool try_claim_exclusive_session() noexcept;
     void claim_exclusive_session() noexcept;
     void release_exclusive_session() noexcept;
     void assert_exclusive_session_owner() const noexcept;

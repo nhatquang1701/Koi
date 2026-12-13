@@ -512,23 +512,28 @@ TranspositionTable::TranspositionTable(std::size_t megabytes, HashMemoryPolicy p
 }
 
 #ifndef NDEBUG
-void TranspositionTable::claim_exclusive_session() noexcept {
-    // At most one exclusive session may exist per table: the compare-exchange
-    // fails, and the assert fires, when another thread already holds the
-    // claim.  Relaxed ordering is enough for this once-per-search debug check.
+bool TranspositionTable::try_claim_exclusive_session() noexcept {
+    // At most one exclusive session may exist per table at a time; callers
+    // that allow overlapping SearchHandles fall back to a shared session pin
+    // when another thread already owns the exclusive claim.
     std::thread::id expected{};
-    const bool claimed = exclusive_session_owner_.compare_exchange_strong(
-        expected, std::this_thread::get_id(), std::memory_order_relaxed);
+    return exclusive_session_owner_.compare_exchange_strong(
+        expected, std::this_thread::get_id(), std::memory_order_acq_rel,
+        std::memory_order_relaxed);
+}
+
+void TranspositionTable::claim_exclusive_session() noexcept {
+    const bool claimed = try_claim_exclusive_session();
     assert(claimed && "at most one exclusive TT session may exist at a time");
     (void)claimed;
 }
 
 void TranspositionTable::release_exclusive_session() noexcept {
-    exclusive_session_owner_.store(std::thread::id{}, std::memory_order_relaxed);
+    exclusive_session_owner_.store(std::thread::id{}, std::memory_order_release);
 }
 
 void TranspositionTable::assert_exclusive_session_owner() const noexcept {
-    assert(exclusive_session_owner_.load(std::memory_order_relaxed) ==
+    assert(exclusive_session_owner_.load(std::memory_order_acquire) ==
                std::this_thread::get_id() &&
            "exclusive TT access must run on the session's claiming thread");
 }

@@ -161,6 +161,29 @@ public:
         }
     }
 
+    // Attempts to enable exclusive access mode without asserting when another
+    // thread already owns the debug exclusive claim on the shared table (for
+    // example during overlapping SearchHandle lifetimes or move-assignment).
+    // Returns true when exclusive mode is active; returns false so the caller
+    // can fall back to set_session_pin(true) when another exclusive session is
+    // already live.
+    [[nodiscard]] bool try_set_exclusive() noexcept {
+        if (exclusive_) {
+            return true;
+        }
+#ifndef NDEBUG
+        if (!table_->try_claim_exclusive_session()) {
+            return false;
+        }
+        exclusive_session_claimed_ = true;
+#endif
+        shared_pin_.reset();
+        pin_.emplace(*table_);
+        pinned_storage_ = pin_->storage();
+        exclusive_ = true;
+        return true;
+    }
+
     // Enables or disables exclusive access mode for this view.  Exclusive
     // mode skips only the stripe lock, so it is valid only under the table's
     // single-live-search contract: the runner thread is the only TT toucher

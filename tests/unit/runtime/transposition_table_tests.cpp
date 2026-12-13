@@ -734,6 +734,64 @@ void test_no_move_entries_pv_bit_and_zero_size_clamping() {
             "zero-MB resize request must clamp to 1 MiB with request_clamped reason");
 }
 
+void test_try_set_exclusive_falls_back_cleanly_under_contention() {
+    TranspositionTable table(1);
+    const Move e2e4 = parse_move("e2e4");
+    const Move d2d4 = parse_move("d2d4");
+
+    SearchTableAccess owner(table);
+    require(owner.try_set_exclusive(), "first try_set_exclusive must succeed");
+    require(owner.try_set_exclusive(), "repeated try_set_exclusive on owner must stay idempotent");
+    owner.store(0x1111ULL, 5, 42, TranspositionBound::exact, e2e4, 0, true, 40);
+
+    std::atomic<bool> second_probed{false};
+    std::atomic<bool> second_claimed_during_hold{false};
+    std::atomic<bool> owner_released{false};
+    std::atomic<bool> second_claimed_after_release{false};
+    std::atomic<bool> concurrent_round_trip_ok{false};
+
+    std::thread contender([&]() {
+        SearchTableAccess other(table);
+        const bool claimed_now = other.try_set_exclusive();
+        second_claimed_during_hold.store(claimed_now, std::memory_order_release);
+        if (!claimed_now) {
+            other.set_session_pin(true);
+        }
+        other.store(0x2222ULL, 4, -18, TranspositionBound::lower, d2d4, 0, false, -15);
+        const auto seen_owner = other.probe(0x1111ULL, 0);
+        const auto seen_self = other.probe(0x2222ULL, 0);
+        concurrent_round_trip_ok.store(
+            seen_owner.has_value() && seen_owner->best_move == e2e4 &&
+                seen_self.has_value() && seen_self->best_move == d2d4,
+            std::memory_order_release);
+        other.set_exclusive(false);
+        other.set_session_pin(false);
+        second_probed.store(true, std::memory_order_release);
+
+        while (!owner_released.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        second_claimed_after_release.store(other.try_set_exclusive(), std::memory_order_release);
+        other.set_exclusive(false);
+    });
+
+    while (!second_probed.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+    owner.set_exclusive(false);
+    owner_released.store(true, std::memory_order_release);
+    contender.join();
+
+#ifndef NDEBUG
+    require(!second_claimed_during_hold.load(std::memory_order_acquire),
+            "debug try_set_exclusive must return false while another thread holds exclusive claim");
+#endif
+    require(concurrent_round_trip_ok.load(std::memory_order_acquire),
+            "contending session fallback must read and write TT safely concurrently");
+    require(second_claimed_after_release.load(std::memory_order_acquire),
+            "try_set_exclusive must succeed after the prior exclusive owner releases");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -765,6 +823,8 @@ int main(int argc, char** argv) {
          test_hash_memory_policy_caps_and_allocation_failures},
         {"transposition no-move entries, PV bit, and zero-MB clamping",
          test_no_move_entries_pv_bit_and_zero_size_clamping},
+        {"transposition try_set_exclusive contention fallback",
+         test_try_set_exclusive_falls_back_cleanly_under_contention},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

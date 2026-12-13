@@ -1372,6 +1372,51 @@ void test_debug_log_formatting_directory_rejection_rotation_and_concurrency() {
     }
 }
 
+void test_overlapping_single_thread_handles_share_service_cleanly() {
+    auto eval = std::make_shared<koi::test::MaterialEvaluator>();
+    SearchService service(eval, {}, 1);
+
+    SearchLimits infinite;
+    infinite.infinite = true;
+    SearchLimits depth2;
+    depth2.depth = 2;
+    SearchOptions serial_opts;
+    serial_opts.threads = 1;
+
+    std::atomic<int> first_infos{0};
+    std::atomic<int> first_done{0};
+    SearchEventSink first_sink;
+    first_sink.on_info = [&](const SearchInfo&) { first_infos.fetch_add(1, std::memory_order_release); };
+    first_sink.on_complete = [&](const SearchResult&) { first_done.fetch_add(1, std::memory_order_release); };
+
+    // Hold an active Threads=1 infinite search so its runner thread definitely
+    // owns the TT exclusive session before starting overlapping Threads=1
+    // searches on the same SearchService.
+    koi::SearchHandle active = service.start(GameState::startpos(), infinite, first_sink, serial_opts);
+    require(wait_for([&]() { return first_infos.load(std::memory_order_acquire) >= 1; }, 2000ms),
+            "first overlapping search must enter search loop");
+
+    std::atomic<int> second_done{0};
+    std::optional<SearchResult> second_result;
+    SearchEventSink second_sink;
+    second_sink.on_complete = [&](const SearchResult& res) {
+        second_result = res;
+        second_done.fetch_add(1, std::memory_order_release);
+    };
+    koi::SearchHandle overlapping =
+        service.start(GameState::startpos(), depth2, second_sink, serial_opts);
+    overlapping.wait();
+    require(second_done.load(std::memory_order_acquire) == 1 && second_result.has_value() &&
+                second_result->best_move.has_value() &&
+                GameState::startpos().is_legal(*second_result->best_move),
+            "overlapping Threads=1 SearchHandle must complete cleanly without TT claim collision");
+
+    active.stop();
+    active.wait();
+    require(first_done.load(std::memory_order_acquire) == 1,
+            "original Threads=1 SearchHandle must complete cleanly after overlap");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1412,6 +1457,8 @@ int main(int argc, char** argv) {
          test_search_session_lifecycle_guards_ponderhit_and_once_completion},
         {"debug log formatting, directory rejection, rotation, and concurrency",
          test_debug_log_formatting_directory_rejection_rotation_and_concurrency},
+        {"overlapping single-thread handles share service cleanly",
+         test_overlapping_single_thread_handles_share_service_cleanly},
     };
     return koi::test::run_tests(tests, argc, argv);
 }
