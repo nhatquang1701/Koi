@@ -205,6 +205,55 @@ class EloScheduleMeasurementTests(unittest.TestCase):
             [batch.opening_names for batch in imported], [openings] * len(imported)
         )
 
+    def test_schedule_import_rejects_tampered_hash_mismatched_openings_prior_and_anchors(self):
+        anchors = tuple(
+            elo_estimate.Anchor(
+                f"stockfish-{rating}", Path(f"C:/{rating}.exe"), rating, "test", rating
+            )
+            for rating in (1400, 1600, 1800)
+        )
+        openings = tuple(f"opening-{index:02d}" for index in range(1, 33))
+        schedule = elo_estimate.plan_schedule(
+            anchors, prior_elo=1500, target_games=128, opening_names=openings
+        )
+
+        with tempfile.TemporaryDirectory(prefix="koi elo schedule invalid ") as temporary_directory:
+            schedule_path = Path(temporary_directory) / "schedule.json"
+            elo_estimate.export_schedule(
+                schedule_path,
+                schedule,
+                prior_elo=1500,
+                opening_names=openings,
+                run_labels=("before", "after"),
+            )
+
+            with self.assertRaisesRegex(elo_estimate.EloEstimateError, "prior Elo"):
+                elo_estimate.import_schedule(schedule_path, anchors, expected_openings=openings, prior_elo=1600)
+
+            wrong_openings = ("other-01",) + openings[1:]
+            with self.assertRaisesRegex(elo_estimate.EloEstimateError, "opening corpus"):
+                elo_estimate.import_schedule(schedule_path, anchors, expected_openings=wrong_openings, prior_elo=1500)
+
+            with self.assertRaisesRegex(elo_estimate.EloEstimateError, "every anchor"):
+                elo_estimate.import_schedule(
+                    schedule_path, anchors, expected_openings=openings, prior_elo=1500, require_all_anchors=True
+                )
+
+            different_anchors = (
+                elo_estimate.Anchor("stockfish-1400", Path("C:/1400.exe"), 1450, "test", 1450),
+                anchors[1],
+                anchors[2],
+            )
+            with self.assertRaisesRegex(elo_estimate.EloEstimateError, "anchor does not match"):
+                elo_estimate.import_schedule(schedule_path, different_anchors, expected_openings=openings, prior_elo=1500)
+
+            tampered = json.loads(schedule_path.read_text(encoding="utf-8"))
+            tampered["measurement"]["prior_elo"] = 1700
+            tampered_path = Path(temporary_directory) / "tampered.json"
+            tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
+            with self.assertRaisesRegex(elo_estimate.EloEstimateError, "reproducibility hash"):
+                elo_estimate.import_schedule(tampered_path, anchors, expected_openings=openings, prior_elo=1700)
+
 
 if __name__ == "__main__":
     unittest.main()

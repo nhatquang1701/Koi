@@ -218,6 +218,68 @@ class FuzzCommonTests(unittest.TestCase):
             summary_ok = json.loads(out_ok.read_text(encoding="utf-8"))["summary"]
             self.assertNotIn("nonzero_exits", summary_ok)
 
+    def test_bestmove_promotions_crlf_output_and_custom_summary_fail_keys(self) -> None:
+        for promo in ("n", "b", "r", "q"):
+            self.assertIsNotNone(fc.BESTMOVE_RE.fullmatch(f"bestmove e7e8{promo}"))
+            self.assertIsNotNone(fc.BESTMOVE_RE.fullmatch(f"bestmove e7e8{promo} ponder a2a1{promo}"))
+        for invalid in ("bestmove e7e8Q", "bestmove e7e8p", "bestmove e2e4 ponder", "bestmove 0000 ponder e7e5"):
+            if invalid == "bestmove 0000 ponder e7e5":
+                self.assertIsNotNone(fc.BESTMOVE_RE.fullmatch(invalid))
+            else:
+                self.assertIsNone(fc.BESTMOVE_RE.fullmatch(invalid), invalid)
+
+        _, malformed_exact = fc.check_bestmoves("bestmove e2e9\n", exact_one=True)
+        self.assertEqual(len(malformed_exact), 1)
+        self.assertIn("invalid bestmove", malformed_exact[0])
+
+        self.assertEqual(fc.check_uci_stdout("uciok\r\n\r\nreadyok\r\nbestmove e2e4\r\n"), [])
+
+        bad_err, saw_pos = fc.check_stderr("\nUCI position error: bad 1\nboom 1\nUCI position error: bad 2\nboom 2\n")
+        self.assertTrue(saw_pos)
+        self.assertEqual(bad_err, ["boom 1", "boom 2"])
+
+        class FakePool:
+            def __init__(self, processes: int) -> None:
+                self.processes = processes
+
+            def __enter__(self) -> "FakePool":
+                return self
+
+            def __exit__(self, exc_type, exc, tb) -> None:
+                return None
+
+            def imap_unordered(self, fn, iterable):
+                for cfg in iterable:
+                    yield fn(cfg)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            engine_path = root / "koi.exe"
+            engine_path.write_text("", encoding="utf-8")
+            out_path = root / "custom_fail.json"
+            buf = io.StringIO()
+            with mock.patch.object(fc.mp, "Pool", FakePool), contextlib.redirect_stdout(buf):
+                rc = fc.run_fuzz_suite(
+                    lambda cfg: {
+                        "case": cfg["case"],
+                        "timeout": False,
+                        "exit": 0,
+                        "bad_stderr": [],
+                        "bad_stdout": [],
+                        "illegal_moves": 1 if cfg["case"] == 0 else 0,
+                    },
+                    default_cases=2,
+                    default_workers=1,
+                    fail_detail_fn=lambda r: "",
+                    extra_summary_fn=lambda rows: {"illegal_moves": sum(r["illegal_moves"] for r in rows)},
+                    summary_fail_keys=("timeouts", "nonzero_exits", "unexpected_stderr", "bad_stdout", "illegal_moves"),
+                    argv=["--engine", str(engine_path), "--cases", "2", "--workers", "1", "--out", str(out_path)],
+                )
+            self.assertEqual(rc, 2)
+            self.assertIn("progress 2/2 (100%)", buf.getvalue())
+            payload = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["summary"]["illegal_moves"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
