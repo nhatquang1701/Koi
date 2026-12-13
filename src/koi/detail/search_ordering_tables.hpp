@@ -34,6 +34,15 @@ inline constexpr std::size_t kSearchContinuationPlies = 6;
     return static_cast<std::size_t>(move.from().index()) * 64U + move.to().index();
 }
 
+static_assert(ordering_mix64(0ULL) != ordering_mix64(1ULL) &&
+                  ordering_mix64(0ULL) != 0ULL &&
+                  table_move_index(Move::no_move()) == 0U &&
+                  table_move_index(Move{Square::from_index(0), Square::from_index(0)}) == 0U &&
+                  table_move_index(Move{Square::from_index(12), Square::from_index(28)}) ==
+                      (12U * 64U + 28U) &&
+                  table_move_index(Move{Square::from_index(63), Square::from_index(63)}) == 4095U,
+              "ordering_mix64 and table_move_index must preserve bounds and injectivity");
+
 // The recursive search supplies the short move suffix that is available at a
 // node.  Keeping this as a value object makes all ordering tables worker-local
 // and avoids exposing SearchStack internals to the ordering implementation.

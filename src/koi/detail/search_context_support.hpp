@@ -29,6 +29,22 @@ namespace koi::detail {
         metadata.move.promotion() == Promotion::none;
 }
 
+static_assert([]() constexpr {
+    MoveMetadata quiet{};
+    quiet.move = Move{Square::from_index(12), Square::from_index(28)};
+    quiet.kind = MoveKind::quiet;
+    MoveMetadata capture = quiet;
+    capture.kind = MoveKind::capture;
+    MoveMetadata check = quiet;
+    check.gives_check = true;
+    MoveMetadata promo = quiet;
+    promo.move = Move{Square::from_index(48), Square::from_index(56), Promotion::queen};
+    return !is_forcing_move(quiet) && is_quiet_non_checking_move(quiet) &&
+           is_forcing_move(capture) && !is_quiet_non_checking_move(capture) &&
+           is_forcing_move(check) && !is_quiet_non_checking_move(check) &&
+           is_forcing_move(promo) && !is_quiet_non_checking_move(promo);
+}(), "is_forcing_move and is_quiet_non_checking_move must be exact complements");
+
 [[nodiscard]] int piece_value(PieceType type) noexcept;
 
 [[nodiscard]] bool quiet_move_is_forcing(const PositionFeatures& before,

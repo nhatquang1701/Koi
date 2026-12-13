@@ -98,6 +98,15 @@ constexpr const char* disposition_name(const CompletionDisposition disposition) 
     return "unknown";
 }
 
+static_assert(std::string_view(disposition_name(CompletionDisposition::emit)) == "emit" &&
+                  std::string_view(disposition_name(CompletionDisposition::suppress_stale)) ==
+                      "suppress_stale" &&
+                  std::string_view(disposition_name(CompletionDisposition::fallback)) ==
+                      "fallback" &&
+                  std::string_view(disposition_name(CompletionDisposition::quarantine)) ==
+                      "quarantine",
+              "disposition_name must map every CompletionDisposition variant");
+
 struct ParsedSanMove {
     PieceType piece_type = PieceType::pawn;
     Square dest{};

@@ -102,6 +102,25 @@ constexpr void compute_activation_diff(std::span<const std::int16_t> own,
     }
 }
 
+static_assert([]() constexpr {
+    constexpr std::array<std::int32_t, 4> own_raw{-50, 0, 64, 500};
+    constexpr std::array<std::int32_t, 4> opp_raw{127, 200, 10, -5};
+    std::array<std::int16_t, 4> own{};
+    std::array<std::int16_t, 4> opp{};
+    std::array<std::int16_t, 4> pairs{};
+    std::array<std::int16_t, 4> diff{};
+    fill_v5_activations(own_raw, own);
+    fill_v5_activations(opp_raw, opp);
+    compute_cross_pair_products(own, opp, pairs);
+    compute_activation_diff(own, opp, diff);
+    return own[0] == 0 && own[1] == 0 && own[2] == 64 && own[3] == kKoiNnueClippedReluMaximum &&
+           opp[0] == kKoiNnueClippedReluMaximum && opp[1] == kKoiNnueClippedReluMaximum &&
+           opp[2] == 10 && opp[3] == 0 &&
+           pairs[0] == 0 && pairs[2] == 640 && pairs[3] == 0 &&
+           diff[0] == -kKoiNnueClippedReluMaximum && diff[2] == 54 &&
+           diff[3] == kKoiNnueClippedReluMaximum;
+}(), "v5/v6 CReLU clamping, pair product, and activation diff invariants failed");
+
 // v6 L1 stage.  The head consumes cross-perspective pair products and the
 // activation difference through two int8 matrices; two container layouts share
 // the same feature path:

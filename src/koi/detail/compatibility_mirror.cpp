@@ -129,6 +129,22 @@ struct FenFieldSpan {
     return FenFieldSpan{castling_end + 1, en_passant_end};
 }
 
+static_assert(native_promotion_type(Promotion::none) == chess::PieceType::NONE &&
+                  native_promotion_type(Promotion::knight) == chess::PieceType::KNIGHT &&
+                  native_promotion_type(Promotion::bishop) == chess::PieceType::BISHOP &&
+                  native_promotion_type(Promotion::rook) == chess::PieceType::ROOK &&
+                  native_promotion_type(Promotion::queen) == chess::PieceType::QUEEN,
+              "native_promotion_type must map every Promotion to its shadow PieceType");
+static_assert([]() constexpr {
+    constexpr std::string_view ep_fen =
+        "rnbqkbnr/pppp1ppp/8/3Pp3/8/8/PPP1PPPP/RNBQKBNR w KQkq e6 0 2";
+    const auto span = find_fen_en_passant_span(ep_fen);
+    const auto truncated = find_fen_en_passant_span("8/8/8/8/8/8/8/8 w -");
+    return span.has_value() &&
+           ep_fen.substr(span->start, span->end - span->start) == "e6" &&
+           !truncated.has_value();
+}(), "find_fen_en_passant_span must locate field 4 and reject truncated FENs");
+
 [[nodiscard]] std::uint64_t shadow_repetition_key(const chess::Board& board) {
     if (board.enpassantSq() == chess::Square::NO_SQ ||
         shadow_has_legal_en_passant_capture(board)) {

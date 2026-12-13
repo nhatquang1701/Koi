@@ -70,6 +70,23 @@ constexpr void build_v11_dual_l2_inputs(const std::size_t l1_units,
     }
 }
 
+static_assert([]() constexpr {
+    constexpr std::int32_t kFourCpRaw = 4 * 2 * kKoiNnuePsqtQuantScale;
+    constexpr std::array<std::int32_t, 8> own{kFourCpRaw, 0, 0, 0, 0, 0, 0, 0};
+    constexpr std::array<std::int32_t, 8> opp{0, kFourCpRaw, 0, 0, 0, 0, 0, 0};
+    const int pos = apply_psqt_score(100, own.data(), opp.data(), 0);
+    const int neg = apply_psqt_score(100, opp.data(), own.data(), 0);
+    const int eq = apply_psqt_score(100, own.data(), own.data(), 0);
+    constexpr std::array<std::int32_t, 3> c_vals{0, 128, 255};
+    std::array<std::int8_t, 6> l2_in{};
+    build_v11_dual_l2_inputs(3U, 255U, c_vals.data(), l2_in.data());
+    return eq == 100 && (pos - 100) == -(neg - 100) && pos == 104 &&
+           l2_in[0] == 0 && l2_in[3] == 0 &&
+           l2_in[1] == 32 && l2_in[4] == 63 &&
+           l2_in[2] == 127 && l2_in[5] == 127 &&
+           (2 * static_cast<int>(l2_in[2]) * 128 <= 32767);
+}(), "PSQT scoring symmetry and v11 dual L2 input quantization invariants failed");
+
 [[nodiscard]] inline std::int64_t finish_v11_dual_l2_scalar(
     const NnueNetwork& network,
     const std::size_t bucket,
