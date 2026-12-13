@@ -1,6 +1,7 @@
 #include "koi_bench_report.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -256,102 +257,136 @@ DepthSample median_sample(const std::span<const DepthSample> samples) {
     return median_by(samples, [](const DepthSample& sample) { return sample.elapsed_ms; });
 }
 
+template <typename Writer>
+void write_report_atomically(const std::string& path, const char* open_error,
+                             const char* write_error, Writer&& writer) {
+    const std::filesystem::path destination = koi::detail::path_from_utf8(path);
+    std::error_code ec;
+    const std::filesystem::path parent = destination.parent_path();
+    if (!parent.empty()) {
+        std::filesystem::create_directories(parent, ec);
+        if (ec) {
+            throw std::runtime_error(open_error);
+        }
+    }
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    std::filesystem::path temp_path = destination;
+    temp_path += ".tmp.";
+    temp_path += std::to_string(stamp);
+
+    try {
+        {
+            std::ofstream output(temp_path, std::ios::binary | std::ios::trunc);
+            if (!output) {
+                throw std::runtime_error(open_error);
+            }
+            writer(output);
+            output.flush();
+            if (!output) {
+                throw std::runtime_error(write_error);
+            }
+        }
+        std::filesystem::rename(temp_path, destination, ec);
+        if (ec) {
+            throw std::runtime_error(write_error);
+        }
+    } catch (...) {
+        std::error_code cleanup_ec;
+        std::filesystem::remove(temp_path, cleanup_ec);
+        throw;
+    }
+}
+
 void write_profile_json(const std::string& path, const BenchmarkConfig& config,
                         const std::span<const PositionProfile> profiles) {
-    std::ofstream output(koi::detail::path_from_utf8(path), std::ios::binary | std::ios::trunc);
-    if (!output) {
-        throw std::runtime_error("unable to write benchmark profile JSON");
-    }
-
-    output << "{\n  \"schema\": \"koi-bench-profile-v1\",\n"
-           << "  \"engine\": \"Koi\",\n"
-           << "  \"build\": \"Koi " KOI_ENGINE_BUILD_VERSION "\",\n"
-           << "  \"suite\": \"" << suite_name(config) << "\",\n"
-           << "  \"warm_hash\": " << (config.warm_hash ? "true" : "false") << ",\n"
-           << "  \"hash_state\": \"" << (config.warm_hash ? "warm" : "cold") << "\",\n"
-           << "  \"timed\": " << (config.timed ? "true" : "false") << ",\n"
-           << "  \"warmup\": " << config.warmup << ",\n"
-           << "  \"repeat\": " << config.repeat << ",\n"
-           << "  \"node_limit\": " << config.node_limit << ",\n"
-           << "  \"hash_mb\": " << config.hash_mb << ",\n"
-           << "  \"threads\": " << config.threads << ",\n"
-           << "  \"speed\": " << static_cast<unsigned>(config.speed_percent) << ",\n"
-           << "  \"evaluator\": ";
-    write_json_string(output, config.evaluator);
-    output << ",\n";
-    if (config.hce) {
-        output << "  \"hce\": {\"active\": true},\n";
-    }
-    if (config.nnue_path) {
-        std::error_code file_error;
-        const auto network_bytes =
-            std::filesystem::file_size(koi::detail::path_from_utf8(*config.nnue_path), file_error);
-        output << "  \"nnue\": {\"path\": ";
-        write_json_string(output, *config.nnue_path);
-        output << ", \"bytes\": " << (file_error ? 0 : network_bytes)
-               << ", \"active\": " << (config.nnue_active ? "true" : "false");
-        if (!config.nnue_error_message.empty()) {
-            output << ", \"error\": ";
-            write_json_string(output, config.nnue_error_message);
-        }
-        output << "},\n";
-    }
-    output << "  \"positions\": [\n";
-    for (std::size_t index = 0; index < profiles.size(); ++index) {
-        write_profile_position_json(output, config, profiles[index]);
-        output << (index + 1 == profiles.size() ? '\n' : ',') << '\n';
-    }
-    output << "  ]\n}\n";
-    if (!output) {
-        throw std::runtime_error("failed while writing benchmark profile JSON");
-    }
+    write_report_atomically(
+        path, "unable to write benchmark profile JSON",
+        "failed while writing benchmark profile JSON", [&](std::ostream& output) {
+            output << "{\n  \"schema\": \"koi-bench-profile-v1\",\n"
+                   << "  \"engine\": \"Koi\",\n"
+                   << "  \"build\": \"Koi " KOI_ENGINE_BUILD_VERSION "\",\n"
+                   << "  \"suite\": \"" << suite_name(config) << "\",\n"
+                   << "  \"warm_hash\": " << (config.warm_hash ? "true" : "false") << ",\n"
+                   << "  \"hash_state\": \"" << (config.warm_hash ? "warm" : "cold") << "\",\n"
+                   << "  \"timed\": " << (config.timed ? "true" : "false") << ",\n"
+                   << "  \"warmup\": " << config.warmup << ",\n"
+                   << "  \"repeat\": " << config.repeat << ",\n"
+                   << "  \"node_limit\": " << config.node_limit << ",\n"
+                   << "  \"hash_mb\": " << config.hash_mb << ",\n"
+                   << "  \"threads\": " << config.threads << ",\n"
+                   << "  \"speed\": " << static_cast<unsigned>(config.speed_percent) << ",\n"
+                   << "  \"evaluator\": ";
+            write_json_string(output, config.evaluator);
+            output << ",\n";
+            if (config.hce) {
+                output << "  \"hce\": {\"active\": true},\n";
+            }
+            if (config.nnue_path) {
+                std::error_code file_error;
+                const auto network_bytes = std::filesystem::file_size(
+                    koi::detail::path_from_utf8(*config.nnue_path), file_error);
+                output << "  \"nnue\": {\"path\": ";
+                write_json_string(output, *config.nnue_path);
+                output << ", \"bytes\": " << (file_error ? 0 : network_bytes)
+                       << ", \"active\": " << (config.nnue_active ? "true" : "false");
+                if (!config.nnue_error_message.empty()) {
+                    output << ", \"error\": ";
+                    write_json_string(output, config.nnue_error_message);
+                }
+                output << "},\n";
+            }
+            output << "  \"positions\": [\n";
+            for (std::size_t index = 0; index < profiles.size(); ++index) {
+                write_profile_position_json(output, config, profiles[index]);
+                output << (index + 1 == profiles.size() ? '\n' : ',') << '\n';
+            }
+            output << "  ]\n}\n";
+        });
 }
 
 void write_iteration_profile_json(const std::string& path,
                                   const BenchmarkConfig& config,
                                   const std::span<const PositionProfile> profiles) {
-    std::ofstream output(koi::detail::path_from_utf8(path), std::ios::binary | std::ios::trunc);
-    if (!output) {
-        throw std::runtime_error("unable to write iteration profile JSON");
-    }
-    output << "{\n  \"schema\": \"koi-bench-iteration-profile-v1\",\n"
-           << "  \"engine\": \"Koi\",\n"
-           << "  \"build\": \"Koi " KOI_ENGINE_BUILD_VERSION "\",\n"
-           << "  \"threads\": " << config.threads << ",\n"
-           << "  \"speed\": " << static_cast<unsigned>(config.speed_percent) << ",\n"
-           << "  \"hash_mb\": " << config.hash_mb << ",\n"
-           << "  \"node_limit\": " << config.node_limit << ",\n"
-           << "  \"evaluator\": ";
-    write_json_string(output, config.evaluator);
-    if (config.nnue_path.has_value()) {
-        output << ",\n  \"nnue_path\": ";
-        write_json_string(output, *config.nnue_path);
-    }
-    output << ",\n  \"positions\": [\n";
-    for (std::size_t position_index = 0; position_index < profiles.size(); ++position_index) {
-        const PositionProfile& position = profiles[position_index];
-        if (position.runs.empty()) {
-            throw std::invalid_argument("iteration profile position has no recorded runs");
-        }
-        const BenchmarkRun& run = position.runs.front();
-        output << "    {\"id\": ";
-        write_json_string(output, position.benchmark.name);
-        output << ", \"fen\": ";
-        write_json_string(output, position.benchmark.fen);
-        output << ", \"completed_depth\": " << run.result.completed_depth
-               << ", \"iterations\": [\n";
-        for (std::size_t iteration_index = 0;
-             iteration_index < run.iteration_profiles.size(); ++iteration_index) {
-            write_iteration_entry_json(output, run.iteration_profiles[iteration_index]);
-            output << (iteration_index + 1 == run.iteration_profiles.size() ? '\n' : ',') << '\n';
-        }
-        output << "    ]}"
-               << (position_index + 1 == profiles.size() ? '\n' : ',') << '\n';
-    }
-    output << "  ]\n}\n";
-    if (!output) {
-        throw std::runtime_error("failed while writing iteration profile JSON");
-    }
+    write_report_atomically(
+        path, "unable to write iteration profile JSON",
+        "failed while writing iteration profile JSON", [&](std::ostream& output) {
+            output << "{\n  \"schema\": \"koi-bench-iteration-profile-v1\",\n"
+                   << "  \"engine\": \"Koi\",\n"
+                   << "  \"build\": \"Koi " KOI_ENGINE_BUILD_VERSION "\",\n"
+                   << "  \"threads\": " << config.threads << ",\n"
+                   << "  \"speed\": " << static_cast<unsigned>(config.speed_percent) << ",\n"
+                   << "  \"hash_mb\": " << config.hash_mb << ",\n"
+                   << "  \"node_limit\": " << config.node_limit << ",\n"
+                   << "  \"evaluator\": ";
+            write_json_string(output, config.evaluator);
+            if (config.nnue_path.has_value()) {
+                output << ",\n  \"nnue_path\": ";
+                write_json_string(output, *config.nnue_path);
+            }
+            output << ",\n  \"positions\": [\n";
+            for (std::size_t position_index = 0; position_index < profiles.size(); ++position_index) {
+                const PositionProfile& position = profiles[position_index];
+                if (position.runs.empty()) {
+                    throw std::invalid_argument("iteration profile position has no recorded runs");
+                }
+                const BenchmarkRun& run = position.runs.front();
+                output << "    {\"id\": ";
+                write_json_string(output, position.benchmark.name);
+                output << ", \"fen\": ";
+                write_json_string(output, position.benchmark.fen);
+                output << ", \"completed_depth\": " << run.result.completed_depth
+                       << ", \"iterations\": [\n";
+                for (std::size_t iteration_index = 0;
+                     iteration_index < run.iteration_profiles.size(); ++iteration_index) {
+                    write_iteration_entry_json(output, run.iteration_profiles[iteration_index]);
+                    output << (iteration_index + 1 == run.iteration_profiles.size() ? '\n' : ',')
+                           << '\n';
+                }
+                output << "    ]}"
+                       << (position_index + 1 == profiles.size() ? '\n' : ',') << '\n';
+            }
+            output << "  ]\n}\n";
+        });
 }
 
 // koi-bench-speed-v1: the artifact consumed by tools/build/speed_gate.ps1.
@@ -387,70 +422,67 @@ void write_speed_json(const std::string& path, const BenchmarkConfig& config,
         total_elapsed += row.sample.elapsed_ms;
     }
 
-    std::ofstream output(koi::detail::path_from_utf8(path), std::ios::binary | std::ios::trunc);
-    if (!output) {
-        throw std::runtime_error("unable to write speed report JSON");
-    }
-
-    output << "{\n  \"schema\": \"koi-bench-speed-v1\",\n"
-           << "  \"engine\": \"Koi\",\n"
-           << "  \"build\": \"Koi " KOI_ENGINE_BUILD_VERSION "\",\n"
-           << "  \"suite\": \"" << suite_name(config) << "\",\n"
-           << "  \"source\": ";
-    write_json_string(output, config.fen_file_path ? *config.fen_file_path : std::string("built-in"));
-    output << ",\n  \"evaluator\": ";
-    write_json_string(output, config.evaluator);
-    output << ",\n"
-           << "  \"threads\": " << config.threads << ",\n"
-           << "  \"speed\": " << static_cast<unsigned>(config.speed_percent) << ",\n"
-           << "  \"hash_mb\": " << config.hash_mb << ",\n"
-           << "  \"hash_state\": \"" << (config.warm_hash ? "warm" : "cold") << "\",\n"
-           << "  \"timed\": " << (config.timed ? "true" : "false") << ",\n"
-           << "  \"warmup\": " << config.warmup << ",\n"
-           << "  \"repeat\": " << config.repeat << ",\n"
-           << "  \"node_limit\": " << config.node_limit << ",\n"
-           << "  \"depth\": ";
-    if (config.fixed_depth.has_value()) {
-        output << static_cast<unsigned>(*config.fixed_depth);
-    } else {
-        output << "null";
-    }
-    output << ",\n  \"depth_sweep\": ";
-    if (config.depth_sweep.has_value()) {
-        output << "{\"from\": " << static_cast<unsigned>(config.depth_sweep->first)
-               << ", \"to\": " << static_cast<unsigned>(config.depth_sweep->second) << "}";
-    } else {
-        output << "null";
-    }
-    output << ",\n  \"positions\": [\n";
-    for (std::size_t index = 0; index < rows.size(); ++index) {
-        const BenchPosition& benchmark = *rows[index].benchmark;
-        const DepthSample& sample = rows[index].sample;
-        output << "    {\"id\": ";
-        write_json_string(output, benchmark.name);
-        output << ", \"fen\": ";
-        write_json_string(output, benchmark.fen);
-        output << ", \"depth\": " << static_cast<unsigned>(sample.depth)
-               << ", \"nodes\": " << sample.nodes
-               << ", \"qnodes\": " << sample.qnodes
-               << ", \"tt_hits\": " << sample.tt_hits
-               << ", \"score_cp\": " << sample.score_cp
-               << ", \"best_move\": ";
-        write_json_string(output, sample.best_move);
-        output << ", \"elapsed_ms\": " << sample.elapsed_ms
-               << ", \"nps\": " << sample.nps << '}';
-        output << (index + 1 == rows.size() ? '\n' : ',') << '\n';
-    }
-    output << "  ],\n  \"totals\": {\"samples\": " << rows.size()
-           << ", \"nodes\": " << total_nodes
-           << ", \"qnodes\": " << total_qnodes
-           << ", \"visited\": " << (total_nodes + total_qnodes)
-           << ", \"elapsed_ms\": " << total_elapsed
-           << ", \"nps\": " << compute_nps(total_nodes + total_qnodes, total_elapsed)
-           << "}\n}\n";
-    if (!output) {
-        throw std::runtime_error("failed while writing speed report JSON");
-    }
+    write_report_atomically(
+        path, "unable to write speed report JSON",
+        "failed while writing speed report JSON", [&](std::ostream& output) {
+            output << "{\n  \"schema\": \"koi-bench-speed-v1\",\n"
+                   << "  \"engine\": \"Koi\",\n"
+                   << "  \"build\": \"Koi " KOI_ENGINE_BUILD_VERSION "\",\n"
+                   << "  \"suite\": \"" << suite_name(config) << "\",\n"
+                   << "  \"source\": ";
+            write_json_string(output,
+                              config.fen_file_path ? *config.fen_file_path : std::string("built-in"));
+            output << ",\n  \"evaluator\": ";
+            write_json_string(output, config.evaluator);
+            output << ",\n"
+                   << "  \"threads\": " << config.threads << ",\n"
+                   << "  \"speed\": " << static_cast<unsigned>(config.speed_percent) << ",\n"
+                   << "  \"hash_mb\": " << config.hash_mb << ",\n"
+                   << "  \"hash_state\": \"" << (config.warm_hash ? "warm" : "cold") << "\",\n"
+                   << "  \"timed\": " << (config.timed ? "true" : "false") << ",\n"
+                   << "  \"warmup\": " << config.warmup << ",\n"
+                   << "  \"repeat\": " << config.repeat << ",\n"
+                   << "  \"node_limit\": " << config.node_limit << ",\n"
+                   << "  \"depth\": ";
+            if (config.fixed_depth.has_value()) {
+                output << static_cast<unsigned>(*config.fixed_depth);
+            } else {
+                output << "null";
+            }
+            output << ",\n  \"depth_sweep\": ";
+            if (config.depth_sweep.has_value()) {
+                output << "{\"from\": " << static_cast<unsigned>(config.depth_sweep->first)
+                       << ", \"to\": " << static_cast<unsigned>(config.depth_sweep->second) << "}";
+            } else {
+                output << "null";
+            }
+            output << ",\n  \"positions\": [\n";
+            for (std::size_t index = 0; index < rows.size(); ++index) {
+                const BenchPosition& benchmark = *rows[index].benchmark;
+                const DepthSample& sample = rows[index].sample;
+                output << "    {\"id\": ";
+                write_json_string(output, benchmark.name);
+                output << ", \"fen\": ";
+                write_json_string(output, benchmark.fen);
+                output << ", \"depth\": " << static_cast<unsigned>(sample.depth)
+                       << ", \"nodes\": " << sample.nodes
+                       << ", \"qnodes\": " << sample.qnodes
+                       << ", \"tt_hits\": " << sample.tt_hits
+                       << ", \"score_cp\": " << sample.score_cp
+                       << ", \"best_move\": ";
+                write_json_string(output, sample.best_move);
+                output << ", \"elapsed_ms\": " << sample.elapsed_ms
+                       << ", \"nps\": " << sample.nps << '}';
+                output << (index + 1 == rows.size() ? '\n' : ',') << '\n';
+            }
+            output << "  ],\n  \"totals\": {\"samples\": " << rows.size()
+                   << ", \"nodes\": " << total_nodes
+                   << ", \"qnodes\": " << total_qnodes
+                   << ", \"visited\": " << (total_nodes + total_qnodes)
+                   << ", \"elapsed_ms\": " << total_elapsed
+                   << ", \"nps\": " << compute_nps(total_nodes + total_qnodes, total_elapsed)
+                   << "}\n}\n";
+        });
 }
 
 void write_requested_reports(const BenchmarkConfig& config,

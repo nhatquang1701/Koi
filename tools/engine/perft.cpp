@@ -53,23 +53,23 @@ int main(int argc, char* argv[]) {
 
     for (int index = 1; index < argc; ++index) {
         const std::string_view argument(argv[index]);
-        if (argument == "-h" || argument == "--help") {
-            return print_usage(std::cout, 0);
-        }
-        if (argument == "-v" || argument == "--version") {
-            std::cout << "koi-perft " << KOI_ENGINE_BUILD_VERSION << " (" << KOI_ENGINE_BUILD_COMMIT << ")\n";
-            return 0;
-        }
-        if (argument == "--divide") {
-            divide = true;
-            continue;
-        }
-        if (argument == "--suite" ||
-            (!depth.has_value() && fen.empty() && argument == "suite")) {
-            suite = true;
-            continue;
-        }
         if (!depth.has_value()) {
+            if (argument == "-h" || argument == "--help") {
+                return print_usage(std::cout, 0);
+            }
+            if (argument == "-v" || argument == "--version") {
+                std::cout << "koi-perft " << KOI_ENGINE_BUILD_VERSION << " ("
+                          << KOI_ENGINE_BUILD_COMMIT << ")\n";
+                return 0;
+            }
+            if (argument == "--divide") {
+                divide = true;
+                continue;
+            }
+            if (argument == "--suite" || (fen.empty() && argument == "suite")) {
+                suite = true;
+                continue;
+            }
             if (argument.starts_with("--") ||
                 (argument.size() >= 2 && argument[0] == '-' &&
                  (argument[1] < '0' || argument[1] > '9'))) {
@@ -84,6 +84,10 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             depth = parsed;
+            continue;
+        }
+        if (fen.empty() && argument == "--divide") {
+            divide = true;
             continue;
         }
         if (!fen.empty()) {

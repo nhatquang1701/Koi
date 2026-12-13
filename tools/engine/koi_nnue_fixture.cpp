@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -190,16 +191,45 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::ofstream output(arguments->output, std::ios::binary | std::ios::trunc);
-    if (!output) {
-        std::cerr << "unable to open NNUE fixture output: "
-                  << koi::detail::path_to_utf8(arguments->output) << '\n';
-        return 1;
+    const std::filesystem::path parent = arguments->output.parent_path();
+    if (!parent.empty()) {
+        std::error_code dir_error;
+        std::filesystem::create_directories(parent, dir_error);
+        if (dir_error) {
+            std::cerr << "unable to open NNUE fixture output: "
+                      << koi::detail::path_to_utf8(arguments->output) << '\n';
+            return 1;
+        }
     }
-    output.write(reinterpret_cast<const char*>(encoded->data()),
-                 static_cast<std::streamsize>(encoded->size()));
-    output.close();
-    if (!output) {
+
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    std::filesystem::path temp_path = arguments->output;
+    temp_path += ".tmp.";
+    temp_path += std::to_string(stamp);
+
+    {
+        std::ofstream output(temp_path, std::ios::binary | std::ios::trunc);
+        if (!output) {
+            std::cerr << "unable to open NNUE fixture output: "
+                      << koi::detail::path_to_utf8(arguments->output) << '\n';
+            return 1;
+        }
+        output.write(reinterpret_cast<const char*>(encoded->data()),
+                     static_cast<std::streamsize>(encoded->size()));
+        output.close();
+        if (!output) {
+            std::error_code cleanup_ec;
+            std::filesystem::remove(temp_path, cleanup_ec);
+            std::cerr << "unable to write NNUE fixture output: "
+                      << koi::detail::path_to_utf8(arguments->output) << '\n';
+            return 1;
+        }
+    }
+    std::error_code rename_error;
+    std::filesystem::rename(temp_path, arguments->output, rename_error);
+    if (rename_error) {
+        std::error_code cleanup_ec;
+        std::filesystem::remove(temp_path, cleanup_ec);
         std::cerr << "unable to write NNUE fixture output: "
                   << koi::detail::path_to_utf8(arguments->output) << '\n';
         return 1;

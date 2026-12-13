@@ -1674,6 +1674,70 @@ class CliSubcommandsTest(unittest.TestCase):
             self.assertEqual(tb_proc.returncode, 0, tb_proc.stderr)
             self.assertIn("Syzygy : loaded (max 3 pieces", tb_proc.stdout)
 
+    def test_cli_tools_create_nested_output_parents_and_reject_post_depth_help(self) -> None:
+        nnue_fixture_exe = _resolve_tool("KOI_NNUE_FIXTURE_EXE", "koi-nnue-fixture", self.engine)
+        eval_features_exe = _resolve_tool("KOI_EVAL_FEATURES_EXE", "koi-eval-features", self.engine)
+        bench_exe = _resolve_tool("KOI_BENCH_EXE", "koi-bench", self.engine)
+        perft_exe = _resolve_tool("KOI_PERFT_EXE", "koi-perft", self.engine)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            nested_net = root / "nested" / "nnue" / "fixture.nnue"
+            gen = subprocess.run(
+                [str(nnue_fixture_exe), "--arch", "v4", "--output", str(nested_net)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(gen.returncode, 0, gen.stderr)
+            self.assertTrue(nested_net.is_file())
+            self.assertEqual(
+                [p.name for p in nested_net.parent.iterdir() if ".tmp." in p.name], []
+            )
+
+            nested_csv = root / "nested" / "csv" / "out.csv"
+            csv_proc = subprocess.run(
+                [str(eval_features_exe), "--hce", "--output", str(nested_csv)],
+                input="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1\n",
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(csv_proc.returncode, 0, csv_proc.stderr)
+            self.assertTrue(nested_csv.is_file())
+            self.assertNotIn(b"\r\n", nested_csv.read_bytes())
+
+            nested_profile = root / "nested" / "bench" / "profile.json"
+            bench_proc = subprocess.run(
+                [str(bench_exe), "--hce", "--depth", "1", "--profile-json", str(nested_profile)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(bench_proc.returncode, 0, bench_proc.stderr)
+            self.assertTrue(nested_profile.is_file())
+            self.assertEqual(
+                [p.name for p in nested_profile.parent.iterdir() if ".tmp." in p.name], []
+            )
+            parsed = json.loads(nested_profile.read_text(encoding="utf-8"))
+            self.assertEqual(parsed["schema"], "koi-bench-profile-v1")
+
+        bad_perft = subprocess.run(
+            [str(perft_exe), "2", "--help"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(bad_perft.returncode, 2, bad_perft.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

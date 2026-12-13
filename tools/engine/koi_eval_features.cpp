@@ -236,10 +236,6 @@ int main(int argc, char** argv) {
     if (config.early_exit) {
         return config.exit_code;
     }
-    const std::optional<koi::EvaluatorSelection> selection = load_evaluator(config);
-    if (!selection.has_value()) {
-        return 2;
-    }
 
     std::filesystem::path input_fs;
     std::ifstream file_input;
@@ -257,11 +253,10 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    std::istream& input = config.input_path.empty() ? std::cin : file_input;
 
-    std::ofstream file_output;
+    std::filesystem::path output_fs;
     if (!config.output_path.empty()) {
-        const std::filesystem::path output_fs = koi::detail::path_from_utf8(config.output_path);
+        output_fs = koi::detail::path_from_utf8(config.output_path);
         std::error_code status_error;
         if (std::filesystem::is_directory(output_fs, status_error) && !status_error) {
             std::cerr << "koi-eval-features: --output path is a directory: " << config.output_path
@@ -281,7 +276,26 @@ int main(int argc, char** argv) {
             std::cerr << "koi-eval-features: --output must not overwrite --nnue in place\n";
             return 2;
         }
-        file_output.open(output_fs, std::ios::trunc);
+    }
+
+    const std::optional<koi::EvaluatorSelection> selection = load_evaluator(config);
+    if (!selection.has_value()) {
+        return 2;
+    }
+
+    std::istream& input = config.input_path.empty() ? std::cin : file_input;
+    std::ofstream file_output;
+    if (!config.output_path.empty()) {
+        const std::filesystem::path parent = output_fs.parent_path();
+        if (!parent.empty()) {
+            std::error_code dir_error;
+            std::filesystem::create_directories(parent, dir_error);
+            if (dir_error) {
+                std::cerr << "koi-eval-features: cannot write " << config.output_path << '\n';
+                return 2;
+            }
+        }
+        file_output.open(output_fs, std::ios::binary | std::ios::trunc);
         if (!file_output) {
             std::cerr << "koi-eval-features: cannot write " << config.output_path << '\n';
             return 2;
