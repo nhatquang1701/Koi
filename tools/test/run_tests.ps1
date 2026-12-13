@@ -33,6 +33,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+Set-StrictMode -Version Latest
 
 Import-Module (Join-Path $PSScriptRoot '../stability/EtaSupport.psm1') -Force
 

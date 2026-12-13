@@ -22,13 +22,15 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+Set-StrictMode -Version Latest
 
 Import-Module (Join-Path $PSScriptRoot '../stability/EtaSupport.psm1') -Force
 
-$ctest = (Get-Command $CTestPath -ErrorAction SilentlyContinue).Source
-if (-not $ctest) {
+$ctestCommand = Get-Command $CTestPath -ErrorAction SilentlyContinue
+if (-not $ctestCommand) {
     throw "Required command '$CTestPath' was not found on PATH."
 }
+$ctest = $ctestCommand.Source
 if (-not $TestRegex -and $Label.Count -eq 0) {
     throw "Provide -TestRegex and/or -Label to select the subset."
 }

@@ -128,7 +128,7 @@ function Deny-RequirementsPattern([string]$Pattern, [string]$Description) {
     }
 }
 
-Write-Output '[1/5] verify release-candidate and Windows CI workflow configuration'
+Write-Output '[1/6] verify release-candidate and Windows CI workflow configuration'
 Require-WorkflowPattern '(?m)^\s*runs-on:\s*windows-latest\s*$' 'a Windows runner'
 # Four independent jobs: a failing Debug, sanitizer, or differential leg must
 # not cancel the primary Release suite, and every leg uploads its own
@@ -186,7 +186,7 @@ Require-WorkflowPattern '(?i)-DKOI_BUILD_SHADOW_DIFF=ON' 'the opt-in differentia
 
 # The Windows packaging job builds the release zip with the shared release
 # tooling and verifies the manifest, checksums, and extracted-engine smoke.
-Write-Output '[2/5] verify Windows packaging and CMake build configuration'
+Write-Output '[2/6] verify Windows packaging and CMake build configuration'
 Require-WorkflowPattern '(?m)^\s{2}windows-package:\s*$' 'the Windows packaging job'
 Require-WorkflowPattern '(?i)tools/build/package_release\.ps1' 'the shared packaging script'
 Require-WorkflowPattern '(?i)tests/integration/packaging/package_release_test\.ps1' 'the packaging manifest and archive smoke test'
@@ -225,7 +225,7 @@ Require-CMakePattern '(?i)KOI_SANITIZE' 'the AddressSanitizer build option'
 Require-CMakePattern '(?i)fsanitize=address' 'the MSVC AddressSanitizer flag'
 
 # The Linux legs: GCC, Clang, the modules-off fallback, and the portable tarball.
-Write-Output '[3/5] verify Linux CI workflow configuration'
+Write-Output '[3/6] verify Linux CI workflow configuration'
 Require-LinuxWorkflowPattern '(?m)^\s*runs-on:\s*ubuntu-24\.04\s*$' 'an Ubuntu runner'
 Require-LinuxWorkflowPattern '(?m)^\s{2}linux-gcc:\s*$' 'the GCC job'
 Require-LinuxWorkflowPattern '(?m)^\s{2}linux-clang:\s*$' 'the Clang job'
@@ -291,7 +291,7 @@ Require-LinuxWorkflowPattern '(?i)actions/upload-artifact@v7' 'test diagnostic a
 
 # The macOS arm64 leg: Homebrew LLVM, the modules-off/CPU-only fallback build,
 # the Linux label groups minus the x86-only AVX variant checks, and diagnostics.
-Write-Output '[4/5] verify macOS arm64 and packaging CI workflow configuration'
+Write-Output '[4/6] verify macOS arm64 and packaging CI workflow configuration'
 Require-MacOSWorkflowPattern '(?m)^\s*runs-on:\s*macos-15\s*$' 'an Apple Silicon runner'
 Require-MacOSWorkflowPattern '(?m)^\s{2}macos-arm64:\s*$' 'the macOS arm64 job'
 Require-MacOSWorkflowPattern '(?i)brew\s+install[^\r\n]*\bninja\b' 'the Homebrew Ninja install'
@@ -475,7 +475,7 @@ if ($hashSoakContent -notmatch "(?s)'go depth 1'\s*\r?\n\s*'wait'\s*\r?\n\s*'uci
 
 # The Windows no-retry flake gate must run repeated serial CTest selections
 # independently so timing failures remain visible instead of being retried away.
-Write-Output '[5/5] verify Windows no-retry flake gate configuration'
+Write-Output '[5/6] verify Windows no-retry flake gate configuration'
 Require-WindowsFlakePattern '(?m)^  windows-flake:\s*$' 'the independent job identity'
 Require-WindowsFlakePattern '(?m)^    runs-on:\s*windows-latest\s*$' 'a Windows runner'
 Require-WindowsFlakePattern '(?m)^\s*call\s+"%VSDEVCMD%"\s+-arch=x64\s+-host_arch=x64\s*$' 'x64 MSVC environment setup'
@@ -493,3 +493,26 @@ Require-WindowsFlakePattern '(?i)windows-flake-test-diagnostics' 'a diagnostics 
 Require-WindowsFlakePattern '(?i)ctest-flake-.*\.log' 'per-attempt log upload'
 Require-WindowsFlakePattern '(?i)type\s+"build\\ci-flake\\ctest-flake-%ATTEMPT%\.log"' 'Windows-backslash log display in cmd'
 Deny-WindowsFlakePattern '(?i)--repeat' 'CTest retry behavior'
+
+Write-Output '[6/6] verify PowerShell AST syntax and hygiene across tools/ and tests/'
+$psFiles = @(Get-ChildItem -Path (Join-Path $repositoryRoot 'tools'), (Join-Path $repositoryRoot 'tests') `
+    -Recurse -File -Include '*.ps1', '*.psm1')
+if ($psFiles.Count -eq 0) {
+    throw 'Expected PowerShell scripts under tools/ and tests/.'
+}
+foreach ($psFile in $psFiles) {
+    $relPath = [System.IO.Path]::GetRelativePath($repositoryRoot, $psFile.FullName).Replace('\', '/')
+    $tokens = $null
+    $parseErrors = $null
+    $null = [System.Management.Automation.Language.Parser]::ParseFile($psFile.FullName, [ref]$tokens, [ref]$parseErrors)
+    if ($parseErrors.Count -gt 0) {
+        throw "PowerShell syntax error in ${relPath}: $($parseErrors[0].Message)"
+    }
+    $psText = Get-Content -LiteralPath $psFile.FullName -Raw
+    if ($psFile.Extension -eq '.ps1' -and $psText -notmatch 'ErrorActionPreference\s*=\s*[''"]Stop[''"]') {
+        throw "PowerShell script $relPath must set `$ErrorActionPreference = 'Stop'."
+    }
+    if ($psText -match 'github\.(com|io)/nhatquang1701/Koi-engine') {
+        throw "PowerShell file $relPath contains a stale Koi-engine URL."
+    }
+}
