@@ -17,6 +17,8 @@
 
 #include "../../support/material_evaluator.hpp"
 #include "koi/detail/nnue_kernels.hpp"
+#include "koi/detail/nnue_manifest.hpp"
+#include "koi/detail/uci_support.hpp"
 #include "koi/evaluation_features.hpp"
 #include "koi/nnue.hpp"
 #include "../../support/nnue_synthetic.hpp"
@@ -4294,6 +4296,81 @@ void test_v11_v13_v14_concurrent_workers_are_bit_identical() {
     }
 }
 
+void test_nnue_manifest_version_layout_and_formatting_contracts() {
+    using namespace koi::detail;
+
+    for (const std::uint32_t supported : {
+             koi::kKoiNnueFormatVersion,
+             koi::kKoiNnuePerspectiveV3FormatVersion,
+             koi::kKoiNnueHalfkaKingBucketV1FormatVersion,
+             koi::kKoiNnueHalfkaThreatV5FormatVersion,
+             koi::kKoiNnueHalfkaThreatV6FormatVersion,
+             koi::kKoiNnueHalfkaThreatV8FormatVersion,
+             koi::kKoiNnueHalfkaHmV9FormatVersion,
+             koi::kKoiNnueHalfkaHmV10FormatVersion,
+             koi::kKoiNnueHalfkaHmV11FormatVersion,
+             koi::kKoiNnueHalfkaHmV12FormatVersion,
+             koi::kKoiNnueHalfkaHmV13FormatVersion,
+             koi::kKoiNnueHalfkaHm32V14FormatVersion}) {
+        require(is_supported_container_version(supported),
+                "every documented NNUE container version must be recognized");
+    }
+    for (const std::uint32_t unsupported : {0U, 1U, 7U, 15U, 99U, std::numeric_limits<std::uint32_t>::max()}) {
+        require(!is_supported_container_version(unsupported),
+                "unknown NNUE container versions must be rejected");
+    }
+
+    const std::vector<koi::NnueNetwork> all_fixtures{
+        koi::test::synthetic_network(),
+        koi::test::synthetic_network_v2(),
+        koi::test::synthetic_network_v4(),
+        koi::test::synthetic_network_v5(),
+        koi::test::synthetic_network_v6(),
+        koi::test::synthetic_network_v9(64U),
+        koi::test::synthetic_network_v10(64U, 16U),
+        koi::test::synthetic_network_v11(64U, 16U, 16U),
+        koi::test::synthetic_network_v12(64U, 16U, 16U),
+        koi::test::synthetic_network_v13(64U, 16U, 16U),
+        koi::test::synthetic_network_v14(64U, 16U, 16U),
+    };
+    for (const koi::NnueNetwork& net : all_fixtures) {
+        require(!validate_nnue_manifest(net.manifest).has_value(),
+                "synthetic fixture manifest must validate");
+        require(nnue_network_is_usable(net),
+                "synthetic fixture must pass nnue_network_is_usable");
+        const NnueTensorLayout layout = compute_tensor_layout(net.manifest);
+        const std::optional<std::size_t> payload_size = payload_size_for(net.manifest);
+        require(payload_size.has_value() && *payload_size == layout.payload_bytes() &&
+                    *payload_size > 0U,
+                "payload_size_for must match compute_tensor_layout().payload_bytes()");
+
+        koi::NnueManifest bad_manifest = net.manifest;
+        bad_manifest.feature_set = "unsupported-feature-set";
+        require(!payload_size_for(bad_manifest).has_value(),
+                "payload_size_for must return nullopt for mismatched feature_set");
+    }
+
+    // Verify v8 halfka-only (9216 inputs) vs v8 threat (36864 inputs) formatting distinction.
+    koi::NnueNetwork v8_halfka = koi::test::synthetic_network_v4();
+    v8_halfka.manifest.version = koi::kKoiNnueHalfkaThreatV8FormatVersion;
+    require(is_halfka_king_bucket_v1(v8_halfka.manifest) &&
+                !uses_halfka_threat_features(v8_halfka.manifest),
+            "9216-input v8 container must classify as halfka-only, not threat");
+    const std::string v8_halfka_info = format_nnue_info("v8-halfka.nnue", v8_halfka);
+    require(v8_halfka_info.contains("9216 -> 32 -> 8") &&
+                !v8_halfka_info.contains("x 2 -> 0 -> 8"),
+            "v8 halfka-only formatting must match single-perspective v4 architecture");
+
+    koi::NnueNetwork v8_threat = koi::test::synthetic_network_v6();
+    v8_threat.manifest.version = koi::kKoiNnueHalfkaThreatV8FormatVersion;
+    require(uses_halfka_threat_features(v8_threat.manifest) &&
+                !is_halfka_king_bucket_v1(v8_threat.manifest),
+            "36864-input v8 container must classify as threat network");
+    const std::string v8_threat_info = format_nnue_info("v8-threat.nnue", v8_threat);
+    require(v8_threat_info.contains("36864 -> 32 x 2 -> 8 -> 8"),
+            "v8 threat formatting must include L1 and output bucket counts");
+}
+
 } // namespace
 
 // Test-only seam: serialize a deterministic v4 fixture network and print the
@@ -4706,6 +4783,8 @@ int main(int argc, char** argv) {
          test_v11_v14_int16_overflow_fallback_and_serialize_byte_identity},
         {"NNUE v11/v13/v14 concurrent workers bit-identical",
          test_v11_v13_v14_concurrent_workers_are_bit_identical},
+        {"NNUE manifest version, layout, and v8 formatting contracts",
+         test_nnue_manifest_version_layout_and_formatting_contracts},
     };
     return koi::test::run_tests(tests, argc, argv);
 }
