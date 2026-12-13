@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Adversarial `setoption` parser fuzz for Koi.
 
-Sends random option commands (valid names with hostile values, malformed
-setoption syntax, control bytes, quotes, long strings) before a final healthy
-search.  Hash/Threads are intentionally excluded (their valid numeric values can
-allocate aggressively); the goal is parser/state robustness, not resource bombs.
+Sends random option commands across the full UCI option catalog (valid names
+with hostile values, malformed setoption syntax, control bytes, quotes, long
+strings) before a final healthy search.  Hash/Threads are bounded to invalid or
+small values to avoid resource bombs, Protocol stays in UCI mode, and every
+case runs in an isolated scratch directory so DebugFile never leaves files in
+the workspace or build tree.
 
     python tests/python/reliability/option_fuzz.py \
         --engine build/release/koi.exe --cases 1000 \
@@ -13,41 +15,52 @@ allocate aggressively); the goal is parser/state robustness, not resource bombs.
 
 from __future__ import annotations
 
-import argparse
-import json
-import multiprocessing as mp
 import os
 import random
-import re
 import subprocess
 import sys
-import time
+import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "support"))
-from unittest_progress import format_progress_eta  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _fuzz_common import (  # noqa: E402
+    check_bestmoves,
+    check_stderr,
+    check_uci_stdout,
+    run_fuzz_suite,
+)
 
+# Covers every advertised option in src/koi/detail/uci_option_table.hpp plus
+# hidden debug options and a deliberately unknown name.
 SAFE_NAMES = [
-    "BookFile",
-    "DebugFile",
-    "EvalFile",
-    "SyzygyPath",
-    "OwnBook",
-    "BookRandom",
-    "BookSafety",
-    "BookDepth",
-    "BookSafetyDepth",
     "RandomSeed",
-    "Contempt",
-    "Move Overhead",
-    "Slow Mover",
+    "Hash",
+    "Threads",
+    "UCI_AnalyseMode",
     "MultiPV",
     "Ponder",
-    "UCI_AnalyseMode",
-    "Debug",
-    "SyzygyProbeLimit",
+    "OwnBook",
+    "BookFile",
+    "BookDepth",
+    "BookRandom",
+    "BookSafety",
+    "BookSafetyDepth",
+    "Clear Hash",
+    "UCI_ShowWDL",
+    "Move Overhead",
+    "Dynamic Overhead",
+    "Slow Mover",
+    "Contempt",
+    "SyzygyPath",
     "SyzygyProbeDepth",
+    "SyzygyProbeLimit",
     "SyzygyInteriorDepth",
+    "Syzygy50MoveRule",
+    "EvalFile",
+    "EvalMode",
+    "Protocol",
+    "Debug",
+    "DebugFile",
     "NoSuchOption",
 ]
 SYNTAX = [
@@ -89,8 +102,10 @@ def random_name(rng: random.Random) -> str:
     if style < 3:
         return rng.choice(SAFE_NAMES)
     if style == 3:
-        return "".join(rng.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz0123456789-")
-                       for _ in range(rng.randint(0, 40)))
+        return "".join(
+            rng.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz0123456789-")
+            for _ in range(rng.randint(0, 40))
+        )
     return rng.choice(["Hash", "Threads", "Hash ", " Threads"])
 
 
@@ -106,7 +121,7 @@ def random_value(rng: random.Random) -> str:
     return str(rng.randint(-1000, 100000))
 
 
-def make_command(rng: random.Random) -> str:
+def make_command(rng: random.Random, work_dir: Path) -> str:
     if rng.random() < 0.15:
         return rng.choice(SYNTAX)
     name = random_name(rng)
@@ -117,6 +132,26 @@ def make_command(rng: random.Random) -> str:
         value = rng.choice(["maybe", "-1", "0", "999999", "abc", ""])
     elif base == "threads":
         value = rng.choice(["1", "2", "maybe", "-1", "99999"])
+    elif base == "protocol":
+        # Keep the transcript in UCI mode; cross-protocol switching is covered
+        # by protocol_mode_fuzz.py.
+        value = rng.choice(["uci", "UCI", "invalid", "", "maybe", "xboardx"])
+    elif base == "debugfile":
+        # Keep every openable DebugFile path absolute inside work_dir so
+        # DebugLog never writes beside the engine binary or races across workers.
+        debug_value = rng.choice([
+            str(work_dir / "fuzz-debug.log"),
+            str(work_dir / "with spaces.log"),
+            str(work_dir / "\u00fc\u4e2d\u6587.log"),
+            str(work_dir / "missing_dir" / "log.txt"),
+            str(work_dir / ("a" * 4096)),
+            f'"{work_dir / "quoted.log"}"',
+            str(work_dir / "bad\x00name.log"),
+            str(work_dir / "bad\x01\x02\x7f.log"),
+        ])
+        return f"setoption name {name} value {debug_value}"
+    elif base == "clear hash" and rng.random() < 0.7:
+        return f"setoption name {name}"
     if rng.random() < 0.1:
         return f"setoption name {name}"
     return f"setoption name {name} value {value}"
@@ -124,18 +159,9 @@ def make_command(rng: random.Random) -> str:
 
 def run_case(config: dict) -> dict:
     rng = random.Random(20261101 + config["case"])
-    commands = [make_command(rng) for _ in range(rng.randint(5, 40))]
-    transcript_lines = ["uci", "isready"]
-    for command in commands:
-        transcript_lines.append(command)
-        transcript_lines.append("isready")
-    transcript_lines += ["position startpos", "go depth 1", "stop", "quit"]
-    transcript = "\n".join(transcript_lines) + "\n"
-    engine = config["engine"]
-    env = os.environ.copy()
     result = {
         "case": config["case"],
-        "commands": commands[:12],
+        "commands": [],
         "exit": None,
         "timeout": False,
         "bestmoves": [],
@@ -143,43 +169,42 @@ def run_case(config: dict) -> dict:
         "bad_stdout": [],
     }
     try:
-        proc = subprocess.run(
-            [engine],
-            input=transcript,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=env,
-            timeout=20,
-        )
+        with tempfile.TemporaryDirectory(prefix="koi-opt-fuzz-") as tmpdir:
+            work_dir = Path(tmpdir) / "run"
+            work_dir.mkdir()
+            commands = [make_command(rng, work_dir) for _ in range(rng.randint(5, 40))]
+            result["commands"] = commands[:12]
+            transcript_lines = [
+                "uci",
+                "isready",
+                f"setoption name DebugFile value {work_dir / 'koi-debug.log'}",
+                "isready",
+            ]
+            for command in commands:
+                transcript_lines.append(command)
+                transcript_lines.append("isready")
+            transcript_lines += ["position startpos", "go depth 1", "stop", "quit"]
+            transcript = "\n".join(transcript_lines) + "\n"
+            proc = subprocess.run(
+                [config["engine"]],
+                input=transcript,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=os.environ.copy(),
+                cwd=str(work_dir),
+                timeout=20,
+            )
         result["exit"] = proc.returncode
-        stdout = proc.stdout
-        stderr = proc.stderr
         if proc.returncode != 0:
             result["bad_stderr"].append(f"exit {proc.returncode}")
-        result["bestmoves"] = [line for line in stdout.splitlines() if line.startswith("bestmove ")]
-        if len(result["bestmoves"]) != 1:
-            result["bad_stdout"].append(
-                f"expected exactly one bestmove, got {result['bestmoves']}"
-            )
-        if result["bestmoves"] and not re.fullmatch(
-            r"bestmove ([a-h][1-8][a-h][1-8][nbrq]?|0000)( ponder [a-h][1-8][a-h][1-8][nbrq]?)?",
-            result["bestmoves"][0],
-        ):
-            result["bad_stdout"].append(f"invalid bestmove: {result['bestmoves'][0]}")
-        for line in stdout.splitlines():
-            if line and not (
-                line.startswith("id ")
-                or line.startswith("option name ")
-                or line.startswith("info ")
-                or line in ("uciok", "readyok")
-                or line.startswith("bestmove ")
-            ):
-                result["bad_stdout"].append(f"non-UCI stdout: {line!r}")
-        for line in stderr.splitlines():
-            if line and not line.startswith("UCI position error:"):
-                result["bad_stderr"].append(line)
+        bestmoves, move_errors = check_bestmoves(proc.stdout, exact_one=True)
+        result["bestmoves"] = bestmoves
+        result["bad_stdout"].extend(move_errors)
+        result["bad_stdout"].extend(check_uci_stdout(proc.stdout))
+        bad_stderr, _ = check_stderr(proc.stderr)
+        result["bad_stderr"].extend(bad_stderr)
     except subprocess.TimeoutExpired:
         result["timeout"] = True
         result["bad_stderr"].append("timeout")
@@ -187,48 +212,12 @@ def run_case(config: dict) -> dict:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--engine", required=True)
-    parser.add_argument("--cases", type=int, default=1000)
-    parser.add_argument("--workers", type=int, default=min(6, os.cpu_count() or 2))
-    parser.add_argument("--out", required=True)
-    args = parser.parse_args()
-    engine = os.path.abspath(args.engine)
-    configs = [{"case": case, "engine": engine} for case in range(args.cases)]
-    results: list[dict] = []
-    step = max(1, min(25, args.cases // 5))
-    started = time.monotonic()
-    with mp.Pool(processes=max(1, args.workers)) as pool:
-        for done, result in enumerate(pool.imap_unordered(run_case, configs), 1):
-            results.append(result)
-            if result["timeout"] or result["bad_stderr"] or result["bad_stdout"]:
-                print(
-                    f"FAIL case {result['case']}: commands={result['commands']!r} "
-                    f"stderr={result['bad_stderr'][:2]} stdout={result['bad_stdout'][:2]}",
-                    flush=True,
-                )
-            if done % step == 0 or done == args.cases:
-                pct = (done * 100) // max(1, args.cases)
-                eta = format_progress_eta(done, args.cases, time.monotonic() - started)
-                print(f"progress {done}/{args.cases} ({pct}%) | {eta}", flush=True)
-    summary = {
-        "engine": engine,
-        "cases": args.cases,
-        "timeouts": sum(1 for r in results if r["timeout"]),
-        "nonzero_exits": sum(1 for r in results if r["exit"] not in (0, None)),
-        "unexpected_stderr": sum(1 for r in results if r["bad_stderr"]),
-        "bad_stdout": sum(1 for r in results if r["bad_stdout"]),
-        "results_file": args.out,
-    }
-    with open(args.out, "w", encoding="utf-8") as stream:
-        json.dump({"summary": summary, "results": results}, stream, indent=2)
-    print(json.dumps(summary, indent=2))
-    return 0 if not (
-        summary["timeouts"]
-        or summary["nonzero_exits"]
-        or summary["unexpected_stderr"]
-        or summary["bad_stdout"]
-    ) else 2
+    return run_fuzz_suite(
+        run_case,
+        default_cases=1000,
+        default_workers=min(6, os.cpu_count() or 2),
+        fail_detail_fn=lambda r: f"commands={r['commands']!r}",
+    )
 
 
 if __name__ == "__main__":

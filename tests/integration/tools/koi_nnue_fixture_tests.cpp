@@ -199,7 +199,7 @@ void test_architectures_generate_deterministic_loadable_distinct_containers() {
                            v10_bytes != v11_bytes && v11_bytes != v12_bytes &&
                            v12_bytes != v13_bytes && v11_bytes != v13_bytes &&
                            v11_bytes != v14_bytes && v13_bytes != v14_bytes,
-                       "v4, v5, v9, v10, v11, v12, and v13 fixture containers must have distinct identities");
+                       "v4, v5, v9, v10, v11, v12, v13, and v14 fixture containers must have distinct identities");
 
     const auto loaded_v4 = koi::NnueLoader::load_file(v4_first);
     const auto loaded_v5 = koi::NnueLoader::load_file(v5);
@@ -208,6 +208,7 @@ void test_architectures_generate_deterministic_loadable_distinct_containers() {
     const auto loaded_v11 = koi::NnueLoader::load_file(v11);
     const auto loaded_v12 = koi::NnueLoader::load_file(v12);
     const auto loaded_v13 = koi::NnueLoader::load_file(v13);
+    const auto loaded_v14 = koi::NnueLoader::load_file(v14);
     koi::test::require(loaded_v4.has_value() && loaded_v4->manifest.version == 4,
                        "generated v4 fixture must be accepted as NNUE v4");
     koi::test::require(loaded_v5.has_value() && loaded_v5->manifest.version == 5,
@@ -238,6 +239,13 @@ void test_architectures_generate_deterministic_loadable_distinct_containers() {
                            ((loaded_v13->manifest.layer_sizes[3] >> 16U) & 0xFFFFU) > 0 &&
                            loaded_v13->psqt_weights.size() == 7680U * 8U,
                        "generated v13 fixture must be accepted as NNUE v13 (halfka-hm-v2 PSQT + dual L2 residual)");
+    koi::test::require(loaded_v14.has_value() && loaded_v14->manifest.version == 14 &&
+                           loaded_v14->manifest.feature_set == "halfka-hm32-v1" &&
+                           loaded_v14->manifest.layer_sizes[0] == 24576U &&
+                           (loaded_v14->manifest.layer_sizes[3] & 0xFFFFU) > 0 &&
+                           ((loaded_v14->manifest.layer_sizes[3] >> 16U) & 0xFFFFU) > 0 &&
+                           loaded_v14->psqt_weights.empty(),
+                       "generated v14 fixture must be accepted as NNUE v14 (halfka-hm32-v1 dual L2 residual)");
 }
 
 void test_invalid_architecture_and_missing_arguments_are_rejected() {

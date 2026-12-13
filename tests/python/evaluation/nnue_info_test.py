@@ -154,6 +154,54 @@ class NnueInfoTest(unittest.TestCase):
             self.assertTrue(parsed["checksum_valid"])
             self.assertNotIn("hidden_shift", parsed)
 
+    def test_reads_v13_psqt_and_v14_hm32_containers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            v13_path = pathlib.Path(directory) / "v13.nnue"
+            v13_container = _build_container(
+                13,
+                (7680, 256, 8, (32 << 16) | 16),
+                struct.pack("<BBH", 255, 64, 400),
+                b"halfka-hm-v2",
+                b"\x11\x12\x13\x14" * 16,
+            )
+            v13_path.write_bytes(v13_container)
+            parsed_v13 = self.info.read_container(v13_path)
+            self.assertEqual(parsed_v13["version"], 13)
+            self.assertEqual(parsed_v13["input_units"], 7680)
+            self.assertEqual(parsed_v13["hidden"], 256)
+            self.assertEqual(parsed_v13["output_buckets"], 8)
+            self.assertEqual(parsed_v13["l1"], 16)
+            self.assertEqual(parsed_v13["l2"], 32)
+            self.assertTrue(parsed_v13["psqt"])
+            self.assertEqual(parsed_v13["qa"], 255)
+            self.assertEqual(parsed_v13["qb"], 64)
+            self.assertEqual(parsed_v13["eval_scale"], 400)
+            self.assertEqual(parsed_v13["feature_set"], "halfka-hm-v2")
+            self.assertTrue(parsed_v13["checksum_valid"])
+
+            v14_path = pathlib.Path(directory) / "v14.nnue"
+            v14_container = _build_container(
+                14,
+                (24576, 256, 8, (32 << 16) | 16),
+                struct.pack("<BBH", 255, 64, 400),
+                b"halfka-hm32-v1",
+                b"\x15\x16\x17\x18" * 16,
+            )
+            v14_path.write_bytes(v14_container)
+            parsed_v14 = self.info.read_container(v14_path)
+            self.assertEqual(parsed_v14["version"], 14)
+            self.assertEqual(parsed_v14["input_units"], 24576)
+            self.assertEqual(parsed_v14["hidden"], 256)
+            self.assertEqual(parsed_v14["output_buckets"], 8)
+            self.assertEqual(parsed_v14["l1"], 16)
+            self.assertEqual(parsed_v14["l2"], 32)
+            self.assertNotIn("psqt", parsed_v14)
+            self.assertEqual(parsed_v14["qa"], 255)
+            self.assertEqual(parsed_v14["qb"], 64)
+            self.assertEqual(parsed_v14["eval_scale"], 400)
+            self.assertEqual(parsed_v14["feature_set"], "halfka-hm32-v1")
+            self.assertTrue(parsed_v14["checksum_valid"])
+
     def test_reads_v4_dual_perspective_container(self):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "v4.nnue"

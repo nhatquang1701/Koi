@@ -2075,8 +2075,9 @@ if ((Count-Lines $nulCommand '^readyok$') -ne 1) {
 
 # 25. Exhaustive invalid-value pass over every advertised option.  Spin
 # options get non-numeric, below-minimum and (where safe) above-maximum values;
-# checks get non-boolean values; strings get empty/quoted/missing paths; buttons
-# are pressed.  The engine must stay responsive and then finish a legal search.
+# checks get non-boolean values; strings get empty/quoted/missing paths; combos
+# get unrecognized choices; buttons are pressed.  The engine must stay
+# responsive and then finish a legal search.
 Write-TestProgress 20 25 'exhaustive invalid-value option matrix'
 $optionSession = Start-UciSession -Executable $EnginePath
 Send-UciCommand $optionSession 'uci'
@@ -2086,7 +2087,7 @@ if ($optionLines.Count -lt 20) {
     throw "expected the full option table in the handshake, got $($optionLines.Count) options"
 }
 foreach ($optionLine in $optionLines) {
-    if ($optionLine -notmatch '^option name (.+?) type (spin|check|string|button)(?: .*)?$') {
+    if ($optionLine -notmatch '^option name (.+?) type (spin|check|string|button|combo)(?: .*)?$') {
         continue
     }
     $optionName = $Matches[1]
@@ -2118,6 +2119,11 @@ foreach ($optionLine in $optionLines) {
         }
         'string' {
             foreach ($invalidValue in @('', '""', '"C:\\definitely missing\\asset.bin"')) {
+                Send-UciCommand $optionSession "setoption name $optionName value $invalidValue"
+            }
+        }
+        'combo' {
+            foreach ($invalidValue in @('bogus-combo', '', '123')) {
                 Send-UciCommand $optionSession "setoption name $optionName value $invalidValue"
             }
         }

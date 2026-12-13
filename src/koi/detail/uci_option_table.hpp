@@ -138,14 +138,20 @@ inline constexpr std::array<UciOptionDescriptor, 28> kUciOptions{{
     return true;
 }
 
-[[nodiscard]] constexpr const UciOptionDescriptor* find_uci_option(
+[[nodiscard]] constexpr std::size_t find_uci_option_index(
     std::string_view name) noexcept {
-    for (const UciOptionDescriptor& option : kUciOptions) {
-        if (uci_option_name_equals(option.name, name)) {
-            return &option;
+    for (std::size_t index = 0; index < kUciOptions.size(); ++index) {
+        if (uci_option_name_equals(kUciOptions[index].name, name)) {
+            return index;
         }
     }
-    return nullptr;
+    return kUciOptions.size();
+}
+
+[[nodiscard]] constexpr const UciOptionDescriptor* find_uci_option(
+    std::string_view name) noexcept {
+    const std::size_t index = find_uci_option_index(name);
+    return index < kUciOptions.size() ? &kUciOptions[index] : nullptr;
 }
 
 [[nodiscard]] constexpr bool uci_option_catalog_valid() noexcept {
@@ -173,8 +179,8 @@ inline constexpr std::array<UciOptionDescriptor, 28> kUciOptions{{
 
 static_assert(uci_option_catalog_valid(),
               "kUciOptions must contain unique, well-formed option definitions");
-static_assert(find_uci_option("hash") != nullptr &&
-              find_uci_option("hash")->id == UciOptionId::hash &&
-              find_uci_option("nonexistent") == nullptr);
+static_assert(find_uci_option_index("hash") < kUciOptions.size() &&
+              kUciOptions[find_uci_option_index("hash")].id == UciOptionId::hash &&
+              find_uci_option_index("nonexistent") == kUciOptions.size());
 
 } // namespace koi::detail

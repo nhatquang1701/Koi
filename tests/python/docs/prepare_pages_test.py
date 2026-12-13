@@ -1,0 +1,135 @@
+"""Tests for the MkDocs tracked-documentation staging tool."""
+
+from __future__ import annotations
+
+import importlib.util
+import pathlib
+import sys
+import tempfile
+import unittest
+from pathlib import PurePosixPath
+
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tests" / "support"))
+import unittest_progress  # noqa: E402,F401
+
+SCRIPT_PATH = ROOT / "tools" / "docs" / "prepare_pages.py"
+
+
+def _load_prepare_pages():
+    spec = importlib.util.spec_from_file_location("prepare_pages", SCRIPT_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class PreparePagesTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mod = _load_prepare_pages()
+
+    def test_output_path_mappings(self) -> None:
+        self.assertEqual(
+            self.mod.output_path(PurePosixPath("docs/index.md")),
+            PurePosixPath("index.md"),
+        )
+        self.assertEqual(
+            self.mod.output_path(PurePosixPath("README.md")),
+            PurePosixPath("repository.md"),
+        )
+        self.assertEqual(
+            self.mod.output_path(PurePosixPath("docs/README.md")),
+            PurePosixPath("docs/overview.md"),
+        )
+        self.assertEqual(
+            self.mod.output_path(PurePosixPath("docs/CLI.md")),
+            PurePosixPath("docs/CLI.md"),
+        )
+
+    def test_split_destination_and_external_detection(self) -> None:
+        self.assertEqual(self.mod.split_destination("CLI.md"), ("CLI.md", ""))
+        self.assertEqual(
+            self.mod.split_destination("CLI.md#options"),
+            ("CLI.md", "#options"),
+        )
+        self.assertEqual(
+            self.mod.split_destination("<docs/CLI.md#usage>"),
+            ("docs/CLI.md", "#usage"),
+        )
+        self.assertEqual(
+            self.mod.split_destination("<docs/CLI.md>"),
+            ("docs/CLI.md", ""),
+        )
+        self.assertEqual(
+            self.mod.split_destination('docs/CLI.md "Title"'),
+            ("docs/CLI.md", ' "Title"'),
+        )
+        for url in ("#anchor", "/root", "http://a", "https://b", "mailto:x@y", "data:text/plain"):
+            self.assertTrue(self.mod.is_external(url), url)
+        for rel in ("docs/CLI.md", "../README.md", "CMakeLists.txt"):
+            self.assertFalse(self.mod.is_external(rel), rel)
+
+    def test_rewrite_links_handles_corpus_omitted_tracked_and_external_targets(self) -> None:
+        source_to_output = {
+            PurePosixPath("docs/index.md"): PurePosixPath("index.md"),
+            PurePosixPath("README.md"): PurePosixPath("repository.md"),
+            PurePosixPath("docs/README.md"): PurePosixPath("docs/overview.md"),
+            PurePosixPath("docs/CLI.md"): PurePosixPath("docs/CLI.md"),
+        }
+        repo_paths = {
+            *source_to_output.keys(),
+            PurePosixPath("CMakeLists.txt"),
+            PurePosixPath("LICENSE"),
+        }
+        sample = (
+            "[Home](index.md)\n"
+            "[CLI](CLI.md#flags)\n"
+            "[Repo](../README.md#top)\n"
+            "[Overview](README.md)\n"
+            "[Build](../CMakeLists.txt)\n"
+            "[Web](https://example.com/koi)\n"
+            "[Anchor](#section)\n"
+            "![Logo](assets/logo.svg)\n"
+        )
+        rewritten = self.mod.rewrite_links(
+            sample,
+            PurePosixPath("docs/index.md"),
+            PurePosixPath("index.md"),
+            source_to_output,
+            repo_paths,
+        )
+        self.assertIn("[Home](index.md)", rewritten)
+        self.assertIn("[CLI](docs/CLI.md#flags)", rewritten)
+        self.assertIn("[Repo](repository.md#top)", rewritten)
+        self.assertIn("[Overview](docs/overview.md)", rewritten)
+        self.assertIn(
+            f"[Build]({self.mod.REPOSITORY_URL}/blob/{self.mod.BRANCH}/CMakeLists.txt)",
+            rewritten,
+        )
+        self.assertIn("[Web](https://example.com/koi)", rewritten)
+        self.assertIn("[Anchor](#section)", rewritten)
+        # Image links (![...](...)) are deliberately untouched by the negative lookbehind.
+        self.assertIn("![Logo](assets/logo.svg)", rewritten)
+
+    def test_refuses_unsafe_output_directories(self) -> None:
+        for unsafe in (ROOT, ROOT.parent):
+            with self.assertRaisesRegex(RuntimeError, "Refusing to clear unsafe output directory"):
+                self.mod.main(["--output", str(unsafe)])
+
+    def test_stages_tracked_docs_into_temporary_output_directory(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="koi-pages-test-") as tmpdir:
+            out = pathlib.Path(tmpdir) / "staged"
+            rc = self.mod.main(["--output", str(out)])
+            self.assertEqual(rc, 0)
+            self.assertTrue((out / "index.md").is_file())
+            self.assertTrue((out / "repository.md").is_file())
+            self.assertTrue((out / "docs" / "overview.md").is_file())
+            self.assertTrue((out / "docs" / "CLI.md").is_file())
+            # Excluded trees must never leak into the staged site.
+            self.assertFalse((out / "AGENTS.md").exists())
+            self.assertFalse((out / "third_party").exists())
+            self.assertFalse((out / "artifacts").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

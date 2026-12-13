@@ -1293,6 +1293,24 @@ class CliSubcommandsTest(unittest.TestCase):
             self.assertIn("Format version : v9", inspected_eq.stdout)
             self.assertIn("Status         : valid (checksum verified)", inspected_eq.stdout)
 
+            for arch, expected_feature_set in (
+                ("v13", "halfka-hm-v2"),
+                ("v14", "halfka-hm32-v1"),
+            ):
+                arch_path = pathlib.Path(tmpdir) / f"fixture-{arch}.nnue"
+                gen_arch = subprocess.run(
+                    [str(nnue_fixture_exe), "--arch", arch, "--output", str(arch_path)],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                self.assertEqual(gen_arch.returncode, 0, gen_arch.stderr)
+                inspected_arch = self._run(["nnue", str(arch_path)], disable_nnue=True)
+                self.assertEqual(inspected_arch.returncode, 0, inspected_arch.stderr)
+                self.assertIn(f"Format version : {arch}", inspected_arch.stdout)
+                self.assertIn(f"Feature set    : {expected_feature_set}", inspected_arch.stdout)
+                self.assertIn("Status         : valid (checksum verified)", inspected_arch.stdout)
+
     def test_eval_features_nnue_hce_epd_and_limit_cli(self) -> None:
         bench_exe = _resolve_tool("KOI_BENCH_EXE", "koi-bench", self.engine)
         eval_features_exe = _resolve_tool("KOI_EVAL_FEATURES_EXE", "koi-eval-features", self.engine)

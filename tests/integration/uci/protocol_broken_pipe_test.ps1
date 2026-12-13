@@ -67,7 +67,8 @@ function Complete-BrokenPipeCase($Process, [string]$Label) {
 Import-Module ([System.IO.Path]::GetFullPath(
     (Join-Path $PSScriptRoot '../../support/MatchSupport.psm1'))) -Force
 
-# 1. Mid-search disconnect.
+# 1. Mid-search disconnect: wait for the first depth info line so the search
+# worker is provably emitting to stdout, then close stdout mid-search.
 Write-TestProgress 1 4 'mid-search disconnect'
 $midSearch = Start-EngineProcess
 $midSearch.StandardInput.WriteLine('uci')
@@ -75,7 +76,27 @@ $midSearch.StandardInput.WriteLine('isready')
 $midSearch.StandardInput.WriteLine('position startpos')
 $midSearch.StandardInput.WriteLine('go infinite')
 $midSearch.StandardInput.Flush()
-Start-Sleep -Milliseconds 600
+$midDeadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMilliseconds)
+$midInfoSeen = $false
+while (-not $midInfoSeen) {
+    $remainingMs = [int][Math]::Ceiling(($midDeadline - [DateTime]::UtcNow).TotalMilliseconds)
+    if ($remainingMs -le 0) {
+        Stop-ProcessTreeSafely $midSearch
+        throw 'mid-search disconnect did not observe an info depth line before timeout'
+    }
+    $lineTask = $midSearch.StandardOutput.ReadLineAsync()
+    if (-not $lineTask.Wait($remainingMs)) {
+        Stop-ProcessTreeSafely $midSearch
+        throw 'mid-search disconnect did not observe an info depth line before timeout'
+    }
+    $line = $lineTask.GetAwaiter().GetResult()
+    if ($null -eq $line) {
+        throw 'mid-search disconnect reached EOF before observing an info depth line'
+    }
+    if ($line -match '^info depth [1-9]') {
+        $midInfoSeen = $true
+    }
+}
 $midSearch.StandardOutput.Close()
 $midSearch.StandardInput.WriteLine('stop')
 $midSearch.StandardInput.WriteLine('quit')

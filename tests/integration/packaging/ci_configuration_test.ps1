@@ -4,8 +4,10 @@ $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../
 $workflow = Join-Path $repositoryRoot '.github/workflows/windows.yml'
 $linuxWorkflow = Join-Path $repositoryRoot '.github/workflows/linux.yml'
 $macosWorkflow = Join-Path $repositoryRoot '.github/workflows/macos.yml'
+$docsWorkflow = Join-Path $repositoryRoot '.github/workflows/docs.yml'
 $releaseWorkflow = Join-Path $repositoryRoot '.github/workflows/release.yml'
 $candidateWorkflow = Join-Path $repositoryRoot '.github/workflows/release-candidate-games.yml'
+$nnuePipelineDoc = Join-Path $repositoryRoot 'docs/NNUE_PIPELINE.md'
 $cmake = Join-Path $repositoryRoot 'CMakeLists.txt'
 if (-not (Test-Path -LiteralPath $workflow -PathType Leaf)) {
     throw "Windows CI workflow is missing: $workflow"
@@ -16,11 +18,17 @@ if (-not (Test-Path -LiteralPath $linuxWorkflow -PathType Leaf)) {
 if (-not (Test-Path -LiteralPath $macosWorkflow -PathType Leaf)) {
     throw "macOS CI workflow is missing: $macosWorkflow"
 }
+if (-not (Test-Path -LiteralPath $docsWorkflow -PathType Leaf)) {
+    throw "Docs CI workflow is missing: $docsWorkflow"
+}
 if (-not (Test-Path -LiteralPath $releaseWorkflow -PathType Leaf)) {
     throw "Release workflow is missing: $releaseWorkflow"
 }
 if (-not (Test-Path -LiteralPath $candidateWorkflow -PathType Leaf)) {
     throw "Release candidate game workflow is missing: $candidateWorkflow"
+}
+if (-not (Test-Path -LiteralPath $nnuePipelineDoc -PathType Leaf)) {
+    throw "NNUE pipeline doc is missing: $nnuePipelineDoc"
 }
 
 $content = Get-Content -LiteralPath $workflow -Raw
@@ -31,8 +39,10 @@ if (-not $windowsFlakeMatch.Success) {
 $windowsFlakeContent = $windowsFlakeMatch.Value
 $linuxContent = Get-Content -LiteralPath $linuxWorkflow -Raw
 $macosContent = Get-Content -LiteralPath $macosWorkflow -Raw
+$docsContent = Get-Content -LiteralPath $docsWorkflow -Raw
 $releaseContent = Get-Content -LiteralPath $releaseWorkflow -Raw
 $candidateContent = Get-Content -LiteralPath $candidateWorkflow -Raw
+$nnuePipelineContent = Get-Content -LiteralPath $nnuePipelineDoc -Raw
 $cmakeContent = Get-Content -LiteralPath $cmake -Raw
 $requirements = Join-Path $repositoryRoot 'tools/measurement/requirements.txt'
 if (-not (Test-Path -LiteralPath $requirements -PathType Leaf)) {
@@ -152,7 +162,13 @@ Require-WorkflowPattern '(?m)^\s*ctest\s+--test-dir\s+build/ci-release\s+-C\s+Re
 Require-WorkflowPattern '(?m)^\s*cmake\s+-S\s+\.\s+-B\s+build/ci-asan\s+-G\s+Ninja\s+-DCMAKE_BUILD_TYPE=Debug\s+-DCMAKE_CXX_COMPILER=cl\s+-DKOI_SANITIZE=ON\s*$' 'the AddressSanitizer CMake configure command'
 Require-WorkflowPattern '(?m)^\s*ctest\s+--test-dir\s+build/ci-asan\s+-C\s+Debug\s+-j\s+2\s+-L\s+unit\s+-LE\s+heavy\s+--output-on-failure\s+--output-junit\s+build/ci-asan/ctest-junit\.xml\s*$' 'the AddressSanitizer CTest command'
 Require-WorkflowPattern '(?i)koi_protocol_mode_fuzz_process' 'multi-protocol ASan reliability coverage'
+Require-WorkflowPattern '(?i)koi_protocol_fuzz_process\|koi_protocol_option_churn_process\|koi_protocol_broken_pipe_process\|koi_fen_fuzz_process\|koi_move_fuzz_process\|koi_option_fuzz_process\|koi_go_fuzz_process\|koi_command_fuzz_process\|koi_protocol_mode_fuzz_process' 'full 9-test ASan reliability sweep'
+Require-WorkflowPattern '(?i)--target\s+koi\s+koi_avx2\s+koi_avx512\s+koi_replay\s+koi_test_nnue_fixture' 'koi_replay in Windows packaging build targets'
 Require-CMakePattern '(?s)spsa_search_python.*nnue_info_python.*PROPERTIES LABELS "python"' 'Python label assignment for spsa_search_python and nnue_info_python'
+Require-CMakePattern '(?s)TEST\s+nnue_training_python.*?KOI_NNUE_BOUNDARY_EXE=\$<TARGET_FILE:nnue_boundary_tests>' 'C++ boundary executable wiring for nnue_training_python'
+Require-CMakePattern '(?i)add_custom_target\s*\(\s*koi_unit_tests\b' 'the koi_unit_tests aggregate target'
+Require-CMakePattern '(?i)add_dependencies\s*\(\s*koi_unit_tests\s+koi_test_nnue_fixture\s*\)' 'fixture generation dependency on koi_unit_tests'
+Require-CMakePattern '(?i)koi_add_python_unittest\s*\(\s*prepare_pages_python\s+tests/python/docs/prepare_pages_test\.py\s*\)' 'the prepare_pages_python test registration'
 Require-WorkflowPattern '(?i)-DKOI_BUILD_SHADOW_DIFF=ON' 'the opt-in differential configure switch'
 
 # The Windows packaging job builds the release zip with the shared release
@@ -203,6 +219,8 @@ Require-LinuxWorkflowPattern '(?m)^\s{2}linux-clang:\s*$' 'the Clang job'
 Require-LinuxWorkflowPattern '(?m)^\s{2}linux-modules-off:\s*$' 'the modules-off job'
 Require-LinuxWorkflowPattern '(?m)^\s{2}linux-flake:\s*$' 'the no-retry flake job'
 Require-LinuxWorkflowPattern '(?m)^\s{2}linux-tarball:\s*$' 'the portable tarball job'
+Require-LinuxWorkflowPattern '(?m)^\s{2}linux-tsan:\s*$' 'the ThreadSanitizer job'
+Require-LinuxWorkflowPattern '(?m)^\s{2}linux-asan-ubsan:\s*$' 'the Linux ASan/UBSan job'
 Require-LinuxWorkflowPattern '(?i)KOI_TEST_RETRIES:\s*"1"' 'the no-retry flake setting'
 Require-LinuxWorkflowPattern '(?i)koi_search_tests_\[1-4\]of4' 'the repeated search shards in the flake job'
 Require-LinuxWorkflowPattern '(?i)g\+\+-14' 'the GCC 14 compiler'
@@ -236,11 +254,25 @@ foreach ($linuxJobName in @('linux-gcc', 'linux-clang')) {
     if (-not $linuxJobMatch.Success) {
         throw "Linux CI workflow must define the '$linuxJobName' job."
     }
-    foreach ($requiredStep in @('-L\s+reliability\s+-LE\s+heavy', 'run_tests_artifact_path', 'koi_architecture_boundaries', 'koi_nnue_fixture_tests')) {
+    foreach ($requiredStep in @('-L\s+reliability\s+-LE\s+heavy', 'koi_protocol_soak_process', 'run_tests_artifact_path', 'koi_architecture_boundaries', 'koi_nnue_fixture_tests')) {
         if ($linuxJobMatch.Value -notmatch $requiredStep) {
             throw "Linux CI job '$linuxJobName' must run '$requiredStep'."
         }
     }
+}
+$linuxAsanMatch = [regex]::Match($linuxContent, '(?ms)^  linux-asan-ubsan:\s*.*?(?=^  [a-z0-9_-]+:\s*$|\z)')
+foreach ($requiredAsan in @('-DKOI_SANITIZE=ON', 'ASAN_OPTIONS:', 'UBSAN_OPTIONS:', '-E "\^koi_protocol_memory_limit_process\$"')) {
+    if ($linuxAsanMatch.Value -notmatch $requiredAsan) {
+        throw "Linux CI job 'linux-asan-ubsan' must define '$requiredAsan'."
+    }
+}
+$linuxTsanMatch = [regex]::Match($linuxContent, '(?ms)^  linux-tsan:\s*.*?(?=^  [a-z0-9_-]+:\s*$|\z)')
+if ($linuxTsanMatch.Value -notmatch '-E "\^\(transposition_table_tests\|search_service_tests\|uci_controller_tests\|time_manager_tests\)\$"') {
+    throw 'Linux CI job linux-tsan must exclude already-run concurrency unit suites from the remaining unit sweep.'
+}
+$linuxTarballMatch = [regex]::Match($linuxContent, '(?ms)^  linux-tarball:\s*.*?(?=^  [a-z0-9_-]+:\s*$|\z)')
+if ($linuxTarballMatch.Value -notmatch '--target\s+koi\s+koi_avx2\s+koi_avx512\s+koi_replay\s+koi_test_nnue_fixture') {
+    throw 'Linux CI job linux-tarball must build koi_replay for packaging move-legality validation.'
 }
 Require-LinuxWorkflowPattern '(?i)actions/upload-artifact@v7' 'test diagnostic artifact upload'
 
@@ -259,6 +291,7 @@ Require-MacOSWorkflowPattern '(?i)ctest\s+--test-dir\s+build/ci-release\s+-C\s+R
 Require-MacOSWorkflowPattern '(?i)-L\s+unit\s+-LE\s+heavy' 'the fast unit label selection'
 Require-MacOSWorkflowPattern '(?i)-L\s+heavy\s+-LE\s+process' 'the heavy search label selection'
 Require-MacOSWorkflowPattern '(?i)-L\s+reliability\s+-LE\s+heavy' 'the reliability label selection on macOS'
+Require-MacOSWorkflowPattern '(?i)koi_protocol_soak_process' 'the reliability resource-churn soak on macOS'
 Require-MacOSWorkflowPattern '(?i)koi_architecture_boundaries' 'the architecture boundary gate on macOS'
 Require-MacOSWorkflowPattern '(?i)koi_nnue_fixture_tests' 'the NNUE fixture binary integration test on macOS'
 Require-MacOSWorkflowPattern '(?i)-L\s+python' 'the Python label selection'
@@ -276,6 +309,8 @@ Require-MacOSWorkflowPattern '(?i)koi-v1\.2\.0-macos-arm64\.tar\.gz' 'the macOS 
 Require-MacOSWorkflowPattern '(?i)koi-v1\.2\.0-macos-arm64\.package\.json' 'the external macOS package manifest'
 Require-MacOSWorkflowPattern '(?i)shasum\s+-a\s+256\s+-c' 'archive checksum verification'
 Require-MacOSWorkflowPattern '(?i)KOI_CPU_VARIANT=generic' 'the forced generic UCI smoke'
+Require-MacOSWorkflowPattern '(?i)--target\s+koi\s+koi_replay\s+koi_test_nnue_fixture' 'koi_replay in macOS packaging build targets'
+Require-MacOSWorkflowPattern "perl -e 'alarm 15; exec @ARGV'" 'bounded extracted-engine smoke timeouts on macOS'
 Deny-MacOSWorkflowPattern '(?i)koi-avx512' 'the x86-only AVX-512 smoke'
 Deny-MacOSWorkflowPattern '(?i)koi_engine_variant_process' 'the x86-only three-binary variant process test'
 if ($releaseContent -notmatch '(?i)actions/attest-build-provenance@v2') {
@@ -298,6 +333,49 @@ foreach ($pinKey in @('DEFAULT_NNUE_URL', 'DEFAULT_NNUE_SHA256')) {
     }
     if ($relMatch.Groups[1].Value -cne $candMatch.Groups[1].Value) {
         throw "$pinKey drifted between release.yml and release-candidate-games.yml."
+    }
+    if ($pinKey -eq 'DEFAULT_NNUE_SHA256' -and -not $nnuePipelineContent.Contains($relMatch.Groups[1].Value)) {
+        throw "DEFAULT_NNUE_SHA256 ($($relMatch.Groups[1].Value)) is out of sync with docs/NNUE_PIPELINE.md."
+    }
+}
+if ($candidateContent -notmatch '--target\s+koi\s+koi_avx2\s+koi_avx512\s+koi_replay\s+koi_test_nnue_fixture') {
+    throw 'Release-candidate workflow must build koi_replay for packaging move-legality validation.'
+}
+foreach ($docsCheck in @(
+    @{ Pattern = '(?m)^\s{2}pull_request:\s*$'; Desc = 'a pull_request build-only trigger' },
+    @{ Pattern = 'mkdocs\s+build\s+--strict'; Desc = 'strict MkDocs build validation' },
+    @{ Pattern = '(?m)^\s*timeout-minutes:\s*\d+\s*$'; Desc = 'job timeouts' },
+    @{ Pattern = '(?i)actions/checkout@v7'; Desc = 'actions/checkout@v7' },
+    @{ Pattern = '(?i)actions/setup-python@v7'; Desc = 'actions/setup-python@v7' }
+)) {
+    if ($docsContent -notmatch $docsCheck.Pattern) {
+        throw "Docs workflow (.github/workflows/docs.yml) must define $($docsCheck.Desc)."
+    }
+}
+foreach ($boundedWorkflow in @(
+    @{ Name = 'release.yml'; Content = $releaseContent },
+    @{ Name = 'release-candidate-games.yml'; Content = $candidateContent }
+)) {
+    if ($boundedWorkflow.Content -notmatch '(?m)^concurrency:\s*$') {
+        throw "Workflow $($boundedWorkflow.Name) must declare a concurrency group."
+    }
+    if ($boundedWorkflow.Content -notmatch '(?m)^\s*timeout-minutes:\s*\d+\s*$') {
+        throw "Workflow $($boundedWorkflow.Name) must bound jobs with timeout-minutes."
+    }
+}
+foreach ($anyWorkflow in @(
+    @{ Name = 'windows.yml'; Content = $content },
+    @{ Name = 'linux.yml'; Content = $linuxContent },
+    @{ Name = 'macos.yml'; Content = $macosContent },
+    @{ Name = 'docs.yml'; Content = $docsContent },
+    @{ Name = 'release.yml'; Content = $releaseContent },
+    @{ Name = 'release-candidate-games.yml'; Content = $candidateContent }
+)) {
+    if ($anyWorkflow.Content -match 'codex/') {
+        throw "Workflow $($anyWorkflow.Name) must not reference removed codex/ branch triggers."
+    }
+    if ($anyWorkflow.Content -match 'github\.(com|io)/nhatquang1701/Koi-engine') {
+        throw "Workflow $($anyWorkflow.Name) contains a stale Koi-engine URL."
     }
 }
 foreach ($workflowPair in @(
@@ -387,6 +465,7 @@ Require-WindowsFlakePattern '(?i)KOI_TEST_RETRIES:\s*"1"' 'the no-retry in-proce
 Require-WindowsFlakePattern '(?i)for\s+/L\s+%%A\s+in\s+\(1,1,3\)' 'three serial CTest attempts'
 Require-WindowsFlakePattern '(?i)ctest\s+--test-dir\s+build/ci-flake\s+-C\s+Release\s+-j\s+1' 'serial CTest execution'
 Require-WindowsFlakePattern '(?i)koi_search_tests_\[1-4\]of4' 'the search shards'
+Require-WindowsFlakePattern '(?i)koi_soak_tests' 'the soak suite in Windows flake coverage'
 Require-WindowsFlakePattern '(?i)koi_engine_time_safety_process|koi_engine_process' 'timing-sensitive process selections'
 Require-WindowsFlakePattern '(?i)--timeout\s+900' 'bounded CTest tests'
 Require-WindowsFlakePattern '(?i)windows-flake-test-diagnostics' 'a diagnostics artifact upload'

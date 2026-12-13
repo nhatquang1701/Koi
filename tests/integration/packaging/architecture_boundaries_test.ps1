@@ -146,6 +146,43 @@ if (-not (Test-Path -LiteralPath $optionTablePath)) {
     if ($optionTable -notmatch 'array<UciOptionDescriptor, 28>') {
         Fail 'the option catalog must declare the 28-entry table'
     }
+    $kUciOptionsMatch = [regex]::Match($optionTable, '(?s)kUciOptions\{\{(.*?)\}\};')
+    if (-not $kUciOptionsMatch.Success) {
+        Fail 'could not parse kUciOptions entries in src/koi/detail/uci_option_table.hpp'
+    } else {
+        $entryPattern = '(?s)\{\s*"([^"]+)"\s*,\s*UciOptionKind::\w+\s*,\s*UciOptionId::\w+\s*,[^}]*?,\s*(true|false)\s*,\s*"[^"]*"\s*\}'
+        $advertisedOptions = [System.Collections.Generic.List[string]]::new()
+        foreach ($entry in [regex]::Matches($kUciOptionsMatch.Groups[1].Value, $entryPattern)) {
+            if ($entry.Groups[2].Value -eq 'true') {
+                $advertisedOptions.Add($entry.Groups[1].Value)
+            }
+        }
+        $handshakeFixture = Read-RepositoryFile 'tests/data/uci/handshake.txt'
+        $handshakeOptions = [System.Collections.Generic.List[string]]::new()
+        foreach ($line in ($handshakeFixture -split "`r?`n")) {
+            if ($line -match '^option name (.+?) type ') {
+                $handshakeOptions.Add($Matches[1])
+            }
+        }
+        if ($advertisedOptions.Count -eq 0 -or
+            ($advertisedOptions -join ',') -cne ($handshakeOptions -join ',')) {
+            Fail "advertised kUciOptions ($($advertisedOptions -join ', ')) drifted from tests/data/uci/handshake.txt ($($handshakeOptions -join ', '))"
+        }
+        $optionFuzzSource = Read-RepositoryFile 'tests/python/reliability/option_fuzz.py'
+        $safeNamesMatch = [regex]::Match($optionFuzzSource, '(?s)SAFE_NAMES\s*=\s*\[(.*?)\]')
+        if (-not $safeNamesMatch.Success) {
+            Fail 'tests/python/reliability/option_fuzz.py must define SAFE_NAMES'
+        } else {
+            $fuzzNames = [System.Collections.Generic.HashSet[string]]::new()
+            foreach ($nameMatch in [regex]::Matches($safeNamesMatch.Groups[1].Value, '"([^"]+)"')) {
+                $null = $fuzzNames.Add($nameMatch.Groups[1].Value)
+            }
+            $missingInFuzzer = @($advertisedOptions | Where-Object { -not $fuzzNames.Contains($_) })
+            if ($missingInFuzzer.Count -ne 0) {
+                Fail "option_fuzz.py SAFE_NAMES is missing advertised UCI options: $($missingInFuzzer -join ', ')"
+            }
+        }
+    }
     $controllerSource = Read-RepositoryFile 'src/koi/uci_controller.cpp'
     if ($controllerSource -match 'enum class UciOptionKind') {
         Fail 'uci_controller.cpp must not redefine the option catalog enums'

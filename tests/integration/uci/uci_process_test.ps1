@@ -29,7 +29,7 @@ function Invoke-UciTranscript([string]$Transcript) {
     $session.Process.StandardInput.Close()
 
     if (-not $session.Process.WaitForExit($TimeoutMilliseconds)) {
-        Stop-TimedOutSession $session 'koi transcript did not exit within 5000 ms.'
+        Stop-TimedOutSession $session "koi transcript did not exit within $TimeoutMilliseconds ms."
     }
 
     $output = $stdoutTask.GetAwaiter().GetResult()

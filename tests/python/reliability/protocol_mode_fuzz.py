@@ -2,8 +2,8 @@
 """Adversarial multi-protocol and CLI fuzz for Koi.
 
 Exercises CLI flags (--version, --engine-json, --protocol, invalid flags),
-XBoard CECP v2, USI, UCCI, UCI_Cyclone, mid-search protocol switching,
-hostile numeric/string tokens, CRLF/NUL framing, and healthy teardown.
+UCI and XBoard CECP v2, mid-search protocol switching, hostile numeric/string
+tokens, CRLF/NUL framing, and healthy teardown.
 
     python tests/python/reliability/protocol_mode_fuzz.py \
         --engine build/ci-release/koi.exe --cases 100 \
@@ -12,19 +12,16 @@ hostile numeric/string tokens, CRLF/NUL framing, and healthy teardown.
 
 from __future__ import annotations
 
-import argparse
 import json
-import multiprocessing as mp
 import os
 import random
 import re
 import subprocess
 import sys
-import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "support"))
-from unittest_progress import format_progress_eta  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _fuzz_common import run_fuzz_suite  # noqa: E402
 
 PROTOCOLS = ["uci", "UCI", "xboard", "XBOARD"]
 
@@ -360,60 +357,29 @@ def run_case(config: dict) -> dict:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--engine", required=True)
-    parser.add_argument("--cases", type=int, default=100)
-    parser.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 2))
-    parser.add_argument("--out", required=True)
-    args = parser.parse_args()
-
-    engine = os.path.abspath(args.engine)
-    out_path = Path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    configs = [{"case": case, "engine": engine} for case in range(args.cases)]
-    results: list[dict] = []
-    step = max(1, min(25, args.cases // 5))
-    started = time.monotonic()
-
-    with mp.Pool(processes=max(1, args.workers)) as pool:
-        for done, result in enumerate(pool.imap_unordered(run_case, configs), 1):
-            results.append(result)
-            if result["timeout"] or result["bad_stderr"] or result["bad_stdout"]:
-                print(
-                    f"FAIL case {result['case']} ({result['mode']}): "
-                    f"stderr={result['bad_stderr'][:2]} stdout={result['bad_stdout'][:2]}",
-                    flush=True,
+    return run_fuzz_suite(
+        run_case,
+        default_cases=100,
+        default_workers=min(4, os.cpu_count() or 2),
+        fail_detail_fn=lambda r: f"({r['mode']})",
+        count_nonzero_exits=False,
+        extra_summary_fn=lambda results: {
+            "unexpected_exits": sum(
+                1
+                for r in results
+                if r["bad_stderr"]
+                and any(
+                    "expected exit" in e or e.startswith("exit ")
+                    for e in r["bad_stderr"]
                 )
-            if done % step == 0 or done == args.cases:
-                pct = (done * 100) // max(1, args.cases)
-                eta = format_progress_eta(done, args.cases, time.monotonic() - started)
-                print(f"progress {done}/{args.cases} ({pct}%) | {eta}", flush=True)
-
-    summary = {
-        "engine": engine,
-        "cases": args.cases,
-        "timeouts": sum(1 for r in results if r["timeout"]),
-        "unexpected_exits": sum(
-            1 for r in results if r["bad_stderr"] and any("expected exit" in e or e.startswith("exit ") for e in r["bad_stderr"])
+            ),
+        },
+        summary_fail_keys=(
+            "timeouts",
+            "unexpected_exits",
+            "unexpected_stderr",
+            "bad_stdout",
         ),
-        "unexpected_stderr": sum(1 for r in results if r["bad_stderr"]),
-        "bad_stdout": sum(1 for r in results if r["bad_stdout"]),
-        "results_file": str(out_path),
-    }
-    out_path.write_text(
-        json.dumps({"summary": summary, "results": results}, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    print(json.dumps(summary, indent=2))
-    return (
-        0
-        if not (
-            summary["timeouts"]
-            or summary["unexpected_exits"]
-            or summary["unexpected_stderr"]
-            or summary["bad_stdout"]
-        )
-        else 2
     )
 
 

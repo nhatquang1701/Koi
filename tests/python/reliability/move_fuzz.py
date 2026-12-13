@@ -2,8 +2,9 @@
 """Adversarial UCI move-list fuzz for Koi.
 
 Feeds mutated move sequences to `position startpos moves ...` and verifies the
-engine never crashes or hangs: exit 0, stderr only `UCI position error:` lines,
-and exactly one legal bestmove from the retained position.
+engine never crashes or hangs: exit 0, valid UCI stdout, stderr only
+`UCI position error:` lines, and exactly one legal bestmove from the retained
+position.
 
     python tests/python/reliability/move_fuzz.py \
         --engine build/release/koi.exe --cases 2000 \
@@ -12,19 +13,20 @@ and exactly one legal bestmove from the retained position.
 
 from __future__ import annotations
 
-import argparse
-import json
-import multiprocessing as mp
 import os
 import random
-import re
 import subprocess
 import sys
-import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "support"))
-from unittest_progress import format_progress_eta  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _fuzz_common import (  # noqa: E402
+    check_bestmoves,
+    check_stderr,
+    check_uci_stdout,
+    load_fixture_lines,
+    run_fuzz_suite,
+)
 
 TOKEN_CHARS = "abcdefgh12345678nbrqk"
 
@@ -46,18 +48,11 @@ def random_token(rng: random.Random) -> str:
     return rng.choice(["", " ", "\t"])
 
 
-def _load_fixture_lines(path: Path) -> list[str]:
-    try:
-        return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    except OSError:
-        return []
-
-
 # Load at import time so spawned multiprocessing workers (Windows/macOS)
 # receive the real game move-list corpus instead of random fallback tokens.
 FIXTURE_MOVE_LISTS: list[list[str]] = [
     line.split()
-    for line in _load_fixture_lines(
+    for line in load_fixture_lines(
         Path(__file__).resolve().parents[3]
         / "tests/data/reliability/valid-move-lists.txt"
     )
@@ -96,8 +91,6 @@ def run_case(config: dict) -> dict:
     rng = random.Random(20261101 + config["case"])
     moves = make_moves(rng)
     move_text = " ".join(moves).strip()
-    engine = config["engine"]
-    env = os.environ.copy()
     transcript = (
         "uci\nisready\n"
         f"position startpos moves {move_text}\n"
@@ -116,37 +109,25 @@ def run_case(config: dict) -> dict:
     }
     try:
         proc = subprocess.run(
-            [engine],
+            [config["engine"]],
             input=transcript,
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            env=env,
+            env=os.environ.copy(),
             timeout=15,
         )
         result["exit"] = proc.returncode
-        stdout = proc.stdout
-        stderr = proc.stderr
         if proc.returncode != 0:
             result["bad_stderr"].append(f"exit {proc.returncode}")
-        result["bestmoves"] = [
-            line for line in stdout.splitlines() if line.startswith("bestmove ")
-        ]
-        if len(result["bestmoves"]) != 1:
-            result["bad_stdout"].append(
-                f"expected exactly one bestmove, got {result['bestmoves']}"
-            )
-        if result["bestmoves"] and not re.fullmatch(
-            r"bestmove ([a-h][1-8][a-h][1-8][nbrq]?|0000)( ponder [a-h][1-8][a-h][1-8][nbrq]?)?",
-            result["bestmoves"][0],
-        ):
-            result["bad_stdout"].append(f"invalid bestmove: {result['bestmoves'][0]}")
-        for line in stderr.splitlines():
-            if line.startswith("UCI position error:"):
-                result["position_error"] = True
-            else:
-                result["bad_stderr"].append(line)
+        bestmoves, move_errors = check_bestmoves(proc.stdout, exact_one=True)
+        result["bestmoves"] = bestmoves
+        result["bad_stdout"].extend(move_errors)
+        result["bad_stdout"].extend(check_uci_stdout(proc.stdout))
+        bad_stderr, saw_pos_err = check_stderr(proc.stderr)
+        result["bad_stderr"].extend(bad_stderr)
+        result["position_error"] = saw_pos_err
     except subprocess.TimeoutExpired:
         result["timeout"] = True
         result["bad_stderr"].append("timeout")
@@ -154,53 +135,21 @@ def run_case(config: dict) -> dict:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--engine", required=True)
-    parser.add_argument("--cases", type=int, default=2000)
-    parser.add_argument("--workers", type=int, default=min(6, os.cpu_count() or 2))
-    parser.add_argument("--out", required=True)
-    args = parser.parse_args()
-    engine = os.path.abspath(args.engine)
-    configs = [{"case": case, "engine": engine} for case in range(args.cases)]
-    results: list[dict] = []
-    step = max(1, min(25, args.cases // 5))
-    started = time.monotonic()
-    with mp.Pool(processes=max(1, args.workers)) as pool:
-        for done, result in enumerate(pool.imap_unordered(run_case, configs), 1):
-            results.append(result)
-            if result["timeout"] or result["bad_stderr"] or result["bad_stdout"]:
-                print(
-                    f"FAIL case {result['case']}: moves={result['moves']!r} "
-                    f"stderr={result['bad_stderr'][:2]} stdout={result['bad_stdout'][:2]}",
-                    flush=True,
-                )
-            if done % step == 0 or done == args.cases:
-                pct = (done * 100) // max(1, args.cases)
-                eta = format_progress_eta(done, args.cases, time.monotonic() - started)
-                print(f"progress {done}/{args.cases} ({pct}%) | {eta}", flush=True)
-    summary = {
-        "engine": engine,
-        "cases": args.cases,
-        "timeouts": sum(1 for r in results if r["timeout"]),
-        "nonzero_exits": sum(1 for r in results if r["exit"] not in (0, None)),
-        "unexpected_stderr": sum(1 for r in results if r["bad_stderr"]),
-        "bad_stdout": sum(1 for r in results if r["bad_stdout"]),
-        "accepted_without_position_error": sum(
-            1 for r in results if not r["position_error"] and r["exit"] == 0 and r["bestmoves"]
-        ),
-        "fixture_move_lists": len(FIXTURE_MOVE_LISTS),
-        "max_tokens": max((r["token_count"] for r in results), default=0),
-        "results_file": args.out,
-    }
-    with open(args.out, "w", encoding="utf-8") as stream:
-        json.dump({"summary": summary, "results": results}, stream, indent=2)
-    print(json.dumps(summary, indent=2))
-    return 0 if not (
-        summary["timeouts"]
-        or summary["nonzero_exits"]
-        or summary["unexpected_stderr"]
-        or summary["bad_stdout"]
-    ) else 2
+    return run_fuzz_suite(
+        run_case,
+        default_cases=2000,
+        default_workers=min(6, os.cpu_count() or 2),
+        fail_detail_fn=lambda r: f"moves={r['moves']!r}",
+        extra_summary_fn=lambda results: {
+            "accepted_without_position_error": sum(
+                1
+                for r in results
+                if not r["position_error"] and r["exit"] == 0 and r["bestmoves"]
+            ),
+            "fixture_move_lists": len(FIXTURE_MOVE_LISTS),
+            "max_tokens": max((r["token_count"] for r in results), default=0),
+        },
+    )
 
 
 if __name__ == "__main__":
