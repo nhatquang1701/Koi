@@ -763,12 +763,15 @@ bool UciController::dispatch_command(const std::string_view name,
 
 int UciController::run() {
     std::string line;
+    bool first_line = true;
     for (;;) {
         bool oversized = false;
         if (read_bounded_protocol_line(input_, line, uci::kMaximumProtocolLineBytes, oversized) ==
             BoundedLineRead::eof) {
             break;
         }
+        const bool is_first_line = first_line;
+        first_line = false;
         if (oversized) {
             // A hostile or broken GUI must not force an unbounded allocation;
             // report a protocol-valid diagnostic and keep serving.
@@ -776,6 +779,14 @@ int UciController::run() {
                                   std::to_string(uci::kMaximumProtocolLineBytes) + " bytes");
             debug_event("command rejected: oversized line");
             continue;
+        }
+        // Windows .NET Framework hosts (including PowerShell 5.1 under UTF-8
+        // codepage 65001) and UTF-8-BOM piped scripts emit a 3-byte BOM before
+        // the first command; strip it once at stream start so `uci`/`xboard`
+        // is not silently ignored.
+        constexpr std::string_view kUtf8Bom = "\xEF\xBB\xBF";
+        if (is_first_line && line.starts_with(kUtf8Bom)) {
+            line.erase(0, kUtf8Bom.size());
         }
         // A GUI on Linux may send CRLF line endings; strip the carriage return
         // so the last token of the command parses like it does on Windows.

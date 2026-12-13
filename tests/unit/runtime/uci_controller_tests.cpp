@@ -5205,6 +5205,49 @@ void test_direct_cli_controller_methods() {
     }
 }
 
+void test_leading_utf8_bom_on_protocol_stream() {
+    // 1. A UTF-8 BOM before the first UCI command (as emitted by .NET Framework
+    //    hosts on Windows under codepage 65001) must be stripped so `uci` runs.
+    {
+        const ControllerResult result = run_controller(
+            "\xEF\xBB\xBF" "uci\n"
+            "isready\n"
+            "quit\n");
+        require(result.exit_code == 0 && result.diagnostics.empty(),
+                "UTF-8 BOM before uci must exit cleanly");
+        const std::vector<std::string> lines = output_lines(result.output);
+        require(std::ranges::find(lines, "uciok") != lines.end() &&
+                    std::ranges::find(lines, "readyok") != lines.end(),
+                "UTF-8 BOM before uci must complete the UCI handshake; got:\n" + result.output);
+    }
+    // 2. A UTF-8 BOM before `xboard` must also enter XBoard mode cleanly.
+    {
+        const ControllerResult result = run_controller(
+            "\xEF\xBB\xBF" "xboard\n"
+            "protover 2\n"
+            "quit\n");
+        require(result.exit_code == 0 && result.diagnostics.empty(),
+                "UTF-8 BOM before xboard must exit cleanly");
+        require(result.output.find("feature ") != std::string::npos &&
+                    result.output.find("done=1") != std::string::npos,
+                "UTF-8 BOM before xboard must emit CECP v2 features; got:\n" + result.output);
+    }
+    // 3. Mid-stream BOM bytes on later lines are NOT silently stripped.
+    {
+        const ControllerResult result = run_controller(
+            "isready\n"
+            "\xEF\xBB\xBF" "uci\n"
+            "quit\n");
+        require(result.exit_code == 0 && result.diagnostics.empty(),
+                "mid-stream BOM must remain quiet and exit cleanly");
+        const std::vector<std::string> lines = output_lines(result.output);
+        require(std::ranges::find(lines, "readyok") != lines.end() &&
+                    std::ranges::find(lines, "uciok") == lines.end(),
+                "mid-stream BOM must only be stripped on the first stream line; got:\n" +
+                    result.output);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -5315,6 +5358,8 @@ int main(int argc, char** argv) {
          test_combo_option_validation_and_dynamic_overhead_toggle},
         {"Direct UciController CLI entrypoint methods",
          test_direct_cli_controller_methods},
+        {"Leading UTF-8 BOM on protocol stream",
+         test_leading_utf8_bom_on_protocol_stream},
     };
 
     return koi::test::run_tests(tests, argc, argv);
