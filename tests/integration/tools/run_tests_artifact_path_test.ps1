@@ -5,6 +5,7 @@ param(
     [string]$CMakePath
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
 $temporaryRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine(

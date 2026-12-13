@@ -3,6 +3,7 @@ param(
     [string]$BenchPath
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if (-not (Test-Path -LiteralPath $BenchPath -PathType Leaf)) {
     throw "koi-bench executable is missing: $BenchPath"

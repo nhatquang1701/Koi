@@ -3,6 +3,7 @@ param(
     [string]$ToolPath
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if (-not (Test-Path -LiteralPath $ToolPath -PathType Leaf)) {
     throw "koi-eval-features executable is missing: $ToolPath"

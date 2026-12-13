@@ -39,6 +39,7 @@ if ([string]::IsNullOrWhiteSpace($ReplayPath)) {
     $ReplayPath = Join-Path (Join-Path $PSScriptRoot '../../build/release') "koi-replay$binarySuffix"
 }
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path $PSScriptRoot 'EtaSupport.psm1') -Force

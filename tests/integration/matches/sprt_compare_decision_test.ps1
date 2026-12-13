@@ -1,3 +1,4 @@
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
@@ -90,6 +91,8 @@ $Elo1 = 5
 $MinGames = 1
 $MaxGames = 1
 $TimeControl = ''
+$MovetimeMs = 0
+$MaxPlies = 512
 $Nodes = 100
 function Start-Process {
     param([string]$FilePath, [object[]]$ArgumentList, [switch]$PassThru,

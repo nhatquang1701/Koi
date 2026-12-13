@@ -3,6 +3,7 @@ param(
     [string]$BenchPath
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 if (-not (Test-Path -LiteralPath $BenchPath -PathType Leaf)) {
@@ -233,7 +234,7 @@ foreach ($position in $coldJson.positions) {
             throw "profile JSON position is missing $field"
         }
     }
-    if ($null -ne $position.elapsed_ms) {
+    if ($null -ne $position.PSObject.Properties['elapsed_ms']) {
         throw 'untimed profile JSON must not include elapsed wall-clock data.'
     }
     if ($position.hash_state -cne $coldJson.hash_state) {
