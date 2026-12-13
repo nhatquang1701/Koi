@@ -34,6 +34,7 @@ import os
 import pathlib
 import struct
 import sys
+import tempfile
 
 import numpy as np
 
@@ -540,6 +541,36 @@ def build_v5_metadata(
     }
 
 
+def _same_path(left: pathlib.Path, right: pathlib.Path) -> bool:
+    return os.path.normcase(str(left.expanduser().resolve(strict=False))) == os.path.normcase(
+        str(right.expanduser().resolve(strict=False))
+    )
+
+
+def _write_bytes_atomic(path: pathlib.Path, payload: bytes) -> None:
+    resolved = path.expanduser().resolve(strict=False)
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: pathlib.Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=resolved.parent,
+            prefix=f".{resolved.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = pathlib.Path(handle.name)
+            handle.write(payload)
+        os.replace(tmp_path, resolved)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -561,11 +592,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.meta_out is not None:
             if args.meta_out.exists() and not args.meta_out.is_file():
                 raise ExportError(f"--meta-out is not a regular file: {args.meta_out}")
-            if os.path.normcase(str(args.net_out.resolve(strict=False))) == os.path.normcase(
-                str(args.meta_out.resolve(strict=False))
-            ):
+            if _same_path(args.net_out, args.meta_out):
                 raise ExportError("--net-out and --meta-out must differ")
         raw_path = latest_checkpoint(args.checkpoint)
+        if _same_path(args.net_out, raw_path) or (
+            args.meta_out is not None and _same_path(args.meta_out, raw_path)
+        ):
+            raise ExportError("outputs must not overwrite checkpoint")
         raw_size = raw_path.stat().st_size
         hidden = args.hidden if args.hidden else infer_hidden_units(raw_size, args.l1_units)
         if hidden < MIN_HIDDEN or hidden > MAX_HIDDEN or hidden % 2 != 0:
@@ -584,6 +617,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.validation is not None:
             if not args.validation.is_file():
                 raise ExportError(f"validation file {args.validation} not found")
+            if _same_path(args.net_out, args.validation) or (
+                args.meta_out is not None and _same_path(args.meta_out, args.validation)
+            ):
+                raise ExportError("outputs must not overwrite validation file")
             validation = load_validation(args.validation, args.tune_samples, args.seed)
         if validation["scores"].size:
             log(f"validation {validation['scores'].size} rows from {args.validation}")
@@ -602,8 +639,7 @@ def main(argv: list[str] | None = None) -> int:
             quantized["l1_shift"],
             quantized["output_shift"],
         )
-        args.net_out.parent.mkdir(parents=True, exist_ok=True)
-        args.net_out.write_bytes(container)
+        _write_bytes_atomic(args.net_out, container)
 
         if args.meta_out is not None:
             metadata = build_v5_metadata(
@@ -617,8 +653,9 @@ def main(argv: list[str] | None = None) -> int:
                 payload_digest,
                 container,
             )
-            args.meta_out.parent.mkdir(parents=True, exist_ok=True)
-            args.meta_out.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+            _write_bytes_atomic(
+                args.meta_out, (json.dumps(metadata, indent=2) + "\n").encode("utf-8")
+            )
         log(f"wrote {args.net_out} ({len(container)} bytes) and {args.meta_out}")
         return 0
     except (ExportError, OSError, ValueError) as error:

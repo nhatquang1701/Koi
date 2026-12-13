@@ -339,11 +339,16 @@ class NnueInfoTest(unittest.TestCase):
             self.assertEqual(payload["version"], 9)
             self.assertTrue(payload["checksum_valid"])
 
-            # 2. Missing container exits 1 with a diagnostic on stderr.
+            # 2. Missing container and directory path exit 1 with clear diagnostics on stderr.
             stderr_buf = io.StringIO()
             with contextlib.redirect_stderr(stderr_buf):
                 self.assertEqual(self.info.main([str(root / "missing.nnue")]), 1)
             self.assertIn("nnue_info:", stderr_buf.getvalue())
+
+            dir_err = io.StringIO()
+            with contextlib.redirect_stderr(dir_err):
+                self.assertEqual(self.info.main([str(root)]), 1)
+            self.assertIn("is a directory", dir_err.getvalue())
 
             # 3. Legacy v2/v3 layout reports unsupported-for-detail and fails --verify closed.
             legacy_path = root / "v2.nnue"

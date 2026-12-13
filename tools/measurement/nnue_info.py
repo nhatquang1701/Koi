@@ -31,6 +31,8 @@ _STREAM_CHUNK_BYTES = 1024 * 1024
 
 
 def read_container(path: pathlib.Path) -> dict[str, object]:
+    if path.exists() and path.is_dir():
+        raise NnueInfoError(f"container path is a directory: {path}")
     file_hasher = hashlib.sha256()
     with path.open("rb") as handle:
         header_bytes = handle.read(HEADER.size)

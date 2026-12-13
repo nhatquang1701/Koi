@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import pathlib
 import struct
 import sys
+import tempfile
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(REPO_ROOT / "tools" / "measurement") not in sys.path:
@@ -270,12 +272,33 @@ def encode_move(board: chess.Board, move: chess.Move) -> int:
 
 
 def write_book(path: pathlib.Path, records: list[tuple[int, int, int, int]]) -> bytes:
-    """Sort and write 16-byte Polyglot records to disk, returning the payload bytes."""
+    """Sort and write 16-byte Polyglot records atomically, returning the payload bytes."""
+    resolved = path.expanduser().resolve()
+    if resolved.exists() and resolved.is_dir():
+        raise IsADirectoryError(f"opening book output path is a directory: {resolved}")
     ordered = sorted(records, key=lambda item: (item[0], -item[2], item[1]))
     payload = bytearray(len(ordered) * RECORD_STRUCT.size)
     for idx, (key, move, weight, learn) in enumerate(ordered):
         RECORD_STRUCT.pack_into(payload, idx * RECORD_STRUCT.size, key, move & 0xFFFF, weight & 0xFFFF, learn & 0xFFFFFFFF)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    resolved.parent.mkdir(parents=True, exist_ok=True)
     data = bytes(payload)
-    path.write_bytes(data)
+    tmp_path: pathlib.Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=resolved.parent,
+            prefix=f".{resolved.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = pathlib.Path(handle.name)
+            handle.write(data)
+        os.replace(tmp_path, resolved)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
     return data

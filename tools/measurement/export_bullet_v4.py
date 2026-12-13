@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -372,6 +373,36 @@ def build_v4_metadata(
     }
 
 
+def _same_path(left: Path, right: Path) -> bool:
+    return os.path.normcase(str(left.expanduser().resolve(strict=False))) == os.path.normcase(
+        str(right.expanduser().resolve(strict=False))
+    )
+
+
+def _write_bytes_atomic(path: Path, payload: bytes) -> None:
+    resolved = path.expanduser().resolve(strict=False)
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=resolved.parent,
+            prefix=f".{resolved.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(payload)
+        os.replace(tmp_path, resolved)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -388,13 +419,13 @@ def main(argv: list[str] | None = None) -> int:
             raise ExportError(f"unable to write export output: --net-out is not a regular file: {args.net_out}")
         if args.meta_out.exists() and not args.meta_out.is_file():
             raise ExportError(f"unable to write export output: --meta-out is not a regular file: {args.meta_out}")
-        if os.path.normcase(str(args.net_out.resolve(strict=False))) == os.path.normcase(
-            str(args.meta_out.resolve(strict=False))
-        ):
+        if _same_path(args.net_out, args.meta_out):
             raise ExportError("unable to write export output: --net-out and --meta-out must differ")
         checkpoint = latest_checkpoint(args.checkpoint)
         raw_path = checkpoint if checkpoint.is_file() else checkpoint / "raw.bin"
         checkpoint_dir = checkpoint.parent if checkpoint.is_file() else checkpoint
+        if _same_path(args.net_out, raw_path) or _same_path(args.meta_out, raw_path):
+            raise ExportError("unable to write export output: outputs must not overwrite checkpoint")
         hidden, weights = read_raw_weights(raw_path)
     except (ExportError, OSError) as error:
         print(f"export_bullet_v4: {error}", file=sys.stderr)
@@ -418,6 +449,14 @@ def main(argv: list[str] | None = None) -> int:
         validation = candidate if candidate.is_file() else None
     if validation is not None and not validation.is_file():
         print(f"export_bullet_v4: validation file {validation} not found", file=sys.stderr)
+        return 2
+    if validation is not None and (
+        _same_path(args.net_out, validation) or _same_path(args.meta_out, validation)
+    ):
+        print(
+            "export_bullet_v4: unable to write export output: outputs must not overwrite validation file",
+            file=sys.stderr,
+        )
         return 2
 
     float_mae = None
@@ -455,10 +494,8 @@ def main(argv: list[str] | None = None) -> int:
         container,
     )
     try:
-        args.net_out.parent.mkdir(parents=True, exist_ok=True)
-        args.net_out.write_bytes(container)
-        args.meta_out.parent.mkdir(parents=True, exist_ok=True)
-        args.meta_out.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+        _write_bytes_atomic(args.net_out, container)
+        _write_bytes_atomic(args.meta_out, (json.dumps(metadata, indent=2) + "\n").encode("utf-8"))
     except OSError as error:
         print(f"export_bullet_v4: unable to write export output: {error}", file=sys.stderr)
         return 2

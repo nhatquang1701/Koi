@@ -133,6 +133,29 @@ class BulletConversionTests(unittest.TestCase):
             self.assertEqual(dir_proc.returncode, 2, dir_proc.stdout)
             self.assertIn("not a regular file", dir_proc.stderr)
 
+            # Case-alias input/output on case-insensitive filesystems (e.g. Windows)
+            # must not truncate in place.
+            if sys.platform == "win32":
+                upper_alias = root / "SAME.TXT"
+                alias_proc = subprocess.run(
+                    [
+                        sys.executable,
+                        str(script),
+                        "--input",
+                        str(corpus),
+                        "--output",
+                        str(upper_alias),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=15,
+                    check=False,
+                )
+                self.assertEqual(alias_proc.returncode, 2, alias_proc.stdout)
+                self.assertIn("must differ", alias_proc.stderr)
+                self.assertEqual(corpus.read_text(encoding="utf-8"), original)
+
     def test_convert_file_writes_side_to_move_scores(self) -> None:
         rows = [
             f"{STARTPOS} w KQkq - 0 1 | 10 | 1.0",

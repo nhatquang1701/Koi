@@ -17,8 +17,10 @@ imported for training.
 from __future__ import annotations
 
 import argparse
+import os
 import pathlib
 import sys
+import tempfile
 
 MEASUREMENT_DIR = pathlib.Path(__file__).resolve().parent
 if str(MEASUREMENT_DIR) not in sys.path:
@@ -53,39 +55,66 @@ def convert_line(line: str) -> str | None:
     return f"{parts[0]};{score}"
 
 
+def _same_path(left: pathlib.Path, right: pathlib.Path) -> bool:
+    return os.path.normcase(str(left.expanduser().resolve())) == os.path.normcase(
+        str(right.expanduser().resolve())
+    )
+
+
 def convert_file(
     source: pathlib.Path,
     destination: pathlib.Path,
     progress_every: int = 200000,
 ) -> int:
-    """Convert ``source`` into ``destination`` and return the rows written."""
+    """Convert ``source`` into ``destination`` atomically and return the rows written."""
     if not source.exists():
         raise FileNotFoundError(f"input corpus does not exist: {source}")
     if not source.is_file():
         raise ValueError(f"input corpus is not a regular file: {source}")
-    if source.resolve() == destination.resolve():
+    if _same_path(source, destination):
         raise ValueError(f"input and output paths must differ: {source}")
-    if destination.exists() and destination.is_dir():
+    resolved_dst = destination.expanduser().resolve()
+    if resolved_dst.exists() and resolved_dst.is_dir():
         raise ValueError(f"output path is a directory: {destination}")
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    resolved_dst.parent.mkdir(parents=True, exist_ok=True)
     written = 0
     batch: list[str] = []
-    with source.open("r", encoding="utf-8", errors="replace") as handle, destination.open(
-        "w", encoding="utf-8", newline="\n"
-    ) as output:
-        for line in handle:
-            converted = convert_line(line)
-            if converted is None:
-                continue
-            batch.append(converted + "\n")
-            written += 1
-            if len(batch) >= _WRITE_BATCH_LINES:
+    tmp_path: pathlib.Path | None = None
+    try:
+        with (
+            source.open("r", encoding="utf-8", errors="replace") as handle,
+            tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                newline="\n",
+                dir=resolved_dst.parent,
+                prefix=f".{resolved_dst.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as output,
+        ):
+            tmp_path = pathlib.Path(output.name)
+            for line in handle:
+                converted = convert_line(line)
+                if converted is None:
+                    continue
+                batch.append(converted + "\n")
+                written += 1
+                if len(batch) >= _WRITE_BATCH_LINES:
+                    output.writelines(batch)
+                    batch.clear()
+                if progress_every > 0 and written % progress_every == 0:
+                    print(f"{resolved_dst.name}: {written} rows", flush=True)
+            if batch:
                 output.writelines(batch)
-                batch.clear()
-            if progress_every and written % progress_every == 0:
-                print(f"{destination.name}: {written} rows", flush=True)
-        if batch:
-            output.writelines(batch)
+        os.replace(tmp_path, resolved_dst)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
     return written
 
 

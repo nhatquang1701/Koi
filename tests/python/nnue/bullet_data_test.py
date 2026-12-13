@@ -501,6 +501,18 @@ class ExporterTests(unittest.TestCase):
             self.assertEqual(rc, 2)
             self.assertIn("unable to write export output", err.getvalue())
 
+            raw_bytes = raw.read_bytes()
+            err_ckpt = io.StringIO()
+            with contextlib.redirect_stderr(err_ckpt):
+                rc_ckpt = export_bullet_v4.main([
+                    "--checkpoint", str(raw),
+                    "--net-out", str(raw),
+                    "--meta-out", str(Path(temp) / "net.metadata.json"),
+                ])
+            self.assertEqual(rc_ckpt, 2)
+            self.assertIn("must not overwrite checkpoint", err_ckpt.getvalue())
+            self.assertEqual(raw.read_bytes(), raw_bytes)
+
 
 @unittest.skipUnless(BULLET_TOOLING_AVAILABLE, "numpy and the bullet tooling are required")
 class ExporterV5Tests(unittest.TestCase):
@@ -719,6 +731,37 @@ class ExporterV5Tests(unittest.TestCase):
                         "--net-out", str(Path(temp) / "net.nnue"),
                     ])
                 self.assertEqual(ctx.exception.code, 2)
+
+            # Refuses to overwrite checkpoint or validation input in place.
+            raw_bytes = raw.read_bytes()
+            err_ckpt = io.StringIO()
+            with contextlib.redirect_stderr(err_ckpt):
+                rc_ckpt = export_bullet_v5.main([
+                    "--checkpoint", str(raw),
+                    "--net-out", str(raw),
+                    "--hidden", str(hidden),
+                    "--l1-units", str(l1),
+                ])
+            self.assertEqual(rc_ckpt, 2)
+            self.assertIn("must not overwrite checkpoint", err_ckpt.getvalue())
+            self.assertEqual(raw.read_bytes(), raw_bytes)
+
+            val_file = Path(temp) / "val.txt"
+            val_text = f"{STARTPOS} | 10 | 0.5\n"
+            val_file.write_text(val_text, encoding="utf-8")
+            err_val = io.StringIO()
+            with contextlib.redirect_stderr(err_val):
+                rc_val = export_bullet_v5.main([
+                    "--checkpoint", str(raw),
+                    "--validation", str(val_file),
+                    "--net-out", str(Path(temp) / "net2.nnue"),
+                    "--meta-out", str(val_file),
+                    "--hidden", str(hidden),
+                    "--l1-units", str(l1),
+                ])
+            self.assertEqual(rc_val, 2)
+            self.assertIn("must not overwrite validation file", err_val.getvalue())
+            self.assertEqual(val_file.read_text(encoding="utf-8"), val_text)
 
 
 if __name__ == "__main__":

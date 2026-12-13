@@ -177,6 +177,13 @@ class PolyglotTests(unittest.TestCase):
                 (0x123456789ABCDEF0, 0xFFFF, 5, 7),
             )
 
+            out_dir = pathlib.Path(tmp) / "as-dir"
+            out_dir.mkdir()
+            with self.assertRaises(IsADirectoryError):
+                polyglot.write_book(out_dir, [])
+            leftovers = [p.name for p in pathlib.Path(tmp).iterdir() if p.name.endswith(".tmp")]
+            self.assertEqual(leftovers, [])
+
 
 if __name__ == "__main__":
     unittest.main()

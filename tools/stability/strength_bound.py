@@ -184,6 +184,8 @@ def _validate_engine_options(match: dict[str, Any], path: Path) -> None:
 
 
 def _pgn_games(path: Path) -> list[tuple[str, list[str]]]:
+    if path.exists() and path.is_dir():
+        raise StrengthBoundError(f"PGN path is a directory: {path}")
     try:
         content = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError) as error:
@@ -473,6 +475,12 @@ def main(argv: list[str] | None = None) -> int:
         if _same_path(output_path, args.white) or _same_path(output_path, args.black):
             raise StrengthBoundError(
                 f"output path must not overwrite match JSON input: {output_path}"
+            )
+        if _same_path(output_path, args.white.with_suffix(".pgn")) or _same_path(
+            output_path, args.black.with_suffix(".pgn")
+        ):
+            raise StrengthBoundError(
+                f"output path must not overwrite match PGN input: {output_path}"
             )
         expected = json.loads(args.expected_config)
         if not isinstance(expected, dict) or not expected:

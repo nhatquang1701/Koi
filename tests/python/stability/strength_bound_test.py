@@ -322,6 +322,13 @@ class StrengthBoundTests(unittest.TestCase):
             self.assertEqual(dir_in.returncode, 2)
             self.assertIn("match JSON path is a directory", dir_in.stderr)
 
+            white_pgn = white.with_suffix(".pgn")
+            original_pgn = white_pgn.read_text(encoding="utf-8")
+            pgn_overwrite = invoke(white, black, white_pgn)
+            self.assertEqual(pgn_overwrite.returncode, 2)
+            self.assertIn("must not overwrite match PGN input", pgn_overwrite.stderr)
+            self.assertEqual(white_pgn.read_text(encoding="utf-8"), original_pgn)
+
 
 if __name__ == "__main__":
     unittest.main()
