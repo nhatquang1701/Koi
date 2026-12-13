@@ -10,6 +10,8 @@ from pathlib import Path
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY_ROOT / "tests" / "support"))
 import unittest_progress  # noqa: E402,F401
+sys.path.insert(0, str(REPOSITORY_ROOT / "tools" / "measurement"))
+import koi_chess  # noqa: E402
 CORPUS_PATH = REPOSITORY_ROOT / "tests" / "data" / "openings" / "openings-curated-32.txt"
 _BINARY_SUFFIX = ".exe" if os.name == "nt" else ""
 REPLAY_CANDIDATES = (
@@ -95,6 +97,16 @@ class EloOpeningCorpusTests(unittest.TestCase):
                 f"{name} transposes into the same opening FEN as {seen_fens.get(fen)}",
             )
             seen_fens[fen] = name
+
+            # Cross-check pure-Python koi_chess rules against C++ koi-replay on every line.
+            self.assertGreaterEqual(len(moves), 2, f"{name}: opening must span at least 2 plies")
+            board = koi_chess.Board()
+            for uci in moves:
+                move = koi_chess.Move.from_uci(uci)
+                self.assertTrue(board.is_legal(move), f"{name}: koi_chess rejected {uci}")
+                board.push(move)
+            self.assertEqual(board.fen(), fen, f"{name}: koi_chess FEN disagreed with koi-replay")
+            self.assertFalse(board.is_game_over(), f"{name}: koi_chess marked opening terminal")
 
 
 if __name__ == "__main__":

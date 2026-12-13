@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -29,8 +31,40 @@ class DefaultManifestTest(unittest.TestCase):
             path = Path(directory) / "manifest.json"
             path.write_text(json.dumps(spsa_search.default_manifest()), encoding="utf-8")
             loaded = spsa_search.load_manifest(path)
-        self.assertEqual([entry.name for entry in loaded],
-                         [entry.name for entry in spsa_search.DEFAULT_PARAMETERS])
+            self.assertEqual(loaded_names := [entry.name for entry in loaded],
+                             [entry.name for entry in spsa_search.DEFAULT_PARAMETERS])
+            self.assertEqual(len(loaded_names), len(spsa_search.DEFAULT_PARAMETERS))
+
+    def test_manifest_validation_rejects_bad_schema_duplicates_ranges_steps_and_groups(self):
+        base_entry = {
+            "name": "p1",
+            "path": "src/koi/detail/search_constants.hpp",
+            "pattern": r"kRazorMarginPerDepthSquared = (\d+)",
+            "value": 120,
+            "minimum": 60,
+            "maximum": 220,
+            "step": 8,
+        }
+        bad_docs = [
+            ("wrong_schema", {"schema": "wrong-v1", "parameters": [base_entry]}, "manifest schema"),
+            ("empty_params", {"schema": spsa_search.MANIFEST_SCHEMA, "parameters": []}, "non-empty parameters"),
+            ("dup_name", {"schema": spsa_search.MANIFEST_SCHEMA, "parameters": [base_entry, base_entry]}, "duplicate parameter"),
+            ("empty_range", {"schema": spsa_search.MANIFEST_SCHEMA, "parameters": [{**base_entry, "minimum": 200, "maximum": 100}]}, "empty range"),
+            ("outside_range", {"schema": spsa_search.MANIFEST_SCHEMA, "parameters": [{**base_entry, "value": 999}]}, "outside its range"),
+            ("zero_step", {"schema": spsa_search.MANIFEST_SCHEMA, "parameters": [{**base_entry, "step": 0}]}, "positive step"),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            for label, doc, pattern in bad_docs:
+                path = tmp / f"{label}.json"
+                path.write_text(json.dumps(doc), encoding="utf-8")
+                with self.subTest(label=label), self.assertRaisesRegex(spsa_search.TuningError, pattern):
+                    spsa_search.load_manifest(path)
+
+        for bad_regex in (r"no_group_here", r"two (\d+) groups (\d+)"):
+            param = spsa_search.Parameter("bad", "x.hpp", bad_regex, 5, 0, 10, 1)
+            with self.assertRaisesRegex(spsa_search.TuningError, "exactly one capture group"):
+                spsa_search._compiled(param)
 
 
 class StagingTest(unittest.TestCase):
@@ -223,6 +257,72 @@ class DryRunTest(unittest.TestCase):
                     report_path=tmp / "report.json",
                     dry_run=False,
                 )
+
+    def test_non_dry_run_updates_theta_and_cli_emit_and_stage_final_round_trip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            manifest_path = tmp / "manifest.json"
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                rc_emit = spsa_search.main(["--emit-default-manifest", str(manifest_path)])
+            self.assertEqual(rc_emit, 0)
+            self.assertTrue(manifest_path.is_file())
+
+            # Synthetic runner that rewards larger razor_margin_per_depth_squared values.
+            runner_script = tmp / "score_runner.py"
+            runner_script.write_text(
+                "import json, pathlib, sys\n"
+                "d = pathlib.Path(sys.argv[1])\n"
+                "params = json.loads((d / 'parameters.json').read_text(encoding='utf-8'))\n"
+                "val = params['razor_margin_per_depth_squared']\n"
+                "score = min(1.0, max(0.0, (val - 60) / 160.0))\n"
+                "(d / 'score.json').write_text(json.dumps({'score': score}), encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            report_path = tmp / "report.json"
+            staging = tmp / "staging"
+            params = list(spsa_search.DEFAULT_PARAMETERS[:1])
+            with contextlib.redirect_stdout(io.StringIO()):
+                result = spsa_search.run(
+                    root=ROOT,
+                    parameters=params,
+                    staging_root=staging,
+                    runner=f'"{sys.executable}" "{runner_script}" "{{dir}}"',
+                    iterations=2,
+                    games=4,
+                    seed=7,
+                    a0=20.0,
+                    alpha=0.5,
+                    a_bar=1.0,
+                    report_path=report_path,
+                    dry_run=False,
+                )
+            self.assertEqual(len(result["iterations"]), 2)
+            self.assertGreater(result["final"]["razor_margin_per_depth_squared"], params[0].value)
+
+            final_dir = tmp / "final_staged"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_stage = spsa_search.main([
+                    "--root", str(ROOT),
+                    "--stage-final", str(report_path), str(final_dir),
+                ])
+            self.assertEqual(rc_stage, 0)
+            staged_header = (final_dir / "src/koi/detail/search_constants.hpp").read_text(encoding="utf-8")
+            self.assertIn(
+                f"kRazorMarginPerDepthSquared = {result['final']['razor_margin_per_depth_squared']}",
+                staged_header,
+            )
+
+            bad_report = tmp / "bad_report.json"
+            bad_report.write_text('{"parameters": "not-a-list"}', encoding="utf-8")
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                rc_bad = spsa_search.main([
+                    "--root", str(ROOT),
+                    "--stage-final", str(bad_report), str(tmp / "unused"),
+                ])
+            self.assertEqual(rc_bad, 1)
+            self.assertIn("spsa stage-final failed", stderr.getvalue())
 
 
 class EtaSupportTest(unittest.TestCase):
