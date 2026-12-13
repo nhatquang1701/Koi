@@ -1,6 +1,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -31,12 +32,22 @@ public:
         ++make_moves;
     }
 
+    void on_make_move_with_key(const koi::GameState&, const koi::MoveMetadata&, const int,
+                               const std::uint64_t, const koi::PositionKeyAndSide) override {
+        ++make_moves_with_key;
+    }
+
     void on_unmake_move(const int) override {
         ++unmake_moves;
     }
 
     void on_make_null_move(const koi::GameState&, const int, const std::uint64_t) override {
         ++make_nulls;
+    }
+
+    void on_make_null_move_with_key(const koi::GameState&, const int, const std::uint64_t,
+                                    const std::uint64_t) override {
+        ++make_nulls_with_key;
     }
 
     void on_unmake_null_move(const int) override {
@@ -48,8 +59,10 @@ public:
     }
 
     int make_moves = 0;
+    int make_moves_with_key = 0;
     int unmake_moves = 0;
     int make_nulls = 0;
+    int make_nulls_with_key = 0;
     int unmake_nulls = 0;
     int prepare_calls = 0;
 
@@ -242,6 +255,56 @@ void test_evaluator_worker_pool_lifecycle_caps_and_concurrency() {
             "pool count must remain bounded after concurrent stress");
 }
 
+void test_external_borrowed_worker_and_mutex_guarded_base_evaluator() {
+    WorkerEvaluator evaluator;
+    CountingWorker borrowed(42);
+    koi::GameState state = koi::GameState::startpos();
+    const koi::Move move = koi::test::require_value(koi::Move::parse_uci("e2e4"), "e2e4");
+    const koi::MoveMetadata metadata =
+        koi::test::require_value(state.describe_move(move), "e2e4 metadata");
+
+    {
+        koi::detail::EvaluationContext ctx(evaluator, nullptr, &borrowed);
+        require(ctx.has_private_worker(),
+                "borrowed external worker must report has_private_worker()");
+        require(evaluator.worker_creations.load(std::memory_order_relaxed) == 0,
+                "external worker seam must not allocate a duplicate worker");
+        require(ctx.evaluate(state, koi::Color::white) == 42,
+                "borrowed external worker must serve evaluate()");
+        require(ctx.evaluate_with_key(state, koi::Color::white, state.side_to_move(),
+                                      state.position_key()) == 42,
+                "borrowed external worker must serve evaluate_with_key()");
+        ctx.notify_make_move(state, metadata, 0, state.position_key(),
+                             state.position_key_and_side());
+        ctx.notify_unmake_move(1);
+        ctx.notify_make_null_move(state, 1, state.position_key(), state.position_key() ^ 1ULL);
+        ctx.notify_unmake_null_move(2);
+    }
+    require(borrowed.make_moves_with_key == 1 && borrowed.unmake_moves == 1 &&
+                borrowed.make_nulls_with_key == 1 && borrowed.unmake_nulls == 1,
+            "borrowed worker must survive EvaluationContext teardown and receive keyed hooks");
+
+    // Base-only evaluator shared across threads through an explicit mutex.
+    BaseOnlyEvaluator base_only;
+    std::mutex eval_mutex;
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&] {
+            koi::detail::EvaluationContext ctx(base_only, &eval_mutex);
+            const koi::GameState start = koi::GameState::startpos();
+            for (int iter = 0; iter < 32; ++iter) {
+                require(ctx.evaluate(start, koi::Color::white) == 9 &&
+                            ctx.evaluate_with_key(start, koi::Color::black, start.side_to_move(),
+                                                  start.position_key()) == 9,
+                        "mutex-guarded base evaluator must return stable scores concurrently");
+            }
+        });
+    }
+    for (std::thread& th : threads) {
+        th.join();
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -253,6 +316,8 @@ int main(int argc, char** argv) {
          test_evaluation_context_forwards_advisory_notifications},
         {"evaluator worker pool lifecycle, caps, and concurrency",
          test_evaluator_worker_pool_lifecycle_caps_and_concurrency},
+        {"external borrowed worker and mutex-guarded base evaluator",
+         test_external_borrowed_worker_and_mutex_guarded_base_evaluator},
     };
 
     return koi::test::run_tests(tests, argc, argv);

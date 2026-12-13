@@ -332,6 +332,63 @@ void test_opposite_bishops_damping_seventh_rank_rook_and_passer_king_proximity()
     }
 }
 
+void test_bishop_pair_pawn_penalties_king_shield_and_perspective_antisymmetry() {
+    const ClassicalEvaluator evaluator;
+
+    // 1. Bishop pair vs single bishop + knight on an open board.
+    {
+        const GameState bishop_pair =
+            state_from_fen("4k3/ppp2ppp/8/8/8/8/PPP2PPP/2B2BK1 w - - 0 1");
+        const GameState bishop_knight =
+            state_from_fen("4k3/ppp2ppp/8/8/8/8/PPP2PPP/2B2NK1 w - - 0 1");
+        require(evaluator.evaluate(bishop_pair, Color::white) >
+                    evaluator.evaluate(bishop_knight, Color::white),
+                "bishop pair must outscore bishop + knight on the same open board");
+    }
+
+    // 2. Healthy connected pawns beat doubled and isolated pawns.
+    {
+        const GameState connected =
+            state_from_fen("4k3/8/8/8/8/8/3PP3/4K3 w - - 0 1");
+        const GameState doubled =
+            state_from_fen("4k3/8/8/8/8/4P3/4P3/4K3 w - - 0 1");
+        const GameState isolated =
+            state_from_fen("4k3/8/8/8/8/8/P6P/4K3 w - - 0 1");
+        const koi::ClassicalEvalTrace tr_conn = evaluator.trace(connected);
+        const koi::ClassicalEvalTrace tr_dbl = evaluator.trace(doubled);
+        const koi::ClassicalEvalTrace tr_iso = evaluator.trace(isolated);
+        require(tr_conn.pawns.mg > tr_dbl.pawns.mg &&
+                    tr_conn.pawns.eg > tr_dbl.pawns.eg,
+                "connected pawns must outscore doubled pawns in both phases");
+        require(tr_conn.pawns.mg > tr_iso.pawns.mg,
+                "connected pawns must outscore isolated flank pawns in middlegame");
+    }
+
+    // 3. Intact pawn shield beats exposed castled king under enemy heavy pieces.
+    {
+        const GameState shielded =
+            state_from_fen("2r1q1k1/ppp2ppp/8/8/8/8/PPP2PPP/2R1Q1K1 w - - 0 1");
+        const GameState exposed =
+            state_from_fen("2r1q1k1/ppp2ppp/8/8/8/5P2/PPP3P1/2R1Q1K1 w - - 0 1");
+        const koi::ClassicalEvalTrace tr_shield = evaluator.trace(shielded);
+        const koi::ClassicalEvalTrace tr_exposed = evaluator.trace(exposed);
+        require(tr_shield.king_safety.mg > tr_exposed.king_safety.mg,
+                "intact kingside pawn shield must score better king safety than a torn shield");
+    }
+
+    // 4. Perspective antisymmetry: evaluate(white) == -evaluate(black) across diverse FENs.
+    for (const char* fen : {
+             "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+             "4rrk1/1pp2pp1/p1np1n1p/4p3/2B1P3/2NP1N1P/PPP2PP1/R2Q1RK1 b - - 0 12",
+             "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+         }) {
+        const GameState state = state_from_fen(fen);
+        require(evaluator.evaluate(state, Color::white) ==
+                    -evaluator.evaluate(state, Color::black),
+                "ClassicalEvaluator must be strictly antisymmetric across perspectives");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -349,6 +406,8 @@ int main(int argc, char** argv) {
         {"trace matches evaluate", test_trace_matches_evaluate_across_positions},
         {"opposite bishops, 7th-rank rook, and passer king proximity",
          test_opposite_bishops_damping_seventh_rank_rook_and_passer_king_proximity},
+        {"bishop pair, pawn penalties, king shield, and antisymmetry",
+         test_bishop_pair_pawn_penalties_king_shield_and_perspective_antisymmetry},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

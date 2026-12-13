@@ -2,6 +2,7 @@
 #include <fstream>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -11,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "../../support/material_evaluator.hpp"
@@ -4176,6 +4178,122 @@ void test_nnue_worker_prepare_new_search_finny_reuse_parity() {
     }
 }
 
+void test_v11_v14_int16_overflow_fallback_and_serialize_byte_identity() {
+    // 1. Serialize -> deserialize -> serialize byte identity across v9..v14.
+    const std::vector<koi::NnueNetwork> nets{
+        koi::test::synthetic_network_v9(64U),
+        koi::test::synthetic_network_v10(64U, 16U),
+        koi::test::synthetic_network_v11(64U, 16U, 16U),
+        koi::test::synthetic_network_v12(64U, 16U, 16U),
+        koi::test::synthetic_network_v13(64U, 16U, 16U),
+        koi::test::synthetic_network_v14(64U, 16U, 16U),
+    };
+    for (const koi::NnueNetwork& net : nets) {
+        const auto bytes1 = koi::NnueLoader::serialize(net);
+        require(bytes1.has_value(), "synthetic v9..v14 network must serialize");
+        const auto loaded = koi::NnueLoader::load(*bytes1);
+        require(loaded.has_value() && loaded->manifest.version == net.manifest.version,
+                "serialized v9..v14 container must deserialize cleanly");
+        const auto bytes2 = koi::NnueLoader::serialize(*loaded);
+        require(bytes2.has_value() && *bytes2 == *bytes1,
+                "v9..v14 serialize -> load_bytes -> serialize must be byte-identical");
+    }
+
+    // 2. Wide feature weights exceeding the int16 accumulator proof bound must
+    // safely fall back to int32 accumulation and stay exact across special moves.
+    const std::array<std::pair<std::string_view, std::string_view>, 4> special_steps{{
+        {"r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", "e1g1"},
+        {"r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", "e1c1"},
+        {"rnbqkbnr/pppp1ppp/8/3Pp3/8/8/PPP1PPPP/RNBQKBNR w KQkq e6 0 2", "d5e6"},
+        {"4k3/P7/8/8/8/8/8/4K3 w - - 0 1", "a7a8q"},
+    }};
+    for (const bool use_v14 : {false, true}) {
+        koi::NnueNetwork wide = use_v14
+            ? koi::test::synthetic_network_v14(64U, 16U, 16U)
+            : koi::test::synthetic_network_v11(64U, 16U, 16U);
+        for (std::size_t i = 0; i < wide.feature_weights.size(); ++i) {
+            wide.feature_weights[i] = static_cast<std::int16_t>((i % 2 == 0) ? 1400 : -1350);
+        }
+        const auto encoded = koi::NnueLoader::serialize(wide);
+        require(encoded.has_value(), "wide-weight v11/v14 net must serialize");
+        const auto loaded = koi::NnueLoader::load(*encoded);
+        require(loaded.has_value(), "wide-weight v11/v14 net must load cleanly");
+        const auto shared_net = std::make_shared<const koi::NnueNetwork>(*loaded);
+
+        koi::NnueWorker inc_worker(shared_net);
+        koi::NnueWorker ref_worker(shared_net);
+        for (const auto& [fen, uci] : special_steps) {
+            inc_worker.prepare_new_search();
+            koi::GameState state = require_state(fen);
+            const int root_inc = inc_worker.evaluate_score_only(state, state.side_to_move());
+            const int root_ref = ref_worker.evaluate_score_only(state, state.side_to_move());
+            require(root_inc == root_ref,
+                    "wide-weight int32-fallback root score must match stateless reference");
+
+            const koi::Move move =
+                koi::test::require_value(koi::Move::parse_uci(uci), "special move must parse");
+            const koi::MoveMetadata meta =
+                koi::test::require_value(state.describe_move(move), "special move metadata");
+            const std::uint64_t parent_key = state.position_key();
+            require(state.make_move(move), "special move must apply");
+            inc_worker.on_make_move(state, meta, 0, parent_key);
+            const int child_inc = inc_worker.evaluate_score_only(state, state.side_to_move());
+            const int child_ref = ref_worker.evaluate_score_only(state, state.side_to_move());
+            require(child_inc == child_ref,
+                    "wide-weight int32-fallback incremental special move must match reference");
+            require(state.unmake_move(), "special move must unmake");
+            inc_worker.on_unmake_move(1);
+            require(inc_worker.evaluate_score_only(state, state.side_to_move()) == root_ref,
+                    "wide-weight int32-fallback unmake must restore exact root score");
+        }
+    }
+}
+
+void test_v11_v13_v14_concurrent_workers_are_bit_identical() {
+    const std::array<std::string_view, 4> fens{{
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+    }};
+    const std::vector<std::shared_ptr<const koi::NnueNetwork>> networks{
+        std::make_shared<const koi::NnueNetwork>(koi::test::synthetic_network_v11(64U, 16U, 16U)),
+        std::make_shared<const koi::NnueNetwork>(koi::test::synthetic_network_v13(64U, 16U, 16U)),
+        std::make_shared<const koi::NnueNetwork>(koi::test::synthetic_network_v14(64U, 16U, 16U)),
+    };
+    for (const auto& net : networks) {
+        std::vector<int> expected;
+        {
+            koi::NnueWorker baseline(net);
+            for (const std::string_view fen : fens) {
+                const koi::GameState state = require_state(fen);
+                expected.push_back(baseline.evaluate_score_only(state, state.side_to_move()));
+            }
+        }
+        std::atomic_bool mismatch{false};
+        std::array<std::thread, 4> threads;
+        for (std::thread& worker_thread : threads) {
+            worker_thread = std::thread([&] {
+                koi::NnueWorker local(net);
+                for (int round = 0; round < 8; ++round) {
+                    for (std::size_t idx = 0; idx < fens.size(); ++idx) {
+                        local.prepare_new_search();
+                        const koi::GameState state = require_state(fens[idx]);
+                        if (local.evaluate_score_only(state, state.side_to_move()) != expected[idx]) {
+                            mismatch.store(true, std::memory_order_relaxed);
+                        }
+                    }
+                }
+            });
+        }
+        for (std::thread& worker_thread : threads) {
+            worker_thread.join();
+        }
+        require(!mismatch.load(std::memory_order_relaxed),
+                "concurrent NnueWorker instances sharing v11/v13/v14 weights must be bit-identical");
+    }
+}
+
 } // namespace
 
 // Test-only seam: serialize a deterministic v4 fixture network and print the
@@ -4584,6 +4702,10 @@ int main(int argc, char** argv) {
          test_fused_int32_delta_single_clamp_boundary},
         {"NNUE worker prepare_new_search Finny reuse parity",
          test_nnue_worker_prepare_new_search_finny_reuse_parity},
+        {"NNUE v11/v14 int16 overflow fallback and v9..v14 serialize roundtrip",
+         test_v11_v14_int16_overflow_fallback_and_serialize_byte_identity},
+        {"NNUE v11/v13/v14 concurrent workers bit-identical",
+         test_v11_v13_v14_concurrent_workers_are_bit_identical},
     };
     return koi::test::run_tests(tests, argc, argv);
 }
