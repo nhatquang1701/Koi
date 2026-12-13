@@ -147,36 +147,42 @@ def _resolve_within(base: pathlib.Path, relative: str, parameter_name: str) -> p
     return resolved_target
 
 
-def load_manifest(path: pathlib.Path) -> list[Parameter]:
-    try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        raise TuningError(f"manifest is unreadable: {error}") from error
-    if not isinstance(document, dict):
-        raise TuningError("manifest root must be a JSON object")
-    if document.get("schema") != MANIFEST_SCHEMA:
-        raise TuningError(f"manifest schema must be {MANIFEST_SCHEMA}")
-    raw = document.get("parameters")
+def _require_int_field(entry: dict[str, object], key: str) -> int:
+    raw = entry[key]
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise TypeError(f"field {key} must be an integer")
+    return raw
+
+
+def _parse_parameters(raw: object) -> list[Parameter]:
     if not isinstance(raw, list) or not raw:
         raise TuningError("manifest must contain a non-empty parameters list")
     parameters: list[Parameter] = []
     names: set[str] = set()
     for entry in raw:
+        if not isinstance(entry, dict):
+            raise TuningError("malformed parameter entry: expected an object")
         try:
+            name = str(entry["name"]).strip()
+            path = str(entry["path"])
+            pattern = str(entry["pattern"])
             parameter = Parameter(
-                name=str(entry["name"]),
-                path=str(entry["path"]),
-                pattern=str(entry["pattern"]),
-                value=int(entry["value"]),
-                minimum=int(entry["minimum"]),
-                maximum=int(entry["maximum"]),
-                step=int(entry["step"]),
+                name=name,
+                path=path,
+                pattern=pattern,
+                value=_require_int_field(entry, "value"),
+                minimum=_require_int_field(entry, "minimum"),
+                maximum=_require_int_field(entry, "maximum"),
+                step=_require_int_field(entry, "step"),
             )
         except (TypeError, KeyError, ValueError) as error:
             raise TuningError(f"malformed parameter entry: {error}") from error
+        if not parameter.name:
+            raise TuningError("parameter name must be non-empty")
         if parameter.name in names:
             raise TuningError(f"duplicate parameter name: {parameter.name}")
         _validate_relative_path(parameter.path, parameter.name)
+        _compiled(parameter)
         if parameter.minimum > parameter.maximum:
             raise TuningError(f"parameter {parameter.name} has an empty range")
         if not parameter.minimum <= parameter.value <= parameter.maximum:
@@ -188,8 +194,24 @@ def load_manifest(path: pathlib.Path) -> list[Parameter]:
     return parameters
 
 
+def load_manifest(path: pathlib.Path) -> list[Parameter]:
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise TuningError(f"manifest is unreadable: {error}") from error
+    if not isinstance(document, dict):
+        raise TuningError("manifest root must be a JSON object")
+    if document.get("schema") != MANIFEST_SCHEMA:
+        raise TuningError(f"manifest schema must be {MANIFEST_SCHEMA}")
+    return _parse_parameters(document.get("parameters"))
+
+
 def _compiled(parameter: Parameter) -> re.Pattern[str]:
-    pattern = re.compile(parameter.pattern)
+    try:
+        pattern = re.compile(parameter.pattern)
+    except re.error as error:
+        raise TuningError(
+            f"parameter {parameter.name} has an invalid regex: {error}") from error
     if pattern.groups != 1:
         raise TuningError(
             f"parameter {parameter.name} must carry exactly one capture group")
@@ -223,6 +245,9 @@ def stage_variant(
         if parameter.name not in values:
             raise TuningError(f"missing value for {parameter.name}")
         value = values[parameter.name]
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TuningError(
+                f"value for {parameter.name} must be an integer: {value!r}")
         if not parameter.minimum <= value <= parameter.maximum:
             raise TuningError(
                 f"value {value} for {parameter.name} is outside its range")
@@ -465,10 +490,7 @@ def main(argv: list[str] | None = None) -> int:
             report = json.loads(report_path.read_text(encoding="utf-8"))
             if not isinstance(report, dict):
                 raise TuningError("report root must be a JSON object")
-            raw_parameters = report["parameters"]
-            if not isinstance(raw_parameters, list):
-                raise TuningError("report parameters must be a list")
-            parameters = [Parameter(**item) for item in raw_parameters]
+            parameters = _parse_parameters(report.get("parameters"))
             stage_final(arguments.root, parameters, report, out_dir)
         except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError, TuningError) as error:
             print(f"spsa stage-final failed: {error}", file=sys.stderr)
@@ -477,9 +499,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if arguments.emit_default_manifest:
-        arguments.emit_default_manifest.parent.mkdir(parents=True, exist_ok=True)
-        arguments.emit_default_manifest.write_text(
-            json.dumps(default_manifest(), indent=2), encoding="utf-8")
+        try:
+            arguments.emit_default_manifest.parent.mkdir(parents=True, exist_ok=True)
+            arguments.emit_default_manifest.write_text(
+                json.dumps(default_manifest(), indent=2), encoding="utf-8")
+        except OSError as error:
+            print(f"spsa emit-default-manifest failed: {error}", file=sys.stderr)
+            return 1
         print(f"wrote {arguments.emit_default_manifest}")
         return 0
     if not arguments.manifest:
@@ -503,7 +529,7 @@ def main(argv: list[str] | None = None) -> int:
             report_path=arguments.report,
             dry_run=arguments.dry_run,
         )
-    except TuningError as error:
+    except (OSError, TuningError) as error:
         print(f"spsa search failed: {error}", file=sys.stderr)
         return 1
     print(json.dumps(result.get("final"), indent=2))

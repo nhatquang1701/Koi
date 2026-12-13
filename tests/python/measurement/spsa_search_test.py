@@ -52,6 +52,10 @@ class DefaultManifestTest(unittest.TestCase):
             ("empty_range", {"schema": spsa_search.MANIFEST_SCHEMA, "parameters": [{**base_entry, "minimum": 200, "maximum": 100}]}, "empty range"),
             ("outside_range", {"schema": spsa_search.MANIFEST_SCHEMA, "parameters": [{**base_entry, "value": 999}]}, "outside its range"),
             ("zero_step", {"schema": spsa_search.MANIFEST_SCHEMA, "parameters": [{**base_entry, "step": 0}]}, "positive step"),
+            ("empty_name", {"schema": spsa_search.MANIFEST_SCHEMA, "parameters": [{**base_entry, "name": "   "}]}, "non-empty"),
+            ("bool_value", {"schema": spsa_search.MANIFEST_SCHEMA, "parameters": [{**base_entry, "value": True}]}, "malformed parameter"),
+            ("invalid_regex", {"schema": spsa_search.MANIFEST_SCHEMA, "parameters": [{**base_entry, "pattern": r"[unclosed"}]}, "invalid regex"),
+            ("no_capture_group", {"schema": spsa_search.MANIFEST_SCHEMA, "parameters": [{**base_entry, "pattern": r"no_group"}]}, "exactly one capture group"),
         ]
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
@@ -65,6 +69,8 @@ class DefaultManifestTest(unittest.TestCase):
             param = spsa_search.Parameter("bad", "x.hpp", bad_regex, 5, 0, 10, 1)
             with self.assertRaisesRegex(spsa_search.TuningError, "exactly one capture group"):
                 spsa_search._compiled(param)
+        with self.assertRaisesRegex(spsa_search.TuningError, "invalid regex"):
+            spsa_search._compiled(spsa_search.Parameter("bad", "x.hpp", r"[unclosed", 5, 0, 10, 1))
 
 
 class StagingTest(unittest.TestCase):
@@ -323,6 +329,31 @@ class DryRunTest(unittest.TestCase):
                 ])
             self.assertEqual(rc_bad, 1)
             self.assertIn("spsa stage-final failed", stderr.getvalue())
+
+            # --emit-default-manifest targeting an existing directory fails cleanly with exit 1.
+            emit_err = io.StringIO()
+            with contextlib.redirect_stderr(emit_err):
+                rc_dir = spsa_search.main(["--emit-default-manifest", str(tmp)])
+            self.assertEqual(rc_dir, 1)
+            self.assertIn("spsa emit-default-manifest failed", emit_err.getvalue())
+
+            # --stage-final rejects non-integer final values and malformed report parameters.
+            bad_theta = tmp / "bad_theta.json"
+            bad_theta.write_text(
+                json.dumps({
+                    "parameters": [spsa_search.default_manifest()["parameters"][0]],
+                    "final": {"razor_margin_per_depth_squared": True},
+                }),
+                encoding="utf-8",
+            )
+            theta_err = io.StringIO()
+            with contextlib.redirect_stderr(theta_err):
+                rc_theta = spsa_search.main([
+                    "--root", str(ROOT),
+                    "--stage-final", str(bad_theta), str(tmp / "unused2"),
+                ])
+            self.assertEqual(rc_theta, 1)
+            self.assertIn("must be an integer", theta_err.getvalue())
 
 
 class EtaSupportTest(unittest.TestCase):
