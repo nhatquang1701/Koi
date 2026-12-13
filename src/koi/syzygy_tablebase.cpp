@@ -343,6 +343,84 @@ constexpr bool valid_snapshot(const TablebaseSnapshot& snapshot) noexcept {
         (occupied & origin_bit) == 0;
 }
 
+static_assert([]() constexpr {
+    // Path-list separator detection.
+    const NativeChar sep_only[2] = {kNativeSyzygySeparator, NativeChar{0}};
+    const NativeChar plain_dir[3] = {NativeChar{'t'}, NativeChar{'b'}, NativeChar{0}};
+    if (!is_native_path_list(NativeStringView(sep_only, 1)) ||
+        is_native_path_list(NativeStringView(plain_dir, 2))) {
+        return false;
+    }
+
+    // Minimal valid K vs K snapshot: white Ke1 (4), black Ke8 (60).
+    TablebaseSnapshot base{};
+    base.piece_bitboards[0][5] = std::uint64_t{1} << 4;
+    base.piece_bitboards[1][5] = std::uint64_t{1} << 60;
+    base.side_to_move = Color::white;
+    if (!valid_snapshot(base) || native_ep(base) != 0U) {
+        return false;
+    }
+
+    // native_bitboards must aggregate color and piece planes without loss.
+    std::uint64_t white = 0, black = 0, kings = 0, queens = 0, rooks = 0,
+                  bishops = 0, knights = 0, pawns = 0;
+    native_bitboards(base, white, black, kings, queens, rooks, bishops, knights, pawns);
+    if (white != (std::uint64_t{1} << 4) || black != (std::uint64_t{1} << 60) ||
+        kings != ((std::uint64_t{1} << 4) | (std::uint64_t{1} << 60)) ||
+        (queens | rooks | bishops | knights | pawns) != 0ULL) {
+        return false;
+    }
+
+    // Adjacent kings must be rejected.
+    TablebaseSnapshot adjacent = base;
+    adjacent.piece_bitboards[1][5] = std::uint64_t{1} << 12; // e2 adjacent to e1
+    if (valid_snapshot(adjacent)) {
+        return false;
+    }
+
+    // Missing king must be rejected.
+    TablebaseSnapshot no_black_king = base;
+    no_black_king.piece_bitboards[1][5] = 0ULL;
+    if (valid_snapshot(no_black_king)) {
+        return false;
+    }
+
+    // Overlapping piece planes must be rejected.
+    TablebaseSnapshot overlap = base;
+    overlap.piece_bitboards[0][3] = std::uint64_t{1} << 4; // rook on Ke1
+    if (valid_snapshot(overlap)) {
+        return false;
+    }
+
+    // Back-rank pawn must be rejected.
+    TablebaseSnapshot rank1_pawn = base;
+    rank1_pawn.piece_bitboards[0][0] = std::uint64_t{1} << 0; // a1
+    if (valid_snapshot(rank1_pawn)) {
+        return false;
+    }
+
+    // Valid en-passant snapshot: white to move, EP target e6 (44), black pawn on e5 (36),
+    // empty e7 (52), halfmove_clock == 0.
+    TablebaseSnapshot valid_ep = base;
+    valid_ep.piece_bitboards[1][0] = std::uint64_t{1} << 36;
+    valid_ep.en_passant_square = Square::from_index(44);
+    if (!valid_snapshot(valid_ep) || native_ep(valid_ep) != 44U) {
+        return false;
+    }
+
+    // En-passant with non-zero halfmove clock, wrong rank, blocked origin, or missing pawn fails.
+    TablebaseSnapshot bad_ep_clock = valid_ep;
+    bad_ep_clock.halfmove_clock = 1;
+    TablebaseSnapshot bad_ep_rank = valid_ep;
+    bad_ep_rank.en_passant_square = Square::from_index(20); // rank 3 for White to move
+    TablebaseSnapshot bad_ep_origin = valid_ep;
+    bad_ep_origin.piece_bitboards[0][1] = std::uint64_t{1} << 52; // knight on e7 origin
+    TablebaseSnapshot bad_ep_missing = valid_ep;
+    bad_ep_missing.piece_bitboards[1][0] = 0ULL;
+    return !valid_snapshot(bad_ep_clock) && !valid_snapshot(bad_ep_rank) &&
+           !valid_snapshot(bad_ep_origin) && !valid_snapshot(bad_ep_missing);
+}(), "Syzygy TablebaseSnapshot validation and bitboard projection invariants must hold");
+
 } // namespace
 
 class SyzygyTablebase::Impl {

@@ -35,6 +35,16 @@ constexpr std::uint32_t normalized_slow_mover(std::uint32_t slow_mover_percent) 
     return std::clamp(slow_mover_percent, kMinimumSlowMoverPercent, kMaximumSlowMoverPercent);
 }
 
+static_assert(normalized_multi_pv(0) == kMinimumMultiPv &&
+                  normalized_multi_pv(kMaximumMultiPv + 10) == kMaximumMultiPv &&
+                  normalized_move_overhead(0) == 0 &&
+                  normalized_move_overhead(kMaximumMoveOverheadMs + 100) ==
+                      kMaximumMoveOverheadMs &&
+                  normalized_slow_mover(0) == kMinimumSlowMoverPercent &&
+                  normalized_slow_mover(kMaximumSlowMoverPercent + 100) ==
+                      kMaximumSlowMoverPercent,
+              "SearchService option normalizers must clamp to shared search_constants bounds");
+
 } // namespace detail
 
 struct SearchService::Impl {
