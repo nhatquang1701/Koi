@@ -10,6 +10,8 @@ tests pin the conversion contract used by
 
 from __future__ import annotations
 
+import contextlib
+import io
 import pathlib
 import subprocess
 import sys
@@ -100,10 +102,28 @@ class BulletConversionTests(unittest.TestCase):
                 [f"{STARTPOS} w KQkq - 0 1;10", f"{STARTPOS} b KQkq - 0 1;-10"],
             )
 
-    def test_perspective_validator_rejects_non_finite_threshold_and_checks_reservoir(self) -> None:
+    def test_material_stm_and_pearson_edge_cases(self) -> None:
+        # White up a queen (+900 for White, -900 when Black to move).
+        white_up_q_w = chess.Board("rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+        white_up_q_b = chess.Board("rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1")
+        self.assertEqual(validate_corpus_perspective.material_stm(white_up_q_w), 900)
+        self.assertEqual(validate_corpus_perspective.material_stm(white_up_q_b), -900)
+
+        self.assertAlmostEqual(validate_corpus_perspective.pearson([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]), 1.0)
+        self.assertAlmostEqual(validate_corpus_perspective.pearson([1.0, 2.0, 3.0], [-2.0, -4.0, -6.0]), -1.0)
+        # Zero variance on either axis returns 0.0 without ZeroDivisionError.
+        self.assertEqual(validate_corpus_perspective.pearson([5.0, 5.0], [1.0, 2.0]), 0.0)
+        self.assertEqual(validate_corpus_perspective.pearson([1.0, 2.0], [3.0, 3.0]), 0.0)
+
+    def test_perspective_validator_handles_valid_inverted_empty_and_cli_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            corpus = pathlib.Path(tmp) / "corpus.txt"
-            rows = [
+            root = pathlib.Path(tmp)
+            valid_corpus = root / "valid.txt"
+            valid_rows = [
+                "# header comment",
+                "malformed-no-semicolon",
+                "bad fen;100",
+                f"{STARTPOS} w KQkq - 0 1;not-an-int",
                 # White up a queen (+900 stm material) -> positive cp
                 "rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1;900",
                 # Black to move and down a queen (-900 stm material) -> negative cp
@@ -113,15 +133,84 @@ class BulletConversionTests(unittest.TestCase):
                 # White down a rook (-500 stm material) -> negative cp
                 "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/1NBQKBNR w KQkq - 0 1;-500",
             ]
-            corpus.write_text("\n".join(rows) + "\n", encoding="utf-8")
-            self.assertEqual(
-                validate_corpus_perspective.main([str(corpus), "--threshold", "nan"]),
-                2,
+            valid_corpus.write_text("\n".join(valid_rows) + "\n", encoding="utf-8")
+
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                # Invalid CLI arguments -> exit 2.
+                self.assertEqual(
+                    validate_corpus_perspective.main([str(valid_corpus), "--threshold", "nan"]),
+                    2,
+                )
+                self.assertEqual(
+                    validate_corpus_perspective.main([str(valid_corpus), "--threshold", "1.5"]),
+                    2,
+                )
+                self.assertEqual(
+                    validate_corpus_perspective.main([str(valid_corpus), "--threshold", "-1.5"]),
+                    2,
+                )
+                self.assertEqual(
+                    validate_corpus_perspective.main([str(valid_corpus), "--sample", "0"]),
+                    2,
+                )
+                self.assertEqual(
+                    validate_corpus_perspective.main([str(root / "missing.txt")]),
+                    2,
+                )
+                # Valid STM corpus passes even with reservoir subsampling.
+                self.assertEqual(
+                    validate_corpus_perspective.main([str(valid_corpus), "--sample", "3", "--threshold", "0.8"]),
+                    0,
+                )
+
+            # Empty / comment-only corpus -> exit 3 ("no usable rows").
+            empty_corpus = root / "empty.txt"
+            empty_corpus.write_text("# only comments\nmalformed\n", encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(validate_corpus_perspective.main([str(empty_corpus)]), 3)
+            self.assertIn("no usable rows", err.getvalue())
+
+            # Sign-inverted (White-relative) corpus fails with exit 1.
+            inverted_corpus = root / "inverted.txt"
+            inverted_corpus.write_text(
+                "\n".join(
+                    [
+                        # Black to move down a queen, but white-relative +900 instead of -900!
+                        "rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1;900",
+                        # Black to move up a rook, but white-relative -500 instead of +500!
+                        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/1NBQKBNR b KQkq - 0 1;-500",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
             )
-            self.assertEqual(
-                validate_corpus_perspective.main([str(corpus), "--sample", "3", "--threshold", "0.8"]),
-                0,
-            )
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(
+                    validate_corpus_perspective.main([str(inverted_corpus), "--threshold", "0.8"]),
+                    1,
+                )
+            self.assertIn("FAIL:", err.getvalue())
+
+    def test_end_to_end_bullet_conversion_passes_perspective_validation(self) -> None:
+        # Bullet rows store White-relative scores; convert_file must flip Black-to-move rows
+        # so the resulting corpus passes validate_corpus_perspective.
+        bullet_rows = [
+            "rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 900 | 1.0",
+            "rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1 | 900 | 1.0",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/1NBQKBNR b KQkq - 0 1 | -500 | 0.0",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/1NBQKBNR w KQkq - 0 1 | -500 | 0.0",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "bullet.txt"
+            dst = root / "koi.txt"
+            src.write_text("\n".join(bullet_rows) + "\n", encoding="utf-8")
+            self.assertEqual(convert_file(src, dst, progress_every=0), 4)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(
+                    validate_corpus_perspective.main([str(dst), "--threshold", "0.95"]),
+                    0,
+                )
 
 
 if __name__ == "__main__":
