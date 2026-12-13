@@ -1,9 +1,11 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -119,6 +121,25 @@ inline void append_optional(std::string& out, const std::optional<T>& value) {
         hex.push_back(kHexDigits[byte & 0x0fU]);
     }
     return hex;
+}
+
+[[nodiscard]] inline std::uint64_t compute_nps(const std::uint64_t total_nodes,
+                                               const std::int64_t elapsed_ms) noexcept {
+    const auto denom = static_cast<std::uint64_t>(std::max<std::int64_t>(1, elapsed_ms));
+    const std::uint64_t q = total_nodes / denom;
+    const std::uint64_t r = total_nodes % denom;
+    if (q > std::numeric_limits<std::uint64_t>::max() / 1000ULL) {
+        return std::numeric_limits<std::uint64_t>::max();
+    }
+    const std::uint64_t hi = q * 1000ULL;
+    const std::uint64_t lo =
+        r <= std::numeric_limits<std::uint64_t>::max() / 1000ULL
+            ? (r * 1000ULL) / denom
+            : static_cast<std::uint64_t>((static_cast<double>(r) * 1000.0) /
+                                         static_cast<double>(denom));
+    return hi > std::numeric_limits<std::uint64_t>::max() - lo
+        ? std::numeric_limits<std::uint64_t>::max()
+        : hi + lo;
 }
 
 } // namespace koi::detail

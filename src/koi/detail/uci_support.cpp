@@ -24,7 +24,8 @@ bool parse_int64_token(const std::string_view value, std::int64_t& parsed) noexc
     return error == std::errc{} && end == value.data() + value.size();
 }
 
-bool parse_milliseconds(const std::string_view value, std::chrono::milliseconds& duration) {
+bool parse_milliseconds(const std::string_view value,
+                        std::chrono::milliseconds& duration) noexcept {
     std::uint64_t parsed = 0;
     using Rep = std::chrono::milliseconds::rep;
     if (!parse_uint64(value, parsed) ||
@@ -286,7 +287,7 @@ bool parse_uint64(const std::string_view value, std::uint64_t& parsed) noexcept 
     return error == std::errc{} && end == value.data() + value.size();
 }
 
-bool parse_boolean(const std::string_view value, bool& parsed) {
+bool parse_boolean(const std::string_view value, bool& parsed) noexcept {
     if (equals_ignore_case(value, "true")) {
         parsed = true;
         return true;
@@ -298,7 +299,7 @@ bool parse_boolean(const std::string_view value, bool& parsed) {
     return false;
 }
 
-bool parse_random_seed(const std::string_view value, std::uint32_t& seed) {
+bool parse_random_seed(const std::string_view value, std::uint32_t& seed) noexcept {
     std::uint64_t parsed = 0;
     if (!parse_uint64(value, parsed) || parsed > kMaximumRandomSeed) {
         return false;
@@ -307,7 +308,8 @@ bool parse_random_seed(const std::string_view value, std::uint32_t& seed) {
     return true;
 }
 
-bool parse_xboard_seconds(const std::string_view value, std::chrono::milliseconds& duration) {
+bool parse_xboard_seconds(const std::string_view value,
+                          std::chrono::milliseconds& duration) noexcept {
     if (value.empty()) {
         return false;
     }
@@ -362,7 +364,8 @@ bool parse_xboard_seconds(const std::string_view value, std::chrono::millisecond
     return true;
 }
 
-bool parse_xboard_level_time(const std::string_view value, std::chrono::milliseconds& duration) {
+bool parse_xboard_level_time(const std::string_view value,
+                             std::chrono::milliseconds& duration) noexcept {
     const std::size_t colon = value.find(':');
     if (colon == std::string_view::npos) {
         std::uint64_t minutes = 0;
@@ -414,7 +417,7 @@ std::string xboard_terminal_result_line(const GameState& state) {
     return "1/2-1/2 {Draw}";
 }
 
-std::uint32_t root_ply(const GameState& state) {
+std::uint32_t root_ply(const GameState& state) noexcept {
     const std::uint32_t completed_fullmoves =
         state.fullmove_number() > 0 ? static_cast<std::uint32_t>(state.fullmove_number() - 1) : 0U;
     return completed_fullmoves * 2 + (state.side_to_move() == Color::black ? 1U : 0U);
@@ -466,7 +469,7 @@ std::uint64_t legal_move_digest(const std::span<const Move> legal_moves) {
     return sort_and_hash(heap_moves);
 }
 
-std::vector<Move> legal_pv_prefix(const GameState& root, const std::vector<Move>& pv) {
+std::vector<Move> legal_pv_prefix(const GameState& root, const std::span<const Move> pv) {
     GameState position = root;
     position.detach_mirror();
     std::vector<Move> prefix;
@@ -777,8 +780,7 @@ PerftSuiteReport run_perft_suite() {
         1, std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now() - started)
                .count());
-    const std::uint64_t nps =
-        (report.total_nodes * 1000ULL) / static_cast<std::uint64_t>(report.elapsed_ms);
+    const std::uint64_t nps = compute_nps(report.total_nodes, report.elapsed_ms);
     report.lines.push_back(
         "suite " + std::to_string(report.passed) + '/' + std::to_string(report.total) +
         " passed | nodes " + std::to_string(report.total_nodes) +

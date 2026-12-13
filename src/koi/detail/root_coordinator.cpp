@@ -4,7 +4,7 @@
 
 namespace koi::detail {
 
-std::vector<std::size_t> RootCoordinator::rank(const std::vector<RootLine>& lines) {
+std::vector<std::size_t> RootCoordinator::rank(const std::span<const RootLine> lines) {
     std::vector<std::size_t> ranked;
     ranked.reserve(lines.size());
     for (std::size_t index = 0; index < lines.size(); ++index) {

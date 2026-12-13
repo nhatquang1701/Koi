@@ -144,22 +144,23 @@ struct PerftSuiteReport {
     std::span<const std::string_view> tokens);
 
 [[nodiscard]] bool parse_uint64(std::string_view value, std::uint64_t& parsed) noexcept;
-[[nodiscard]] bool parse_boolean(std::string_view value, bool& parsed);
-[[nodiscard]] bool parse_random_seed(std::string_view value, std::uint32_t& seed);
-[[nodiscard]] bool parse_xboard_seconds(std::string_view value, std::chrono::milliseconds& duration);
+[[nodiscard]] bool parse_boolean(std::string_view value, bool& parsed) noexcept;
+[[nodiscard]] bool parse_random_seed(std::string_view value, std::uint32_t& seed) noexcept;
+[[nodiscard]] bool parse_xboard_seconds(
+    std::string_view value, std::chrono::milliseconds& duration) noexcept;
 [[nodiscard]] bool parse_xboard_level_time(
-    std::string_view value, std::chrono::milliseconds& duration);
+    std::string_view value, std::chrono::milliseconds& duration) noexcept;
 
 [[nodiscard]] int cecp_mate_score(int mate_in_moves) noexcept;
 [[nodiscard]] std::string xboard_terminal_result_line(const GameState& state);
-[[nodiscard]] std::uint32_t root_ply(const GameState& state);
+[[nodiscard]] std::uint32_t root_ply(const GameState& state) noexcept;
 [[nodiscard]] Wdl score_to_wdl(const SearchInfo& info) noexcept;
 
 [[nodiscard]] std::string debug_quoted(std::string_view value);
 [[nodiscard]] std::uint64_t legal_move_digest(std::span<const Move> legal_moves);
 
 [[nodiscard]] std::vector<Move> legal_pv_prefix(
-    const GameState& root, const std::vector<Move>& pv);
+    const GameState& root, std::span<const Move> pv);
 
 [[nodiscard]] SearchLimits parse_go_limits(
     std::string_view arguments,
@@ -174,7 +175,7 @@ struct PerftSuiteReport {
 [[nodiscard]] std::string format_legal_moves(const GameState& position);
 [[nodiscard]] std::string format_legal_moves_san(const GameState& position);
 [[nodiscard]] std::string format_book_entries(
-    std::string_view book_name, const std::vector<BookChoice>& entries);
+    std::string_view book_name, std::span<const BookChoice> entries);
 [[nodiscard]] std::string format_syzygy_probe(
     const SyzygyTablebase* syzygy, const GameState& position);
 [[nodiscard]] std::string format_eval_summary(
@@ -200,7 +201,7 @@ struct ParsedEpdPrefix {
     std::string_view display_path, const NnueNetwork& network);
 [[nodiscard]] std::string format_options_summary(const LiveOptionsSnapshot& snapshot);
 [[nodiscard]] std::vector<std::string> format_perft_divide_lines(
-    const std::vector<std::pair<Move, std::uint64_t>>& counts,
+    std::span<const std::pair<Move, std::uint64_t>> counts,
     std::uint64_t total_nodes, std::int64_t elapsed_ms);
 [[nodiscard]] std::string format_bench_summary(
     std::uint64_t total_nodes, std::int64_t elapsed_ms);
@@ -213,8 +214,8 @@ struct ParsedEpdPrefix {
 [[nodiscard]] std::optional<Move> parse_move_uci_or_san(const GameState& state,
                                                         std::string_view token);
 [[nodiscard]] std::string format_move_history(
-    const GameState& origin, const std::vector<Move>& moves);
-[[nodiscard]] std::string format_pgn(const GameState& origin, const std::vector<Move>& moves);
+    const GameState& origin, std::span<const Move> moves);
+[[nodiscard]] std::string format_pgn(const GameState& origin, std::span<const Move> moves);
 [[nodiscard]] std::string format_epd(const GameState& position);
 [[nodiscard]] std::string format_interactive_help();
 [[nodiscard]] std::string format_position_debug_json(

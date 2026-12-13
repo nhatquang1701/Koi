@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <span>
 #include <vector>
 
 #include "koi/detail/search_stack.hpp"
@@ -39,7 +40,7 @@ struct RootLine {
 class RootCoordinator {
 public:
     [[nodiscard]] static std::vector<std::size_t>
-    rank(const std::vector<RootLine>& lines);
+    rank(std::span<const RootLine> lines);
 };
 
 } // namespace koi::detail

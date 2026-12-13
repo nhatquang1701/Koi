@@ -13,7 +13,6 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -201,25 +200,6 @@ void append_classical_eval_trace(std::string& buffer,
     }
 }
 
-[[nodiscard]] std::uint64_t compute_nps(const std::uint64_t total_nodes,
-                                        const std::int64_t safe_elapsed_ms) noexcept {
-    const auto denom = static_cast<std::uint64_t>(safe_elapsed_ms);
-    const std::uint64_t q = total_nodes / denom;
-    const std::uint64_t r = total_nodes % denom;
-    if (q > std::numeric_limits<std::uint64_t>::max() / 1000ULL) {
-        return std::numeric_limits<std::uint64_t>::max();
-    }
-    const std::uint64_t hi = q * 1000ULL;
-    const std::uint64_t lo =
-        r <= std::numeric_limits<std::uint64_t>::max() / 1000ULL
-            ? (r * 1000ULL) / denom
-            : static_cast<std::uint64_t>((static_cast<double>(r) * 1000.0) /
-                                         static_cast<double>(denom));
-    return hi > std::numeric_limits<std::uint64_t>::max() - lo
-        ? std::numeric_limits<std::uint64_t>::max()
-        : hi + lo;
-}
-
 } // namespace
 
 std::string format_ascii_board(const GameState& position) {
@@ -341,7 +321,7 @@ std::string format_legal_moves_san(const GameState& position) {
 }
 
 std::string format_book_entries(const std::string_view book_name,
-                                const std::vector<BookChoice>& entries) {
+                                const std::span<const BookChoice> entries) {
     std::string buffer;
     buffer.reserve(64U + entries.size() * 40U);
     if (entries.empty()) {
@@ -695,7 +675,7 @@ std::string format_compiler_info(const std::string_view version, const std::stri
 }
 
 std::vector<std::string> format_perft_divide_lines(
-    const std::vector<std::pair<Move, std::uint64_t>>& counts,
+    const std::span<const std::pair<Move, std::uint64_t>> counts,
     const std::uint64_t total_nodes, const std::int64_t elapsed_ms) {
     const auto safe_elapsed_ms = std::max<std::int64_t>(1, elapsed_ms);
     const std::uint64_t nps = compute_nps(total_nodes, safe_elapsed_ms);
@@ -770,25 +750,6 @@ std::string format_epd(const GameState& position) {
     epd.append(fields[5]);
     epd += ";\n";
     return epd;
-}
-
-[[nodiscard]] std::uint64_t compute_nps(const std::uint64_t total_nodes,
-                                        const std::int64_t safe_elapsed_ms) noexcept {
-    const auto denom = static_cast<std::uint64_t>(safe_elapsed_ms);
-    const std::uint64_t q = total_nodes / denom;
-    const std::uint64_t r = total_nodes % denom;
-    if (q > std::numeric_limits<std::uint64_t>::max() / 1000ULL) {
-        return std::numeric_limits<std::uint64_t>::max();
-    }
-    const std::uint64_t hi = q * 1000ULL;
-    const std::uint64_t lo =
-        r <= std::numeric_limits<std::uint64_t>::max() / 1000ULL
-            ? (r * 1000ULL) / denom
-            : static_cast<std::uint64_t>((static_cast<double>(r) * 1000.0) /
-                                         static_cast<double>(denom));
-    return hi > std::numeric_limits<std::uint64_t>::max() - lo
-        ? std::numeric_limits<std::uint64_t>::max()
-        : hi + lo;
 }
 
 } // namespace koi::detail

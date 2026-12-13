@@ -215,7 +215,7 @@ struct ParsedSanMove {
     return parsed;
 }
 
-std::string format_san_movetext(GameState& state, const std::vector<Move>& moves) {
+std::string format_san_movetext(GameState& state, const std::span<const Move> moves) {
     state.detach_mirror();
     std::string out;
     out.reserve(moves.size() * 8U);
@@ -620,7 +620,7 @@ std::optional<Move> parse_move_uci_or_san(const GameState& state,
     return parse_san_move(state, token);
 }
 
-std::string format_move_history(const GameState& origin, const std::vector<Move>& moves) {
+std::string format_move_history(const GameState& origin, const std::span<const Move> moves) {
     const std::string origin_fen = origin.fen();
     const bool is_startpos = (origin_fen == kStartposFen);
     std::string out;
@@ -661,7 +661,7 @@ std::string format_move_history(const GameState& origin, const std::vector<Move>
     return out;
 }
 
-std::string format_pgn(const GameState& origin, const std::vector<Move>& moves) {
+std::string format_pgn(const GameState& origin, const std::span<const Move> moves) {
     GameState final_state = origin;
     const std::string movetext = format_san_movetext(final_state, moves);
     const std::string_view result = [&]() noexcept -> std::string_view {

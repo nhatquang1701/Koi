@@ -3574,8 +3574,8 @@ void test_uci_support_helpers_direct() {
     require(e2e4.has_value() && d2d4.has_value(), "expected valid UCI moves");
 
     const std::string empty_book = format_book_entries("book.bin", {});
-    const std::string filled_book = format_book_entries(
-        "book.bin", {{*e2e4, 75, 0}, {*d2d4, 25, 0}});
+    const std::array<koi::BookChoice, 2> sample_book{{{*e2e4, 75, 0}, {*d2d4, 25, 0}}};
+    const std::string filled_book = format_book_entries("book.bin", sample_book);
     require(empty_book.find("no moves for position") != std::string::npos &&
                 filled_book.find("book.bin (2 moves, total weight 100)") != std::string::npos &&
                 filled_book.find("e2e4  weight=75 (75.0%)") != std::string::npos,
@@ -3986,7 +3986,8 @@ void test_uci_support_helpers_direct() {
 
     const std::optional<koi::Move> e7e5 = koi::Move::parse_uci("e7e5");
     require(e7e5.has_value(), "expected valid e7e5 UCI move");
-    const std::string history_moves = format_move_history(startpos, {*e2e4, *e7e5});
+    const std::array<koi::Move, 2> opening_pair{*e2e4, *e7e5};
+    const std::string history_moves = format_move_history(startpos, opening_pair);
     require(history_moves.find("Origin  : startpos\n") != std::string::npos &&
                 history_moves.find("Plies   : 2\n") != std::string::npos &&
                 history_moves.find("Moves   : e2e4 e7e5\n") != std::string::npos &&
@@ -3998,7 +3999,8 @@ void test_uci_support_helpers_direct() {
     const std::string custom_fen = "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1";
     const auto custom_pos = koi::GameState::from_fen(custom_fen);
     require(custom_pos.has_value(), "custom history FEN must parse");
-    const std::string history_fen = format_move_history(*custom_pos, {*e2e4});
+    const std::array<koi::Move, 1> single_e4{*e2e4};
+    const std::string history_fen = format_move_history(*custom_pos, single_e4);
     require(history_fen.find("Origin  : " + custom_fen + "\n") != std::string::npos &&
                 history_fen.find("Plies   : 1\n") != std::string::npos &&
                 history_fen.find("SAN     : 1. e4\n") != std::string::npos &&
@@ -4009,7 +4011,8 @@ void test_uci_support_helpers_direct() {
     const std::string black_fen = "4k3/4p3/8/8/8/8/4P3/4K3 b - - 0 5";
     const auto black_pos = koi::GameState::from_fen(black_fen);
     require(black_pos.has_value(), "black-to-move history FEN must parse");
-    const std::string history_black = format_move_history(*black_pos, {*e7e5, *e2e4});
+    const std::array<koi::Move, 2> black_pair{*e7e5, *e2e4};
+    const std::string history_black = format_move_history(*black_pos, black_pair);
     require(history_black.find("SAN     : 5... e5 6. e4\n") != std::string::npos,
             "format_move_history black-to-move SAN mismatch; got:\n" + history_black);
 
@@ -4026,12 +4029,13 @@ void test_uci_support_helpers_direct() {
     const auto d8h4 = koi::Move::parse_uci("d8h4");
     require(f2f3.has_value() && g2g4.has_value() && d8h4.has_value(),
             "expected valid Fool's Mate UCI fixtures");
-    const std::string pgn_fools = format_pgn(startpos, {*f2f3, *e7e5, *g2g4, *d8h4});
+    const std::array<koi::Move, 4> fools_moves{*f2f3, *e7e5, *g2g4, *d8h4};
+    const std::string pgn_fools = format_pgn(startpos, fools_moves);
     require(pgn_fools.find("[Result \"0-1\"]\n") != std::string::npos &&
                 pgn_fools.find("\n\n1. f3 e5 2. g4 Qh4# 0-1\n") != std::string::npos,
             "format_pgn Fool's Mate mismatch; got:\n" + pgn_fools);
 
-    const std::string pgn_black = format_pgn(*black_pos, {*e7e5, *e2e4});
+    const std::string pgn_black = format_pgn(*black_pos, black_pair);
     require(pgn_black.find("[SetUp \"1\"]\n") != std::string::npos &&
                 pgn_black.find("[FEN \"" + black_fen + "\"]\n") != std::string::npos &&
                 pgn_black.find("\n\n5... e5 6. e4 *\n") != std::string::npos,
