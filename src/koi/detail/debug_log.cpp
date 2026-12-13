@@ -153,9 +153,13 @@ void DebugLog::write_event(std::string_view event, std::string_view fields) noex
         if (!ensure_open_locked(target)) {
             return;
         }
-        std::string message = "{\"event\":" + debug_quoted(event);
+        const std::string quoted_event = debug_quoted(event);
+        std::string message;
+        message.reserve(13U + quoted_event.size() + (fields.empty() ? 0U : 1U + fields.size()));
+        message += "{\"event\":";
+        message += quoted_event;
         if (!fields.empty()) {
-            message += ',';
+            message.push_back(',');
             message += fields;
         }
         message += "}\n";

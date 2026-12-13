@@ -17,13 +17,8 @@ FeatureState::FeatureState(const FeatureState& other)
     : FeatureState(other, kMaximumGameStateHistory - 1) {}
 
 FeatureState::FeatureState(const FeatureState& other,
-                           const std::size_t source_history_size) {
-    for (std::size_t index = 0; index < kMaximumGameStateHistory; ++index) {
-        published_[index].store(nullptr, std::memory_order_relaxed);
-        published_valid_[index].store(false, std::memory_order_relaxed);
-        keys_[index].store(0, std::memory_order_relaxed);
-    }
-
+                           const std::size_t source_history_size)
+    : FeatureState() {
     std::shared_lock lock(other.mutex_);
     const std::size_t copy_count = std::min(
         source_history_size + 1, kMaximumGameStateHistory);
@@ -119,10 +114,10 @@ bool FeatureState::get_or_compute_into(const std::size_t cache_index,
 }
 
 void FeatureState::invalidate(const std::size_t cache_index) noexcept {
-    std::unique_lock lock(mutex_);
     if (cache_index >= kMaximumGameStateHistory) {
         return;
     }
+    std::unique_lock lock(mutex_);
     valid_[cache_index] = false;
     published_valid_[cache_index].store(false, std::memory_order_release);
     keys_[cache_index].store(0, std::memory_order_release);
