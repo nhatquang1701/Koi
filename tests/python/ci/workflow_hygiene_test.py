@@ -196,6 +196,24 @@ class WorkflowAndDocsHygieneTests(unittest.TestCase):
                         self.assertIsNotNone(
                             node.type, f"{rel}:{node.lineno}: bare except: is forbidden"
                         )
+                    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        defaults = [
+                            *node.args.defaults,
+                            *(d for d in node.args.kw_defaults if d is not None),
+                        ]
+                        for default in defaults:
+                            self.assertNotIsInstance(
+                                default,
+                                (ast.List, ast.Dict, ast.Set),
+                                f"{rel}:{node.lineno}: mutable default argument in {node.name}()",
+                            )
+                    elif isinstance(node, ast.Attribute) and node.attr in (
+                        "utcnow",
+                        "utcfromtimestamp",
+                    ):
+                        self.fail(
+                            f"{rel}:{node.lineno}: deprecated datetime.{node.attr}(); use timezone.utc"
+                        )
                     elif isinstance(node, ast.ImportFrom) and node.module == "typing":
                         bad = [a.name for a in node.names if a.name in legacy_typing]
                         self.assertEqual(
@@ -203,10 +221,11 @@ class WorkflowAndDocsHygieneTests(unittest.TestCase):
                             [],
                             f"{rel}:{node.lineno}: use PEP 585/604 built-in types instead of typing.{bad}",
                         )
-                    elif is_tool and isinstance(node, ast.Call):
+                    elif isinstance(node, ast.Call):
                         kw = {k.arg: k.value for k in node.keywords if k.arg}
                         if (
-                            isinstance(node.func, ast.Attribute)
+                            is_tool
+                            and isinstance(node.func, ast.Attribute)
                             and node.func.attr in ("run", "check_output", "check_call", "Popen")
                             and ("text" in kw or "universal_newlines" in kw)
                         ):
