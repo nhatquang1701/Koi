@@ -74,7 +74,7 @@ ctest --test-dir build\release -C Release -R koi_strength_tests --output-on-fail
 ```
 
 The current Windows Release configuration with Python 3 and Cute Chess registers
-**88 tests** (`87` without `cutechess_stability_smoke`; `KOI_BUILD_SHADOW_DIFF=OFF`);
+**96 tests** (`95` without `cutechess_stability_smoke`; `KOI_BUILD_SHADOW_DIFF=OFF`);
 `ctest -N` is authoritative for a given build. The count varies with optional
 dependencies:
 `koi_shadow_diff_tests` requires `-DKOI_BUILD_SHADOW_DIFF=ON`, and
@@ -213,11 +213,13 @@ with `PYTHONPATH=.` on Python 3.10) from the repository root:
 - Measurement: `elo_oracle_python`, `elo_estimate_python`, `stockfish_match_python`,
   `elo_openings_python`, `spsa_search_python`, `uci_benchmark_python`,
   `measurement_phase_python`, `measurement_forensics_python`,
+  `validate_corpus_perspective_python`, `book_audit_python`, `tune_eval_python`,
   `koi_chess_python`, `koi_chess_pgn_python`, `koi_chess_engine_python`.
 - Release evidence & books: `release_candidate_games_python` validates recorded game
   artifacts, `release_strength_openings_python` checks the fixed opening sample,
-  `strength_bound_python` checks the paired strength decision and provenance, and
-  `build_verified_book_python` verifies the deterministic CC0 Polyglot book builder.
+  `strength_bound_python` checks the paired strength decision and provenance,
+  `polyglot_python` validates Polyglot key/move encoding and the bundled CC0 book,
+  and `build_verified_book_python` verifies the deterministic CC0 Polyglot book builder.
 - Evaluation/NNUE: `nnue_training_python` (NNUE export/training round trips),
   `nnue_wrapper_python`, `nnue_info_python`,
   `strength_report_python`, `koi_dataset_python` (koi-dataset-v1 and v2 encoders
@@ -225,14 +227,19 @@ with `PYTHONPATH=.` on Python 3.10) from the repository root:
   `koi_trainer_python` (cross-language v4 and v5 parity against the boundary
   executable), and `bullet_data_python` / `bullet_conversion_python`
   (bulletformat conversion, exporter weight layouts for v4/v5, and wrapper line parsing).
-- Runtime / CLI: `cli_subcommands_python` (`tests/python/runtime/cli_subcommands_test.py`)
+- Runtime, CI, Docs & Reliability Harness: `cli_subcommands_python` (`tests/python/runtime/cli_subcommands_test.py`)
   exercises one-shot CLI flags and subcommands (`version`/`--version`,
   `help`/`--help`, `--engine-json` including `--threads`/`--hash` overrides,
   `--hash`, `--threads`, `compiler`, `nnue`, `options`, `speedtest`, `-c`/`--cmd`,
   `d`/`--display`, `fen`, `epd`, `key`, `moves [--san]`, `history`, `pgn`, `flip`, `book`, `tb`, `see`, `eval`,
   `perft <depth|--suite> [pos]`, `bench`, `--hce`/`--nnue`/`--book`/`--syzygy`/`--protocol`
   both one-shot and in live sessions, and invalid-argument exit codes across
-  `koi` and companion tools).
+  `koi` and companion tools); `koi_bot_script_python` verifies `tools/bot/koi-bot.sh`
+  (including POSIX `bash -n`, `reconfigure`, and `sprt-mode` execution on Linux/macOS);
+  `workflow_hygiene_python` audits GitHub Actions workflow permissions, concurrency,
+  job timeouts, action version pins, and `mkdocs.yml` navigation targets;
+  `prepare_pages_python` verifies the MkDocs staging script; and
+  `fuzz_common_python` unit-tests the shared reliability fuzzer validation harness.
 ## Labels and scheduling
 
 Every test carries CTest labels; combine them with `-L`/`-LE`, for example
@@ -371,20 +378,24 @@ cancellation):
 - `release-full` installs the measurement requirements (`numpy`), builds Release, runs the parallel
   suite (`ctest -C Release -j 4 --output-junit ...`), and uploads the JUnit
   report plus `LastTest.log`.
+- `windows-flake` repeats the timing-sensitive search, soak, concurrency, and
+  process suites three times serially with `KOI_TEST_RETRIES=1` and no
+  `--repeat`.
 - `debug-smoke` builds Debug and runs the fast subset (`-LE heavy`) with the
   3x scaled timeouts.
 - `sanitizer` builds Debug with `-DKOI_SANITIZE=ON` (MSVC
   `/fsanitize=address`, dynamic CRT, no LTO in Windows CI; `KOI_SANITIZE=ON`
   also configures ASan+UBSan on Clang/AppleClang/GCC via `linux-clang-asan`
-  and `macos-arm64-asan` presets) and runs the fast subset, so
-  memory errors and use-after-free regressions fail CI.
+  and `macos-arm64-asan` presets) and runs the fast unit subset, `koi_replay_tests`,
+  and the 9-test reliability sweep so memory errors and use-after-free
+  regressions fail CI.
 - `shadow-diff` builds with `-DKOI_BUILD_SHADOW_DIFF=ON` and runs
   `koi_shadow_diff_tests`.
 - `windows-package` builds Release, packages the `koi-v1.2.0.zip` with
   `tools/build/package_release.ps1`, runs the package manifest and smoke test,
   and uploads the archive with its `.sha256` sidecar.
 
-`.github/workflows/linux.yml` runs the same suite on Linux:
+`.github/workflows/linux.yml` runs the same suite on Linux (seven independent jobs):
 
 - `linux-gcc` and `linux-clang` build Release with GCC 14 and Clang 18 and run
   the full CTest suite.
@@ -399,8 +410,12 @@ cancellation):
   runs bounded UCI smokes with the automatic and `KOI_CPU_VARIANT=generic`
   variants.
 - `linux-tsan` builds with GCC 14 and `-fsanitize=thread`, runs the
-  concurrency suites with `TSAN_OPTIONS="halt_on_error=1 detect_deadlocks=0"`,
-  and raises `vm.mmap_rnd_bits` as Ubuntu 24.04 requires.
+  concurrency suites and remaining non-heavy unit sweep with
+  `TSAN_OPTIONS="halt_on_error=1 detect_deadlocks=0"`, and raises
+  `vm.mmap_rnd_bits` as Ubuntu 24.04 requires.
+- `linux-asan-ubsan` builds Debug (`-O1`) with GCC 14 and `-DKOI_SANITIZE=ON`
+  (AddressSanitizer + UndefinedBehaviorSanitizer), running the non-heavy unit
+  suite, `koi_replay_tests`, and the reliability fuzzer sweep.
 
 `.github/workflows/macos.yml` runs two Apple Silicon legs:
 

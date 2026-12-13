@@ -163,8 +163,21 @@ Require-WorkflowPattern '(?m)^\s*cmake\s+-S\s+\.\s+-B\s+build/ci-asan\s+-G\s+Nin
 Require-WorkflowPattern '(?m)^\s*ctest\s+--test-dir\s+build/ci-asan\s+-C\s+Debug\s+-j\s+2\s+-L\s+unit\s+-LE\s+heavy\s+--output-on-failure\s+--output-junit\s+build/ci-asan/ctest-junit\.xml\s*$' 'the AddressSanitizer CTest command'
 Require-WorkflowPattern '(?i)koi_protocol_mode_fuzz_process' 'multi-protocol ASan reliability coverage'
 Require-WorkflowPattern '(?i)koi_protocol_fuzz_process\|koi_protocol_option_churn_process\|koi_protocol_broken_pipe_process\|koi_fen_fuzz_process\|koi_move_fuzz_process\|koi_option_fuzz_process\|koi_go_fuzz_process\|koi_command_fuzz_process\|koi_protocol_mode_fuzz_process' 'full 9-test ASan reliability sweep'
+Require-WorkflowPattern '(?i)-R "\^koi_replay_tests\$"' 'koi_replay_tests coverage under Windows ASan'
 Require-WorkflowPattern '(?i)--target\s+koi\s+koi_avx2\s+koi_avx512\s+koi_replay\s+koi_test_nnue_fixture' 'koi_replay in Windows packaging build targets'
 Require-CMakePattern '(?s)spsa_search_python.*nnue_info_python.*PROPERTIES LABELS "python"' 'Python label assignment for spsa_search_python and nnue_info_python'
+foreach ($pySuite in @(
+    'validate_corpus_perspective_python',
+    'book_audit_python',
+    'tune_eval_python',
+    'polyglot_python',
+    'koi_bot_script_python',
+    'workflow_hygiene_python',
+    'fuzz_common_python'
+)) {
+    Require-CMakePattern "(?i)koi_add_python_unittest\s*\(\s*$([regex]::Escape($pySuite))\b" "registration of $pySuite"
+    Require-CMakePattern "(?s)$([regex]::Escape($pySuite)).*?PROPERTIES LABELS ""python""" "Python label assignment for $pySuite"
+}
 Require-CMakePattern '(?s)TEST\s+nnue_training_python.*?KOI_NNUE_BOUNDARY_EXE=\$<TARGET_FILE:nnue_boundary_tests>' 'C++ boundary executable wiring for nnue_training_python'
 Require-CMakePattern '(?i)add_custom_target\s*\(\s*koi_unit_tests\b' 'the koi_unit_tests aggregate target'
 Require-CMakePattern '(?i)add_dependencies\s*\(\s*koi_unit_tests\s+koi_test_nnue_fixture\s*\)' 'fixture generation dependency on koi_unit_tests'
@@ -261,7 +274,7 @@ foreach ($linuxJobName in @('linux-gcc', 'linux-clang')) {
     }
 }
 $linuxAsanMatch = [regex]::Match($linuxContent, '(?ms)^  linux-asan-ubsan:\s*.*?(?=^  [a-z0-9_-]+:\s*$|\z)')
-foreach ($requiredAsan in @('-DKOI_SANITIZE=ON', 'ASAN_OPTIONS:', 'UBSAN_OPTIONS:', '-E "\^koi_protocol_memory_limit_process\$"')) {
+foreach ($requiredAsan in @('-DKOI_SANITIZE=ON', 'ASAN_OPTIONS:', 'UBSAN_OPTIONS:', '-R "\^koi_replay_tests\$"', '-E "\^koi_protocol_memory_limit_process\$"')) {
     if ($linuxAsanMatch.Value -notmatch $requiredAsan) {
         throw "Linux CI job 'linux-asan-ubsan' must define '$requiredAsan'."
     }
@@ -427,6 +440,14 @@ if ($koiBotContent -notmatch 'koi\\\.nnue\$' -or $koiBotContent -notmatch 'nnue/
 }
 if ($koiBotContent -notmatch '(?s)cmd_update\(\).*?SPRT_HOLD_FILE.*?bot_is_playing') {
     throw 'tools/bot/koi-bot.sh cmd_update must defer during SPRT mode and active games unless --force is given.'
+}
+foreach ($botToken in @('KOI_BOT_RATING_DIFF', 'KOI_BOT_MATCHMAKING_TIMEOUT', 'max_base: 10800', 'max_increment: 180', 'challenge_filter: "fine"', 'overrides:', 'classical:')) {
+    if (-not $koiBotContent.Contains($botToken)) {
+        throw "tools/bot/koi-bot.sh must preserve matchmaking/time-control setting '$botToken'."
+    }
+}
+if ($koiBotContent.Contains('- correspondence')) {
+    throw 'tools/bot/koi-bot.sh must exclude correspondence games.'
 }
 $makefilePath = Join-Path $repositoryRoot 'Makefile'
 if (-not (Test-Path -LiteralPath $makefilePath -PathType Leaf)) {

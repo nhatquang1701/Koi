@@ -753,8 +753,8 @@ jobs:
             -DCMAKE_CXX_FLAGS="-O1" \
             -DKOI_SANITIZE=ON -DKOI_STATIC_RUNTIME=OFF -DKOI_BUILD_MODULES=OFF \
             -DPython3_EXECUTABLE="$(command -v python)"
-          cmake --build build/ci-asan --config Debug --target koi_unit_tests koi koi_test_nnue_fixture -j 4
-      - name: Run unit tests under ASan + UBSan
+          cmake --build build/ci-asan --config Debug --target koi_unit_tests koi koi_replay koi_replay_tests koi_test_nnue_fixture -j 4
+      - name: Run unit and replay tests under ASan + UBSan
         env:
           KOI_TEST_RETRIES: "2"
           ASAN_OPTIONS: "halt_on_error=1"
@@ -762,6 +762,8 @@ jobs:
         run: |
           ctest --test-dir build/ci-asan -C Debug -j 2 -L unit -LE heavy \
             --output-on-failure --output-junit build/ci-asan/ctest-unit-junit.xml
+          ctest --test-dir build/ci-asan -C Debug -j 1 -R "^koi_replay_tests$" \
+            --output-on-failure --output-junit build/ci-asan/ctest-replay-junit.xml
       - name: Run reliability fuzzers under ASan + UBSan
         env:
           KOI_TEST_RETRIES: "2"
