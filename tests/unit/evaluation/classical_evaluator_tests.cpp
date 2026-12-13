@@ -389,6 +389,55 @@ void test_bishop_pair_pawn_penalties_king_shield_and_perspective_antisymmetry() 
     }
 }
 
+void test_open_files_passer_advancement_and_detached_state_parity() {
+    const ClassicalEvaluator evaluator;
+
+    // 1. Rook on open file beats semi-open file beats closed file (constant pawn counts).
+    {
+        const GameState open_file =
+            state_from_fen("4k3/p7/8/8/8/8/P7/3RK3 w - - 0 1");
+        const GameState semi_open =
+            state_from_fen("4k3/3p4/8/8/8/8/P7/3RK3 w - - 0 1");
+        const GameState closed_file =
+            state_from_fen("4k3/3p4/8/8/8/8/3P4/3RK3 w - - 0 1");
+        const koi::ClassicalEvalTrace tr_open = evaluator.trace(open_file);
+        const koi::ClassicalEvalTrace tr_semi = evaluator.trace(semi_open);
+        const koi::ClassicalEvalTrace tr_closed = evaluator.trace(closed_file);
+        require(tr_open.piece_terms.mg > tr_semi.piece_terms.mg &&
+                    tr_semi.piece_terms.mg > tr_closed.piece_terms.mg,
+                "rook file bonuses must strictly rank open > semi-open > closed");
+    }
+
+    // 2. Passed pawn value increases monotonically as it advances toward promotion.
+    {
+        const GameState rank4 = state_from_fen("7k/8/8/8/3P4/8/8/4K3 w - - 0 1");
+        const GameState rank5 = state_from_fen("7k/8/8/3P4/8/8/8/4K3 w - - 0 1");
+        const GameState rank6 = state_from_fen("7k/8/3P4/8/8/8/8/4K3 w - - 0 1");
+        const int s4 = evaluator.evaluate(rank4, Color::white);
+        const int s5 = evaluator.evaluate(rank5, Color::white);
+        const int s6 = evaluator.evaluate(rank6, Color::white);
+        require(s6 > s5 && s5 > s4,
+                "advancing an unobstructed passed pawn must strictly increase evaluation");
+    }
+
+    // 3. Detached-mirror GameState evaluates identically to attached GameState.
+    for (const char* fen : {
+             "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+             "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+             "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 b - - 0 1",
+         }) {
+        GameState attached = state_from_fen(fen);
+        GameState detached = attached;
+        detached.detach_mirror();
+        require(evaluator.evaluate(attached, Color::white) ==
+                    evaluator.evaluate(detached, Color::white),
+                "detached GameState must produce bit-identical HCE scores");
+        require(evaluator.evaluate(attached, Color::black) ==
+                    evaluator.evaluate(detached, Color::black),
+                "detached GameState must produce bit-identical Black HCE scores");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -408,6 +457,8 @@ int main(int argc, char** argv) {
          test_opposite_bishops_damping_seventh_rank_rook_and_passer_king_proximity},
         {"bishop pair, pawn penalties, king shield, and antisymmetry",
          test_bishop_pair_pawn_penalties_king_shield_and_perspective_antisymmetry},
+        {"open files, passer advancement, and detached parity",
+         test_open_files_passer_advancement_and_detached_state_parity},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

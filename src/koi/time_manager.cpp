@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstdlib>
 #include <limits>
 
@@ -175,6 +176,23 @@ constexpr void scale_permille_by(std::uint64_t& scale_permille,
         std::chrono::milliseconds{750});
     return std::min(remaining, std::max(proportional_reserve, two_overheads));
 }
+
+static_assert([]() constexpr -> bool {
+    using ms = std::chrono::milliseconds;
+    using Rep = ms::rep;
+    constexpr Rep kMaxRep = std::numeric_limits<Rep>::max();
+    return with_safety_margin(ms{0}) == ms{0} &&
+        with_safety_margin(ms{200}) == ms{190} &&
+        with_safety_margin(ms{500}) == ms{475} &&
+        with_safety_margin(ms{1000}) == ms{900} &&
+        saturating_add(ms{kMaxRep}, ms{10}) == ms{kMaxRep} &&
+        scale_duration(ms{kMaxRep}, 200) == ms{kMaxRep} &&
+        compute_effective_overhead(ms{1000}, 30, 0, true) == ms{20} &&
+        compute_effective_overhead(ms{1000}, 30, 75, true) == ms{75} &&
+        compute_effective_overhead(ms{1000}, 120, 0, true) == ms{120} &&
+        compute_clock_reserve(ms{10'000}, ms{500}) == ms{1000} &&
+        compute_clock_reserve(ms{300}, ms{500}) == ms{300};
+}());
 
 constexpr std::uint32_t continuous_horizon(const bool has_increment, const int game_phase,
                                              const std::uint16_t fullmove) noexcept {

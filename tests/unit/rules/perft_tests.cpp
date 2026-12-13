@@ -171,6 +171,28 @@ void test_interruptible_perft_cancels_asynchronously_mid_traversal() {
             "mid-traversal cancellation must unwind cleanly and restore mirror consistency");
 }
 
+void test_negative_depth_and_horizontal_en_passant_pin_legality() {
+    koi::GameState start = koi::GameState::startpos();
+    require(koi::perft(start, -1) == 1 && koi::perft(start, -5) == 1,
+            "negative perft depth must return 1 node safely");
+    const koi::PerftResult neg = koi::perft_interruptible(start, -2, {});
+    require(!neg.cancelled && neg.nodes == 1,
+            "negative interruptible perft depth must return 1 node without cancellation");
+
+    // Horizontal en-passant pin: e5xd6 would expose White's king on a5 to Black's rook on h5.
+    koi::GameState pinned_ep = koi::test::require_value(
+        koi::GameState::from_fen("8/8/8/K2pP2r/8/8/8/7k w - d6 0 1"),
+        "horizontal en-passant pin fixture must parse");
+    const auto ep_move = koi::Move::parse_uci("e5d6");
+    require(ep_move.has_value() && !pinned_ep.is_legal(*ep_move),
+            "horizontally pinned en-passant capture must be illegal");
+    const std::size_t legal_count = pinned_ep.legal_moves().size();
+    require(koi::perft(pinned_ep, 1) == legal_count,
+            "depth-1 perft must match legal move count when en-passant is horizontally pinned");
+    require(pinned_ep.native_shadow_consistent(),
+            "en-passant pin position must remain native/shadow consistent");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -184,6 +206,8 @@ int main(int argc, char** argv) {
         {"position 6, terminal, and divide invariants", test_position_six_terminal_and_divide_invariants},
         {"interruptible perft async mid-traversal cancel",
          test_interruptible_perft_cancels_asynchronously_mid_traversal},
+        {"negative depth and horizontal en-passant pin legality",
+         test_negative_depth_and_horizontal_en_passant_pin_legality},
     };
 
     return koi::test::run_tests(tests, argc, argv);

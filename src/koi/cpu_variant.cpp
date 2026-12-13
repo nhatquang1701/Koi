@@ -35,6 +35,11 @@ constexpr std::string_view trim(std::string_view text) noexcept {
     return text;
 }
 
+static_assert(equals_ignore_case("AvX512", "avx512"));
+static_assert(!equals_ignore_case("avx2", "avx512"));
+static_assert(trim(" \t avx2 \t ") == "avx2");
+static_assert(trim(" \t ").empty());
+
 } // namespace
 
 std::optional<CpuVariant> parse_cpu_variant(std::string_view text) noexcept {
