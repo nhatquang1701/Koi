@@ -222,6 +222,46 @@ class NnueInfoTest(unittest.TestCase):
             self.assertEqual(parsed["output_shift"], 4)
             self.assertTrue(parsed["checksum_valid"])
 
+    def test_reads_v8_halfka_only_vs_threat_containers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            halfka_path = pathlib.Path(directory) / "v8-halfka.nnue"
+            halfka_path.write_bytes(
+                _build_container(
+                    8,
+                    (9216, 128, 8, 0),
+                    bytes([7, 12, 0, 0]),
+                    b"halfka-king-bucket-v1",
+                    b"payload-v8-halfka",
+                )
+            )
+            parsed_halfka = self.info.read_container(halfka_path)
+            self.assertEqual(parsed_halfka["version"], 8)
+            self.assertEqual(parsed_halfka["perspective_mode"], "single")
+            self.assertEqual(parsed_halfka["hidden_shift"], 7)
+            self.assertEqual(parsed_halfka["output_shift"], 12)
+            self.assertNotIn("l1_shift", parsed_halfka)
+            self.assertNotIn("l1_diff_shift", parsed_halfka)
+            self.assertTrue(parsed_halfka["checksum_valid"])
+
+            threat_path = pathlib.Path(directory) / "v8-threat.nnue"
+            threat_path.write_bytes(
+                _build_container(
+                    8,
+                    (36864, 128, 8, 16),
+                    bytes([7, 12, 6, 5]),
+                    b"halfka-king-bucket-v1+threat-pairs-v1",
+                    b"payload-v8-threat",
+                )
+            )
+            parsed_threat = self.info.read_container(threat_path)
+            self.assertEqual(parsed_threat["version"], 8)
+            self.assertNotIn("perspective_mode", parsed_threat)
+            self.assertEqual(parsed_threat["hidden_shift"], 7)
+            self.assertEqual(parsed_threat["output_shift"], 12)
+            self.assertEqual(parsed_threat["l1_shift"], 6)
+            self.assertEqual(parsed_threat["l1_diff_shift"], 5)
+            self.assertTrue(parsed_threat["checksum_valid"])
+
     def test_detects_payload_checksum_mismatch(self):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "corrupt.nnue"

@@ -61,7 +61,7 @@ def read_container(path: pathlib.Path) -> dict[str, object]:
                 info["pairwise"] = True
             if version == 13:
                 info["psqt"] = True
-    elif version == 4:
+    elif version == 4 or (version == 8 and input_units == 9216):
         info["hidden_shift"] = byte28
         info["output_shift"] = byte29
         info["perspective_mode"] = "dual" if l1 == 2 else "single"
