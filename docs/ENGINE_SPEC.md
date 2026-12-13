@@ -1121,7 +1121,7 @@ and `KOI_TEST_SHARD`.
 | Evaluation | `evaluation_architecture_tests`, `nnue_boundary_tests`, `evaluation_features_tests`, `classical_evaluator_tests` |
 | Search | `koi_search_tests_1of4`..`4of4`, `search_ordering_tests`, `search_architecture_tests`, `search_policy_tests`, `search_runtime_tests`, `search_service_tests`, `static_exchange_tests`, `time_manager_tests`, `transposition_table_tests`, `completion_gate_tests`, `cli_support_tests`, `uci_controller_tests`, `koi_strength_tests`, `koi_soak_tests` |
 | Process (PowerShell) | `koi_engine_process`, `koi_protocol_fuzz_process` (deterministic adversarial UCI corpus), `koi_protocol_soak_process` (Threads/Hash churn soak with an RSS bound), `koi_protocol_option_churn_process` (option changes during an active search), `koi_protocol_broken_pipe_process` (GUI-disconnect/SIGPIPE shutdown), `koi_engine_perft_responsiveness`, `koi_engine_variant_process`, `koi_engine_en_croissant_process`, `koi_engine_time_safety_process`, `koi_benchmark_process`, `koi_uci_match_process`, `koi_uci_match_clock`, `koi_stockfish_strength_option`, `cutechess_stability_diagnostics`, `cutechess_stability_smoke`, `hash_memory_stability`, `windows_ci_configuration`, `install_book_script`, `package_release_layout` |
-| Python | `cli_subcommands_python`, `workflow_hygiene_python`, `koi_bot_script_python`, `fuzz_common_python`, `polyglot_python`, `build_verified_book_python`, `prepare_pages_python`, `book_audit_python`, `validate_corpus_perspective_python`, `elo_*_python`, `release_*_python`, `strength_*_python`, `nnue_*_python`, `koi_*_python`, `measurement_*_python`, `bullet_*_python`, `tune_*_python` |
+| Python | `cli_subcommands_python`, `workflow_hygiene_python`, `test_support_python`, `koi_bot_script_python`, `fuzz_common_python`, `polyglot_python`, `build_verified_book_python`, `prepare_pages_python`, `book_audit_python`, `gigabase_extract_python`, `validate_corpus_perspective_python`, `elo_*_python`, `release_*_python`, `strength_*_python`, `nnue_*_python`, `koi_*_python`, `measurement_*_python`, `bullet_*_python`, `tune_*_python` |
 
 Labels: `unit`, `evaluation`, `search`, `runtime`, `rules`, `integration`,
 `tools`, `process`, `reliability`, `uci`, `matches`, `packaging`, `python`,
@@ -1133,7 +1133,7 @@ unit -LE heavy` is the fast unit set. Search shards, `koi_strength_tests`,
 
 The exact registered count depends on optional dependencies (`pwsh`, Python 3,
 Cute Chess, `KOI_BUILD_SHADOW_DIFF`, modules). The reference Windows Release +
-Python + Cute Chess configuration registers **96 tests** (`95` without
+Python + Cute Chess configuration registers **98 tests** (`97` without
 `cutechess_stability_smoke`); always treat `ctest -N` on the actual
 build as authoritative.
 
@@ -1258,7 +1258,7 @@ name and version while the tag is the version alone.
 - **NNUE v1 containers are not accepted** by the current loader (versions 2, 3,
   4, 5, 6, 8, 9, 10, 11, 12, 13, and 14 are).
 - **Test count depends on optional features:** `tests/README.md`,
-  `docs/USER_GUIDE.md`, and §9.1 document 96 registered tests in the reference
-  Windows Release + Python + Cute Chess configuration (`95` without
+  `docs/USER_GUIDE.md`, and §9.1 document 98 registered tests in the reference
+  Windows Release + Python + Cute Chess configuration (`97` without
   `cutechess_stability_smoke`), while `ctest -N` is authoritative for any
   specific build tree.

@@ -74,7 +74,7 @@ ctest --test-dir build\release -C Release -R koi_strength_tests --output-on-fail
 ```
 
 The current Windows Release configuration with Python 3 and Cute Chess registers
-**96 tests** (`95` without `cutechess_stability_smoke`; `KOI_BUILD_SHADOW_DIFF=OFF`);
+**98 tests** (`97` without `cutechess_stability_smoke`; `KOI_BUILD_SHADOW_DIFF=OFF`);
 `ctest -N` is authoritative for a given build. The count varies with optional
 dependencies:
 `koi_shadow_diff_tests` requires `-DKOI_BUILD_SHADOW_DIFF=ON`, and
@@ -213,8 +213,9 @@ with `PYTHONPATH=.` on Python 3.10) from the repository root:
 - Measurement: `elo_oracle_python`, `elo_estimate_python`, `stockfish_match_python`,
   `elo_openings_python`, `spsa_search_python`, `uci_benchmark_python`,
   `measurement_phase_python`, `measurement_forensics_python`,
-  `validate_corpus_perspective_python`, `book_audit_python`, `tune_eval_python`,
-  `koi_chess_python`, `koi_chess_pgn_python`, `koi_chess_engine_python`.
+  `gigabase_extract_python`, `validate_corpus_perspective_python`,
+  `book_audit_python`, `tune_eval_python`, `koi_chess_python`,
+  `koi_chess_pgn_python`, `koi_chess_engine_python`.
 - Release evidence & books: `release_candidate_games_python` validates recorded game
   artifacts, `release_strength_openings_python` checks the fixed opening sample,
   `strength_bound_python` checks the paired strength decision and provenance,
@@ -238,7 +239,8 @@ with `PYTHONPATH=.` on Python 3.10) from the repository root:
   (including POSIX `bash -n`, `reconfigure`, and `sprt-mode` execution on Linux/macOS);
   `workflow_hygiene_python` audits GitHub Actions workflow permissions, concurrency,
   job timeouts, action version pins, and `mkdocs.yml` navigation targets;
-  `prepare_pages_python` verifies the MkDocs staging script; and
+  `test_support_python` verifies the shared Python test-support helpers (`temp_paths`
+  and `unittest_progress`); `prepare_pages_python` verifies the MkDocs staging script; and
   `fuzz_common_python` unit-tests the shared reliability fuzzer validation harness.
 ## Labels and scheduling
 

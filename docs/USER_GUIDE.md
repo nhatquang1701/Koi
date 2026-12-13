@@ -644,7 +644,7 @@ continues to evaluate standard FIDE chess.
 ### Test inventory and known gaps
 
 The reference Windows Release configuration with Python 3 and Cute Chess registers
-96 CTest tests (`95` without `cutechess_stability_smoke`; `KOI_BUILD_SHADOW_DIFF=OFF`);
+98 CTest tests (`97` without `cutechess_stability_smoke`; `KOI_BUILD_SHADOW_DIFF=OFF`);
 enabling the shadow-diff oracle adds `koi_shadow_diff_tests`, so the count
 varies with those optional pieces. Run `ctest -N`
 on the actual build instead of relying on a fixed number. Continuous
