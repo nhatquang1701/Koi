@@ -264,9 +264,30 @@ class DatasetEncoder:
         self.handle = None
         self._pending: list[bytes] = []
 
+    @staticmethod
+    def _parse_nonneg_int(state: dict, key: str, state_path: Path) -> int:
+        value = state.get(key)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise DatasetError(
+                f"{state_path} has an invalid {key!r} field; delete it to start over"
+            )
+        return value
+
     # -- lifecycle ---------------------------------------------------------
     def start(self, resume: bool) -> bool:
         """Open the output. Returns True when the dataset is already complete."""
+        if not self.input_path.exists():
+            raise DatasetError(f"input corpus not found: {self.input_path}")
+        if not self.input_path.is_file():
+            raise DatasetError(f"input corpus is not a regular file: {self.input_path}")
+        if self.output.is_dir():
+            raise DatasetError(f"output path is a directory: {self.output}")
+        if self.output.resolve() == self.input_path.resolve() or (
+            self.output.exists() and os.path.samefile(self.input_path, self.output)
+        ):
+            raise DatasetError(
+                f"input and output paths must differ: {self.input_path}"
+            )
         if self.output.exists():
             if not resume:
                 raise DatasetError(f"{self.output} already exists; pass --resume to continue it")
@@ -274,28 +295,40 @@ class DatasetEncoder:
                 log(f"{self.output} is already complete; nothing to do")
                 return True
         if self.output.exists() and self.state_path.exists():
-            state = json.loads(self.state_path.read_text(encoding="utf-8"))
+            try:
+                state = json.loads(self.state_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as error:
+                raise DatasetError(
+                    f"unable to parse checkpoint {self.state_path}: {error}"
+                ) from error
+            if not isinstance(state, dict):
+                raise DatasetError(f"{self.state_path} must contain a JSON object")
             if state.get("schema") != self.state_schema:
                 raise DatasetError(f"{self.state_path} has an unknown schema")
             expected_groups = (
                 list(GROUP_FEATURE_SETS) if self.version == VERSION else [FEATURE_SET])
+            raw_groups = state.get("groups", ())
             if (
                 state.get("input") != str(self.input_path)
-                or list(state.get("groups", ())) != expected_groups
+                or not isinstance(raw_groups, list)
+                or raw_groups != expected_groups
             ):
                 raise DatasetError(
                     f"{self.state_path} belongs to a different input; delete it to start over"
                 )
-            expected = self.data_start + int(state["data_bytes"])
+            data_bytes = self._parse_nonneg_int(state, "data_bytes", self.state_path)
+            offset = self._parse_nonneg_int(state, "offset", self.state_path)
+            records = self._parse_nonneg_int(state, "records", self.state_path)
+            expected = self.data_start + data_bytes
             actual = self.output.stat().st_size
             if actual != expected:
                 raise DatasetError(
                     f"partial dataset is {actual} bytes but the checkpoint expects {expected}; "
                     "delete it to start over"
                 )
-            self.offset = int(state["offset"])
-            self.records = int(state["records"])
-            self.data_bytes = int(state["data_bytes"])
+            self.offset = offset
+            self.records = records
+            self.data_bytes = data_bytes
             self.handle = self.output.open("r+b")
             self.handle.seek(0, os.SEEK_END)
             log(f"resume: {self.records} records checkpointed at input offset {self.offset}")
@@ -478,7 +511,7 @@ def encode_command(args: argparse.Namespace) -> int:
         if encoder.start(args.resume):
             return 0
         return encoder.run(args.limit, args.progress_every)
-    except DatasetError as error:
+    except (DatasetError, OSError) as error:
         print(f"koi_dataset.py: {error}", file=sys.stderr)
         return 2
     finally:
@@ -488,6 +521,9 @@ def encode_command(args: argparse.Namespace) -> int:
 def info_command(path: Path) -> int:
     if not path.exists():
         print(f"koi_dataset.py: dataset not found: {path}", file=sys.stderr)
+        return 2
+    if not path.is_file():
+        print(f"koi_dataset.py: dataset is not a regular file: {path}", file=sys.stderr)
         return 2
     try:
         header = DatasetEncoder.read_header(path)

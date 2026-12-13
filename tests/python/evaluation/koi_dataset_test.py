@@ -405,6 +405,68 @@ class KoiDatasetTest(unittest.TestCase):
             missing_res = run_tool("info", "--input", str(directory / "missing.bin"))
             self.assertNotEqual(missing_res.returncode, 0)
 
+            dir_info_res = run_tool("info", "--input", str(directory))
+            self.assertEqual(dir_info_res.returncode, 2)
+            self.assertIn("not a regular file", dir_info_res.stderr)
+
+    def test_encode_guards_missing_input_directories_same_path_and_corrupt_checkpoint(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            corpus = directory / "labels.txt"
+            write_corpus(corpus, ROWS)
+            original_corpus = corpus.read_text(encoding="utf-8")
+
+            # Missing input must fail before creating output or checkpoint files.
+            nested_out = directory / "uncreated" / "out.bin"
+            missing = run_tool("encode", "--input", str(directory / "missing.txt"), "--output", str(nested_out))
+            self.assertEqual(missing.returncode, 2)
+            self.assertIn("input corpus not found", missing.stderr)
+            self.assertFalse(nested_out.exists())
+            self.assertFalse(nested_out.parent.exists())
+
+            # Same input/output path must refuse to overwrite the input corpus.
+            same = run_tool("encode", "--input", str(corpus), "--output", str(corpus))
+            self.assertEqual(same.returncode, 2)
+            self.assertIn("must differ", same.stderr)
+            self.assertEqual(corpus.read_text(encoding="utf-8"), original_corpus)
+
+            # Directory input or directory output fails cleanly without tracebacks.
+            dir_in = run_tool("encode", "--input", str(directory), "--output", str(directory / "out.bin"))
+            self.assertEqual(dir_in.returncode, 2)
+            self.assertIn("not a regular file", dir_in.stderr)
+            dir_out = run_tool("encode", "--input", str(corpus), "--output", str(directory))
+            self.assertEqual(dir_out.returncode, 2)
+            self.assertIn("is a directory", dir_out.stderr)
+
+            # Corrupt or malformed checkpoint JSON exits cleanly with code 2.
+            partial = directory / "partial.bin"
+            self.assertEqual(
+                run_tool("encode", "--input", str(corpus), "--output", str(partial), "--resume", "--limit", "1").returncode,
+                0,
+            )
+            state_path = Path(str(partial) + ".state.json")
+            state_path.write_text("{not-json", encoding="utf-8")
+            corrupt = run_tool("encode", "--input", str(corpus), "--output", str(partial), "--resume")
+            self.assertEqual(corrupt.returncode, 2)
+            self.assertIn("unable to parse checkpoint", corrupt.stderr)
+
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "schema": koi_dataset.STATE_SCHEMA,
+                        "input": str(corpus),
+                        "groups": list(koi_dataset.GROUP_FEATURE_SETS),
+                        "offset": True,
+                        "records": 1,
+                        "data_bytes": 0,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            bad_field = run_tool("encode", "--input", str(corpus), "--output", str(partial), "--resume")
+            self.assertEqual(bad_field.returncode, 2)
+            self.assertIn("invalid 'offset'", bad_field.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
