@@ -15,6 +15,7 @@ if ([string]::IsNullOrWhiteSpace($EnginePath)) {
     $EnginePath = Join-Path (Join-Path $PSScriptRoot '../../build/release') "koi$binarySuffix"
 }
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path $PSScriptRoot 'EtaSupport.psm1') -Force

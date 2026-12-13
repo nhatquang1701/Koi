@@ -8,6 +8,7 @@
 #  * engine core sources must not contain tooling/test data or dead modules;
 #  * reliability fuzzers live in the test tree, not artifacts;
 #  * the architecture contract is documented.
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $scriptDirectory = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -432,9 +433,9 @@ foreach ($fuzzer in $fuzzers) {
         Fail "missing reliability fuzzer tests/python/reliability/$fuzzer"
     }
 }
-$artifactFuzzers = Get-ChildItem -LiteralPath (Join-Path $repositoryRoot 'artifacts') -Recurse -File -Filter '*_fuzz.py' -ErrorAction SilentlyContinue
+$artifactFuzzers = @(Get-ChildItem -LiteralPath (Join-Path $repositoryRoot 'artifacts') -Recurse -File -Filter '*_fuzz.py' -ErrorAction SilentlyContinue)
 if ($artifactFuzzers.Count -ne 0) {
-    Fail "reliability fuzzers must live under tests/, found: $($artifactFuzzers.FullName -join ', ')"
+    Fail "reliability fuzzers must live under tests/, found: $(($artifactFuzzers | ForEach-Object { $_.FullName }) -join ', ')"
 }
 
 # 6. The architecture contract is documented for the 1.0.0 baseline.

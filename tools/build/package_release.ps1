@@ -19,6 +19,7 @@ param(
     [switch]$ReleasePackage
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $buildRoot = [System.IO.Path]::GetFullPath($BuildDirectory)
@@ -148,14 +149,19 @@ if (-not [string]::IsNullOrWhiteSpace($NnuePath)) {
         } catch {
             throw "NNUE gate report is not valid JSON: $resolvedGate"
         }
-        $gateDecision = [string]$gate.decision
+        $decisionProp = $gate.PSObject.Properties['decision']
+        $gateDecision = if ($null -ne $decisionProp) { [string]$decisionProp.Value } else { '' }
         if ($gateDecision -notin @('accept', 'accepted', 'promote', 'promoted', 'candidate-stronger')) {
             throw "NNUE gate report decision '$gateDecision' does not approve promotion."
         }
-        $gateSha = @($gate.candidate_sha256, $gate.network_sha256, $gate.nnue_sha256,
-                     $gate.candidate_sha) |
-            Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } |
-            Select-Object -First 1
+        $gateSha = $null
+        foreach ($shaKey in @('candidate_sha256', 'network_sha256', 'nnue_sha256', 'candidate_sha')) {
+            $prop = $gate.PSObject.Properties[$shaKey]
+            if ($null -ne $prop -and -not [string]::IsNullOrWhiteSpace([string]$prop.Value)) {
+                $gateSha = [string]$prop.Value
+                break
+            }
+        }
         if ([string]::IsNullOrWhiteSpace([string]$gateSha)) {
             throw 'NNUE gate report does not record the accepted network SHA-256.'
         }

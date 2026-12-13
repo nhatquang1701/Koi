@@ -6,6 +6,7 @@ param(
     [string]$PackageScript
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $powerShellExecutable = (Get-Process -Id $PID).Path
 $isWindowsHost = $env:OS -eq 'Windows_NT'
