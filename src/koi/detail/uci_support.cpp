@@ -271,11 +271,12 @@ std::optional<ParsedOption> parse_setoption(const std::span<const std::string_vi
     if (tokens.size() < 2 || tokens[0] != "name") {
         return std::nullopt;
     }
-    const auto value = std::find(tokens.begin() + 1, tokens.end(), "value");
-    const std::size_t value_index = static_cast<std::size_t>(value - tokens.begin());
-    if (value == tokens.end() || value_index == 1) {
+    const auto tail = tokens.subspan(1);
+    const auto value = std::ranges::find(tail, "value");
+    if (value == tail.end() || value == tail.begin()) {
         return ParsedOption{join_tokens(tokens, 1, tokens.size()), {}};
     }
+    const std::size_t value_index = static_cast<std::size_t>(value - tail.begin()) + 1U;
     return ParsedOption{join_tokens(tokens, 1, value_index),
                         join_tokens(tokens, value_index + 1, tokens.size())};
 }
@@ -365,9 +366,7 @@ bool parse_xboard_level_time(const std::string_view value, std::chrono::millisec
     const std::size_t colon = value.find(':');
     if (colon == std::string_view::npos) {
         std::uint64_t minutes = 0;
-        const auto [end, error] =
-            std::from_chars(value.data(), value.data() + value.size(), minutes);
-        if (error != std::errc{} || end != value.data() + value.size() || minutes > 1440) {
+        if (!parse_uint64(value, minutes) || minutes > 1440) {
             return false;
         }
         duration = std::chrono::minutes{static_cast<std::int64_t>(minutes)};
@@ -375,14 +374,8 @@ bool parse_xboard_level_time(const std::string_view value, std::chrono::millisec
     }
     std::uint64_t minutes = 0;
     std::uint64_t seconds = 0;
-    const std::string_view min_part = value.substr(0, colon);
-    const std::string_view sec_part = value.substr(colon + 1);
-    const auto [mend, merr] =
-        std::from_chars(min_part.data(), min_part.data() + min_part.size(), minutes);
-    const auto [send, serr] =
-        std::from_chars(sec_part.data(), sec_part.data() + sec_part.size(), seconds);
-    if (merr != std::errc{} || mend != min_part.data() + min_part.size() ||
-        serr != std::errc{} || send != sec_part.data() + sec_part.size() ||
+    if (!parse_uint64(value.substr(0, colon), minutes) ||
+        !parse_uint64(value.substr(colon + 1), seconds) ||
         minutes > 1440 || seconds >= 60) {
         return false;
     }
@@ -465,7 +458,7 @@ std::uint64_t legal_move_digest(const std::span<const Move> legal_moves) {
 
     if (legal_moves.size() <= kMaximumLegalMoves) {
         std::array<Move, kMaximumLegalMoves> stack_moves{};
-        std::copy(legal_moves.begin(), legal_moves.end(), stack_moves.begin());
+        std::ranges::copy(legal_moves, stack_moves.begin());
         return sort_and_hash(std::span<Move>(stack_moves.data(), legal_moves.size()));
     }
 
@@ -648,8 +641,7 @@ bool is_bare_coordinate_move_token(const std::string_view token) noexcept {
         return false;
     }
     if (token.size() == 5) {
-        const char promo = ascii_lower(token[4]);
-        return promo == 'n' || promo == 'b' || promo == 'r' || promo == 'q';
+        return std::string_view("nbrq").contains(ascii_lower(token[4]));
     }
     return true;
 }

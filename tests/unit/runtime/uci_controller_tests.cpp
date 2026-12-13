@@ -3425,6 +3425,52 @@ void test_uci_support_helpers_direct() {
     require(!parse_setoption(bare_views).has_value(),
             "parse_setoption must reject bare non-UCI shorthand");
 
+    // XBoard time parsers: level minutes/MM:SS, fractional seconds, and centiseconds.
+    {
+        std::chrono::milliseconds parsed_ms{};
+        require(parse_xboard_level_time("0", parsed_ms) && parsed_ms == std::chrono::milliseconds{0} &&
+                    parse_xboard_level_time("5", parsed_ms) && parsed_ms == std::chrono::minutes{5} &&
+                    parse_xboard_level_time("1440", parsed_ms) && parsed_ms == std::chrono::minutes{1440} &&
+                    parse_xboard_level_time("5:30", parsed_ms) &&
+                    parsed_ms == std::chrono::minutes{5} + std::chrono::seconds{30} &&
+                    parse_xboard_level_time("0:59", parsed_ms) && parsed_ms == std::chrono::seconds{59},
+                "parse_xboard_level_time must accept valid minutes and MM:SS boundaries");
+        for (const std::string_view bad : {"", "1441", "5:60", "5:", ":30", "-1", "1:2:3", "abc"}) {
+            require(!parse_xboard_level_time(bad, parsed_ms),
+                    "parse_xboard_level_time must reject malformed or out-of-range values");
+        }
+
+        require(parse_xboard_seconds("0", parsed_ms) && parsed_ms == std::chrono::milliseconds{0} &&
+                    parse_xboard_seconds("1.25", parsed_ms) && parsed_ms == std::chrono::milliseconds{1250} &&
+                    parse_xboard_seconds("0.0055", parsed_ms) && parsed_ms == std::chrono::milliseconds{6} &&
+                    parse_xboard_seconds("86400000", parsed_ms) &&
+                    parsed_ms == std::chrono::milliseconds{86'400'000'000LL},
+                "parse_xboard_seconds must parse fractional milliseconds with rounding and bounds");
+        for (const std::string_view bad : {"", ".", "1.2.3", "-1", "86400000.001", "86400001", "abc"}) {
+            require(!parse_xboard_seconds(bad, parsed_ms),
+                    "parse_xboard_seconds must reject malformed or overflowing values");
+        }
+
+        const auto cs_neg = parse_xboard_centiseconds_ms("-5");
+        const auto cs_zero = parse_xboard_centiseconds_ms("0");
+        const auto cs_pos = parse_xboard_centiseconds_ms("123");
+        const auto cs_huge = parse_xboard_centiseconds_ms("9223372036854775807");
+        require(cs_neg == std::chrono::milliseconds{1} &&
+                    cs_zero == std::chrono::milliseconds{1} &&
+                    cs_pos == std::chrono::milliseconds{1230} &&
+                    cs_huge.has_value() && cs_huge->count() > 0 &&
+                    !parse_xboard_centiseconds_ms("abc").has_value(),
+                "parse_xboard_centiseconds_ms must floor to 1 ms, clamp overflow, and reject non-integers");
+
+        require(is_bare_coordinate_move_token("e2e4") &&
+                    is_bare_coordinate_move_token("a7a8Q") &&
+                    is_bare_coordinate_move_token("a7a8n") &&
+                    !is_bare_coordinate_move_token("a7a8k") &&
+                    !is_bare_coordinate_move_token("e2e9") &&
+                    !is_bare_coordinate_move_token("e2e"),
+                "is_bare_coordinate_move_token must validate coordinates and promotion letters");
+    }
+
     const std::optional<std::string> flipped =
         flip_position_fen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e3 0 1");
     require(flipped.has_value() &&

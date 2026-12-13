@@ -66,6 +66,17 @@ void append_nnue_architecture(std::string& buffer, const NnueManifest& manifest,
     const std::string_view arrow = verbose ? " -> " : "->";
     const std::string_view times_two = verbose ? " x 2" : "x2";
 
+    const auto append_residual_l1_l2 = [&](const std::string_view verbose_prefix,
+                                           const std::string_view compact_prefix) {
+        buffer += verbose ? verbose_prefix : compact_prefix;
+        append_int(buffer, halfka_v11_l1_units(manifest));
+        buffer += verbose ? ", L2=" : " L2=";
+        append_int(buffer, halfka_v11_l2_units(manifest));
+        if (verbose) {
+            buffer.push_back(')');
+        }
+    };
+
     append_int(buffer, manifest.layer_sizes[0]);
     buffer += arrow;
     append_int(buffer, manifest.layer_sizes[1]);
@@ -74,35 +85,17 @@ void append_nnue_architecture(std::string& buffer, const NnueManifest& manifest,
         append_int(buffer, manifest.layer_sizes[1] / 2U);
         buffer += verbose ? " x 2 (pairwise) -> " : "x2(pair)->";
         append_int(buffer, manifest.layer_sizes[2]);
-        buffer += verbose ? " (+ residual L1=" : " + res L1=";
-        append_int(buffer, halfka_v11_l1_units(manifest));
-        buffer += verbose ? ", L2=" : " L2=";
-        append_int(buffer, halfka_v11_l2_units(manifest));
-        if (verbose) {
-            buffer.push_back(')');
-        }
+        append_residual_l1_l2(" (+ residual L1=", " + res L1=");
     } else if (uses_halfka_hm_psqt(manifest)) {
         buffer += times_two;
         buffer += arrow;
         append_int(buffer, manifest.layer_sizes[2]);
-        buffer += verbose ? " (+ PSQT, residual L1=" : " + PSQT + res L1=";
-        append_int(buffer, halfka_v11_l1_units(manifest));
-        buffer += verbose ? ", L2=" : " L2=";
-        append_int(buffer, halfka_v11_l2_units(manifest));
-        if (verbose) {
-            buffer.push_back(')');
-        }
+        append_residual_l1_l2(" (+ PSQT, residual L1=", " + PSQT + res L1=");
     } else if (uses_halfka_hm_v11_l2(manifest)) {
         buffer += times_two;
         buffer += arrow;
         append_int(buffer, manifest.layer_sizes[2]);
-        buffer += verbose ? " (+ residual L1=" : " + res L1=";
-        append_int(buffer, halfka_v11_l1_units(manifest));
-        buffer += verbose ? ", L2=" : " L2=";
-        append_int(buffer, halfka_v11_l2_units(manifest));
-        if (verbose) {
-            buffer.push_back(')');
-        }
+        append_residual_l1_l2(" (+ residual L1=", " + res L1=");
     } else if (is_halfka_hm_v10(manifest)) {
         buffer += times_two;
         buffer += arrow;
