@@ -38,7 +38,17 @@ function Assert-File([string]$Path, [string]$Description) {
 }
 
 function Get-Hash([string]$Path) {
-    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    $stream = $null
+    try {
+        $stream = [System.IO.File]::OpenRead($Path)
+        return ([System.BitConverter]::ToString($sha256.ComputeHash($stream))).Replace('-', '').ToUpperInvariant()
+    } finally {
+        if ($null -ne $stream) {
+            $stream.Dispose()
+        }
+        $sha256.Dispose()
+    }
 }
 
 function Write-JsonFile([string]$Path, $Value) {
@@ -219,6 +229,9 @@ if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
         (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss'))
 } else {
     $OutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
+}
+if (Test-Path -LiteralPath $OutputDirectory -PathType Leaf) {
+    throw "Output directory points to an existing file: $OutputDirectory"
 }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $campaignRoot = (Resolve-Path -LiteralPath $OutputDirectory).Path

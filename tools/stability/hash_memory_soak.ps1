@@ -26,8 +26,15 @@ Import-Module (Join-Path $PSScriptRoot 'EtaSupport.psm1') -Force
 $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $resolvedEnginePath = [System.IO.Path]::GetFullPath($EnginePath)
 $resolvedOutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
-$parsedHashValues = @($HashValues -split '[,;\s]+' | Where-Object { $_ -ne '' } |
-    ForEach-Object { [int]$_ })
+$parsedHashList = [System.Collections.Generic.List[int]]::new()
+foreach ($token in @($HashValues -split '[,;\s]+' | Where-Object { $_ -ne '' })) {
+    [int]$parsedHash = 0
+    if (-not [int]::TryParse($token, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedHash)) {
+        throw "HashValues contains a non-integer entry: $token"
+    }
+    $parsedHashList.Add($parsedHash)
+}
+$parsedHashValues = @($parsedHashList)
 if ($parsedHashValues.Count -lt 1) {
     throw 'HashValues must contain at least one integer megabyte value.'
 }
@@ -54,6 +61,9 @@ if (-not (Test-Path -LiteralPath $resolvedEnginePath -PathType Leaf)) {
 }
 if (-not $resolvedOutputDirectory.StartsWith($artifactPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
     throw "Hash soak output must remain under the repository artifacts directory: $resolvedOutputDirectory"
+}
+if (Test-Path -LiteralPath $resolvedOutputDirectory -PathType Leaf) {
+    throw "Hash soak output directory points to an existing file: $resolvedOutputDirectory"
 }
 
 $runDirectory = Join-Path $resolvedOutputDirectory (((Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss-fff')) + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8))

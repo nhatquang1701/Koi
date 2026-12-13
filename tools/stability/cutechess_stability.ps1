@@ -35,7 +35,17 @@ $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'
 Import-Module (Join-Path $PSScriptRoot 'EtaSupport.psm1') -Force
 
 function Get-ExecutableHash([string]$Path) {
-    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    $stream = $null
+    try {
+        $stream = [System.IO.File]::OpenRead($Path)
+        return ([System.BitConverter]::ToString($sha256.ComputeHash($stream))).Replace('-', '').ToUpperInvariant()
+    } finally {
+        if ($null -ne $stream) {
+            $stream.Dispose()
+        }
+        $sha256.Dispose()
+    }
 }
 
 function Assert-File([string]$Path, [string]$Description) {
@@ -350,6 +360,9 @@ if (-not [string]::IsNullOrWhiteSpace($FenFile)) {
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $OutputDirectory = Join-Path $repositoryRoot ('artifacts/stability/run-' +
         (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss-fff'))
+}
+if (Test-Path -LiteralPath $OutputDirectory -PathType Leaf) {
+    throw "Output directory points to an existing file: $OutputDirectory"
 }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $OutputDirectory = (Resolve-Path -LiteralPath $OutputDirectory).Path

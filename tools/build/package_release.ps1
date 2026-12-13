@@ -68,6 +68,17 @@ function Get-Sha256Hex {
 if (-not (Test-Path -LiteralPath $buildRoot -PathType Container)) {
     throw "Build directory does not exist: $buildRoot"
 }
+if (Test-Path -LiteralPath $outputRoot -PathType Leaf) {
+    throw "Output directory points to an existing file: $outputRoot"
+}
+if ([string]::IsNullOrWhiteSpace($NnuePath) -and
+    (-not [string]::IsNullOrWhiteSpace($NnueMetadataPath) -or
+     -not [string]::IsNullOrWhiteSpace($NnueGateReport))) {
+    throw '-NnueMetadataPath and -NnueGateReport require -NnuePath.'
+}
+if (Test-Path -LiteralPath $archivePath -PathType Container) {
+    throw "Archive destination points to an existing directory: $archivePath"
+}
 New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
 
 # The x86-64 AVX2/AVX-512 sibling builds are only produced on Windows and

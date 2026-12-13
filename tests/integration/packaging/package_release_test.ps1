@@ -353,6 +353,19 @@ try {
         '-ReleasePackage') -TimeoutMilliseconds 30000
     Assert-True ($noBookResult.ExitCode -ne 0) 'a release package must refuse to ship without the bundled CC0 book'
 
+    $orphanGateResult = Invoke-BoundedProcess -FilePath $powerShellExecutable -Arguments @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PackageScript,
+        '-BuildDirectory', $BuildDirectory, '-OutputDirectory', (Join-Path $outputDirectory 'orphan-gate'),
+        '-NnueGateReport', $gateReport) -TimeoutMilliseconds 30000
+    Assert-True ($orphanGateResult.ExitCode -ne 0) 'packaging must reject -NnueGateReport passed without -NnuePath'
+
+    $fileAsOutput = Join-Path $outputDirectory 'not-a-directory.txt'
+    [System.IO.File]::WriteAllText($fileAsOutput, 'x')
+    $fileOutputResult = Invoke-BoundedProcess -FilePath $powerShellExecutable -Arguments @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PackageScript,
+        '-BuildDirectory', $BuildDirectory, '-OutputDirectory', $fileAsOutput) -TimeoutMilliseconds 30000
+    Assert-True ($fileOutputResult.ExitCode -ne 0) 'packaging must reject an existing regular file as -OutputDirectory'
+
     Write-Output 'PASS v1.2.0 release package manifest, checksums, provenance, and extracted archive smoke'
 } finally {
     if (Test-Path -LiteralPath $outputDirectory) {

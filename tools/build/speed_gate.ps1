@@ -51,8 +51,8 @@ function Resolve-RepoPath([string]$Path, [string]$Label) {
     } else {
         [System.IO.Path]::GetFullPath((Join-Path $repoRoot $Path))
     }
-    if (-not (Test-Path -LiteralPath $resolved)) {
-        throw "$Label does not exist: $resolved"
+    if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+        throw "$Label does not exist or is not a file: $resolved"
     }
     return $resolved
 }
@@ -213,8 +213,15 @@ $resolvedNnuePath = if ($Hce) { '' } else { Resolve-RepoPath $NnuePath 'NNUE net
 if ($Depth -gt 0 -and $DepthSweep -ne '') {
     throw 'Specify either -Depth or -DepthSweep, not both.'
 }
-if ($DepthSweep -ne '' -and $DepthSweep -notmatch '^[0-9]{1,3}\.\.[0-9]{1,3}$') {
-    throw "DepthSweep must look like '2..7', got: $DepthSweep"
+if ($DepthSweep -ne '') {
+    if ($DepthSweep -notmatch '^([0-9]{1,3})\.\.([0-9]{1,3})$') {
+        throw "DepthSweep must look like '2..7', got: $DepthSweep"
+    }
+    $sweepStart = [int]$Matches[1]
+    $sweepEnd = [int]$Matches[2]
+    if ($sweepStart -lt 1 -or $sweepEnd -gt 255 -or $sweepStart -gt $sweepEnd) {
+        throw "DepthSweep bounds must satisfy 1 <= start <= end <= 255, got: $DepthSweep"
+    }
 }
 $resolvedFenFile = ''
 if ($FenFile -ne '') {
@@ -244,6 +251,9 @@ $verificationRootFull = [System.IO.Path]::GetFullPath($verificationRoot).TrimEnd
 $outputFull = [System.IO.Path]::GetFullPath($OutputDirectory).TrimEnd('\', '/')
 if (-not $outputFull.StartsWith($verificationRootFull + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
     throw "OutputDirectory must live under $verificationRootFull, got: $outputFull"
+}
+if (Test-Path -LiteralPath $outputFull -PathType Leaf) {
+    throw "OutputDirectory points to an existing file: $outputFull"
 }
 $baselineDirectory = Join-Path $outputFull 'baseline'
 $candidateDirectory = Join-Path $outputFull 'candidate'
