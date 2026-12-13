@@ -29,6 +29,8 @@ namespace {
 using koi::Move;
 using koi::Position;
 
+static_assert(__cplusplus >= 202302L,
+              "Koi must compile with a standard-conforming C++23/C++26 __cplusplus macro");
 static_assert(sizeof(Move) == sizeof(std::uint32_t),
               "Koi moves must remain 32-bit packed values");
 

@@ -12,6 +12,7 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <string>
 #elif defined(__linux__)
 #include <climits>
 #include <unistd.h>
@@ -25,13 +26,25 @@ namespace koi {
 std::filesystem::path current_executable_path() noexcept {
     try {
 #if defined(_WIN32)
-        std::array<wchar_t, 32'768> buffer{};
-        const DWORD length =
-            ::GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
-        if (length != 0 && length < buffer.size()) {
-            return std::filesystem::path(std::wstring_view(buffer.data(), length));
+        constexpr std::size_t kMaximumWin32PathChars = 32'768;
+        std::wstring buffer(260, L'\0');
+        while (true) {
+            const DWORD length =
+                ::GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+            if (length == 0) {
+                return {};
+            }
+            if (length < buffer.size()) {
+                return std::filesystem::path(std::wstring_view(buffer.data(), length));
+            }
+            if (buffer.size() >= kMaximumWin32PathChars) {
+                return {};
+            }
+            const std::size_t next_size =
+                buffer.size() <= kMaximumWin32PathChars / 2 ? buffer.size() * 2
+                                                            : kMaximumWin32PathChars;
+            buffer.resize(next_size, L'\0');
         }
-        return {};
 #elif defined(__linux__)
         std::array<char, PATH_MAX + 1> buffer{};
         const ssize_t length = ::readlink("/proc/self/exe", buffer.data(), buffer.size() - 1);

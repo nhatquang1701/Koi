@@ -708,14 +708,34 @@ std::optional<std::filesystem::path> discover_nnue_network(
             return candidate;
         }
     }
-    const auto single_network = [&regular_file](const std::filesystem::path& search)
+    const auto has_nnue_extension = [](const std::filesystem::path& path) noexcept {
+        const auto ext = path.extension().native();
+        constexpr std::string_view kExpected = ".nnue";
+        if (ext.size() != kExpected.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < kExpected.size(); ++i) {
+            const auto code = static_cast<std::uint32_t>(ext[i]);
+            if (code > 0x7FU) {
+                return false;
+            }
+            const char ch = static_cast<char>(code);
+            const char lower = (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch + ('a' - 'A')) : ch;
+            if (lower != kExpected[i]) {
+                return false;
+            }
+        }
+        return true;
+    };
+    const auto single_network = [&regular_file, &has_nnue_extension](
+                                    const std::filesystem::path& search)
         -> std::optional<std::filesystem::path> {
         std::error_code error;
         std::optional<std::filesystem::path> found;
         for (std::filesystem::directory_iterator it(search, error), end;
              !error && it != end; it.increment(error)) {
             const std::filesystem::path& path = it->path();
-            if (path.extension() != ".nnue" || !regular_file(path)) {
+            if (!has_nnue_extension(path) || !regular_file(path)) {
                 continue;
             }
             if (found.has_value()) {

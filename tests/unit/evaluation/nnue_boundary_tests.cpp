@@ -2197,6 +2197,29 @@ void test_nnue_auto_discovery_prefers_bundled_layout() {
             "the exact koi.nnue name must win over other networks");
     require(!koi::discover_nnue_network({}).has_value(),
             "an empty search directory must not discover anything");
+
+    // Case-insensitive .NNUE extension matching (Windows NTFS / mixed-case files).
+    const koi::test::TempDirectory temp_dir;
+    const std::filesystem::path single_upper = temp_dir.path() / "upper-only";
+    std::filesystem::create_directories(single_upper);
+    const std::filesystem::path upper_file = single_upper / "CustomNet.NNUE";
+    {
+        std::ofstream out(upper_file, std::ios::binary);
+        out << "stub";
+    }
+    require(koi::discover_nnue_network(single_upper) == upper_file,
+            "a single uppercase .NNUE file must be discovered");
+
+    const std::filesystem::path mixed_ambiguous = temp_dir.path() / "mixed-ambiguous";
+    std::filesystem::create_directories(mixed_ambiguous);
+    {
+        std::ofstream a(mixed_ambiguous / "first.nnue", std::ios::binary);
+        a << "a";
+        std::ofstream b(mixed_ambiguous / "SECOND.NNUE", std::ios::binary);
+        b << "b";
+    }
+    require(!koi::discover_nnue_network(mixed_ambiguous).has_value(),
+            "mixed-case .nnue and .NNUE siblings must be treated as ambiguous");
 }
 
 koi::NnueNetwork make_v4_network_with_hidden(const std::uint32_t hidden_units,

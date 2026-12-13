@@ -251,6 +251,7 @@ if(MSVC)
         /EHsc
         /permissive-
         /utf-8
+        /Zc:__cplusplus
         /W4
         /wd4324
         "$<$<CONFIG:Release>:/O2>"
