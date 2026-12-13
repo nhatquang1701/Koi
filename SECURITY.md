@@ -24,7 +24,7 @@ Instead, open a private report using [GitHub Security Advisories](https://github
 
 Koi is designed to fail closed on untrusted inputs. Reports are especially welcome for memory safety, denial-of-service, or path-handling bugs in:
 
-- UCI / XBoard / USI / UCCI protocol parsing and bounded line reading
+- UCI / XBoard protocol parsing and bounded line reading
 - FEN and move-list validation
 - `.nnue` binary container parsing and verification
 - Polyglot `.bin` opening book loading

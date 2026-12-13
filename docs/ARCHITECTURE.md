@@ -35,7 +35,7 @@ flowchart TD
 | `detail/env_var.hpp`, `detail/cli_flag.hpp`, `detail/path_utf8.hpp` | Safe cross-platform environment-variable reader (`_dupenv_s` on Windows, `std::getenv` on POSIX), shared CLI `--flag value` / `--flag=value` parser, and UTF-8 filesystem path conversion/validation helpers shared across `src/cli_support.cpp`, `uci_controller.cpp`, `cpu_variant_selector.cpp`, and `tools/engine/`. |
 | `search_service.cpp` | Public search lifecycle boundary: request snapshot, cancellation, exactly-once completion. |
 | `detail/search_session.cpp` | One immutable request, worker ownership, cancellation/ponderhit timer, completion claim. |
-| `detail/root_fallback.*` | Bounded root-fallback policy: emergency static/one-ply scanners used when a short search cannot complete an authoritative iteration. |
+| `detail/root_confirmation.*`, `detail/root_fallback.*` | Bounded shallow-depth selective root confirmation passes (`root_confirmation.*`) and emergency static/one-ply scanners (`root_fallback.*`) used when a short search cannot complete an authoritative iteration. |
 | `detail/search_worker_pools.hpp` | Lazy-SMP helper pool and root-parallel worker pool: worker lifetime, abort/failure capture, live statistics. |
 | `detail/search_stats_support.hpp` | Shared per-worker `SearchStats` merge used by pools and the serial driver. |
 | `detail/fen_validation.*` | Stateless FEN syntax validation used before the native position and mirror are built. |
@@ -50,7 +50,7 @@ flowchart TD
 | `detail/search_constants.hpp` | Centralized search horizon, pruning, LMR, SEE, ProbCut, singular, aspiration, and correction-history constants shared by search, policy, and SPSA tooling. |
 | `detail/search_policy.hpp` | Centralized scalar gates: null move, late-move reductions, futility, probcut, check extensions. |
 | `position.cpp` | Production authority for legality, position keys, rule state, and move generation. |
-| `game_state.cpp` | Compatibility facade used by the evaluator, search, and UCI APIs; synchronizes its private mirror when attached (`GameState::detach_mirror()` disables shadow tracking on search copies). |
+| `game_state.cpp`, `detail/polyglot_key.*` | Compatibility facade used by the evaluator, search, and UCI APIs (`GameState::detach_mirror()` disables shadow tracking on search copies) paired with the 781-entry Polyglot opening-book Zobrist table and `compute_polyglot_key()` (`detail/polyglot_key.*`). |
 | `perft.cpp` | Bulk-counting, stack-buffered, mirror-detached perft and interruptible perft traversal. |
 | `transposition_table.cpp` | Physical storage, locking, generations, clearing, resizing, and mate-score normalization. |
 | `static_exchange.cpp` | Bitboard static-exchange evaluation used by pruning and ordering. |

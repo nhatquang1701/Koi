@@ -503,7 +503,7 @@ hardware/options/time control” and must not be presented as a universal Elo
 claim.
 
 NNUE runs pass the network with `--koi-eval-file`: the container header selects
-the `nnue-v4`/`nnue-v5`/`nnue-v6`/`nnue-v8`/`nnue-v9`/`nnue-v10`/`nnue-v11`/`nnue-v12` attestation mode, the match harness proves the engine
+the `nnue-v4`/`nnue-v5`/`nnue-v6`/`nnue-v8`/`nnue-v9`/`nnue-v10`/`nnue-v11`/`nnue-v12`/`nnue-v13`/`nnue-v14` attestation mode, the match harness proves the engine
 enabled that exact file, and the report records the absolute path, SHA-256, byte
 size, container version, and harness attestation under
 `configuration.koi_evaluator`. A missing, malformed, or rejected network exits
@@ -514,7 +514,7 @@ set `EvalFile` or the pinned measurement options.
 ## NNUE training
 
 See [docs/NNUE_PIPELINE.md](../docs/NNUE_PIPELINE.md) for the full production
-v9–v12 (`halfka-hm-v2`) data-generation, training, and promotion workflow.
+v9–v14 (`halfka-hm-v2` / `halfka-hm32-v1`) data-generation, training, and promotion workflow.
 Training and inspection use the Rust/CUDA Bullet pipeline and Python utilities:
 
 - `tools/nnue/run_bullet.py` drives the pinned Rust/CUDA crate under
@@ -525,7 +525,7 @@ Training and inspection use the Rust/CUDA Bullet pipeline and Python utilities:
 - `tools/measurement/train_nnue_koi.py` is the offline CPU PyTorch trainer
   for `--arch v4` (`halfka-king-bucket-v1`, 9216 inputs) and `--arch v5`
   (`halfka-king-bucket-v1+threat-pairs-v1`, 36864 inputs).
-- `tools/measurement/nnue_info.py` inspects `v4`/`v5`/`v6`/`v8`/`v9`/`v10`/`v11`/`v12` `.nnue`
+- `tools/measurement/nnue_info.py` inspects `v4`/`v5`/`v6`/`v8`/`v9`/`v10`/`v11`/`v12`/`v13`/`v14` `.nnue`
   containers offline and verifies their embedded payload SHA-256 checksums.
 - `tools/measurement/validate_corpus_perspective.py` checks `FEN;cp` training
   corpora for side-to-move-relative score correlation before conversion.
