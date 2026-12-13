@@ -276,7 +276,7 @@ int main(int argc, char** argv) {
     if (argc < 2 || argv[1] == nullptr) {
         return 2;
     }
-    fixture_path = std::filesystem::path(argv[1]);
+    fixture_path = koi::detail::path_from_utf8(argv[1]);
     const std::vector<koi::test::TestCase> tests{
         {"deterministic loadable architecture fixtures",
          test_architectures_generate_deterministic_loadable_distinct_containers},

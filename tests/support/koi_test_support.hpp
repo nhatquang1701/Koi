@@ -40,6 +40,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -55,8 +56,12 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
+
+#include "koi/detail/env_var.hpp"
+#include "koi/detail/path_utf8.hpp"
 
 #ifdef _WIN32
 #include <process.h>
@@ -143,45 +148,20 @@ private:
 // ---------------------------------------------------------------------------
 
 inline std::optional<std::string> environment_value(const char* name) {
-    if (name == nullptr || *name == '\0') {
-        return std::nullopt;
-    }
-#if defined(_WIN32)
-    char* raw = nullptr;
-    std::size_t length = 0;
-    if (::_dupenv_s(&raw, &length, name) != 0 || raw == nullptr) {
-        return std::nullopt;
-    }
-    std::string value(raw);
-    std::free(raw);
-    if (value.empty()) {
-        return std::nullopt;
-    }
-    return value;
-#else
-    const char* raw = std::getenv(name);
-    if (raw == nullptr || *raw == '\0') {
-        return std::nullopt;
-    }
-    return std::string(raw);
-#endif
+    return koi::detail::read_env_var(name);
 }
 
 inline std::size_t environment_uint(const char* name, std::size_t fallback) {
     const auto raw = environment_value(name);
-    if (!raw.has_value()) {
+    if (!raw.has_value() || raw->empty()) {
         return fallback;
     }
-    try {
-        std::size_t consumed = 0;
-        const auto value = std::stoull(std::string(*raw), &consumed);
-        if (consumed != raw->size()) {
-            return fallback;
-        }
-        return static_cast<std::size_t>(value);
-    } catch (const std::exception&) {
+    std::size_t value = 0;
+    const auto [end, ec] = std::from_chars(raw->data(), raw->data() + raw->size(), value);
+    if (ec != std::errc{} || end != raw->data() + raw->size()) {
         return fallback;
     }
+    return value;
 }
 
 inline bool environment_flag(const char* name, bool fallback = false) {
@@ -240,10 +220,10 @@ public:
     [[nodiscard]] const std::filesystem::path& path() const noexcept { return path_; }
 
     [[nodiscard]] std::filesystem::path file(std::string_view name) const {
-        return path_ / std::filesystem::path(std::string(name));
+        return path_ / koi::detail::path_from_utf8(name);
     }
 
-    [[nodiscard]] std::string string() const { return path_.string(); }
+    [[nodiscard]] std::string string() const { return koi::detail::path_to_utf8(path_); }
 
 private:
     void remove() noexcept {

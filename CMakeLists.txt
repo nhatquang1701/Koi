@@ -334,6 +334,7 @@ enable_testing()
 # location of the repository test data so no test has to walk `__FILE__`.
 add_library(koi_test_support INTERFACE)
 target_include_directories(koi_test_support INTERFACE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/support
 )
 target_compile_definitions(koi_test_support INTERFACE
