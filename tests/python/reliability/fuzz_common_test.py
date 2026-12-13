@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
 import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "tests" / "support"))
@@ -91,6 +95,128 @@ class FuzzCommonTests(unittest.TestCase):
         bad3, saw_pos3 = fc.check_stderr("")
         self.assertEqual(bad3, [])
         self.assertFalse(saw_pos3)
+
+    def test_is_valid_uci_stdout_line_and_zero_bestmove_multi_mode(self) -> None:
+        for valid in ("", "id author Koi", "option name Hash", "info string ok", "uciok", "readyok", "bestmove e2e4"):
+            self.assertTrue(fc.is_valid_uci_stdout_line(valid), valid)
+        for invalid in ("uciok extra", "readyok!", "id", "bestmove", "option", "error: boom"):
+            self.assertFalse(fc.is_valid_uci_stdout_line(invalid), invalid)
+
+        moves, errs = fc.check_bestmoves("uciok\nreadyok\n", exact_one=False)
+        self.assertEqual(moves, [])
+        self.assertEqual(errs, ["expected at least one bestmove"])
+
+    def test_run_fuzz_suite_passing_writes_summary_and_extra_fields(self) -> None:
+        class FakePool:
+            def __init__(self, processes: int) -> None:
+                self.processes = processes
+
+            def __enter__(self) -> "FakePool":
+                return self
+
+            def __exit__(self, exc_type, exc, tb) -> None:
+                return None
+
+            def imap_unordered(self, fn, iterable):
+                for cfg in iterable:
+                    yield fn(cfg)
+
+        def run_case(cfg: dict) -> dict:
+            return {
+                "case": cfg["case"],
+                "timeout": False,
+                "exit": 0,
+                "bad_stderr": [],
+                "bad_stdout": [],
+                "tokens": cfg["case"] + 1,
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            engine_path = root / "koi.exe"
+            engine_path.write_text("", encoding="utf-8")
+            out_path = root / "nested" / "report.json"
+            buf = io.StringIO()
+            with mock.patch.object(fc.mp, "Pool", FakePool):
+                with contextlib.redirect_stdout(buf):
+                    rc = fc.run_fuzz_suite(
+                        run_case,
+                        default_cases=3,
+                        default_workers=2,
+                        fail_detail_fn=lambda r: f"case={r['case']}",
+                        extra_summary_fn=lambda rows: {"total_tokens": sum(r["tokens"] for r in rows)},
+                        argv=["--engine", str(engine_path), "--cases", "3", "--workers", "0", "--out", str(out_path)],
+                    )
+            self.assertEqual(rc, 0)
+            self.assertTrue(out_path.is_file())
+            payload = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["summary"]["cases"], 3)
+            self.assertEqual(payload["summary"]["timeouts"], 0)
+            self.assertEqual(payload["summary"]["nonzero_exits"], 0)
+            self.assertEqual(payload["summary"]["unexpected_stderr"], 0)
+            self.assertEqual(payload["summary"]["bad_stdout"], 0)
+            self.assertEqual(payload["summary"]["total_tokens"], 6)
+            self.assertEqual(len(payload["results"]), 3)
+
+    def test_run_fuzz_suite_reports_failures_and_respects_count_nonzero_exits(self) -> None:
+        class FakePool:
+            def __init__(self, processes: int) -> None:
+                self.processes = processes
+
+            def __enter__(self) -> "FakePool":
+                return self
+
+            def __exit__(self, exc_type, exc, tb) -> None:
+                return None
+
+            def imap_unordered(self, fn, iterable):
+                for cfg in iterable:
+                    yield fn(cfg)
+
+        cases = [
+            {"case": 0, "timeout": True, "exit": None, "bad_stderr": [], "bad_stdout": []},
+            {"case": 1, "timeout": False, "exit": 1, "bad_stderr": ["crash"], "bad_stdout": ["junk"]},
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            engine_path = root / "koi.exe"
+            engine_path.write_text("", encoding="utf-8")
+            out_fail = root / "fail.json"
+            buf = io.StringIO()
+            with mock.patch.object(fc.mp, "Pool", FakePool):
+                with contextlib.redirect_stdout(buf):
+                    rc = fc.run_fuzz_suite(
+                        lambda cfg: cases[cfg["case"]],
+                        default_cases=2,
+                        default_workers=1,
+                        fail_detail_fn=lambda r: f"exit={r['exit']}",
+                        argv=["--engine", str(engine_path), "--cases", "2", "--workers", "1", "--out", str(out_fail)],
+                    )
+            self.assertEqual(rc, 2)
+            self.assertIn("FAIL case 0: exit=None", buf.getvalue())
+            self.assertIn("FAIL case 1: exit=1", buf.getvalue())
+            summary = json.loads(out_fail.read_text(encoding="utf-8"))["summary"]
+            self.assertEqual(summary["timeouts"], 1)
+            self.assertEqual(summary["nonzero_exits"], 1)
+            self.assertEqual(summary["unexpected_stderr"], 1)
+            self.assertEqual(summary["bad_stdout"], 1)
+
+            # When count_nonzero_exits=False and only exit code is nonzero, suite still passes.
+            out_ok = root / "nonzero_ok.json"
+            with mock.patch.object(fc.mp, "Pool", FakePool):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc_ok = fc.run_fuzz_suite(
+                        lambda cfg: {"case": cfg["case"], "timeout": False, "exit": 3, "bad_stderr": [], "bad_stdout": []},
+                        default_cases=1,
+                        default_workers=1,
+                        fail_detail_fn=lambda r: "",
+                        count_nonzero_exits=False,
+                        argv=["--engine", str(engine_path), "--cases", "1", "--workers", "1", "--out", str(out_ok)],
+                    )
+            self.assertEqual(rc_ok, 0)
+            summary_ok = json.loads(out_ok.read_text(encoding="utf-8"))["summary"]
+            self.assertNotIn("nonzero_exits", summary_ok)
 
 
 if __name__ == "__main__":

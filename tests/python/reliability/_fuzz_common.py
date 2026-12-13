@@ -98,13 +98,14 @@ def run_fuzz_suite(
         "bad_stdout",
     ),
     progress_step_cap: int = 25,
+    argv: list[str] | None = None,
 ) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--engine", required=True)
     parser.add_argument("--cases", type=int, default=default_cases)
     parser.add_argument("--workers", type=int, default=default_workers)
     parser.add_argument("--out", required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     engine = str(Path(args.engine).resolve())
     out_path = Path(args.out)
