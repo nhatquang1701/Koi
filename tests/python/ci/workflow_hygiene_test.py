@@ -139,7 +139,10 @@ class WorkflowAndDocsHygieneTests(unittest.TestCase):
         workflows = data.get("workflowPresets", [])
 
         self.assertGreaterEqual(len(configure), 10)
-        self.assertGreaterEqual(len(workflows), 8)
+        workflow_names = {wf["name"] for wf in workflows}
+        self.assertEqual(build, configure, "Every configurePreset must have a matching buildPreset")
+        self.assertEqual(test, configure, "Every configurePreset must have a matching testPreset")
+        self.assertEqual(workflow_names, configure, "Every configurePreset must have a matching workflowPreset")
         for entry in data.get("buildPresets", []):
             self.assertIn(entry["configurePreset"], configure, f"buildPreset {entry['name']} references missing configurePreset")
         for entry in data.get("testPresets", []):

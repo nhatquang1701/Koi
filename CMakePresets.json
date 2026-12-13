@@ -305,6 +305,10 @@
       "name": "linux-clang-asan",
       "configurePreset": "linux-clang-asan",
       "configuration": "Debug",
+      "environment": {
+        "ASAN_OPTIONS": "halt_on_error=1",
+        "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"
+      },
       "filter": {
         "include": { "label": "unit" },
         "exclude": { "label": "heavy" }
@@ -327,6 +331,10 @@
       "name": "macos-arm64-asan",
       "configurePreset": "macos-arm64-asan",
       "configuration": "Debug",
+      "environment": {
+        "ASAN_OPTIONS": "halt_on_error=1",
+        "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"
+      },
       "filter": {
         "include": { "label": "unit" },
         "exclude": { "label": "heavy" }
@@ -400,11 +408,27 @@
       ]
     },
     {
+      "name": "linux-clang-asan",
+      "steps": [
+        { "type": "configure", "name": "linux-clang-asan" },
+        { "type": "build", "name": "linux-clang-asan" },
+        { "type": "test", "name": "linux-clang-asan" }
+      ]
+    },
+    {
       "name": "macos-arm64-release",
       "steps": [
         { "type": "configure", "name": "macos-arm64-release" },
         { "type": "build", "name": "macos-arm64-release" },
         { "type": "test", "name": "macos-arm64-release" }
+      ]
+    },
+    {
+      "name": "macos-arm64-debug",
+      "steps": [
+        { "type": "configure", "name": "macos-arm64-debug" },
+        { "type": "build", "name": "macos-arm64-debug" },
+        { "type": "test", "name": "macos-arm64-debug" }
       ]
     },
     {
