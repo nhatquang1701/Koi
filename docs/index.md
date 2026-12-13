@@ -2,7 +2,7 @@
 
 **Koi** is an open-source **C++26 UCI chess engine** for standard chess on **Windows x64**, **Linux x86-64**, and **macOS arm64 (Apple Silicon)**.
 
-It combines Fancy Magic / BMI2 PEXT bitboards, iterative-deepening Principal Variation Search (PVS), Lazy SMP parallelism, and a lockless 24-byte XOR transposition table with a **HalfKA-HM SCReLU NNUE** evaluator, a built-in tapered classical evaluator (`EvalMode=hce`), and zero-configuration support for Polyglot opening books and Syzygy endgame tablebases.
+It combines Fancy Magic / BMI2 PEXT bitboards, iterative-deepening Principal Variation Search (PVS), Lazy SMP parallelism, and a lockless 16-byte XOR transposition table with a **HalfKA-HM SCReLU NNUE** evaluator, a built-in tapered classical evaluator (`EvalMode=hce`), and zero-configuration support for Polyglot opening books and Syzygy endgame tablebases.
 
 <div class="grid cards" markdown>
 

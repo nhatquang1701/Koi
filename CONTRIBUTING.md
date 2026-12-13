@@ -35,7 +35,7 @@ cmake --preset linux-gcc-release && cmake --build --preset linux-gcc-release
 cmake --preset macos-arm64-release && cmake --build --preset macos-arm64-release
 ```
 
-Available presets: `windows-release`, `windows-debug`, `windows-asan`, `linux-gcc-release`, `linux-clang-release`, `linux-clang-asan`, `linux-gcc-tsan`, `macos-arm64-release`, `macos-arm64-debug`, and `macos-arm64-asan`. Equivalent explicit `cmake -S . -B build/release -G Ninja ...` commands remain documented in the [User Guide](docs/USER_GUIDE.md#build-prerequisites).
+Available presets: `windows-release`, `windows-debug`, `windows-asan`, `windows-shadow-diff`, `linux-gcc-release`, `linux-clang-release`, `linux-gcc-asan`, `linux-clang-asan`, `linux-gcc-tsan`, `macos-arm64-release`, `macos-arm64-debug`, and `macos-arm64-asan` (each with a matching `cmake --workflow --preset <name>` one-command workflow preset). Equivalent explicit `cmake -S . -B build/release -G Ninja ...` commands remain documented in the [User Guide](docs/USER_GUIDE.md#build-prerequisites).
 
 ### CPU Dispatch & Quick Smoke Check
 
@@ -90,9 +90,9 @@ python tools/docs/prepare_pages.py && mkdocs build --strict
 1. **Branch** from `main`.
 2. **Format** C++ changes consistently with `.clang-format` and `.editorconfig`.
 3. **Commit** with a clear, imperative summary (e.g., `Fix mate score normalization at root`).
-4. **Verify** the CI matrix checks:
+4. **Verify** the CI matrix checks (with `-DKOI_WARNINGS_AS_ERRORS=ON` enforced across all warning-clean jobs):
    - **Windows (`.github/workflows/windows.yml`):** Full Release CTest, Debug smoke (`-LE heavy`), MSVC AddressSanitizer (`-DKOI_SANITIZE=ON`), shadow-diff oracle (`-DKOI_BUILD_SHADOW_DIFF=ON`), package verification, and a 3-pass no-retry flake gate.
-   - **Linux (`.github/workflows/linux.yml`):** GCC 14 and Clang 18 Release suites, modules-off build, Ubuntu 22.04 portable tarball smoke, no-retry flake gate, and GCC ThreadSanitizer (`linux-tsan`).
+   - **Linux (`.github/workflows/linux.yml`):** GCC 14 and Clang 18 Release suites, Clang 18 ASan+UBSan (`linux-asan-ubsan`), modules-off build, Ubuntu 22.04 portable tarball smoke, no-retry flake gate, and GCC ThreadSanitizer (`linux-tsan`).
    - **macOS (`.github/workflows/macos.yml`):** Apple Silicon Release suite and `macos-arm64` tarball verification.
    - **Docs (`.github/workflows/docs.yml`):** `prepare_pages.py` + `mkdocs build --strict`.
 

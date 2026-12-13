@@ -58,6 +58,7 @@ Linux architecture must be `x86_64`, and the macOS compiler must be AppleClang
 | `KOI_PGO` | `OFF` | Release profile-guided optimization (`OFF`, `generate`, `use`) for MSVC (`/GENPROFILE`/`/USEPROFILE`), Clang/AppleClang (`-fprofile-instr-generate`/`-fprofile-instr-use`), and GCC (`-fprofile-generate`/`-fprofile-use`); cannot be combined with `KOI_SANITIZE` or `KOI_TSAN` |
 | `KOI_PGO_PROFILE_FILE` | `""` | Merged `.profdata` file required by `KOI_PGO=use` on Clang/AppleClang (or optional profile directory on GCC) |
 | `KOI_BUILD_SHADOW_DIFF` | OFF | Builds `koi_shadow_diff_tests`, the native-vs-chess-library differential oracle |
+| `KOI_WARNINGS_AS_ERRORS` | OFF | Promotes compiler warnings to errors (`/WX` on MSVC, `-Werror` on GCC/Clang; vendored Fathom keeps warnings suppressed). Enabled across CI jobs except `linux-tsan`. |
 | `KOI_TEST_TIMEOUT_SECONDS` | 600 | Default CTest timeout for tests without an explicit budget |
 | `KOI_TIMEOUT_SCALE` | `auto` | Multiplier for explicit process-test and default timeouts: 3 for Debug, otherwise 1 |
 | `KOI_PYTHON_TEST_TIMEOUT_SECONDS` | 90 | Timeout for tests labelled `python` |
@@ -1224,8 +1225,8 @@ name and version while the tag is the version alone.
   only 50.78% against classical at equal time, where that baseline net scored 62.50%
   (v1.1.5–v1.2.0 shipped the faster `h128` v4 net; post-1.2.0 development promoted
   the `halfka-hm-v2` 256×2 SCReLU lineage from v9 through v10 to the v11
-  dual-activation residual `L1=16 → L2=16` network
-  `koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue`).
+  dual-activation residual `L1=16 → L2=32` network
+  `koi-v11-hm10-h256-l16-l232-selfplay-13m-sf19.nnue`).
 - **Node-limited matches cannot promote a network on their own.** Equal-node
   results can hide an evaluation-cost regression; the equal-time gate is required.
 - **No strength limiting.** `UCI_LimitStrength`, `UCI_Elo`, and the former
