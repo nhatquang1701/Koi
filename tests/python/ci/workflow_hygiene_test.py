@@ -224,6 +224,27 @@ class WorkflowAndDocsHygieneTests(unittest.TestCase):
                                 kw,
                                 f"{rel}:{node.lineno}: {node.func.attr}() must specify encoding=",
                             )
+                        elif (isinstance(node.func, ast.Name) and node.func.id == "open") or (
+                            isinstance(node.func, ast.Attribute) and node.func.attr == "open"
+                        ):
+                            mode_node = kw.get("mode")
+                            if mode_node is None:
+                                if isinstance(node.func, ast.Name) and len(node.args) >= 2:
+                                    mode_node = node.args[1]
+                                elif isinstance(node.func, ast.Attribute) and len(node.args) >= 1:
+                                    mode_node = node.args[0]
+                            mode = (
+                                mode_node.value
+                                if isinstance(mode_node, ast.Constant)
+                                and isinstance(mode_node.value, str)
+                                else ""
+                            )
+                            if "b" not in mode:
+                                self.assertIn(
+                                    "encoding",
+                                    kw,
+                                    f"{rel}:{node.lineno}: text-mode open() must specify encoding=",
+                                )
 
 
 if __name__ == "__main__":

@@ -304,6 +304,11 @@ foreach ($required in @('src/koi/detail/uci_support.hpp',
                         'src/koi/detail/uci_support.cpp',
                         'src/koi/detail/uci_formatting.cpp',
                         'src/koi/detail/uci_san_debug.cpp',
+                        'src/koi/detail/classical_eval_tables.hpp',
+                        'src/koi/detail/cli_flag.hpp',
+                        'src/koi/detail/env_var.hpp',
+                        'src/koi/detail/path_utf8.hpp',
+                        'src/koi/detail/sha256.hpp',
                         'src/koi/detail/syzygy_validation.cpp',
                         'src/koi/detail/nnue_manifest.hpp',
                         'src/koi/detail/nnue_manifest.cpp',
@@ -394,8 +399,8 @@ foreach ($scanRoot in @('src', 'tools/engine')) {
         if ($cppContent -match $cctypePattern) {
             Fail "$rel must not depend on locale-sensitive <cctype> functions"
         }
-        if ($rel -ne 'src/koi/detail/env_var.hpp' -and $cppContent -match '\b(?:std::)?getenv\s*\(') {
-            Fail "$rel must read environment variables via koi/detail/env_var.hpp instead of raw std::getenv"
+        if ($rel -ne 'src/koi/detail/env_var.hpp' -and $cppContent -match '\b(?:(?:std::)?getenv|_putenv_s|setenv|unsetenv)\s*\(') {
+            Fail "$rel must access environment variables via koi/detail/env_var.hpp instead of raw getenv/_putenv_s/setenv/unsetenv"
         }
     }
 }
