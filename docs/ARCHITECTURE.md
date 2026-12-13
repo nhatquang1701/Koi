@@ -16,11 +16,11 @@ flowchart TD
     RUNNER --> POLICY["detail/search_policy.hpp · detail/search_constants.hpp<br/>centralized margins · null move · LMR<br/>futility · probcut · extensions"]
     CONTEXT --> POSITION["position.cpp<br/>Fancy Magic / PEXT bitboards<br/>O(1) pin-legal movegen"]
     POSITION --> STATE["game_state.cpp<br/>compatibility facade<br/>Polyglot · mirror adapters"]
-    CONTEXT --> TT["transposition_table.cpp<br/>24-byte lockless XOR<br/>hazard lease · generations"]
+    CONTEXT --> TT["transposition_table.cpp<br/>16-byte lockless XOR slots<br/>hazard lease · generations"]
     CONTEXT --> SEE["static_exchange.cpp<br/>bitboard SEE"]
     CONTEXT --> ORDER["search_ordering.cpp<br/>history · killers · counters · corrhist"]
     CONTEXT --> EVAL["Evaluator boundary<br/>NNUE (default) · Clean HCE (EvalMode=hce)"]
-    EVAL --> NNUE["nnue.cpp · detail/nnue_kernels.hpp<br/>detail/nnue_io.cpp · classical_evaluator.cpp<br/>HalfKA-HM v9–v12 SCReLU/Pairwise · AVX2/NEON · HCE"]
+    EVAL --> NNUE["nnue.cpp · detail/nnue_kernels*.hpp<br/>detail/nnue_io.cpp · classical_evaluator.cpp<br/>HalfKA-HM v9–v14 SCReLU/Pairwise/PSQT · AVX2/NEON · HCE"]
     UCI --> BOOK["opening_book.cpp<br/>optional Polyglot book"]
     UCI --> TB["syzygy_tablebase.cpp<br/>optional Syzygy probing"]
 ```
@@ -31,7 +31,8 @@ flowchart TD
 | --- | --- |
 | `src/main.cpp`, `src/cli_support.*` | Entry point, signal/stack setup, CPU variant guard & dispatch, pre-boot CLI/env option & NNUE resolution (`resolve_boot_nnue_path`, `version`, `help`, `--engine-json`, `--hash`, `--threads`, `-c`/`--cmd` batch script, `speedtest`, `--hce`, `--nnue`, `--book`, `--syzygy`, `--protocol`), and zero-network CLI subcommands (`compiler`, `nnue`, `d`, `fen`, `epd`, `key`, `moves [--san]`, `history`, `pgn`, `flip`, `book`, `tb`, `see`, `perft [--suite]`). |
 | `uci_controller.cpp` | Owns the current position and the search-worker lifecycle; the only layer that writes UCI output (`detail/uci_support.*` never emits `"info string` literals). |
-| `detail/uci_support.*` | Pure protocol-literal-free zero-copy ASCII tokenizers (`next_ascii_token`, `split_ascii_tokens`, `join_tokens`), UCI/XBoard parsers, `parse_cli_position_with_history` / `parse_cli_position_spec` (`[startpos|fen] [moves <uci|san>...]`), `parse_epd_prefix`, `move_to_san` / `parse_san_move` / `parse_move_uci_or_san`, `go` limit parser, network overhead estimator, debug-JSON payload builders (`debug_quoted`), WDL conversion, FEN flip helper, ASCII board/key/moves (`format_legal_moves_san`)/epd (`format_epd`)/book/tb/nnue/eval/options/bench/speedtest/history/pgn/see/perft/compiler formatters, `kPerftSuite`, `run_perft_suite`, and benchmark FEN suite. |
+| `detail/uci_support.{hpp,cpp}`, `detail/uci_formatting.cpp`, `detail/uci_san_debug.cpp`, `detail/uci_format_helpers.hpp` | Pure protocol-literal-free zero-copy ASCII tokenizers (`next_ascii_token`, `split_ascii_tokens`, `join_tokens`), UCI/XBoard parsers, `parse_cli_position_with_history` / `parse_cli_position_spec` (`[startpos|fen] [moves <uci|san>...]`), `parse_epd_prefix`, `move_to_san` / `parse_san_move` / `parse_move_uci_or_san`, `go` limit parser, network overhead estimator, debug-JSON payload builders (`debug_quoted`), WDL conversion, FEN flip helper, locale-independent `<charconv>` ASCII board/key/moves (`format_legal_moves_san`)/epd (`format_epd`)/book/tb/nnue/eval/options/bench/speedtest/history/pgn/see/perft/compiler formatters, `kPerftSuite`, `run_perft_suite`, and benchmark FEN suite. |
+| `detail/env_var.hpp`, `detail/cli_flag.hpp` | Safe cross-platform environment-variable reader (`_dupenv_s` on Windows, `std::getenv` on POSIX) and shared CLI `--flag value` / `--flag=value` parser used by `src/cli_support.cpp` and `tools/engine/`. |
 | `search_service.cpp` | Public search lifecycle boundary: request snapshot, cancellation, exactly-once completion. |
 | `detail/search_session.cpp` | One immutable request, worker ownership, cancellation/ponderhit timer, completion claim. |
 | `detail/root_fallback.*` | Bounded root-fallback policy: emergency static/one-ply scanners used when a short search cannot complete an authoritative iteration. |
@@ -55,7 +56,7 @@ flowchart TD
 | `static_exchange.cpp` | Bitboard static-exchange evaluation used by pruning and ordering. |
 | `search_ordering.cpp` | History, killers, and continuation counters for move ordering. |
 | `nnue.cpp` | Default/production evaluator orchestration, `NnueWorker`, and Finny incremental accumulator caches. |
-| `detail/nnue_kernels.hpp` | Stateless AVX-512, AVX2, ARM NEON, and scalar NNUE inference and delta kernels. |
+| `detail/nnue_kernels.hpp`, `detail/nnue_kernels_*.hpp` | Facade plus six stateless AVX-512, AVX2, ARM NEON, and scalar NNUE inference and delta kernel headers (`accumulate`, `v4_v9`, `v10_common`, `v10_neon`, `v10_avx2`, `v5_delta`). |
 | `detail/nnue_io.cpp`, `detail/nnue_manifest.hpp` | NNUE container serialization/deserialization, SHA-256 verification, manifest validation, and boot-time network discovery. |
 | `classical_evaluator.*` | Clean hand-crafted evaluator (HCE rewrite): stateless, tapered, selectable with `EvalMode=hce`/`KOI_EVALUATOR=hce`. |
 | `opening_book.cpp` | Optional Polyglot opening book and `discover_opening_book()` candidate lookup; the repository tracks the Stockfish-verified CC0 book at `assets/book/koi.bin`, which release packages bundle as `book.bin`. |
@@ -138,10 +139,12 @@ header surface and the test tree, not by a future redesign.
 - **Optional layers**
   `detail/` is private implementation without ABI promises; and
   `modules/` remain optional (no implementation imports the named modules).
-- **Locale-independent ASCII parsing**
+- **Locale-independent parsing & safe environment reads**
   Production engine sources (`src/`) and developer C++ CLI tools (`tools/engine/`)
-  must not include `<cctype>` or call locale-sensitive character classifiers; this
-  invariant is enforced by `architecture_boundaries_test.ps1`.
+  must not include `<cctype>`, call locale-sensitive character classifiers, or
+  call raw `std::getenv` (use `koi/detail/env_var.hpp`), and `src/koi/` must
+  avoid `<sstream>`/`<iomanip>` in favor of `<charconv>`; these invariants are
+  enforced by `architecture_boundaries_test.ps1`.
 
 ## Ownership and threading
 

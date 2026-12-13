@@ -22,12 +22,12 @@ For concise architectural contracts and the module map, see [System Architecture
 
 ### CMake Configuration, Presets, and Targets
 
-[CMakeLists.txt](../CMakeLists.txt) requires CMake 3.31+, a 64-bit toolchain, and C++26 (`CMAKE_CXX_STANDARD 26`, `CMAKE_CXX_EXTENSIONS OFF`; MSVC uses `/std:c++latest` plus `/EHsc /permissive- /utf-8 /O2 /Ob3` and `/STACK:16777216`). Supported compilers are MSVC x64 on Windows, GCC 14+ or Clang 18+ on Linux x86-64, and AppleClang 18+ or Homebrew LLVM Clang 18+ on macOS arm64.
+[CMakeLists.txt](../CMakeLists.txt) requires CMake 3.31+, a 64-bit toolchain, and C++26 (`CMAKE_CXX_STANDARD 26`, `CMAKE_CXX_EXTENSIONS OFF`; MSVC uses `/std:c++latest` plus `/EHsc /permissive- /utf-8 /W4 /wd4324 /O2 /Ob3` and `/STACK:16777216`, with `third_party/` marked `SYSTEM PRIVATE`). Supported compilers are MSVC x64 on Windows, GCC 14+ or Clang 18+ on Linux x86-64, and AppleClang 18+ or Homebrew LLVM Clang 18+ on macOS arm64.
 
-Standard configurations live in [CMakePresets.json](../CMakePresets.json):
+Standard configurations and one-command `workflowPresets` (`cmake --workflow --preset <name>`) live in [CMakePresets.json](../CMakePresets.json):
 
-- **Windows x64:** `windows-release`, `windows-debug`, `windows-asan`
-- **Linux x86-64:** `linux-gcc-release`, `linux-clang-release`, `linux-gcc-tsan`, `linux-clang-asan`
+- **Windows x64:** `windows-release`, `windows-debug`, `windows-asan`, `windows-shadow-diff`
+- **Linux x86-64:** `linux-gcc-release`, `linux-clang-release`, `linux-gcc-asan`, `linux-gcc-tsan`, `linux-clang-asan`
 - **macOS arm64:** `macos-arm64-release`, `macos-arm64-debug`, `macos-arm64-asan`
 
 Core libraries and executables are structured to keep tooling and test-only code out of the shipping engine:
@@ -106,7 +106,7 @@ flowchart TD
 Key design rules enforced at this layer:
 
 - **Protocol purity:** `UciController` is the *sole* component allowed to emit protocol literals (`"bestmove "`, `"uciok"`, `"readyok"`, `"info string"`). Search, board, evaluation, and `detail/uci_support.*` never write to `stdout`.
-- **Bounded input & zero-copy parsing:** Incoming lines are read with a 1 MiB cap (`koi::uci::kMaximumProtocolLineBytes`). Command parsing in `src/koi/detail/uci_support.{hpp,cpp}` uses zero-copy ASCII tokenizers (`next_ascii_token`, `split_ascii_tokens`, `parse_uint64`, `parse_boolean`) with no `<sstream>` in `uci_controller.cpp` and no locale-sensitive `<cctype>` anywhere in `src/` or `tools/engine/`.
+- **Bounded input & zero-copy parsing:** Incoming lines are read with a 1 MiB cap (`koi::uci::kMaximumProtocolLineBytes`). Command parsing and formatting are split across `src/koi/detail/uci_support.{hpp,cpp}` (tokenizers, UCI/XBoard/`go`/position/EPD parsers, perft suite), `src/koi/detail/uci_formatting.cpp` (board/key/moves/book/TB/eval/nnue/options/bench/compiler/EPD formatters), `src/koi/detail/uci_san_debug.cpp` (FIDE SAN/PGN codec and JSON debug builders), and `src/koi/detail/uci_format_helpers.hpp` (shared `<charconv>` helpers). `src/koi/` forbids `<sstream>` and `<iomanip>`, `src/` and `tools/engine/` forbid locale-sensitive `<cctype>` and raw `std::getenv` (environment reads go through `src/koi/detail/env_var.hpp`), and CLI tools share `src/koi/detail/cli_flag.hpp`.
 - **Single option catalog:** `src/koi/detail/uci_option_table.hpp` defines `kUciOptions` (28 `UciOptionDescriptor` entries: 26 advertised options plus internal `Debug` and `DebugFile`), validated at compile time via `static_assert(uci_option_catalog_valid())`. Shared bounds (`kMaximumMultiPv`, `kMaximumMoveOverheadMs`, `kMinimumSlowMoverPercent`, `kMaximumSlowMoverPercent`) are imported from `detail/search_constants.hpp` so handshake output, `setoption` clamping, and `SearchService` normalization cannot drift.
 - **Multi-protocol support:** `ProtocolMode` supports `uci` and `xboard` (CECP v2). XBoard command dispatch and parsing helpers in `detail/uci_support.*` map incoming CECP commands onto the same `SearchLimits` and `SearchService` pipeline.
 
@@ -275,7 +275,7 @@ Both evaluators implement `koi::Evaluator` (`src/koi/evaluator.hpp`), which expo
   - Updates are *lazy*: `on_make_move_with_key` records `PendingMoveV4` metadata, and `materialize_slot_perspective_v4_impl()` applies fused `sub1_add1` / `sub2_add1` / `sub2_add2` deltas only when a node actually calls `evaluate_score_only()`.
   - If `compute_int16_accumulator_safe()` proves the network's weights and biases cannot overflow `int16_t` across 34 terms, the worker packs slots, scratch, and Finny tables into a single contiguous `int16_arena_` for half the memory bandwidth.
   - When a king crosses into a new bucket or mirror half, `refresh_finny_bucket_v4_impl()` diffs the current 12 piece bitboards against the cached bitboards in that perspective's 20-slot Finny table (`kNnueFinnyBucketCapacity = 20`, one per `(bucket, mirror_bit)`), updating only the few pieces that moved since the last visit to that king bucket instead of recomputing all 32 pieces from scratch.
-- **SIMD dispatch (`src/koi/detail/nnue_kernels.hpp`):** Compiles AVX-512 / AVX2 (`_mm256_*`), ARM NEON (`arm_neon.h`), and exact scalar reference kernels selected via compile-time ISA macros and cached `cpu_supports_avx2()`.
+- **SIMD dispatch (`src/koi/detail/nnue_kernels.hpp`):** Thin facade aggregating six focused kernel headers (`nnue_kernels_accumulate.hpp`, `nnue_kernels_v4_v9.hpp`, `nnue_kernels_v10_common.hpp`, `nnue_kernels_v10_neon.hpp`, `nnue_kernels_v10_avx2.hpp`, `nnue_kernels_v5_delta.hpp`) for AVX-512 / AVX2 (`_mm256_*`), ARM NEON (`arm_neon.h`), and exact scalar reference kernels selected via compile-time ISA macros and cached `cpu_supports_avx2()`.
 
 ### Clean Hand-Crafted Evaluator (`classical_evaluator.*`)
 
@@ -306,7 +306,7 @@ Both evaluators implement `koi::Evaluator` (`src/koi/evaluator.hpp`), which expo
 
 ### Developer Tools (`tools/`)
 
-- **Standalone C++ binaries (`tools/engine/`):** `koi-bench` (64-position suite, `--fen-file`/`--epd`, `--depth-sweep`, `--report`, `--profile-json`), `koi-perft` (fast divide & 6-position CPW suite), `koi-replay` (UCI/SAN replay & PGN export), `koi-eval-features` (CSV eval exporter), and `koi-nnue-fixture` (synthetic `.nnue` generator for tests).
+- **Standalone C++ binaries (`tools/engine/`):** `koi-bench` (`koi_bench.cpp` + `koi_bench_report.{hpp,cpp}`: 64-position suite, `--fen-file`/`--epd`, `--depth-sweep`, `--report`, `--profile-json`), `koi-perft` (fast divide & 6-position CPW suite), `koi-replay` (UCI/SAN replay & PGN export), `koi-eval-features` (CSV eval exporter), and `koi-nnue-fixture` (synthetic `.nnue` generator for tests).
 - **NNUE training & data (`tools/measurement/`, `tools/nnue/`):** Self-play/corpus extraction (`gen_training_data.py`, `gigabase_extract.py`, `koi_dataset.py`, `validate_corpus_perspective.py`), PyTorch trainer (`train_nnue_koi.py`), Rust Bullet GPU trainer (`tools/nnue/bullet_train/` wrapped by `tools/nnue/run_bullet.py` and `to_bullet.py`), container inspector (`nnue_info.py`), and in-tree pure-Python chess library (`tools/measurement/koi_chess/`).
 - **Measurement, gating & stability (`tools/measurement/`, `tools/stability/`, `tools/build/`):** Stockfish anchor Elo estimation (`elo_estimate.py`, `elo_oracle.py`), cross-engine throughput benchmarks (`uci_benchmark.py`), SPSA search parameter tuner (`spsa_search.py`), UCI/SPRT match harnesses (`uci_match.ps1`, `sprt_compare.ps1`, `cutechess_stability.ps1`), release-candidate game validator (`validate_release_candidate_games.py`), speed regression gate (`speed_gate.ps1`), and cross-platform release packager (`package_release.ps1`).
 - **Docs staging (`tools/docs/prepare_pages.py`):** Stages tracked `*.md` files and `docs/assets/` directly from Git's index into `build/pages-src/`, rewriting repository-relative links so MkDocs strict builds match published GitHub Pages.
@@ -329,8 +329,8 @@ Both evaluators implement `koi::Evaluator` (`src/koi/evaluator.hpp`), which expo
 
 - **`Threads = 1` determinism:** Single-threaded fixed-depth and fixed-node searches must remain strictly deterministic.
 - **Bit-identical `koi bench` for non-functional changes (NFCs):** Refactors, readability cleanups, and pure speedups must produce the exact same `Nodes searched` on `koi bench 10 16 1` and `koi bench 12 128 1`.
-- **Protocol purity & header hygiene:** Never emit `"bestmove "`, `"uciok"`, `"readyok"`, or `"info string"` outside `src/koi/uci_controller.cpp`; never include `<cctype>` in `src/` or `tools/engine/`; never include `<sstream>` in `src/koi/uci_controller.cpp`; never leak `detail/` or vendor headers into public `src/koi/*.hpp` headers.
-- **Strict warning and sanitizer hygiene:** Keep builds clean under MSVC `/W4 /WX`, Release + Debug, MSVC/Clang ASan, and Linux GCC TSan.
+- **Protocol purity & header hygiene:** Never emit `"bestmove "`, `"uciok"`, `"readyok"`, or `"info string"` outside `src/koi/uci_controller.cpp`; never include `<cctype>` or call raw `std::getenv` in `src/` or `tools/engine/` (use `koi/detail/env_var.hpp`); never include `<sstream>` or `<iomanip>` in `src/koi/`; never leak `detail/` or vendor headers into public `src/koi/*.hpp` headers.
+- **Strict warning and sanitizer hygiene:** Keep builds warning-free under MSVC `/W4 /wd4324`, Release + Debug, MSVC/Clang/GCC ASan, and Linux GCC TSan.
 
 ### Common Modification Checklists
 
@@ -357,7 +357,7 @@ Both evaluators implement `koi::Evaluator` (`src/koi/evaluator.hpp`), which expo
 #### 4. Adding a CLI Subcommand or Interactive Command
 
 1. Add option parsing and `KOI_CLI_*` environment forwarding (plus cleanup in `clear_cli_forwarding_environment()`) in `src/cli_support.{hpp,cpp}`.
-2. Put pure formatting/parsing logic in `src/koi/detail/uci_support.{hpp,cpp}` (zero protocol literals, no `<cctype>`).
+2. Put pure parsing/formatting logic in `src/koi/detail/uci_support.{hpp,cpp}`, `uci_formatting.cpp`, or `uci_san_debug.cpp` (zero protocol literals, no `<cctype>`, no `<sstream>`/`<iomanip>`).
 3. Wire zero-network commands in `run_zero_network_cli_command()` (`src/cli_support.cpp`), or evaluator-backed/interactive commands in `src/main.cpp` and `UciController::dispatch_command()` (`src/koi/uci_controller.cpp`).
 4. Add unit and CLI process coverage in `tests/unit/runtime/cli_support_tests.cpp`, `tests/unit/runtime/uci_controller_tests.cpp`, and `tests/python/runtime/cli_subcommands_test.py`, and document the command in [CLI & Interactive Reference](CLI.md).
 

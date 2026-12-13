@@ -11,7 +11,7 @@
 | --- | --- | --- |
 | Product name | `Koi` | `src/koi/uci_controller.cpp` (`write_handshake`) |
 | Author string | `Koi team` | `src/koi/uci_controller.cpp` |
-| Protocol | UCI (default); also supports XBoard/CECP v2, USI, UCCI, and UCI_Cyclone | `src/koi/uci_controller.cpp` |
+| Protocol | UCI (default) and XBoard/CECP v2 | `src/koi/uci_controller.cpp` |
 | Rules variant | Standard chess only; no Chess960 or other variants | `src/koi/position.cpp` |
 | Language | C++26 (`CMAKE_CXX_STANDARD 26`) | `CMakeLists.txt` |
 | License | GPL-3.0-or-later | `LICENSE` |
@@ -21,7 +21,7 @@
 
 The version rides in `id name`; the CMake project version is also compiled into
 the core library and is consumed by `koi-bench` for its JSON
-`build` field (`tools/engine/koi_bench.cpp`). Release provenance
+`build` field (`tools/engine/koi_bench_report.cpp`). Release provenance
 instead comes from the external package manifest written by
 `tools/build/package_release.ps1` (`<package>.package.json` beside the
 archive): schema `koi-package-v1`, hard-coded
@@ -52,7 +52,7 @@ Linux architecture must be `x86_64`, and the macOS compiler must be AppleClang
 | --- | --- | --- |
 | `KOI_BUILD_MODULES` | ON for MSVC, Clang 18+, GCC 14+; OFF for AppleClang | Builds the optional C++26 named-module interface (`src/koi/modules/*.ixx`) and `koi_module_tests`; nothing in the engine imports the modules, so the engine itself never depends on them |
 | `KOI_STATIC_RUNTIME` | ON on Linux, OFF on Windows/macOS | Linux links `-static-libstdc++ -static-libgcc` by default; setting it ON on macOS is a fatal error; sanitizer builds should turn it off |
-| `KOI_SANITIZE` | OFF | Cross-platform AddressSanitizer build: MSVC `/fsanitize=address` (dynamic CRT, no `/RTC`, no LTO) or Clang/AppleClang/GCC `-fsanitize=address,undefined -fno-omit-frame-pointer` (dynamic runtime, no LTO; also exposed via `windows-asan`, `linux-clang-asan`, and `macos-arm64-asan` in `CMakePresets.json`) |
+| `KOI_SANITIZE` | OFF | Cross-platform AddressSanitizer build: MSVC `/fsanitize=address` (dynamic CRT, no `/RTC`, no LTO) or Clang/AppleClang/GCC `-fsanitize=address,undefined -fno-omit-frame-pointer` (dynamic runtime, no LTO; also exposed via `windows-asan`, `linux-gcc-asan`, `linux-clang-asan`, and `macos-arm64-asan` in `CMakePresets.json`) |
 | `KOI_TSAN` | OFF | Disables Release IPO for the Linux GCC ThreadSanitizer CI leg; sanitizer flags themselves come from the CI command line |
 | `KOI_PEXT_ATTACKS` | ON | AVX2/AVX-512 cores use `_pext_u64` slider tables; the baseline core keeps the ray path; OFF builds every x86-64 variant with rays |
 | `KOI_PGO` | `OFF` | Release profile-guided optimization (`OFF`, `generate`, `use`) for MSVC (`/GENPROFILE`/`/USEPROFILE`), Clang/AppleClang (`-fprofile-instr-generate`/`-fprofile-instr-use`), and GCC (`-fprofile-generate`/`-fprofile-use`); cannot be combined with `KOI_SANITIZE` or `KOI_TSAN` |
@@ -112,7 +112,7 @@ Other environment variables relevant to operation:
 | --- | --- | --- |
 | Process entry point | `src/main.cpp`, `src/cli_support.{hpp,cpp}` | Resolves the executable directory, boot-time NNUE path (`resolve_boot_nnue_path`), pre-boot CLI parsing (`version`, `help`, `--engine-json`, `--hash`, `--threads`, `-c`/`--cmd`, `speedtest`, `--hce`, `--nnue`, `--book`, `--syzygy`, `--protocol`), zero-network subcommands (`compiler`, `nnue`, `d`, `fen`, `epd`, `key`, `moves [--san]`, `history`, `pgn`, `flip`, `book`, `tb`, `see`, `perft [--suite]`), and starts the UCI controller. A boot without a usable network exits 4 with a diagnostic; selection never silently substitutes. |
 | UCI controller | `src/koi/uci_controller.{hpp,cpp}` | Owns the current `GameState`, the worker/search handle, option state, book and Syzygy instances. It is the only layer that writes UCI protocol output. |
-| UCI support | `src/koi/detail/uci_support.{hpp,cpp}` | Protocol-literal-free UCI/XBoard parsers, `parse_san_move`, `parse_move_uci_or_san`, `parse_cli_position_with_history`, `parse_cli_position_spec`, `parse_epd_prefix`, `go` limit parser, network overhead estimator, WDL conversion, FEN flip helper, debug-JSON payload builders (`format_{position,hash_resize,go,search_completion,book_completion,search_move,book_move}_debug_json`), board/key/moves (`format_legal_moves`, `format_legal_moves_san`)/epd (`format_epd`)/pgn (`format_pgn`)/book/tb/nnue/eval/options/bench/speedtest/see/perft/compiler formatters, interactive help text, `kPerftSuite`, `run_perft_suite`, and benchmark FENs. |
+| UCI support | `src/koi/detail/uci_support.{hpp,cpp}`, `uci_formatting.cpp`, `uci_san_debug.cpp`, `uci_format_helpers.hpp` | Protocol-literal-free UCI/XBoard parsers, `parse_san_move`, `parse_move_uci_or_san`, `parse_cli_position_with_history`, `parse_cli_position_spec`, `parse_epd_prefix`, `go` limit parser, network overhead estimator, WDL conversion, FEN flip helper, debug-JSON payload builders (`format_{position,hash_resize,go,search_completion,book_completion,search_move,book_move}_debug_json`), locale-independent board/key/moves (`format_legal_moves`, `format_legal_moves_san`)/epd (`format_epd`)/pgn (`format_pgn`)/book/tb/nnue/eval/options/bench/speedtest/see/perft/compiler formatters, interactive help text, `kPerftSuite`, `run_perft_suite`, and benchmark FENs. |
 | Public search boundary | `SearchService`, `SearchHandle` in `src/koi/search_service.{hpp,cpp}` | `SearchService` owns the shared evaluator, transposition table, and search lifecycle. `SearchHandle` exposes `stop()`, `wait()`, `running()`, and `request_ponderhit()`. |
 | Request session | `detail::SearchSession` in `src/koi/detail/search_session.hpp` | Owns one immutable request snapshot (root, limits, options), identity (generation + root key + root FEN), cancellation flag, worker thread, and the exactly-once completion claim (`CompletionOnce`). |
 | Search orchestration | `detail::SearchRunner` in `src/koi/detail/search_runner.cpp` | Backend dispatch, timing setup, root tablebase probe, iterative deepening, aspiration, serial/Lazy SMP/root-parallel drivers, short-search fallbacks, and result publication. |
@@ -123,7 +123,7 @@ Other environment variables relevant to operation:
 | Feature cache | `detail::FeatureState` in `src/koi/detail/feature_state.{hpp,cpp}` | Caches `PositionFeatures` derived from native `Position`; invalidated by make/unmake and keyed by native history depth. |
 | Evaluator execution | `detail::EvaluationContext` in `src/koi/detail/evaluation_context.{hpp,cpp}` | Selects a per-worker `EvaluatorWorker` (used by NNUE) or the evaluator-plus-mutex fallback. |
 | NNUE | `src/koi/nnue.{hpp,cpp}` | `NnueEvaluator`, `NnueWorker` state, and Finny incremental accumulator caches. |
-| NNUE kernels | `src/koi/detail/nnue_kernels.hpp` | Stateless AVX-512, AVX2, ARM NEON, and scalar NNUE inference and delta kernels. |
+| NNUE kernels | `src/koi/detail/nnue_kernels.hpp`, `detail/nnue_kernels_*.hpp` | Facade and stateless AVX-512, AVX2, ARM NEON, and scalar NNUE inference and delta kernels. |
 | NNUE I/O & manifest | `src/koi/detail/nnue_io.cpp`, `src/koi/detail/nnue_manifest.hpp` | Versioned container loader/serializer, SHA-256 verification, manifest validation, boot discovery, and evaluator selection. |
 | Time | `TimeManager` in `src/koi/time_manager.{hpp,cpp}` | Deadline, node limit, budgets, pacing, and ponderhit reconfiguration. |
 | Optional assets | `OpeningBook`, `SyzygyTablebase` | Polyglot and Syzygy; both optional and inert without files. |
@@ -133,8 +133,8 @@ Other environment variables relevant to operation:
 
 1. `UciController` validates `position`/`go`, bumps its protocol generation, and
    snapshots the root into a `GameState`.
-2. `SearchService::start` normalizes `SearchOptions` (threads, speed, MultiPV,
-   overhead, slow mover, Elo) and creates a `SearchSession`. The session publishes
+2. `SearchService::start` normalizes `SearchOptions` (threads, MultiPV,
+   overhead, slow mover, contempt, Syzygy interior depth) and creates a `SearchSession`. The session publishes
    the request identity and launches `SearchRunner::run` on its worker.
 3. The runner detaches the compatibility mirror from its private root copy
    (`GameState::detach_mirror`), because search never reads the shadow board.
