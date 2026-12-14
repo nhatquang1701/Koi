@@ -613,8 +613,8 @@ int SearchContext::quiescence(GameState& state, int alpha, int beta, int ply,
         }
         // Qsearch can be entered before regular negamax initializes the frame
         // at this ply, and its recursive children enter the same way.  Reset
-        // the frame before consulting the cache as well: a cache hit must not
-        // leave a prior path's cutoff metadata for a later LMR decision.
+        // the frame before any early return so no prior path metadata leaks
+        // into a later LMR decision.
         SearchFrame& qframe = stack.frame(static_cast<std::size_t>(std::max(ply, 0)));
         qframe.previous_move = previous_move.value_or(Move::no_move());
         qframe.in_check = checked;
@@ -623,29 +623,6 @@ int SearchContext::quiescence(GameState& state, int alpha, int beta, int ply,
         // cutoff_count belongs to the parent's move loop: qsearch never
         // increments it, and clearing it here destroyed the accumulated
         // fail-high count that LMR reads for later siblings.
-        const bool use_qsearch_cache = !repetition_sensitive && halfmove_clock == 0 &&
-            !(checked && qdepth >= kMaximumQuiescenceSafetyDepth);
-        const std::uint64_t qsearch_key = use_qsearch_cache ?
-            qsearch_cache_key(position_key, halfmove_clock, ply, qdepth, previous_move,
-                              quiescence_check_depth_limit) : 0;
-        if (use_qsearch_cache) {
-            const QSearchCacheEntry& entry = *qsearch_cache_entry(qsearch_key);
-            if (entry.valid && entry.key == qsearch_key &&
-                (!entry.lower_bound || entry.score >= beta)) {
-                ++stats.qsearch_cache_hits;
-                if (repetition_sensitive_path != nullptr) {
-                    // Only history-independent results are stored, so a hit
-                    // never carries a repeated descendant into its caller.
-                    *repetition_sensitive_path = false;
-                }
-                // A cached lower bound is usable for a matching fail-high
-                // window, but it is not an exact qsearch result for the
-                // nominal regular-search parent.
-                path_selective_bound = entry.lower_bound;
-                path_lower_bound = entry.lower_bound;
-                return entry.score;
-            }
-        }
         // The transposition key is stable for the whole node lifetime.  Hoist
         // it above the terminal checks so this cluster prefetch can overlap
         // them; the probe below reuses the same key without recomputing it.
@@ -755,20 +732,12 @@ int SearchContext::quiescence(GameState& state, int alpha, int beta, int ply,
                 ++stats.has_legal_move_calls;
                 if (!node_info.has_quick_legal_move && !state.has_legal_move()) {
                     // Stand-pat is not a legal continuation without a legal
-                    // move: this is the terminal position the generation-first
-                    // order detected before the cutoff, cached the same way.
-                    const int score = terminal_score(checked, side_to_move, ply);
-                    if (use_qsearch_cache) {
-                        store_qsearch_cache(qsearch_key, score, false);
-                    }
-                    return score;
+                    // move: return the terminal score directly.
+                    return terminal_score(checked, side_to_move, ply);
                 }
                 ++stats.qsearch_stand_pat_cutoffs;
                 path_selective_bound = true;
                 path_lower_bound = true;
-                if (use_qsearch_cache) {
-                    store_qsearch_cache(qsearch_key, best, true);
-                }
                 if (!path_repetition_sensitive) {
                     // Stand-pat is a legal continuation, so it is a proven
                     // lower bound for the tactical frontier.
@@ -789,11 +758,7 @@ int SearchContext::quiescence(GameState& state, int alpha, int beta, int ply,
             state.legal_tactical_search_moves_with_metadata(
                 moves, qdepth < quiescence_check_depth_limit, node_info.has_quick_legal_move);
         if (!has_legal_move) {
-            const int score = terminal_score(checked, side_to_move, ply);
-            if (use_qsearch_cache) {
-                store_qsearch_cache(qsearch_key, score, false);
-            }
-            return score;
+            return terminal_score(checked, side_to_move, ply);
         }
         if (is_forced_draw_status(draw_status) || (ply > 0 && claimable_draw)) {
             return draw_value(side_to_move);
@@ -802,8 +767,7 @@ int SearchContext::quiescence(GameState& state, int alpha, int beta, int ply,
         // At this boundary the tactical generator deliberately stops probing
         // quiet checks.  Even when no capture remains, the stand-pat value is
         // therefore only a bounded lower estimate rather than a complete
-        // qsearch frontier.  Preserve that provenance before the empty-list
-        // cache path below; terminal and forced-draw returns above remain exact.
+        // qsearch frontier; terminal and forced-draw returns above remain exact.
         const bool quiet_check_horizon_reached = !checked &&
             qdepth >= quiescence_check_depth_limit;
         if (quiet_check_horizon_reached) {
@@ -816,29 +780,13 @@ int SearchContext::quiescence(GameState& state, int alpha, int beta, int ply,
                     path_selective_bound = true;
                 }
                 path_lower_bound = best_lower_bound;
-                if (use_qsearch_cache) {
-                    // The stand-pat score is a valid lower bound, but it is
-                    // not exact when the tactical frontier still contains
-                    // captures or checks that the safety horizon prevents us
-                    // from searching.  Reusing it is safe only as a proven
-                    // fail-high for a later window.
-                    store_qsearch_cache(qsearch_key, best, true);
-                }
                 return best;
             }
             if (moves.empty()) {
                 path_lower_bound = best_lower_bound;
-                if (use_qsearch_cache) {
-                    store_qsearch_cache(qsearch_key, best, quiet_check_horizon_reached);
-                }
                 return best;
             }
         }
-
-        // Qsearch move generation and pruning depend on qdepth and on the
-        // move that led into the node. The shared TT key contains the board
-        // and rule-clock identity but not these qsearch-only dimensions, so
-        // the worker-local cache below includes them.
 
         // Pawn history is read only when multiple quiet checks or evasions are
         // ranked.  Pass nullptr and materialize the context lazily only if
@@ -1044,16 +992,6 @@ int SearchContext::quiescence(GameState& state, int alpha, int beta, int ply,
             if (alpha >= beta) {
                 path_selective_bound = true;
                 path_lower_bound = best_lower_bound;
-                // A selective child result is a lower bound from the child's
-                // point of view.  After negation it is an upper bound here,
-                // so this cutoff is not proof that the current qsearch node
-                // reaches beta.  Do not cache it as a lower bound; a later
-                // probe could otherwise turn an unproven upper estimate into
-                // a false fail-high.
-                if (use_qsearch_cache && !path_repetition_sensitive &&
-                    !child_selective_bound) {
-                    store_qsearch_cache(qsearch_key, best, true);
-                }
                 if (best_lower_bound && !path_repetition_sensitive) {
                     // The best score is a proven floor from a non-selective
                     // child, so the shared table may keep it.

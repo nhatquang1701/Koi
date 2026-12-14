@@ -225,7 +225,7 @@ Inside the move loop (`search_context.cpp:1972-2614`), candidates pass through:
 
 ### Quiescence Search & Emergency Short-Search Fallbacks
 
-- **`SearchContext::quiescence()` (`src/koi/detail/search_context.cpp`):** Handles terminal/draw checks, stand-pat evaluation (when not in check), a per-worker qsearch cache, qsearch TT probe/store, tactical captures/promotions plus quiet checks up to `kMaximumQuiescenceCheckDepth = 2`, and `SearchPolicy::quiescence_capture()` (`kQuiescenceSeeThreshold = -74`, `kQuiescenceDeltaMargin = 100`). Safety horizon is capped at `kMaximumQuiescenceSafetyDepth = 16`.
+- **`SearchContext::quiescence()` (`src/koi/detail/search_context.cpp`):** Handles terminal/draw checks, stand-pat evaluation (when not in check), qsearch TT probe/store, tactical captures/promotions plus quiet checks up to `kMaximumQuiescenceCheckDepth = 2`, and `SearchPolicy::quiescence_capture()` (`kQuiescenceSeeThreshold = -74`, `kQuiescenceDeltaMargin = 100`). Safety horizon is capped at `kMaximumQuiescenceSafetyDepth = 16`.
 - **Shallow root confirmations & emergency short-search fallbacks (`src/koi/detail/root_confirmation.{hpp,cpp}`, `src/koi/detail/root_fallback.{hpp,cpp}`):** Kept cleanly outside `search_runner.cpp`, `run_shallow_root_confirmations()` runs bounded selective depth 1–2 confirmation passes after shallow serial iterations, while `OverdueFallbackCache` and its bounded one/two-ply forcing-reply and king-escape scanners protect very short timed searches (`150–300 ms`) that get interrupted before completing depth 1, ensuring Koi still avoids obvious hanging captures or exposed king escapes.
 
 ---

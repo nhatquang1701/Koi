@@ -618,7 +618,6 @@ unless another file is named.
 | `kRootKingSafetySelectiveDepth` / `TieMargin` | 5 / 50 | `detail/search_runner.cpp` |
 | `kMaximumMultiPv` | 16 | `detail/search_constants.hpp` |
 | `kEvaluationCacheSize` | 16 × 1024 | `detail/search_context.hpp` |
-| `kQSearchCacheSize` | 16 × 1024 | `detail/search_context.hpp` |
 | `kClockPollInterval` | 256 nodes | `detail/search_context.hpp` |
 | `kSearchContinuationPlies` | 6 | `detail/search_ordering_tables.hpp` |
 | `kLowPlyHistoryPlies` | 5 | same |

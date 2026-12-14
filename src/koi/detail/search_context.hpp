@@ -106,13 +106,6 @@ struct SearchContext {
         bool valid = false;
     };
 
-    struct QSearchCacheEntry {
-        std::uint64_t key = 0;
-        int score = 0;
-        bool valid = false;
-        bool lower_bound = false;
-    };
-
     struct PathFlagGuard {
         bool* output = nullptr;
         const bool* value = nullptr;
@@ -129,10 +122,6 @@ struct SearchContext {
     // cost real evaluator work; 16K entries keep the working set of a search
     // comfortably inside the table on this hardware.
     static constexpr std::size_t kEvaluationCacheSize = 16 * 1024;
-    // 16K entries (256 KiB) keeps the direct-mapped quotient-cache collision
-    // rate low across iterative deepening; the entries are exact-key checked,
-    // so the size only trades memory for hit rate.
-    static constexpr std::size_t kQSearchCacheSize = 16 * 1024;
     // Upper bound on how many `interrupted()`/`count_node()` clock polls may
     // skip the wall-clock read. Every call still inspects the atomic stop
     // flags, so an external stop is immediate; only a timer deadline can be
@@ -178,7 +167,6 @@ struct SearchContext {
     };
     std::unique_ptr<FrameScratch, FrameScratchDeleter> frame_scratch;
     std::unique_ptr<EvaluationCacheEntry[]> evaluation_cache;
-    std::array<QSearchCacheEntry, kQSearchCacheSize> qsearch_cache{};
     std::array<RootMoveScore, kMaximumLegalMoves> root_move_scores{};
     std::size_t root_move_score_count = 0;
     // A previous completed root move remains a useful ordering hint even when
@@ -750,79 +738,6 @@ struct SearchContext {
     void unmake_null_observed(GameState& state, const int child_ply) {
         evaluation.notify_unmake_null_move(child_ply);
         state.unmake_null_move();
-    }
-
-    [[nodiscard]] static std::uint64_t qsearch_move_key(const Move move) noexcept {
-        if (move.is_no_move()) {
-            return 0;
-        }
-        return 1ULL + static_cast<std::uint64_t>(move.from().index()) +
-            ((1ULL + static_cast<std::uint64_t>(move.to().index())) << 7U) +
-            ((1ULL + static_cast<std::uint64_t>(move.promotion())) << 14U);
-    }
-
-    [[nodiscard]] static std::uint64_t qsearch_cache_key(
-        std::uint64_t position_key, const int halfmove_clock, const int ply, const int qdepth,
-        const std::optional<Move> previous_move, const int check_depth_limit) noexcept {
-        // The regular TT key intentionally excludes qsearch-only context. A
-        // private cache can include it without changing the public TT format;
-        // mix every dimension before direct-mapped indexing so common move
-        // pairs do not cluster in the small worker-local table.
-        std::uint64_t key = position_key;
-        key ^= (qsearch_move_key(previous_move.value_or(Move::no_move())) +
-                0x9E3779B97F4A7C15ULL) * 0xBF58476D1CE4E5B9ULL;
-        key ^= (static_cast<std::uint64_t>(std::max(0, ply)) + 1ULL) *
-            0x94D049BB133111EBULL;
-        key ^= (static_cast<std::uint64_t>(std::max(0, qdepth)) + 1ULL) *
-            0xD6E8FEB86659FD93ULL;
-        key ^= (static_cast<std::uint64_t>(std::max(0, check_depth_limit)) + 1ULL) *
-            0xA24BAED4963EE407ULL;
-        key ^= (static_cast<std::uint64_t>(halfmove_clock) + 1ULL) *
-            0x369DEA0F31A53F85ULL;
-        key ^= key >> 30U;
-        key *= 0xBF58476D1CE4E5B9ULL;
-        key ^= key >> 27U;
-        key *= 0x94D049BB133111EBULL;
-        return key ^ (key >> 31U);
-    }
-
-    [[nodiscard]] static std::uint64_t qsearch_cache_key(
-        const GameState& state, const int ply, const int qdepth,
-        const std::optional<Move> previous_move, const int check_depth_limit) noexcept {
-        return qsearch_cache_key(state.position_key(), state.halfmove_clock(),
-                                 ply, qdepth, previous_move, check_depth_limit);
-    }
-
-    [[nodiscard]] QSearchCacheEntry* qsearch_cache_entry(
-        const std::uint64_t key) noexcept {
-        return &qsearch_cache[static_cast<std::size_t>(key) & (kQSearchCacheSize - 1)];
-    }
-
-    [[nodiscard]] const QSearchCacheEntry* qsearch_cache_entry(
-        const std::uint64_t key) const noexcept {
-        return &qsearch_cache[static_cast<std::size_t>(key) & (kQSearchCacheSize - 1)];
-    }
-
-    void store_qsearch_cache(const std::uint64_t key, const int score,
-                             const bool lower_bound) noexcept {
-        QSearchCacheEntry* entry = qsearch_cache_entry(key);
-        // An exact result is stronger than a later lower-bound cutoff from a
-        // different window. Do not downgrade it within this search context.
-        if (entry->valid && entry->key == key && !entry->lower_bound && lower_bound) {
-            return;
-        }
-        *entry = QSearchCacheEntry{key, score, true, lower_bound};
-    }
-
-    [[nodiscard]] bool qsearch_cache_allowed(
-        const GameState& state, const bool repetition_sensitive) const noexcept {
-        // Position keys do not encode the set of reversible ancestor keys.
-        // A non-repeated position with a non-zero halfmove clock can therefore
-        // still have a different repetition-sensitive descendant when reached
-        // through another transposition.  Only a halfmove-zero boundary is
-        // history-independent: the preceding pawn move/capture cannot be
-        // undone by a future reversible qsearch continuation.
-        return !repetition_sensitive && state.halfmove_clock() == 0;
     }
 
     void record_ply(int ply) noexcept {
