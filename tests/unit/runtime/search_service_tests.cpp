@@ -1417,6 +1417,73 @@ void test_overlapping_single_thread_handles_share_service_cleanly() {
             "original Threads=1 SearchHandle must complete cleanly after overlap");
 }
 
+void test_clock_ponderhit_aborts_surplus_ponder_iteration_promptly() {
+    auto evaluator = std::make_shared<ThrottleableMaterialEvaluator>();
+    SearchService service(evaluator, {}, 16);
+    // Single legal evasion (Kg1 only: g2 is defended by f3 and h2 is covered by Rh7)
+    // stays live after Kg1 so depth 5 hits the throttled evaluator while ponderhit
+    // converts mid-iteration and exits immediately using completed depth 4.
+    const auto single_reply = GameState::from_fen("6k1/7r/8/8/8/5p2/6p1/7K w - - 0 1");
+    require(single_reply.has_value(), "single-reply test position must parse");
+
+    std::atomic_bool reached_depth_four{false};
+    std::atomic<int> completions{0};
+    std::optional<SearchResult> result;
+    SearchEventSink sink;
+    sink.on_info = [&evaluator, &reached_depth_four](const SearchInfo& info) {
+        if (info.depth >= 4 && !reached_depth_four.exchange(true, std::memory_order_acq_rel)) {
+            evaluator->set_throttled(true);
+        }
+    };
+    sink.on_complete = [&completions, &result](const SearchResult& completed) {
+        result = completed;
+        completions.fetch_add(1, std::memory_order_release);
+    };
+
+    SearchLimits ponder_limits;
+    ponder_limits.ponder = true;
+    ponder_limits.white_clock = koi::ClockLimit{std::chrono::milliseconds{60'000}, std::chrono::milliseconds{0}};
+    ponder_limits.black_clock = koi::ClockLimit{std::chrono::milliseconds{60'000}, std::chrono::milliseconds{0}};
+    SearchOptions options;
+    options.move_overhead_ms = 250;
+    options.observed_overhead_ms = 300;
+    auto handle = service.start(*single_reply, ponder_limits, sink, options);
+    const bool entered_throttled_ply = wait_for(
+        [&] {
+            return reached_depth_four.load(std::memory_order_acquire) &&
+                evaluator->throttled_calls() > 0;
+        },
+        15s);
+    if (!entered_throttled_ply) {
+        evaluator->set_throttled(false);
+        handle.stop();
+        handle.wait();
+    }
+    require(entered_throttled_ply,
+            "clock ponder search must complete depth 4 and enter a throttled surplus ply");
+
+    SearchLimits converted = ponder_limits;
+    converted.ponder = false;
+    const auto hit_sent = std::chrono::steady_clock::now();
+    handle.request_ponderhit(converted, 300U);
+
+    const bool finished_promptly = wait_for([&handle] { return !handle.running(); }, 1s);
+    const auto hit_elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - hit_sent);
+    evaluator->set_throttled(false);
+    if (!finished_promptly) {
+        handle.stop();
+    }
+    handle.wait();
+
+    require(finished_promptly && hit_elapsed < std::chrono::milliseconds{600},
+            "clock ponderhit must convert mid-iteration and abort surplus ply far before hard_budget");
+    require(completions.load(std::memory_order_acquire) == 1 && result.has_value() &&
+                result->completed_depth >= 4 && result->best_move.has_value() &&
+                single_reply->is_legal(*result->best_move),
+            "mid-iteration clock ponderhit must publish one legal completed result");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1459,6 +1526,8 @@ int main(int argc, char** argv) {
          test_debug_log_formatting_directory_rejection_rotation_and_concurrency},
         {"overlapping single-thread handles share service cleanly",
          test_overlapping_single_thread_handles_share_service_cleanly},
+        {"clock ponderhit aborts surplus ponder iteration mid-ply",
+         test_clock_ponderhit_aborts_surplus_ponder_iteration_promptly},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

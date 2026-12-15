@@ -1795,15 +1795,35 @@ void UciController::handle_ponderhit() {
         // place. The worker keeps its TT-warm state, identity, and generation;
         // only time management switches from unbounded to the real budget.
         const auto ponderhit_now = std::chrono::steady_clock::now();
-        SearchLimits converted_for_timing = converted;
-        std::uint64_t current_generation = 0;
         std::uint32_t observed_overhead = 0;
         {
             std::lock_guard lock(output_mutex_);
-            current_generation = generation_;
+            observed_overhead = observed_gui_overhead_ms_;
+            // UCI `ponderhit` carries no updated server clock: `*ponder_limits_`
+            // holds the GUI's speculative pre-RTT clock from when `go ponder`
+            // started. Preserve the learned `observed_gui_overhead_ms_` instead
+            // of decaying it on synthetic ponder deltas, and invalidate the
+            // single-move clock baseline so the next regular `go` does not
+            // fold two moves of RTT into one sample.
+            clock_baseline_valid_ = false;
+            previous_clock_search_completed_ = false;
         }
-        note_clock_baseline(position_, converted_for_timing, current_generation, ponderhit_now,
-                            &observed_overhead);
+        // GUIs such as python-chess/lichess-bot compute `go ponder` clocks from
+        // local wall time before the preceding move's WAN RTT is billed by the
+        // server. Deduct one learned network overhead from the speculative
+        // ponder clock so budget calculation matches real remaining time.
+        if (!converted.infinite && !converted.movetime.has_value() && observed_overhead > 0U) {
+            std::optional<ClockLimit>& own_clock = position_.side_to_move() == Color::white
+                ? converted.white_clock : converted.black_clock;
+            if (own_clock.has_value()) {
+                const auto lag = std::chrono::milliseconds{
+                    static_cast<std::chrono::milliseconds::rep>(observed_overhead)};
+                own_clock->remaining = own_clock->remaining > lag
+                    ? own_clock->remaining - lag
+                    : std::chrono::milliseconds{1};
+            }
+        }
+        SearchLimits converted_for_timing = converted;
         // Compute the fallback hard deadline before waking the worker so the
         // controller state transition below happens strictly before any
         // immediate ponderhit completion (e.g. a depth-satisfied or parked
@@ -2209,6 +2229,7 @@ void UciController::start_search(GameState root, SearchLimits limits, bool skip_
                 generation, root, limits, threads_, book_choice.has_value()));
     }
     if (book_choice.has_value()) {
+        note_clock_baseline(root, limits, generation, search_started);
         if (debug_logging_enabled()) {
             debug_event("book completion candidate generation " + std::to_string(generation) +
                         " move " + book_choice->move.uci() + " root " + root.fen());
@@ -2854,6 +2875,13 @@ void UciController::write_book_completion(const std::uint64_t generation, const 
 
     output_ << "info string book move " << best_uci << " depth " << ply << '\n'
              << "bestmove " << best_uci << '\n' << std::flush;
+    if (generation == active_clock_search_generation_ && clock_baseline_valid_) {
+        previous_clock_search_elapsed_ms_ = std::max<std::int64_t>(
+            0, std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - previous_clock_search_start_)
+                   .count());
+        previous_clock_search_completed_ = true;
+    }
 }
 
 bool UciController::debug_logging_enabled() const noexcept {

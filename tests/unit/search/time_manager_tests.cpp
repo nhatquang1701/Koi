@@ -2618,6 +2618,106 @@ void test_extreme_clock_movetime_slow_mover_and_overhead_boundaries() {
     }
 }
 
+void test_high_latency_wan_sudden_death_survival_and_emergency_monotonicity() {
+    // 1. Crossing below 3 s into emergency pacing must never increase per-move
+    //    budgets (regression guard for emergency_horizon halving + 3x hard jump).
+    RootTimingContext endgame_ctx = warm_context();
+    endgame_ctx.game_phase = 5;
+    endgame_ctx.fullmove_number = 111;
+    for (const std::uint32_t observed_rtt : {0U, 300U}) {
+        TimeManager above_3s(clock_limits(milliseconds{3'340}, milliseconds{0}),
+                             koi::Color::white, kMoveOverheadMs, 100, endgame_ctx,
+                             {}, true, {}, observed_rtt);
+        TimeManager below_3s(clock_limits(milliseconds{2'890}, milliseconds{0}),
+                             koi::Color::white, kMoveOverheadMs, 100, endgame_ctx,
+                             {}, true, {}, observed_rtt);
+        require(!above_3s.diagnostics().emergency_pacing &&
+                    below_3s.diagnostics().emergency_pacing,
+                "2890 ms must engage emergency pacing while 3340 ms stays outside it");
+        require(below_3s.diagnostics().soft_budget <= above_3s.diagnostics().soft_budget &&
+                    below_3s.diagnostics().hard_budget <= above_3s.diagnostics().hard_budget,
+                "crossing into emergency pacing must monotonically tighten soft and hard budgets");
+        require(below_3s.diagnostics().horizon >= above_3s.diagnostics().horizon,
+                "crossing below 3 s must not snap sudden-death horizon back down");
+    }
+
+    // 2. Behind-on-clock catch-up must work above 60 s too (e.g. 98.5 s vs 215 s in 300+0).
+    RootTimingContext mid_ctx = warm_context();
+    mid_ctx.game_phase = 14;
+    mid_ctx.fullmove_number = 41;
+    SearchLimits equal_5m = clock_limits(milliseconds{98'500}, milliseconds{0});
+    SearchLimits behind_5m = equal_5m;
+    behind_5m.black_clock = ClockLimit{milliseconds{215'000}, milliseconds{0}};
+    TimeManager tm_equal_5m(equal_5m, koi::Color::white, 250, 100, mid_ctx, {}, true, {}, 300);
+    TimeManager tm_behind_5m(behind_5m, koi::Color::white, 250, 100, mid_ctx, {}, true, {}, 300);
+    require(tm_behind_5m.diagnostics().horizon > tm_equal_5m.diagnostics().horizon &&
+                tm_behind_5m.diagnostics().soft_budget < tm_equal_5m.diagnostics().soft_budget,
+            "trailing <50% of opponent clock above 60 s must stretch horizon and tighten spend");
+
+    // 3. Critical RTT runway (<= 10 * net_overhead) must block hard extensions and cap optimum at 1.0x soft.
+    auto rtt_now = std::make_shared<Clock::time_point>(Clock::now());
+    TimeManager rtt_crit(clock_limits(milliseconds{2'500}, milliseconds{0}),
+                         koi::Color::white, 250, 100, endgame_ctx,
+                         [rtt_now] { return *rtt_now; }, true, *rtt_now, 300);
+    rtt_crit.observe_iteration({4, 40, true, false, true, 10'000, 2'000, milliseconds{5}});
+    rtt_crit.observe_iteration({5, -60, true, false, true, 10'000, 2'000, milliseconds{8}});
+    require(rtt_crit.diagnostics().optimum_budget <= rtt_crit.diagnostics().soft_budget &&
+                rtt_crit.diagnostics().hard_budget <= milliseconds{25},
+            "critical 300 ms WAN RTT runway at 2.5 s must cap optimum at soft and keep hard tiny");
+    *rtt_now += rtt_crit.diagnostics().optimum_budget;
+    require(rtt_crit.should_stop_after_iteration() &&
+                !rtt_crit.should_start_next_iteration(milliseconds{1}),
+            "critical 300 ms WAN RTT runway must decline hard extensions once optimum elapses");
+
+    // 4. Full WAN-latency game simulations (300 ms and 500 ms RTT per move):
+    //    every sudden-death and small-increment control must complete the full
+    //    game length with positive remaining clock (0 time forfeits).
+    struct WanScenario {
+        const char* name;
+        std::int64_t initial_ms;
+        std::int64_t increment_ms;
+        std::int64_t rtt_ms;
+        int moves;
+    };
+    const WanScenario scenarios[] = {
+        {"300+0 @ 300ms RTT (120m)", 300'000, 0, 300, 120},
+        {"180+0 @ 300ms RTT (120m)", 180'000, 0, 300, 120},
+        {"60+0  @ 300ms RTT (80m)",   60'000, 0, 300,  80},
+        {"30+0  @ 300ms RTT (60m)",   30'000, 0, 300,  60},
+        {"60+0  @ 500ms RTT (70m)",   60'000, 0, 500,  70},
+        {"60+0.1 @ 300ms RTT (80m)",  60'000, 100, 300, 80},
+        {"180+1 @ 300ms RTT (120m)", 180'000, 1'000, 300, 120},
+    };
+    for (const WanScenario& s : scenarios) {
+        milliseconds remaining{s.initial_ms};
+        milliseconds opp_remaining{s.initial_ms};
+        const milliseconds increment{s.increment_ms};
+        const milliseconds rtt{s.rtt_ms};
+        for (int move = 1; move <= s.moves; ++move) {
+            RootTimingContext ctx = warm_context();
+            ctx.fullmove_number = static_cast<std::uint16_t>(move);
+            ctx.game_phase = move <= 12 ? 22 : (move <= 40 ? 14 : 5);
+            SearchLimits limits;
+            limits.white_clock = ClockLimit{remaining, increment};
+            limits.black_clock = ClockLimit{opp_remaining, increment};
+            TimeManager tm(limits, koi::Color::white, 250, 100, ctx, {}, true, {},
+                           static_cast<std::uint32_t>(s.rtt_ms));
+            const TimeManagementStats stats = tm.diagnostics();
+            // Simulate realistic mixed play: 1.15x soft clamped by hard_budget.
+            const auto think = std::min(
+                stats.hard_budget,
+                milliseconds{(stats.soft_budget.count() * 115) / 100});
+            remaining = remaining - think - rtt + increment;
+            const auto opp_think = std::max(milliseconds{200}, opp_remaining / 55);
+            opp_remaining = std::max(milliseconds{1'000},
+                                     opp_remaining - opp_think - milliseconds{100} + increment);
+            require(remaining > milliseconds{0},
+                    std::string("WAN scenario ") + s.name + " forfeited on move " +
+                        std::to_string(move));
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2728,6 +2828,8 @@ int main(int argc, char** argv) {
          test_sudden_death_scramble_single_move_and_winning_mate_exit},
         {"extreme clock, movetime, Slow Mover, and overhead boundaries",
          test_extreme_clock_movetime_slow_mover_and_overhead_boundaries},
+        {"high-latency WAN sudden-death survival and emergency monotonicity",
+         test_high_latency_wan_sudden_death_survival_and_emergency_monotonicity},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

@@ -327,6 +327,7 @@ private:
         while (!stopping_.load(std::memory_order_relaxed) &&
                !stop_requested_.load(std::memory_order_relaxed) &&
                !time_manager_.should_stop(0) && depth <= kMaximumSearchDepth) {
+            context.refresh_budget_tuning();
             context.table_access.refresh_pin_if_resized();
             const int published = std::max(1, main_depth_.load(std::memory_order_relaxed));
             depth = next_helper_depth(depth, published, helper_index);

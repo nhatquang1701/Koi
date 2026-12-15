@@ -2240,6 +2240,81 @@ void test_network_overhead_is_learned_from_clock_discrepancy() {
     require(jump_contents.find("network overhead estimate") == std::string::npos &&
                 jump_result.output.find("observed: 0 ms") != std::string::npos,
             "switching sides or jumping FENs without ucinewgame must not learn false overhead");
+
+    // 1. A ponderhit conversion carries speculative pre-RTT ponder clocks and
+    //    must preserve (never decay) the already learned observed GUI overhead.
+    {
+        koi::test::TempDirectory ph_files;
+        const ControllerResult ph_result = run_controller_in_directory(
+            "position startpos\n"
+            "go wtime 10000 btime 10000 winc 0 binc 0 depth 1\n"
+            "wait\n"
+            "position startpos moves e2e4 e7e5\n"
+            "go wtime 9600 btime 10000 winc 0 binc 0 depth 1\n"
+            "wait\n"
+            "options\n"
+            "position startpos moves e2e4 e7e5 g1f3 b8c6\n"
+            "go ponder wtime 9600 btime 10000 winc 0 binc 0 depth 1\n"
+            "ponderhit\n"
+            "wait\n"
+            "options\n"
+            "quit\n",
+            ph_files.path());
+        require(ph_result.exit_code == 0 && ph_result.diagnostics.empty(),
+                "ponderhit overhead preservation transcript must stay protocol-clean");
+        const auto extract_observed_values = [](const std::string& out) {
+            std::vector<std::uint64_t> values;
+            std::size_t pos = 0;
+            const std::string needle = "observed: ";
+            while ((pos = out.find(needle, pos)) != std::string::npos) {
+                pos += needle.size();
+                std::size_t end = pos;
+                while (end < out.size() && out[end] >= '0' && out[end] <= '9') {
+                    ++end;
+                }
+                if (end > pos) {
+                    values.push_back(std::stoull(out.substr(pos, end - pos)));
+                }
+                pos = end;
+            }
+            return values;
+        };
+        const std::vector<std::uint64_t> observed = extract_observed_values(ph_result.output);
+        require(observed.size() == 2 && observed[0] >= 250 && observed[1] == observed[0],
+                "ponderhit must preserve learned observed overhead instead of decaying it");
+    }
+
+    // 2. Opening-book moves whose GUI clock drops faster than 0 ms elapsed must
+    //    learn WAN RTT immediately so the first real search out of book is protected.
+    {
+        koi::test::TempDirectory book_files;
+        const std::filesystem::path book = book_files.path() / "rtt-book.bin";
+        const koi::GameState s0 = koi::GameState::startpos();
+        koi::GameState s2 = s0;
+        require(s2.make_move(*koi::Move::parse_uci("e2e4")) &&
+                    s2.make_move(*koi::Move::parse_uci("e7e5")),
+                "book RTT fixture moves must be legal");
+        write_book(book, {
+            {s0.polyglot_key(), polyglot_move("e2", "e4"), 100, 0},
+            {s2.polyglot_key(), polyglot_move("g1", "f3"), 100, 0},
+        });
+        const ControllerResult book_result = run_controller_in_directory(
+            "setoption name OwnBook value true\n"
+            "setoption name BookFile value " + koi::detail::path_to_utf8(book) + "\n"
+            "setoption name BookSafety value false\n"
+            "position startpos\n"
+            "go wtime 60000 btime 60000 winc 0 binc 0\n"
+            "position startpos moves e2e4 e7e5\n"
+            "go wtime 59650 btime 60000 winc 0 binc 0\n"
+            "options\n"
+            "quit\n",
+            book_files.path());
+        require(book_result.exit_code == 0 && book_result.diagnostics.empty(),
+                "book-move RTT learning transcript must stay protocol-clean");
+        require(book_result.output.find("observed: 0 ms") == std::string::npos &&
+                    book_result.output.find("observed: ") != std::string::npos,
+                "consecutive opening-book moves with WAN clock drop must learn observed overhead");
+    }
 }
 void test_evalfile_autodiscovery_marker_is_informational() {
     const ControllerResult marked = run_controller_with_autodiscovery("uci\nquit\n", true);

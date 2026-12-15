@@ -168,9 +168,9 @@ write_config() {
     if printf '%s' "$engine_handshake" | grep -q 'option name Move Overhead'; then
         if [ -n "$extra_uci" ]; then
             extra_uci="$extra_uci
-    Move Overhead: 100"
+    Move Overhead: 250"
         else
-            extra_uci="    Move Overhead: 100"
+            extra_uci="    Move Overhead: 250"
         fi
     fi
     umask 077

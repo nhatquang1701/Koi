@@ -2355,12 +2355,16 @@ void test_low_clock_hard_budget_preserves_emergency_pacing() {
     const koi::TimeManager manager(limits, koi::Color::white, 10, 100, hard);
     const koi::TimeManagementStats timing = manager.diagnostics();
 
+    require(timing.emergency_pacing,
+            "a 1 s sudden-death clock must engage emergency pacing");
     require(timing.soft_budget > 0ms && timing.hard_budget > timing.soft_budget,
             "low-clock timing must retain distinct soft and hard budgets");
     const auto normal_base = timing.usable / timing.horizon;
-    require(timing.hard_budget >= normal_base * 3,
-            "low-clock hard positions must retain the bounded three-move hard window after "
-            "the reserve (hard=" + std::to_string(timing.hard_budget.count()) +
+    require(timing.hard_budget <= timing.soft_budget * 2 &&
+                timing.hard_budget <= normal_base * 2,
+            "low-clock emergency pacing must cap hard budget within two base moves instead of "
+            "expanding past normal pacing (hard=" + std::to_string(timing.hard_budget.count()) +
+            "ms soft=" + std::to_string(timing.soft_budget.count()) +
             "ms base=" + std::to_string(normal_base.count()) + "ms)");
 }
 

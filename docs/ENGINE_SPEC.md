@@ -661,53 +661,65 @@ default 30); `Dynamic Overhead` switches the overhead to a clock-derived value.
    - Effective overhead: `max(Move Overhead, learned overhead)`, or when
      `Dynamic Overhead` is enabled, `max(clamp(remaining / 50, 10, 100),
      learned overhead, Move Overhead > 30 ? Move Overhead : 0)`.
-   - Horizon: `movestogo` when supplied, otherwise piecewise-linear ply/phase
-     interpolation from **28** with a positive increment (`36` through
-     `fullmove 8`, smoothly interpolating across `8..14` to `28..33` by
-     `game_phase` in middlegames, and interpolating across `30..42` toward
-     `32..34` in endgames) and **50** for sudden death (`56` through
-     `fullmove 8`, smoothly interpolating to `46..50` in middlegames and
-     `42..48` in endgames), with up to `+12%` sudden-death stretching across
-     `3..15 s` (`min(remaining, usable + 750 ms)`) and bounded opponent-clock
-     asymmetry scaling (`+20%`
-     horizon speedup against a sudden-death `<= 5 s` opponent when Koi holds
-     `>= 15 s` and `>= 3×` the opponent's clock, or asymmetry scaling when one
-     side has more than double the other's clock).
-   - Reserve: `min(remaining, max(min(750 ms, max(50 ms, 3% of remaining)),
-     2 × overhead))` so two effective overheads are always protected.
-   - Usable: `remaining - reserve`.
-   - Emergency pacing starts when `remaining <= 3000 ms` or
-     `usable <= 2000 ms`.
-   - Base allocation: `usable / horizon`.
-   - Increment credit: `min(3/4 × credit_inc, 1/4 × usable)`, where
-     `credit_inc` is `max(0, increment - overhead)` when `overhead > 100 ms`
-     or without `movestogo` once `remaining <= 15 × increment` (keeping
-     high-latency and low-clock incremental controls sustainable) and
-     `increment` otherwise.
-   - Raw soft: `base + increment_credit`.
-   - Raw hard: `hard_units × base + 1.5 × increment_credit`, where
-     `hard_units = 3` under emergency pacing and `2` otherwise (earlier builds
-     also used `3` whenever an increment existed; on a 10+2 clock that let an
-     unstable move take ~74 s twice in a row and drained the game clock).
-     Emergency pacing tightens the low-clock case further.
-   - Budgets are scaled by `Slow Mover` and capped at
-     `usable`; soft is capped at hard.
-   - Emergency taper: horizon `max(2, horizon)` when `movestogo` is set,
-     otherwise `max(10, horizon / 2)`, emergency base `usable / horizon`; soft
-     becomes `min(soft, emergency_base + credit)`; the
-     hard extension is `max(15 ms, 2 × emergency_base)` for hard positions and
-     `max(5 ms, emergency_base / 2)` otherwise; hard is capped by `emergency_hard`
-     and raised to at least soft.
-   - Flag-safety caps are applied last: safety margin
-     `max(2 × overhead + 15 ms, min(50 ms, remaining / 20))`; hard is capped at
-     `usable - safety` and at `max(5 ms, usable * ceiling)` (`3/4`, `1/2`, or
-     `1/3` when `movestogo` is `1`, `2`, or `3` respectively, otherwise `1/4`);
-     hard has a 1 ms floor and soft is capped at hard.
-   - Every bounded timed search (both clock searches and `movetime`, including
-     converted `ponderhit` searches) arms a wall-clock `stop_after` watchdog on
-     its `SearchSession`, and `SearchContext` adapts its node clock-poll
-     cadence (`32` nodes for `<= 500 ms`, `128` for `<= 2000 ms`, `256`
-     otherwise).
+    - Horizon: `movestogo` when supplied, otherwise piecewise-linear ply/phase
+      interpolation from **28** with a positive increment (`36` through
+      `fullmove 8`, smoothly interpolating across `8..14` to `28..33` by
+      `game_phase` in middlegames, and interpolating across `30..42` toward
+      `32..34` in endgames) and **50** for sudden death (`56` through
+      `fullmove 8`, smoothly interpolating to `46..50` in middlegames and
+      `42..48` in endgames), with up to `+12%` sudden-death stretching below
+      `15 s` (`min(remaining, usable + 750 ms)`, holding the full `+12%` below
+      `3 s`) and bounded opponent-clock asymmetry scaling (`+20%` horizon
+      speedup against a sudden-death `<= 5 s` opponent when Koi holds `>= 15 s`
+      and `>= 3×` the opponent's clock; `+10%`/`+20%`/`+35%` catch-up when
+      trailing `< 2/3`, `< 1/2`, or sudden-death `< 1/3` of the opponent's
+      clock; or `-8%` when holding more than double the opponent's clock with
+      ample WAN RTT runway).
+    - Reserve: `min(remaining, max(min(750 ms, max(50 ms, 3% of remaining)),
+      2 × overhead))` so two effective overheads are always protected.
+    - Usable: `remaining - reserve`.
+    - Emergency pacing starts when `remaining <= 3000 ms` or
+      `usable <= 2000 ms`.
+    - Base allocation: `total_slice = usable / horizon`, discounted smoothly
+      for net per-move overhead `net_overhead = max(0, overhead - increment)` as
+      `total_slice^2 / (total_slice + net_overhead)` so high-latency
+      sudden-death and net-draining controls preserve future RTT runway while
+      low-latency local controls stay virtually unchanged.
+    - Increment credit: `min(3/4 × credit_inc, 1/4 × usable)`, where
+      `credit_inc` is `max(0, increment - overhead)` when `overhead > 100 ms`
+      or without `movestogo` once `remaining <= 15 × increment` (keeping
+      high-latency and low-clock incremental controls sustainable) and
+      `increment` otherwise.
+    - Raw soft: `base + increment_credit`.
+    - Raw hard: `2 × base + 1.5 × increment_credit` across both normal and
+      emergency clocks so crossing below `3 s` never expands per-move spend.
+    - Budgets are scaled by `Slow Mover` and capped at
+      `usable`; soft is capped at hard.
+    - Emergency taper: keeps `horizon` (`max(2, horizon)` when `movestogo` is
+      set, never halving the sudden-death horizon), computes the same
+      `net_overhead`-discounted `emergency_base`, caps soft at
+      `emergency_base + credit`, and caps the hard extension at `emergency_base`
+      (dropping fixed millisecond floors when `remaining <= 10 × net_overhead`).
+    - Flag-safety caps are applied last: safety margin
+      `max(2 × overhead + 15 ms, min(50 ms, remaining / 20))`; hard is capped at
+      `usable - safety` and at `max(5 ms, usable * ceiling)` (`3/4`, `1/2`, or
+      `1/3` when `movestogo` is `1`, `2`, or `3` respectively, otherwise `1/4`);
+      hard has a 1 ms floor and soft is capped at hard (with a 1 ms soft floor
+      whenever `usable > 0`).
+    - Every bounded timed search with `budget >= 10 ms` (both clock searches
+      and `movetime`, including converted `ponderhit` searches) arms a
+      wall-clock `stop_after` watchdog on its `SearchSession`. During pondering,
+      the serial main thread also polls `ponderhit_requested` per node via a
+      cold out-of-line handler so mid-iteration `ponderhit` conversions
+      reconfigure `TimeManager` immediately and exit on the already-completed
+      ponder depth when early-stop criteria are met instead of stalling until
+      `hard_budget`. `SearchContext` adapts its node clock-poll cadence (`32`
+      nodes for `<= 500 ms`, `128` for `<= 2000 ms`, `256` otherwise).
+    - Overhead learning on `ponderhit` and book moves: opening-book moves with
+      clocks record the clock baseline (`0 ms` search elapsed) so WAN RTT is
+      learned before leaving book; `ponderhit` preserves `observed_gui_overhead_ms`
+      without decaying it on synthetic pre-RTT ponder clocks and deducts one
+      learned overhead from the speculative ponder clock.
 
 The hard deadline is fixed when the search starts. Iteration evidence can pace
 the search but cannot push it past the cap.
@@ -727,12 +739,13 @@ the search but cannot push it past the cap.
   `score_drop_cp_ >= 50`, or `aspiration_researched && score_drop_cp_ >= 25`.
   Stable means no change and `|Δ| <= 25`.
 - Continuous pacing (`effective_soft_budget`) scales the soft budget within
-  `[max(1 ms, soft / 3), hard]` (capping the scale multiplier at `1.00×`
-  during sub-second scrambles (`remaining <= 1 s` or `usable <= 1 s` when
-  `net_increment <= 0` and either sudden death or `movestogo >= 2`, where
-  `net_increment = max(0, increment - overhead)`),
+  `[min(soft, max(1 ms, soft / 3)), hard]` (capping the scale multiplier at
+  `1.00×` during sub-second / critical-RTT scrambles (`remaining <= 1 s`,
+  `usable <= 1 s`, or `remaining <= 10 × net_overhead` when `net_increment <= 0`
+  and either sudden death or `movestogo >= 2`),
   `1.35×` during sudden-death scrambles without `movestogo`
-  (`remaining <= 10 s` or `usable <= 9 s` when `net_increment <= 0`), and
+  (`remaining <= 10 s`, `usable <= 9 s`, or `remaining <= 25 × net_overhead`
+  when `net_increment <= 0`), and
   `1.85×` otherwise) using `best_move_effort_permille_` (sampled and applied at
   `depth >= 4` under emergency pacing or sudden-death scrambles, and at
   `depth >= 5` otherwise), `best_move_stability_`,

@@ -61,6 +61,12 @@ public:
     // unless it completed or was stopped earlier.  A jthread timer owned by the
     // session; re-arming joins the previous timer.
     void request_stop_after(std::chrono::milliseconds delay);
+    [[nodiscard]] const std::atomic_bool& ponderhit_requested() const noexcept {
+        return ponderhit_requested_;
+    }
+    [[nodiscard]] bool ponderhit_pending() const noexcept {
+        return ponderhit_requested_.load(std::memory_order_acquire);
+    }
     [[nodiscard]] std::optional<PonderhitConversion> take_ponderhit();
 
 private:

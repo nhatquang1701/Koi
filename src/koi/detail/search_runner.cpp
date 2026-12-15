@@ -303,7 +303,7 @@ void arm_session_watchdog(
             std::chrono::steady_clock::now() - anchor);
         if (elapsed >= *time_budget) {
             session->stop();
-        } else if (*time_budget >= std::chrono::milliseconds{50}) {
+        } else if (*time_budget >= std::chrono::milliseconds{10}) {
             session->request_stop_after(*time_budget - elapsed);
         }
     }
@@ -949,6 +949,25 @@ void run_serial_driver(RunnerContext& ctx) {
     int maximum_depth = initial_maximum_depth(ctx.limits);
     bool unbounded = ctx.limits.infinite || ctx.limits.ponder;
     DriverIterationTracker tracker;
+
+    if (ctx.limits.ponder) {
+        context.ponderhit_signal = &ctx.session->ponderhit_requested();
+        context.ponderhit_probe = [&ctx, &context, &maximum_depth, &unbounded]() -> bool {
+            if (!ctx.limits.ponder || !ctx.session->ponderhit_pending()) {
+                return false;
+            }
+            ctx.apply_ponderhit_conversion(context, maximum_depth, unbounded);
+            if (!unbounded && ctx.result.completed_depth > 0) {
+                if (ctx.result.completed_depth >= maximum_depth ||
+                    ctx.time_manager.should_stop_after_iteration() ||
+                    !ctx.time_manager.should_start_next_iteration(
+                        std::chrono::milliseconds{1})) {
+                    return true;
+                }
+            }
+            return ctx.time_manager.should_stop(context.visited_nodes());
+        };
+    }
 
     for (int depth = 1;; depth = depth < maximum_depth ? depth + 1 : maximum_depth) {
         in_flight_depth = depth;
