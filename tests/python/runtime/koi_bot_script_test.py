@@ -135,7 +135,7 @@ class KoiBotScriptTests(unittest.TestCase):
             self.assertIn('token: "lip_testtoken1234567890"', cfg)
             self.assertIn("Contempt: 50", cfg)
             self.assertIn("Dynamic Overhead: true", cfg)
-            self.assertIn("Move Overhead: 100", cfg)
+            self.assertIn("Move Overhead: 250", cfg)
             self.assertIn(f'EvalFile: "{engines_dir / "koi.nnue"}"', cfg)
             self.assertIn("commit deadbeef1234", cfg)
             self.assertIn("allow_matchmaking: true", cfg)
