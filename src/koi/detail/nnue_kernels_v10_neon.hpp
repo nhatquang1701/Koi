@@ -268,9 +268,13 @@ template <std::size_t HiddenUnits, bool IsPairwise>
     int32x4_t d2_l1 = vdupq_n_s32(0);
     int32x4_t d3_l1 = vdupq_n_s32(0);
 
-    const auto run_persp = [&](const std::int16_t* const sums,
-                               const std::int8_t* const skip_w,
-                               const std::int8_t* wt) noexcept {
+    const std::int16_t* const persp_sums[2] = {own_sums, opp_sums};
+    const std::int8_t* const persp_skip_w[2] = {own_w, opp_w};
+    const std::int8_t* const persp_l1_wt[2] = {l1_wt, l1_wt + kChunksPerPersp * 64U};
+    for (std::size_t persp = 0; persp < 2U; ++persp) {
+        const std::int16_t* const sums = persp_sums[persp];
+        const std::int8_t* const skip_w = persp_skip_w[persp];
+        const std::int8_t* wt = persp_l1_wt[persp];
         for (std::size_t h = 0; h < kPerspOut; h += 16U, wt += 256U) {
             const int16x8_t a0 =
                 vminq_s16(vmaxq_s16(vld1q_s16(sums + h), zero_16), max_16);
@@ -317,9 +321,7 @@ template <std::size_t HiddenUnits, bool IsPairwise>
             d2_l1 = vdotq_laneq_s32(d2_l1, vld1q_s8(wt + 224U), xq, 3);
             d3_l1 = vdotq_laneq_s32(d3_l1, vld1q_s8(wt + 240U), xq, 3);
         }
-    };
-    run_persp(own_sums, own_w, l1_wt);
-    run_persp(opp_sums, opp_w, l1_wt + kChunksPerPersp * 64U);
+    }
 
     const std::int64_t skip_dot =
         static_cast<std::int64_t>(vaddlvq_s32(acc0)) +
