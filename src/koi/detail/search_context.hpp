@@ -181,6 +181,11 @@ struct SearchContext {
     // observation-only: it may never change search control flow, and any
     // exception it throws is swallowed.
     std::function<void()> progress_probe;
+    // Optional main-thread-only ponderhit signal + handler. Checked via a
+    // single relaxed load on ponder searches so a mid-iteration UCI ponderhit
+    // converts TimeManager on the very next node even under severe CPU stalls.
+    const std::atomic_bool* ponderhit_signal = nullptr;
+    std::function<bool()> ponderhit_probe;
 
     // Populated only when an opt-in developer profile sink is installed.
     // Regular engine searches never allocate per-root-move profile rows.
@@ -444,6 +449,10 @@ struct SearchContext {
             aborted = true;
             return true;
         }
+        if (ponderhit_signal != nullptr &&
+            ponderhit_signal->load(std::memory_order_relaxed)) [[unlikely]] {
+            return handle_ponderhit_slow();
+        }
         return false;
     }
 
@@ -462,6 +471,7 @@ struct SearchContext {
     }
 
     [[nodiscard]] bool poll_clock_slow() noexcept;
+    [[nodiscard]] bool handle_ponderhit_slow() noexcept;
     void reinforce_tt_lower_quiet(const GameState& state, Move best_move, int depth, int ply,
                                   std::optional<Move> previous_move, Color side_to_move,
                                   const MoveMetadataList* moves,

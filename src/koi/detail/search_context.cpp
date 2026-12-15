@@ -144,6 +144,20 @@ private:
 
 } // namespace
 
+KOI_CTX_NOINLINE bool SearchContext::handle_ponderhit_slow() noexcept {
+    ponderhit_signal = nullptr;
+    if (ponderhit_probe) {
+        try {
+            if (ponderhit_probe()) {
+                request_abort();
+                return true;
+            }
+        } catch (...) {
+        }
+    }
+    return false;
+}
+
 KOI_CTX_NOINLINE bool SearchContext::poll_clock_slow() noexcept {
     table_access.refresh_pin_if_resized();
     if (time_manager.should_stop(visited_nodes())) {

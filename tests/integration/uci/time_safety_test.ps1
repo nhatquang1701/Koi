@@ -49,7 +49,7 @@ try {
     }
 
     # 6+1 is the control that lost on time before the fix.
-    Write-TestProgress 1 7 '6+1 clock safety (8 moves)'
+    Write-TestProgress 1 8 '6+1 clock safety (8 moves)'
     $remaining = 6000
     $increment = 1000
     for ($move = 1; $move -le 8; $move++) {
@@ -67,7 +67,7 @@ try {
     }
 
     # 1+0 is the tightest increment-less control.
-    Write-TestProgress 2 7 '1+0 clock safety (12 moves)'
+    Write-TestProgress 2 8 '1+0 clock safety (12 moves)'
     $remaining = 1000
     for ($move = 1; $move -le 12; $move++) {
         $safety = Get-HardSafetyMilliseconds -RemainingMs $remaining
@@ -84,7 +84,7 @@ try {
     }
 
     # An explicit movetime must be honoured without overrunning.
-    Write-TestProgress 3 7 'explicit movetime 500 bound'
+    Write-TestProgress 3 8 'explicit movetime 500 bound'
     Send-UciCommand -Session $session -Command 'position startpos'
     $priorLineCount = $session.Lines.Count
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
@@ -111,7 +111,7 @@ try {
     }
 
     # Slow Mover tunes clock allocation; it must not extend a movetime request.
-    Write-TestProgress 4 7 'Slow Mover 300 with movetime 300'
+    Write-TestProgress 4 8 'Slow Mover 300 with movetime 300'
     Send-UciCommand -Session $session -Command 'setoption name Slow Mover value 300'
     Send-UciCommand -Session $session -Command 'position startpos'
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
@@ -125,7 +125,7 @@ try {
     }
 
     # Fixed-depth searches are not governed by the clock and must stay fast.
-    Write-TestProgress 5 7 'fixed-depth search bound'
+    Write-TestProgress 5 8 'fixed-depth search bound'
     Send-UciCommand -Session $session -Command 'position startpos'
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
     Send-UciCommand -Session $session -Command 'go depth 2'
@@ -139,7 +139,7 @@ try {
     # Mixed depth/node and clock limits: depth and nodes stay strict upper
     # bounds, but a supplied clock must still bound the search. Before the fix
     # these commands ignored the clock entirely and ran for several seconds.
-    Write-TestProgress 6 7 'mixed depth/node and clock limits'
+    Write-TestProgress 6 8 'mixed depth/node and clock limits'
     foreach ($mixed in @(
             @{ Command = 'go depth 6 wtime 200 btime 200'; Label = 'go depth 6 with a 200 ms clock' },
             @{ Command = 'go nodes 2000000 wtime 200 btime 200'; Label = 'go nodes 2000000 with a 200 ms clock' })) {
@@ -157,7 +157,7 @@ try {
     # A ponderhit must always be answered with a bestmove. The controller used to
     # stop the ponder search and return silently when its prediction could not be
     # validated, which leaves the GUI waiting and flags the engine.
-    Write-TestProgress 7 7 'ponderhit conversion time bound'
+    Write-TestProgress 7 8 'ponderhit conversion time bound'
     Send-UciCommand -Session $session -Command 'setoption name Ponder value true'
     Send-UciCommand -Session $session -Command 'position startpos moves e2e4'
     Send-UciCommand -Session $session -Command 'go ponder wtime 2500 btime 2500 winc 0 binc 0'
@@ -172,6 +172,31 @@ try {
     # than 2 s would already be a flag risk in a real game.
     if ($stopwatch.ElapsedMilliseconds -gt 2000) {
         throw "a ponderhit took $($stopwatch.ElapsedMilliseconds) ms to answer."
+    }
+
+    # Simulated Lichess WAN sudden-death stress: 300 ms per-move network RTT
+    # deducted on every move from an 8 s sudden-death clock (15 moves = 4500 ms
+    # of pure RTT). With Move Overhead 250 + Dynamic Overhead, Koi must learn
+    # the WAN RTT, keep per-move budgets tightly tapered, and finish with
+    # positive remaining clock and zero time forfeits.
+    Write-TestProgress 8 8 'simulated Lichess WAN 300ms RTT sudden-death (15 moves)'
+    Send-UciCommand -Session $session -Command 'ucinewgame'
+    Send-UciCommand -Session $session -Command 'setoption name Move Overhead value 250'
+    Send-UciCommand -Session $session -Command 'setoption name Dynamic Overhead value true'
+    Send-UciCommand -Session $session -Command 'isready'
+    $null = Read-UciUntil -Session $session -Predicate { param($line) $line -eq 'readyok' } `
+        -Description 'readyok after WAN overhead setup'
+
+    $wanRemaining = 8000
+    $wanRttMs = 300
+    for ($move = 1; $move -le 15; $move++) {
+        $result = Invoke-TimedMove -Session $session -RemainingMs $wanRemaining -IncrementMs 0 `
+            -Label "WAN 8+0 300ms RTT move $move"
+        $wanRemaining = $wanRemaining - $result.ElapsedMs - $wanRttMs
+        if ($wanRemaining -le 0) {
+            throw ("Simulated WAN 8+0 (300 ms RTT) forfeited on move $move " +
+                "(elapsed=$($result.ElapsedMs) ms, remaining=$wanRemaining ms).")
+        }
     }
 
     Write-Output 'Time safety UCI transcript passed.'

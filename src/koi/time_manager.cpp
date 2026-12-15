@@ -177,6 +177,37 @@ constexpr void scale_permille_by(std::uint64_t& scale_permille,
     return std::min(remaining, std::max(proportional_reserve, two_overheads));
 }
 
+// Smoothly discounts a per-move clock slice when unavoidable per-move overhead
+// exceeds the increment (`net_overhead = max(0, overhead - inc)`). Every future
+// move consumes `think + net_overhead` ms of real clock; `slice^2 / (slice + lag)`
+// leaves low-latency local clocks almost untouched while tapering think time on
+// high-latency sudden-death links so the clock preserves future RTT runway.
+[[nodiscard]] constexpr std::chrono::milliseconds discount_slice_for_net_overhead(
+    const std::chrono::milliseconds total_slice,
+    const std::chrono::milliseconds net_overhead) noexcept {
+    if (total_slice <= std::chrono::milliseconds::zero() ||
+        net_overhead <= std::chrono::milliseconds::zero()) {
+        return total_slice;
+    }
+    const std::uint64_t slice = static_cast<std::uint64_t>(total_slice.count());
+    const std::uint64_t lag = static_cast<std::uint64_t>(net_overhead.count());
+    std::uint64_t num = slice;
+    std::uint64_t den = lag;
+    while (num > (1ULL << 31) || den > (1ULL << 31)) {
+        num >>= 1U;
+        den >>= 1U;
+    }
+    const std::uint64_t sum = num + den;
+    if (sum == 0ULL) {
+        return total_slice;
+    }
+    const std::uint64_t discounted = (num == slice && den == lag)
+        ? (slice * slice) / sum
+        : slice - ((slice / sum) * den + ((slice % sum) * den) / sum);
+    return std::chrono::milliseconds{
+        static_cast<std::chrono::milliseconds::rep>(discounted)};
+}
+
 static_assert([]() constexpr -> bool {
     using ms = std::chrono::milliseconds;
     using Rep = ms::rep;
@@ -191,7 +222,11 @@ static_assert([]() constexpr -> bool {
         compute_effective_overhead(ms{1000}, 30, 75, true) == ms{75} &&
         compute_effective_overhead(ms{1000}, 120, 0, true) == ms{120} &&
         compute_clock_reserve(ms{10'000}, ms{500}) == ms{1000} &&
-        compute_clock_reserve(ms{300}, ms{500}) == ms{300};
+        compute_clock_reserve(ms{300}, ms{500}) == ms{300} &&
+        discount_slice_for_net_overhead(ms{1000}, ms{0}) == ms{1000} &&
+        discount_slice_for_net_overhead(ms{300}, ms{300}) == ms{150} &&
+        discount_slice_for_net_overhead(ms{50}, ms{300}) == ms{7} &&
+        discount_slice_for_net_overhead(ms{kMaxRep}, ms{300}) <= ms{kMaxRep};
 }());
 
 constexpr std::uint32_t continuous_horizon(const bool has_increment, const int game_phase,
@@ -246,7 +281,8 @@ constexpr std::uint32_t continuous_horizon(const bool has_increment, const int g
     const SearchLimits& limits, const Color side_to_move,
     const ClockLimit& clock, const RootTimingContext& root_context,
     const std::chrono::milliseconds remaining,
-    const std::chrono::milliseconds usable) noexcept {
+    const std::chrono::milliseconds usable,
+    const std::chrono::milliseconds net_overhead) noexcept {
     if (limits.moves_to_go.has_value()) {
         return std::max<std::uint32_t>(1, *limits.moves_to_go);
     }
@@ -255,14 +291,13 @@ constexpr std::uint32_t continuous_horizon(const bool has_increment, const int g
         has_increment, root_context.game_phase, root_context.fullmove_number);
     const auto ramp_clock = std::min(
         remaining, saturating_add(usable, std::chrono::milliseconds{750}));
-    if (!has_increment &&
-        ramp_clock > std::chrono::milliseconds{3'000} &&
-        ramp_clock < std::chrono::milliseconds{15'000}) {
-        // Sudden-death pre-emergency ramp (3..15 s): smoothly stretch the
-        // horizon up to +12% before emergency pacing engages so rapid or
-        // high-latency clocks do not hit the emergency floor at full burn rate.
+    if (!has_increment && ramp_clock < std::chrono::milliseconds{15'000}) {
+        // Sudden-death low-clock ramp (<= 15 s): smoothly stretch the horizon
+        // up to +12% by 3 s and hold the full stretch below 3 s so emergency
+        // pacing never snaps back to a shorter horizon right before flagging.
+        const auto clamped_ramp = std::max(ramp_clock, std::chrono::milliseconds{3'000});
         const std::uint64_t deficit_ms =
-            static_cast<std::uint64_t>(15'000 - ramp_clock.count());
+            static_cast<std::uint64_t>(15'000 - clamped_ramp.count());
         const std::uint64_t stretch_permille =
             1000ULL + (deficit_ms * 120ULL) / 12'000ULL;
         default_horizon = static_cast<std::uint32_t>(
@@ -281,14 +316,23 @@ constexpr std::uint32_t continuous_horizon(const bool has_increment, const int g
             remaining >= std::chrono::milliseconds{15'000} &&
             remaining >= scale_fraction(opp_remaining, 3, 1)) {
             default_horizon = (default_horizon * 120U + 50U) / 100U;
+        } else if (opp_remaining >= std::chrono::milliseconds{10'000} &&
+                   clock.increment <= std::chrono::milliseconds{2'000} &&
+                   !has_increment && remaining < opp_remaining / 3) {
+            default_horizon = (default_horizon * 135U + 50U) / 100U;
         } else if (remaining < opp_remaining / 2 &&
-                   remaining < std::chrono::milliseconds{60'000} &&
                    opp_remaining >= std::chrono::milliseconds{10'000} &&
                    clock.increment <= std::chrono::milliseconds{2'000}) {
-            default_horizon = (default_horizon * 115U + 50U) / 100U;
+            default_horizon = (default_horizon * 120U + 50U) / 100U;
+        } else if (!has_increment &&
+                   opp_remaining >= std::chrono::milliseconds{10'000} &&
+                   scale_fraction(remaining, 3, 1) < scale_fraction(opp_remaining, 2, 1)) {
+            default_horizon = (default_horizon * 110U + 50U) / 100U;
         } else if (opp_remaining > std::chrono::milliseconds::zero() &&
                    remaining > saturating_add(opp_remaining, opp_remaining) &&
-                   remaining >= std::chrono::milliseconds{30'000}) {
+                   remaining >= std::chrono::milliseconds{30'000} &&
+                   (net_overhead <= std::chrono::milliseconds::zero() ||
+                    remaining > scale_fraction(net_overhead, 30, 1))) {
             const std::uint32_t floor_h = has_increment ? 22U : 38U;
             default_horizon = std::max(
                 floor_h, (default_horizon * 92U + 50U) / 100U);
@@ -326,20 +370,27 @@ struct IncrementCredit {
 
 void apply_emergency_budget_cap(
     const SearchLimits& limits, TimeManagementStats& timing,
+    const std::chrono::milliseconds remaining,
+    const std::chrono::milliseconds net_overhead,
     const std::chrono::milliseconds increment_credit,
     const bool hard_position) noexcept {
-    // A multi-move extension is unsafe when the entire remaining clock is only
-    // a few seconds. Pace low-clock searches tightly while giving verified
-    // hard positions a bounded extension.
+    // Never shorten the planned horizon under emergency pacing: halving it
+    // doubled per-move spend right when sudden-death clocks dropped below 3 s.
     const std::uint32_t emergency_horizon = limits.moves_to_go.has_value()
         ? std::max<std::uint32_t>(2U, timing.horizon)
-        : std::max<std::uint32_t>(10U, timing.horizon / 2);
-    const auto emergency_base = timing.usable / emergency_horizon;
+        : timing.horizon;
+    const auto emergency_base = discount_slice_for_net_overhead(
+        timing.usable / emergency_horizon, net_overhead);
     const auto emergency_soft = std::min(
         timing.usable, saturating_add(emergency_base, increment_credit));
-    const auto emergency_extension = hard_position
-        ? std::max(std::chrono::milliseconds{15}, emergency_base * 2)
-        : std::max(std::chrono::milliseconds{5}, emergency_base / 2);
+    const bool critical_rtt_runway =
+        net_overhead > std::chrono::milliseconds::zero() &&
+        remaining <= scale_fraction(net_overhead, 10, 1);
+    const auto emergency_extension = critical_rtt_runway
+        ? (hard_position ? emergency_base : emergency_base / 2)
+        : (hard_position
+               ? std::max(std::chrono::milliseconds{5}, emergency_base)
+               : std::max(std::chrono::milliseconds{2}, emergency_base));
     const auto emergency_hard = std::min(
         timing.usable, saturating_add(emergency_soft, emergency_extension));
     timing.soft_budget = std::min(timing.soft_budget, emergency_soft);
@@ -487,6 +538,8 @@ void TimeManager::configure_clock_budget(const Color side_to_move, const ClockLi
     remaining_clock_ = remaining;
     const auto overhead = compute_effective_overhead(
         remaining, move_overhead_ms, observed_overhead_ms, dynamic_move_overhead_);
+    const auto net_overhead = nonnegative_difference(overhead, clock.increment);
+    net_overhead_clock_ = net_overhead;
     timing_.overhead = overhead;
     timing_.reserve = compute_clock_reserve(remaining, overhead);
     timing_.usable = nonnegative_difference(remaining, timing_.reserve);
@@ -494,18 +547,19 @@ void TimeManager::configure_clock_budget(const Color side_to_move, const ClockLi
         timing_.usable <= std::chrono::milliseconds{2000};
     timing_.emergency_pacing = emergency_pacing_;
     timing_.horizon = compute_clock_horizon(
-        limits_, side_to_move, clock, root_context_, remaining, timing_.usable);
+        limits_, side_to_move, clock, root_context_, remaining, timing_.usable,
+        net_overhead);
 
-    const auto base_allocation = timing_.usable / timing_.horizon;
+    const auto base_allocation = discount_slice_for_net_overhead(
+        timing_.usable / timing_.horizon, net_overhead);
     const IncrementCredit inc = compute_increment_credit(
         clock, overhead, remaining, timing_.usable, limits_.moves_to_go.has_value());
     net_increment_clock_ = inc.net_increment;
     const auto raw_soft = saturating_add(base_allocation, inc.credit);
-    // A single unstable move may only take two base units on normal clocks
-    // (increment is refunded over subsequent moves, not inside this one).
-    const auto hard_units = emergency_pacing_ ? 3 : 2;
+    // Keep the hard budget capped at two base units even under emergency pacing
+    // so crossing below 3 s never expands per-move spend.
     const auto raw_hard = saturating_add(
-        scale_fraction(base_allocation, hard_units, 1),
+        scale_fraction(base_allocation, 2, 1),
         scale_fraction(inc.credit, 3, 2));
     const auto scale_budget = [slow_mover_percent, this](
                                   std::chrono::milliseconds duration) {
@@ -516,9 +570,14 @@ void TimeManager::configure_clock_budget(const Color side_to_move, const ClockLi
     timing_.soft_budget = std::min(timing_.soft_budget, timing_.hard_budget);
 
     if (emergency_pacing_) {
-        apply_emergency_budget_cap(limits_, timing_, inc.credit, hard_position_);
+        apply_emergency_budget_cap(
+            limits_, timing_, remaining, net_overhead, inc.credit, hard_position_);
     }
     apply_flag_proof_ceiling(limits_, remaining, overhead, timing_);
+    if (timing_.usable > std::chrono::milliseconds::zero() &&
+        timing_.soft_budget <= std::chrono::milliseconds::zero()) {
+        timing_.soft_budget = std::min(std::chrono::milliseconds{1}, timing_.hard_budget);
+    }
     timing_.optimum_budget = root_context_.legal_move_count == 1
         ? single_move_optimum_budget(timing_.soft_budget)
         : timing_.soft_budget;
@@ -541,6 +600,7 @@ void TimeManager::initialize(Color side_to_move,
     }
     remaining_clock_ = std::chrono::milliseconds::zero();
     net_increment_clock_ = std::chrono::milliseconds::zero();
+    net_overhead_clock_ = std::chrono::milliseconds::zero();
     clock_mode_ = false;
     emergency_pacing_ = false;
 
@@ -959,8 +1019,9 @@ void TimeManager::update_optimum_budget() noexcept {
         is_subsecond_sudden_death() ? 1000ULL : (sudden_death_scramble ? 1350ULL : 1850ULL);
     scale_permille = std::clamp<std::uint64_t>(scale_permille, 380, max_scale_permille);
     const auto scaled = scale_fraction(timing_.soft_budget, scale_permille, 1000);
-    const auto floor_budget = std::max(
-        std::chrono::milliseconds{1}, timing_.soft_budget / 3);
+    const auto floor_budget = std::min(
+        timing_.soft_budget,
+        std::max(std::chrono::milliseconds{1}, timing_.soft_budget / 3));
     timing_.optimum_budget = std::clamp(scaled, floor_budget, timing_.hard_budget);
 }
 
@@ -969,7 +1030,9 @@ bool TimeManager::is_subsecond_sudden_death() const noexcept {
         net_increment_clock_ <= std::chrono::milliseconds::zero() &&
         limits_.moves_to_go.value_or(2U) >= 2U &&
         (remaining_clock_ <= std::chrono::milliseconds{1'000} ||
-         timing_.usable <= std::chrono::milliseconds{1'000});
+         timing_.usable <= std::chrono::milliseconds{1'000} ||
+         (net_overhead_clock_ > std::chrono::milliseconds::zero() &&
+          remaining_clock_ <= scale_fraction(net_overhead_clock_, 10, 1)));
 }
 
 bool TimeManager::is_sudden_death_scramble() const noexcept {
@@ -977,7 +1040,9 @@ bool TimeManager::is_sudden_death_scramble() const noexcept {
         net_increment_clock_ <= std::chrono::milliseconds::zero() &&
         !limits_.moves_to_go.has_value() &&
         (remaining_clock_ <= std::chrono::milliseconds{10'000} ||
-         timing_.usable <= std::chrono::milliseconds{9'000});
+         timing_.usable <= std::chrono::milliseconds{9'000} ||
+         (net_overhead_clock_ > std::chrono::milliseconds::zero() &&
+          remaining_clock_ <= scale_fraction(net_overhead_clock_, 25, 1)));
 }
 
 std::chrono::milliseconds TimeManager::effective_soft_budget() const noexcept {
@@ -991,6 +1056,10 @@ bool TimeManager::hard_extension_affordable() const noexcept {
     }
     if (timing_.overhead > std::chrono::milliseconds::zero() &&
         remaining_clock_ <= scale_fraction(timing_.overhead, 5, 1)) {
+        return false;
+    }
+    if (net_overhead_clock_ > std::chrono::milliseconds::zero() &&
+        remaining_clock_ <= scale_fraction(net_overhead_clock_, 10, 1)) {
         return false;
     }
     const auto elapsed = std::chrono::milliseconds{
