@@ -66,12 +66,17 @@ struct SearchHistoryContext {
     // component, which preserves the exact previous behavior for hand-built
     // contexts.
     std::array<std::uint32_t, kSearchContinuationPlies> continuation_previous_scaled;
+    // Encoded `(piece_type * 64 + to_sq)` in [64, 448) for exact
+    // collision-free piece-to continuation indexing; 0 marks an
+    // unpopulated slot that falls back to the legacy hashed tables.
+    std::array<std::uint16_t, kSearchContinuationPlies> continuation_piece_to;
     std::size_t count;
     int ply;
     // The search supplies a pawn-only structural key so equal pawn
     // structures share experience across otherwise different piece layouts;
     // the move dimensions remain explicit in the table index.
     std::uint64_t pawn_key;
+    Color side;
 };
 
 struct QuietAndContinuationScores {
@@ -142,9 +147,13 @@ public:
         const std::int16_t* pawn_row = nullptr;
         const std::int16_t* cont0 = nullptr;
         const std::int16_t* multi_cont = nullptr;
+        // Contiguous 384-entry piece-to rows for ply-1 (0), ply-2 (1), ply-4 (2), ply-6 (3).
+        std::array<const std::int16_t*, 4> cont_pt_rows{};
         std::uint64_t pawn_key = 0;
         std::array<std::uint16_t, 6> cont_prev{};
         bool all_cont = false;
+        bool use_pt_cont = false;
+        bool all_pt_cont = false;
 
 #if defined(__clang__) || defined(__GNUC__)
 #define KOI_TABLES_ALWAYS_INLINE __attribute__((always_inline)) inline
@@ -184,29 +193,44 @@ public:
                     total += low_ply_row[move_idx];
                 }
             }
-            const std::size_t scaled_move = move_idx * 17U;
-            if (AllCont || cont_prev[0] != kInvalidOffset) {
-                total += cont0[(static_cast<std::size_t>(cont_prev[0]) + scaled_move) & kContMask];
-            }
-            if (AllCont || cont_prev[1] != kInvalidOffset) {
-                total += static_cast<std::int32_t>(
-                    multi_cont[(static_cast<std::size_t>(cont_prev[1]) + scaled_move) & kContMask]) / 2;
-            }
-            if (AllCont || cont_prev[2] != kInvalidOffset) {
-                total += static_cast<std::int32_t>(
-                    multi_cont[kContSize + ((static_cast<std::size_t>(cont_prev[2]) + scaled_move) & kContMask)]) / 3;
-            }
-            if (AllCont || cont_prev[3] != kInvalidOffset) {
-                total += static_cast<std::int32_t>(
-                    multi_cont[2U * kContSize + ((static_cast<std::size_t>(cont_prev[3]) + scaled_move) & kContMask)]) / 4;
-            }
-            if (AllCont || cont_prev[4] != kInvalidOffset) {
-                total += static_cast<std::int32_t>(
-                    multi_cont[3U * kContSize + ((static_cast<std::size_t>(cont_prev[4]) + scaled_move) & kContMask)]) / 5;
-            }
-            if (AllCont || cont_prev[5] != kInvalidOffset) {
-                total += static_cast<std::int32_t>(
-                    multi_cont[4U * kContSize + ((static_cast<std::size_t>(cont_prev[5]) + scaled_move) & kContMask)]) / 6;
+            if (use_pt_cont && piece_idx >= 1U) [[likely]] {
+                const std::size_t cur_pt = (piece_idx - 1U) * 64U + to_sq;
+                if (all_pt_cont) [[likely]] {
+                    total += cont_pt_rows[0][cur_pt];
+                    total += cont_pt_rows[1][cur_pt];
+                    total += static_cast<std::int32_t>(cont_pt_rows[2][cur_pt]) / 2;
+                    total += static_cast<std::int32_t>(cont_pt_rows[3][cur_pt]) / 4;
+                } else {
+                    if (cont_pt_rows[0] != nullptr) total += cont_pt_rows[0][cur_pt];
+                    if (cont_pt_rows[1] != nullptr) total += cont_pt_rows[1][cur_pt];
+                    if (cont_pt_rows[2] != nullptr) total += static_cast<std::int32_t>(cont_pt_rows[2][cur_pt]) / 2;
+                    if (cont_pt_rows[3] != nullptr) total += static_cast<std::int32_t>(cont_pt_rows[3][cur_pt]) / 4;
+                }
+            } else {
+                const std::size_t scaled_move = move_idx * 17U;
+                if (AllCont || cont_prev[0] != kInvalidOffset) {
+                    total += cont0[(static_cast<std::size_t>(cont_prev[0]) + scaled_move) & kContMask];
+                }
+                if (AllCont || cont_prev[1] != kInvalidOffset) {
+                    total += static_cast<std::int32_t>(
+                        multi_cont[(static_cast<std::size_t>(cont_prev[1]) + scaled_move) & kContMask]) / 2;
+                }
+                if (AllCont || cont_prev[2] != kInvalidOffset) {
+                    total += static_cast<std::int32_t>(
+                        multi_cont[kContSize + ((static_cast<std::size_t>(cont_prev[2]) + scaled_move) & kContMask)]) / 3;
+                }
+                if (AllCont || cont_prev[3] != kInvalidOffset) {
+                    total += static_cast<std::int32_t>(
+                        multi_cont[2U * kContSize + ((static_cast<std::size_t>(cont_prev[3]) + scaled_move) & kContMask)]) / 4;
+                }
+                if (AllCont || cont_prev[4] != kInvalidOffset) {
+                    total += static_cast<std::int32_t>(
+                        multi_cont[3U * kContSize + ((static_cast<std::size_t>(cont_prev[4]) + scaled_move) & kContMask)]) / 5;
+                }
+                if (AllCont || cont_prev[5] != kInvalidOffset) {
+                    total += static_cast<std::int32_t>(
+                        multi_cont[4U * kContSize + ((static_cast<std::size_t>(cont_prev[5]) + scaled_move) & kContMask)]) / 6;
+                }
             }
             const std::uint64_t dims =
                 (static_cast<std::uint64_t>(piece_idx) << 8U) | to_sq;
@@ -348,6 +372,8 @@ private:
     static constexpr std::size_t kLowPlyHistoryPlies = 5;
     static constexpr std::size_t kPawnHistorySize = 32 * 1024;
     static constexpr std::size_t kContinuationHistorySize = 16 * 1024;
+    static constexpr std::size_t kPieceToContDim = 6U * 64U;
+    static constexpr std::size_t kPieceToContEntries = kPieceToContDim * kPieceToContDim;
     static constexpr std::size_t kPawnCorrectionHistorySize = 16 * 1024;
     static constexpr std::size_t kMaterialCorrectionHistorySize = 8 * 1024;
     static constexpr std::size_t kKingCorrectionHistorySize = 8 * 1024;
@@ -388,6 +414,7 @@ private:
         return std::clamp(ply, 0, kMaximumKillerPly - 1);
     }
     [[nodiscard]] std::int32_t continuation_history_raw(
+        Color side, const MoveMetadata& metadata,
         std::size_t move_idx, const SearchHistoryContext& context) const noexcept;
     [[nodiscard]] std::int32_t quiet_history_raw(
         Color side, const MoveMetadata& metadata,
@@ -399,6 +426,7 @@ private:
                                  const SearchHistoryContext& context, int bonus,
                                  bool continuation_only) noexcept;
     void record_scaled_multi_ply_continuation(
+        Color side, const MoveMetadata& metadata,
         std::size_t scaled_move, const SearchHistoryContext& context,
         int base_bonus) noexcept;
 
@@ -407,6 +435,12 @@ private:
         // immediately fills history priors and zeroes the contiguous
         // correction-history tail without double-zeroing.
         LargeTables() noexcept {}
+        // Exact collision-free zero-prior piece-to continuation history:
+        // [side][0]: dedicated 1-ply counter-move response (enemy piece-to -> cur piece-to)
+        // [side][1]: own follow-up continuation (ply-2/4/6 own piece-to -> cur piece-to)
+        // Total: 2 * 2 * 384 * 384 * 2 B = 1.125 MiB.
+        std::array<std::array<std::array<std::int16_t, kPieceToContEntries>, 2>, 2>
+            piece_to_continuation_history;
         std::array<std::int16_t, (kSearchContinuationPlies - 1U) * kContinuationHistorySize>
             multi_ply_continuation_history;
         std::array<std::int16_t, kPawnHistorySize> pawn_history;
