@@ -582,7 +582,9 @@ void SearchOrderingTables::record_scaled_multi_ply_continuation(
         const std::size_t cur_pt = static_cast<std::size_t>(piece_i - 1) * 64U +
             metadata.move.to().index();
         bool any_pt = false;
-        for (const auto [d, div] : {std::pair{1U, 1}, std::pair{3U, 2}, std::pair{5U, 4}}) {
+        for (const auto& [d, div] : {std::pair{std::size_t{1}, 1},
+                                     std::pair{std::size_t{3}, 2},
+                                     std::pair{std::size_t{5}, 4}}) {
             if (d < move_count) {
                 const std::uint16_t enc = context.continuation_piece_to[d];
                 if (enc >= 64U && enc < 448U) {
