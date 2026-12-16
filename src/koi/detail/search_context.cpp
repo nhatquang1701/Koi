@@ -2010,9 +2010,17 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                 path_repetition_sensitive = path_repetition_sensitive ||
                     excluded_repetition_sensitive;
                 if (excluded_score < singular_beta && singular_extensions_remaining > 0) {
-                    singular_extension = 1;
+                    if (!pv_node &&
+                        excluded_score < singular_beta - kSingularDoubleExtensionMargin &&
+                        singular_extensions_remaining >= 2 &&
+                        depth < kMaximumSearchDepth - 4) {
+                        singular_extension = 2;
+                        child_singular_extensions_remaining -= 2;
+                    } else {
+                        singular_extension = 1;
+                        --child_singular_extensions_remaining;
+                    }
                     ++stats.singular_extensions;
-                    --child_singular_extensions_remaining;
                 } else if (!pv_node && depth >= 8 &&
                            excluded_score >= beta &&
                            excluded_score < kMateThreshold) {
@@ -2024,6 +2032,12 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                     path_lower_bound = false;
                     ++stats.multi_cut_prunes;
                     return excluded_score;
+                } else if (!pv_node && (tt_entry->score >= beta || cut_node)) {
+                    // When the singular probe shows at least one competitive
+                    // alternative at a non-PV node whose TT score already meets
+                    // beta (or on an expected cut node), reduce the TT move by
+                    // one ply instead of spending full nominal depth on it.
+                    singular_extension = -1;
                 }
             }
             const int capture_history_score = capture_history;
@@ -2393,7 +2407,8 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             if (aborted) {
                 return 0;
             }
-            if (reduced && !reduced_child_verified) {
+            const bool negatively_extended = singular_extension < 0;
+            if ((reduced && !reduced_child_verified) || negatively_extended) {
                 inexact_child_search = true;
             }
             const bool child_nominal_depth_complete = !reduced || reduced_child_verified;
@@ -2416,7 +2431,8 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                 }
             }
             const bool child_score_nominally_authoritative =
-                child_nominal_depth_complete && !child_selective_bound;
+                child_nominal_depth_complete && !child_selective_bound &&
+                !negatively_extended;
             const bool root_score_inexact = child_selective_bound ||
                 !child_nominal_depth_complete;
             // A selective child is a safe upper bound for this candidate
@@ -2426,6 +2442,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             // those lines. Ordinary non-selective fail-lows remain safe
             // upper bounds through the normal window contract.
             safe_upper_bound = !exact_root_score && child_nominal_depth_complete &&
+                !negatively_extended &&
                 score <= alpha && (!child_selective_bound || child_lower_bound);
             const bool allow_selective_lower_bound =
                 ply > 1 || depth >= 6 || !child_selective_bound || !child_lower_bound;
