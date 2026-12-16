@@ -5306,6 +5306,110 @@ void test_knn_vs_k_finds_mate_and_avoids_mating_blunder() {
             "bare king facing KNN must search and avoid walking into mate in 1 (b8c8, not b8a8)");
 }
 
+void test_singular_double_and_negative_extensions_preserve_determinism_and_provenance() {
+    static_assert(koi::detail::kMaximumSingularExtensionsPerPath >= 4 &&
+                      koi::detail::kSingularDoubleExtensionMargin > 0,
+                  "double singular extension budget and margin must stay active");
+
+    // 1. Direct provenance checks at depth 8 with MaterialEvaluator (static_eval = 0):
+    //    (a) negative singular extension (-1): beta > static_eval skips NMP/RFP,
+    //        excluded_score (~0) clears singular_beta while staying below beta,
+    //        and tt_score >= beta triggers singular_extension = -1, marking the
+    //        returned bound selective.
+    //    (b) double singular extension (+2): tt_score far above excluded_score
+    //        clears singular_beta - kSingularDoubleExtensionMargin and increments
+    //        singular_extensions.
+    {
+        auto evaluator = std::make_shared<koi::test::MaterialEvaluator>();
+        const koi::GameState base_pos = require_state(
+            "r1bq1rk1/ppp1bppp/2n1pn2/3p4/2PP4/2N1PN2/PP3PPP/R1BQKB1R w KQ - 0 7");
+        const auto parsed_tt_move = koi::Move::parse_uci("f1d3");
+        require(parsed_tt_move.has_value() && base_pos.is_legal(*parsed_tt_move),
+                "singular provenance fixture TT move must parse and be legal");
+        const koi::Move tt_move = *parsed_tt_move;
+        const std::uint64_t key = koi::detail::search_transposition_key(
+            base_pos.position_key(), base_pos.halfmove_clock(), false);
+
+        // (a) Negative singular extension (-1) path.
+        {
+            koi::GameState pos = base_pos;
+            koi::TranspositionTable table(4);
+            koi::SearchLimits probe_limits;
+            koi::TimeManager time_manager(probe_limits, koi::Color::white);
+            std::atomic_bool stop{false};
+            // singular_beta = 12 - (192 * 8 / 64) = -12; excluded_score ~ 0 in [-12, 10).
+            table.store(key, 6, 12, koi::TranspositionBound::lower, tt_move, 1, false, 0);
+
+            koi::detail::SearchContext context(*evaluator, table, time_manager, stop);
+            context.begin_iteration(nullptr);
+            koi::detail::PrincipalVariation pv;
+            bool selective = false;
+            (void)context.negamax(
+                pos, 8, 9, 10, 1, pv, std::nullopt, false,
+                koi::detail::kMaximumCheckExtensionsPerPath, koi::Move::no_move(),
+                nullptr, &selective, nullptr, nullptr,
+                koi::detail::kMaximumSingularExtensionsPerPath, true);
+            require(context.stats.singular_searches >= 1,
+                    "seeded depth-8 non-PV node must execute a singular probe");
+            require(selective,
+                    "negative singular extension must mark the returned bound selective");
+        }
+
+        // (b) Double singular extension (+2) path.
+        {
+            koi::GameState pos = base_pos;
+            koi::TranspositionTable table(4);
+            koi::SearchLimits probe_limits;
+            koi::TimeManager time_manager(probe_limits, koi::Color::white);
+            std::atomic_bool stop{false};
+            // singular_beta = 350 - 24 = 326; beta = 340 stays well above static_eval
+            // (no NMP/RFP/ProbCut) and tt_score < beta + kTranspositionProbCutMargin,
+            // while excluded_score (~0) clears singular_beta - 20 -> +2 extension.
+            table.store(key, 6, 350, koi::TranspositionBound::lower, tt_move, 1, false, 0);
+
+            koi::detail::SearchContext context(*evaluator, table, time_manager, stop);
+            context.begin_iteration(nullptr);
+            koi::detail::PrincipalVariation pv;
+            (void)context.negamax(
+                pos, 8, 339, 340, 1, pv, std::nullopt, false,
+                koi::detail::kMaximumCheckExtensionsPerPath, koi::Move::no_move(),
+                nullptr, nullptr, nullptr, nullptr,
+                koi::detail::kMaximumSingularExtensionsPerPath, true);
+            require(context.stats.singular_searches >= 1 &&
+                        context.stats.singular_extensions >= 1,
+                    "strongly singular TT move must trigger singular extension");
+        }
+    }
+
+    // 2. Threads=1 determinism across a depth-10 tactical middlegame that exercises
+    // singular probes, double extensions, and negative extensions.
+    {
+        auto evaluator = std::make_shared<koi::test::MaterialEvaluator>();
+        const koi::GameState tactical = require_state(
+            "r2q1rk1/pp2bppp/2n1bn2/2pp4/3P4/1PN1PN2/PB2BPPP/R2Q1RK1 w - - 0 10");
+        koi::SearchLimits limits;
+        limits.depth = 10;
+        koi::SearchOptions options;
+        options.threads = 1;
+
+        koi::SearchService first_service(evaluator, {}, 16);
+        koi::SearchService second_service(evaluator, {}, 16);
+        const koi::SearchResult first = search(first_service, tactical, limits, options);
+        const koi::SearchResult second = search(second_service, tactical, limits, options);
+        require(first.completed && second.completed &&
+                    first.best_move.has_value() && second.best_move.has_value() &&
+                    tactical.is_legal(*first.best_move),
+                "depth-10 singular search must complete with a legal best move");
+        require(first.stats.singular_searches >= 1,
+                "depth-10 middlegame fixture must exercise singular searches");
+        require(*first.best_move == *second.best_move &&
+                    first.score_cp == second.score_cp &&
+                    first.stats.nodes == second.stats.nodes &&
+                    first.stats.singular_extensions == second.stats.singular_extensions,
+                "double and negative singular extensions must preserve Threads=1 determinism");
+    }
+}
+
 int main(int argc, char** argv) {
     const std::vector<koi::test::TestCase> tests{
         {"classical evaluator", test_evaluator_returns_material_and_pst_from_requested_perspective},
@@ -5465,6 +5569,8 @@ int main(int argc, char** argv) {
          test_multipv_widens_selective_per_move_aspiration_bounds},
         {"KNN vs K mate-in-1 detection and avoidance",
          test_knn_vs_k_finds_mate_and_avoids_mating_blunder},
+        {"singular double and negative extensions",
+         test_singular_double_and_negative_extensions_preserve_determinism_and_provenance},
     };
 
     // Every prior known failure now runs as an ordinary fatal behavior test.

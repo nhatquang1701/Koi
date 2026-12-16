@@ -20,7 +20,7 @@ inline constexpr int kMaximumQuiescenceDepth = 16;
 // process stack before the boundary is observed.
 inline constexpr int kMaximumQuiescenceSafetyDepth = 16;
 inline constexpr int kMaximumCheckExtensionsPerPath = 2;
-inline constexpr int kMaximumSingularExtensionsPerPath = 2;
+inline constexpr int kMaximumSingularExtensionsPerPath = 4;
 inline constexpr int kMaximumQuiescenceCheckDepth = 2;
 
 // -----------------------------------------------------------------------------
@@ -136,6 +136,7 @@ inline constexpr int kSingularTtDepthSlack = 3;
 inline constexpr int kSingularMarginBase = 192;
 inline constexpr int kSingularMarginTtPvBonus = 64;
 inline constexpr int kSingularMarginDivisor = 64;
+inline constexpr int kSingularDoubleExtensionMargin = 20;
 
 // -----------------------------------------------------------------------------
 // Correction history bounds
