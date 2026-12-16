@@ -20,6 +20,7 @@ inline constexpr std::size_t kPrincipalVariationCapacity = 64;
 struct SearchFrame {
     Move current_move = Move::no_move();
     Move previous_move = Move::no_move();
+    PieceType previous_piece = PieceType::none;
     int static_eval = 0;
     int move_count = 0;
     int reduction = 0;

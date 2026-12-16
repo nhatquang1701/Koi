@@ -689,6 +689,7 @@ struct SearchContext {
         if (ply >= 0 && static_cast<std::size_t>(ply + 1) < SearchStack::kCapacity) {
             const SearchFrame& parent = stack.frame(static_cast<std::size_t>(ply));
             SearchFrame& child = stack.frame(static_cast<std::size_t>(ply + 1));
+            child.previous_piece = metadata.moving_piece;
             if (!metadata.is_capture() && metadata.move.promotion() == Promotion::none) {
                 child.material_signature = parent.material_signature;
                 child.material_signature_valid = parent.material_signature_valid;
@@ -730,6 +731,7 @@ struct SearchContext {
         if (ply >= 0 && static_cast<std::size_t>(ply + 1) < SearchStack::kCapacity) {
             const SearchFrame& parent = stack.frame(static_cast<std::size_t>(ply));
             SearchFrame& child = stack.frame(static_cast<std::size_t>(ply + 1));
+            child.previous_piece = PieceType::none;
             child.material_signature = parent.material_signature;
             child.material_signature_valid = parent.material_signature_valid;
         }
@@ -757,12 +759,16 @@ struct SearchContext {
     KOI_CTX_ALWAYS_INLINE void init_history_context(
         SearchHistoryContext& context,
         const int ply, const std::optional<Move> previous_move,
-        const std::uint64_t pawn_key) const noexcept {
+        const std::uint64_t pawn_key,
+        const Color side = Color::white) const noexcept {
         context.count = 0;
         context.ply = ply;
         context.pawn_key = pawn_key;
+        context.side = side;
 
         Move candidate = previous_move.value_or(Move::no_move());
+        PieceType candidate_piece = ply > 0 ?
+            stack.frame(static_cast<std::size_t>(ply)).previous_piece : PieceType::none;
         if (!previous_move.has_value() && ply > 0) {
             candidate = stack.frame(static_cast<std::size_t>(ply)).previous_move;
         }
@@ -771,25 +777,34 @@ struct SearchContext {
             context.continuation_moves[distance] = candidate;
             context.continuation_previous_scaled[distance] = static_cast<std::uint32_t>(
                 table_move_index(candidate) * 131U);
+            const std::size_t to_sq = candidate.to().index();
+            context.continuation_piece_to[distance] =
+                (candidate_piece != PieceType::none && to_sq < Square::kInvalid) ?
+                static_cast<std::uint16_t>(static_cast<std::size_t>(candidate_piece) * 64U + to_sq) :
+                0U;
             const int parent_ply = ply - static_cast<int>(distance) - 1;
             if (parent_ply < 0) {
                 ++distance;
                 break;
             }
-            candidate = stack.frame(static_cast<std::size_t>(parent_ply)).previous_move;
+            const SearchFrame& ancestor = stack.frame(static_cast<std::size_t>(parent_ply));
+            candidate = ancestor.previous_move;
+            candidate_piece = ancestor.previous_piece;
         }
         context.count = distance;
         for (; distance < kSearchContinuationPlies; ++distance) {
             context.continuation_moves[distance] = Move::no_move();
             context.continuation_previous_scaled[distance] = 0U;
+            context.continuation_piece_to[distance] = 0U;
         }
     }
 
     [[nodiscard]] SearchHistoryContext history_context(
         const int ply, const std::optional<Move> previous_move,
-        const std::uint64_t pawn_key) const noexcept {
+        const std::uint64_t pawn_key,
+        const Color side = Color::white) const noexcept {
         SearchHistoryContext context;
-        init_history_context(context, ply, previous_move, pawn_key);
+        init_history_context(context, ply, previous_move, pawn_key, side);
         return context;
     }
 

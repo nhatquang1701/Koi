@@ -32,9 +32,11 @@ koi::detail::SearchHistoryContext zeroed_history_context() {
     koi::detail::SearchHistoryContext context;
     context.continuation_moves.fill(koi::Move::no_move());
     context.continuation_previous_scaled.fill(0);
+    context.continuation_piece_to.fill(0);
     context.count = 0;
     context.ply = 0;
     context.pawn_key = 0;
+    context.side = koi::Color::white;
     return context;
 }
 
@@ -1612,6 +1614,179 @@ void test_picker_lazy_history_and_quiet_move_piece_fast_paths() {
     }
 }
 
+void test_piece_to_continuation_history_isolation_weighting_and_batch_parity() {
+    using koi::Color;
+    using koi::Move;
+    using koi::MoveMetadata;
+    using koi::PieceType;
+    using koi::detail::SearchHistoryContext;
+    using koi::detail::SearchOrderingTables;
+
+    constexpr auto encode_pt = [](const PieceType piece, const Move move) -> std::uint16_t {
+        return static_cast<std::uint16_t>(
+            static_cast<std::size_t>(piece) * 64U + move.to().index());
+    };
+    const auto make_quiet_meta = [](const char* uci, const PieceType piece) -> MoveMetadata {
+        MoveMetadata m{};
+        m.move = *Move::parse_uci(uci);
+        m.moving_piece = piece;
+        return m;
+    };
+
+    SearchOrderingTables tables;
+    const MoveMetadata cur_n = make_quiet_meta("b1c3", PieceType::knight);
+    const MoveMetadata cur_b = make_quiet_meta("f1c4", PieceType::bishop);
+    const Move prev1_move = *Move::parse_uci("g8f6");
+    const Move prev2_move = *Move::parse_uci("e2e4");
+    const Move prev4_move = *Move::parse_uci("d2d4");
+    const Move prev6_move = *Move::parse_uci("g1f3");
+
+    SearchHistoryContext ctx = zeroed_history_context();
+    ctx.count = 6;
+    ctx.ply = 6;
+    ctx.side = Color::white;
+    ctx.continuation_moves[0] = prev1_move;
+    ctx.continuation_moves[1] = prev2_move;
+    ctx.continuation_moves[2] = *Move::parse_uci("e7e5");
+    ctx.continuation_moves[3] = prev4_move;
+    ctx.continuation_moves[4] = *Move::parse_uci("d7d5");
+    ctx.continuation_moves[5] = prev6_move;
+    ctx.continuation_piece_to[0] = encode_pt(PieceType::knight, prev1_move);
+    ctx.continuation_piece_to[1] = encode_pt(PieceType::pawn, prev2_move);
+    ctx.continuation_piece_to[2] = encode_pt(PieceType::pawn, ctx.continuation_moves[2]);
+    ctx.continuation_piece_to[3] = encode_pt(PieceType::pawn, prev4_move);
+    ctx.continuation_piece_to[4] = encode_pt(PieceType::pawn, ctx.continuation_moves[4]);
+    ctx.continuation_piece_to[5] = encode_pt(PieceType::knight, prev6_move);
+
+    // 1. Unvisited piece-to continuation pairs start strictly neutral (zero prior).
+    require(tables.continuation_history_score(cur_n, ctx) == 0,
+            "unvisited piece-to continuation pairs must initialize to zero");
+
+    // 2. Recording a cutoff populates dedicated ply-1 and own ply-2/4/6 slots
+    //    without colliding with different piece types on the same destination
+    //    square or with the opposite color.
+    tables.record_quiet_cutoff(Color::white, cur_n, 6, ctx);
+    const int full_score = tables.continuation_history_score(cur_n, ctx);
+    require(full_score > 0, "cutoff must raise piece-to continuation score");
+
+    // Verify exact 1 + 1 + 1/2 + 1/4 weighting across ply-1, ply-2, ply-4, ply-6.
+    SearchHistoryContext only_ply1 = zeroed_history_context();
+    only_ply1.count = 1;
+    only_ply1.side = Color::white;
+    only_ply1.continuation_moves[0] = prev1_move;
+    only_ply1.continuation_piece_to[0] = ctx.continuation_piece_to[0];
+    const int s1 = tables.continuation_history_score(cur_n, only_ply1);
+    require(s1 > 0, "dedicated ply-1 piece-to slot must receive cutoff bonus");
+
+    SearchHistoryContext only_ply2 = zeroed_history_context();
+    only_ply2.count = 2;
+    only_ply2.side = Color::white;
+    only_ply2.continuation_moves[1] = prev2_move;
+    only_ply2.continuation_piece_to[1] = ctx.continuation_piece_to[1];
+    const int s2 = tables.continuation_history_score(cur_n, only_ply2);
+    require(s2 == s1, "ply-2 own continuation slot must receive equal single cutoff bonus");
+
+    SearchHistoryContext only_ply4 = zeroed_history_context();
+    only_ply4.count = 4;
+    only_ply4.side = Color::white;
+    only_ply4.continuation_moves[3] = prev4_move;
+    only_ply4.continuation_piece_to[3] = ctx.continuation_piece_to[3];
+    const int s4 = tables.continuation_history_score(cur_n, only_ply4);
+    require(s4 == s2 / 2, "ply-4 continuation read must apply 1/2 weight");
+
+    SearchHistoryContext only_ply6 = zeroed_history_context();
+    only_ply6.count = 6;
+    only_ply6.side = Color::white;
+    only_ply6.continuation_moves[5] = prev6_move;
+    only_ply6.continuation_piece_to[5] = ctx.continuation_piece_to[5];
+    const int s6 = tables.continuation_history_score(cur_n, only_ply6);
+    require(s6 == s2 / 4, "ply-6 continuation read must apply 1/4 weight");
+    require(full_score == s1 + s2 + s4 + s6,
+            "full piece-to continuation score must equal ply-1 + ply-2 + ply-4/2 + ply-6/4");
+
+    // 3. Collision isolation: different previous piece on same destination square,
+    //    different current piece on same destination square, and opposite side
+    //    all remain strictly zero.
+    SearchHistoryContext diff_prev_piece = only_ply1;
+    diff_prev_piece.continuation_piece_to[0] = encode_pt(PieceType::bishop, prev1_move);
+    require(tables.continuation_history_score(cur_n, diff_prev_piece) == 0,
+            "different previous piece on same square must not collide");
+
+    MoveMetadata same_dest_diff_piece = cur_n;
+    same_dest_diff_piece.moving_piece = PieceType::bishop;
+    require(tables.continuation_history_score(same_dest_diff_piece, ctx) == 0,
+            "different current piece on same destination must not collide");
+
+    SearchHistoryContext opp_side = ctx;
+    opp_side.side = Color::black;
+    require(tables.continuation_history_score(cur_n, opp_side) == 0,
+            "opposite side piece-to continuation table must remain isolated");
+
+    // 4. Dedicated ply-1 table must stay isolated from own ply-2/4/6 table even
+    //    when the same `(piece, to)` key appears at ply-1 vs ply-2.
+    SearchHistoryContext swapped_to_ply2 = zeroed_history_context();
+    swapped_to_ply2.count = 2;
+    swapped_to_ply2.side = Color::white;
+    swapped_to_ply2.continuation_moves[1] = prev1_move;
+    swapped_to_ply2.continuation_piece_to[1] = ctx.continuation_piece_to[0];
+    require(tables.continuation_history_score(cur_n, swapped_to_ply2) == 0,
+            "ply-1 response table must remain separate from own ply-2/4/6 table");
+
+    // 5. QuietHistoryBatch parity for both full (all_pt_cont) and partial masks.
+    tables.record_quiet_fail(Color::white, cur_b, 5, ctx);
+    for (const SearchHistoryContext* sample : {&ctx, &only_ply1, &only_ply4}) {
+        const auto batch = tables.prepare_quiet_history_batch(Color::white, *sample);
+        require(batch.use_pt_cont, "piece-to batch path must activate when context carries piece-to keys");
+        require(batch.all_pt_cont == (sample == &ctx),
+                "all_pt_cont flag must reflect full 4-slot occupancy");
+        for (const MoveMetadata* m : {&cur_n, &cur_b}) {
+            const int single = tables.quiet_history_score(Color::white, *m, *sample);
+            const auto pair = tables.quiet_and_continuation_scores(Color::white, *m, *sample);
+            const int batched = batch.score(*m);
+            require(single == batched && pair.quiet == batched,
+                    "QuietHistoryBatch must match scalar piece-to quiet history exactly");
+        }
+    }
+
+    // 6. Parent feedback updates parent's ply-1 (`ctx[1]`) and own ply-2/4 (`ctx[2], ctx[4]`).
+    SearchHistoryContext child_ctx = zeroed_history_context();
+    child_ctx.count = 5;
+    child_ctx.ply = 5;
+    child_ctx.side = Color::black;
+    const Move parent_move = *Move::parse_uci("c2c4");
+    const Move gp1_move = *Move::parse_uci("b8c6");
+    const Move gp2_move = *Move::parse_uci("g2g3");
+    child_ctx.continuation_moves[0] = parent_move;
+    child_ctx.continuation_moves[1] = gp1_move;
+    child_ctx.continuation_moves[2] = gp2_move;
+    child_ctx.continuation_piece_to[0] = encode_pt(PieceType::pawn, parent_move);
+    child_ctx.continuation_piece_to[1] = encode_pt(PieceType::knight, gp1_move);
+    child_ctx.continuation_piece_to[2] = encode_pt(PieceType::pawn, gp2_move);
+    tables.record_parent_fail_low(Color::white, parent_move, PieceType::pawn, 4, child_ctx, 6);
+
+    SearchHistoryContext parent_query = zeroed_history_context();
+    parent_query.count = 2;
+    parent_query.side = Color::white;
+    parent_query.continuation_moves[0] = gp1_move;
+    parent_query.continuation_moves[1] = gp2_move;
+    parent_query.continuation_piece_to[0] = encode_pt(PieceType::knight, gp1_move);
+    parent_query.continuation_piece_to[1] = encode_pt(PieceType::pawn, gp2_move);
+    const MoveMetadata parent_meta = make_quiet_meta("c2c4", PieceType::pawn);
+    const int after_fail_low = tables.continuation_history_score(parent_meta, parent_query);
+    require(after_fail_low > 0, "parent fail-low must reward parent piece-to continuations");
+    tables.record_parent_refuted(Color::white, parent_move, PieceType::pawn, 4, child_ctx, 8);
+    require(tables.continuation_history_score(parent_meta, parent_query) < after_fail_low,
+            "parent refutation must penalize parent piece-to continuations");
+
+    // 7. prepare_new_search() retains piece-to continuations across moves; clear() zeroes them.
+    tables.prepare_new_search();
+    require(tables.continuation_history_score(cur_n, ctx) == full_score,
+            "prepare_new_search must preserve piece-to continuation history across moves");
+    tables.clear();
+    require(tables.continuation_history_score(cur_n, ctx) == 0,
+            "clear must reset piece-to continuation history to zero");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1655,6 +1830,8 @@ int main(int argc, char** argv) {
          test_ordering_pool_persists_histories_and_resets_on_epoch},
         {"picker lazy history and quiet move piece fast paths",
          test_picker_lazy_history_and_quiet_move_piece_fast_paths},
+        {"piece-to continuation history isolation weighting and batch parity",
+         test_piece_to_continuation_history_isolation_weighting_and_batch_parity},
     };
 
     return koi::test::run_tests(tests, argc, argv);

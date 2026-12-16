@@ -209,7 +209,7 @@ KOI_CTX_NOINLINE void SearchContext::reinforce_tt_lower_quiet(
     }
     if (!history_ready) {
         history_ready = true;
-        init_history_context(history_out, ply, previous_move, node_info.pawn_key());
+        init_history_context(history_out, ply, previous_move, node_info.pawn_key(), side_to_move);
     }
     const Color moving_side = history_side(side_to_move, false);
     ordering.record_quiet_cutoff(
@@ -834,7 +834,8 @@ int SearchContext::quiescence(GameState& state, int alpha, int beta, int ply,
             [](void* raw) noexcept -> const SearchHistoryContext* {
                 auto* ctx = static_cast<LazyQHistoryCtx*>(raw);
                 ctx->self->init_history_context(
-                    *ctx->storage, ctx->ply, ctx->previous_move, ctx->state->pawn_key());
+                    *ctx->storage, ctx->ply, ctx->previous_move, ctx->state->pawn_key(),
+                    ctx->state->side_to_move());
                 return ctx->storage;
             },
             &lazy_history_ctx);
@@ -1165,6 +1166,9 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             inherited_frame = frame;
         }
         frame.previous_move = previous_move.value_or(Move::no_move());
+        if (ply == 0 && !excluded_search) {
+            frame.previous_piece = PieceType::none;
+        }
         frame.in_check = checked;
         frame.move_count = 0;
         frame.reduction = 0;
@@ -1352,7 +1356,7 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
         const auto ensure_history = [&]() -> const SearchHistoryContext& {
             if (!history_ready) {
                 history_ready = true;
-                init_history_context(history_storage[0], ply, previous_move, ensure_pawn_key());
+                init_history_context(history_storage[0], ply, previous_move, ensure_pawn_key(), side_to_move);
             }
             return history_storage[0];
         };
