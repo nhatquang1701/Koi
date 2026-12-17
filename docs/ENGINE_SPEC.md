@@ -570,7 +570,7 @@ unless another file is named.
 | Quiet futility | Phase-rich non-PV quiet node, `static_eval + 80 + 60*depth <= alpha` |
 | Child futility | Non-PV, not checked, not tactical, move number > 0, quiet, reduced depth < 12, `static_eval + 96 + 71*lmr_depth <= alpha` |
 | Capture futility | Non-PV, not checked, non-repetition, capture, not TT, `lmr_depth < 8`, `static_eval + 234 + 247*lmr_depth + captured_value + capture_history/32 <= alpha` |
-| SEE pruning | Capture with `alpha >= 0` and `see_score < -max(0, 177*depth + capture_history/128)`; qsearch removes captures below SEE `-74` and applies delta pruning (`best + captured_value + 100 < alpha`) |
+| SEE pruning | Capture with `alpha >= 0` and `see_score < -max(0, 177*depth + capture_history/128)`; non-PV, non-check interior non-king quiet moves at `pre_lmr_depth <= 6` prune pre-make via pin-free thresholded `quiet_see_ge()` below `-20 * max(1, pre_lmr_depth)^2`; qsearch removes captures below SEE `-74` and applies delta pruning (`best + captured_value + 100 < alpha`) |
 | Killer moves | Two killers per ply (`kMaximumKillerPly = 128`); ordered after TT and good captures |
 | Counter moves | Counter-move table with confidence; a proven counter move requires confidence ≥ 49 (`7*7`) |
 | Continuation history | Exact collision-free zero-prior piece-to tables `[2][2][384][384]` (`[side][0]` dedicated 1-ply opponent response, `[side][1]` own 2/4/6-ply follow-ups weighted `1, 1/2, 1/4`, contiguous 384-entry rows; legacy 6-ply 16K hashed fallback when piece metadata is absent) |

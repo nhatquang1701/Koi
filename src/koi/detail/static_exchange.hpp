@@ -511,6 +511,151 @@ inline int static_exchange_gain_from_features(const ExchangeContext& context,
     return gains[0];
 }
 
+// Fast pin-free thresholded SEE for quiet non-castling moves (`SEE(move) >= threshold`
+// with `threshold <= 0`). Operates directly on the native piece bitboards with
+// zero legal-pin scans, zero king-square searches, and early exits on material
+// bounds, enemy pawn attacks, and unattacked destination squares.
+[[nodiscard]] inline bool quiet_see_ge(
+    const std::array<std::array<std::uint64_t, 7>, 2>& piece_bitboards,
+    const std::uint64_t color_occ0,
+    const std::uint64_t color_occ1,
+    const Color moving_color,
+    const MoveMetadata& metadata,
+    const int threshold) noexcept {
+    if (metadata.moving_piece == PieceType::none ||
+        metadata.moving_piece == PieceType::king ||
+        metadata.kind == MoveKind::castling) {
+        return true;
+    }
+    int swap = -threshold;
+    if (swap < 0) {
+        return true;
+    }
+    swap = exchange_piece_value(metadata.moving_piece) - swap;
+    if (swap <= 0) {
+        return true;
+    }
+    const int from = metadata.move.from().index();
+    const int to = metadata.move.to().index();
+    if (from >= Square::kInvalid || to >= Square::kInvalid) {
+        return true;
+    }
+
+    const std::size_t own_idx = exchange_color_index(moving_color);
+    const std::size_t opp_idx = 1U - own_idx;
+    const auto& opp = piece_bitboards[opp_idx];
+    const std::uint64_t opp_pawns_hit =
+        pawn_attackers_of(to, opp_idx == 0U) & opp[static_cast<std::size_t>(PieceType::pawn)];
+    if (opp_pawns_hit != 0ULL && exchange_piece_value(PieceType::pawn) < swap) {
+        return false;
+    }
+
+    const std::uint64_t opp_queens = opp[static_cast<std::size_t>(PieceType::queen)];
+    const std::uint64_t opp_diag =
+        opp[static_cast<std::size_t>(PieceType::bishop)] | opp_queens;
+    const std::uint64_t opp_orth =
+        opp[static_cast<std::size_t>(PieceType::rook)] | opp_queens;
+    const std::uint64_t opp_non_sliders =
+        opp_pawns_hit |
+        (knight_attacks(to) & opp[static_cast<std::size_t>(PieceType::knight)]) |
+        (king_attacks(to) & opp[static_cast<std::size_t>(PieceType::king)]);
+    const bool opp_may_diag = (bishop_pseudo_attacks(to) & opp_diag) != 0ULL;
+    const bool opp_may_orth = (rook_pseudo_attacks(to) & opp_orth) != 0ULL;
+    if (opp_non_sliders == 0ULL && !opp_may_diag && !opp_may_orth) {
+        return true;
+    }
+
+    const std::array<std::uint64_t, 2> color_occ{color_occ0, color_occ1};
+    std::uint64_t occ = (color_occ0 | color_occ1) ^ (std::uint64_t{1} << from);
+
+    const std::uint64_t diag_sliders =
+        opp_diag |
+        piece_bitboards[own_idx][static_cast<std::size_t>(PieceType::bishop)] |
+        piece_bitboards[own_idx][static_cast<std::size_t>(PieceType::queen)];
+    const std::uint64_t orth_sliders =
+        opp_orth |
+        piece_bitboards[own_idx][static_cast<std::size_t>(PieceType::rook)] |
+        piece_bitboards[own_idx][static_cast<std::size_t>(PieceType::queen)];
+
+    const std::uint64_t diag_hits =
+        (bishop_pseudo_attacks(to) & diag_sliders) != 0ULL ?
+            (bishop_attacks(to, occ) & diag_sliders) : 0ULL;
+    const std::uint64_t orth_hits =
+        (rook_pseudo_attacks(to) & orth_sliders) != 0ULL ?
+            (rook_attacks(to, occ) & orth_sliders) : 0ULL;
+
+    if (((opp_non_sliders | diag_hits | orth_hits) & color_occ[opp_idx] & occ) == 0ULL) {
+        return true;
+    }
+
+    const auto& own = piece_bitboards[own_idx];
+    std::uint64_t attackers =
+        opp_non_sliders |
+        (pawn_attackers_of(to, own_idx == 0U) & own[static_cast<std::size_t>(PieceType::pawn)]) |
+        (knight_attacks(to) & own[static_cast<std::size_t>(PieceType::knight)]) |
+        (king_attacks(to) & own[static_cast<std::size_t>(PieceType::king)]) |
+        diag_hits | orth_hits;
+    attackers &= occ;
+
+    int res = 1;
+    std::size_t stm = opp_idx;
+    while (true) {
+        const std::uint64_t stm_attackers = attackers & color_occ[stm];
+        if (stm_attackers == 0ULL) {
+            break;
+        }
+        res ^= 1;
+        std::uint64_t bb = 0ULL;
+        const auto& stm_pieces = piece_bitboards[stm];
+        if ((bb = stm_attackers & stm_pieces[static_cast<std::size_t>(PieceType::pawn)]) != 0ULL) {
+            if ((swap = exchange_piece_value(PieceType::pawn) - swap) < res) {
+                break;
+            }
+            occ ^= bb & (~bb + 1ULL);
+            if ((bishop_pseudo_attacks(to) & diag_sliders & occ) != 0ULL) {
+                attackers |= bishop_attacks(to, occ) & diag_sliders;
+            }
+        } else if ((bb = stm_attackers & stm_pieces[static_cast<std::size_t>(PieceType::knight)]) != 0ULL) {
+            if ((swap = exchange_piece_value(PieceType::knight) - swap) < res) {
+                break;
+            }
+            occ ^= bb & (~bb + 1ULL);
+        } else if ((bb = stm_attackers & stm_pieces[static_cast<std::size_t>(PieceType::bishop)]) != 0ULL) {
+            if ((swap = exchange_piece_value(PieceType::bishop) - swap) < res) {
+                break;
+            }
+            occ ^= bb & (~bb + 1ULL);
+            if ((bishop_pseudo_attacks(to) & diag_sliders & occ) != 0ULL) {
+                attackers |= bishop_attacks(to, occ) & diag_sliders;
+            }
+        } else if ((bb = stm_attackers & stm_pieces[static_cast<std::size_t>(PieceType::rook)]) != 0ULL) {
+            if ((swap = exchange_piece_value(PieceType::rook) - swap) < res) {
+                break;
+            }
+            occ ^= bb & (~bb + 1ULL);
+            if ((rook_pseudo_attacks(to) & orth_sliders & occ) != 0ULL) {
+                attackers |= rook_attacks(to, occ) & orth_sliders;
+            }
+        } else if ((bb = stm_attackers & stm_pieces[static_cast<std::size_t>(PieceType::queen)]) != 0ULL) {
+            if ((swap = exchange_piece_value(PieceType::queen) - swap) < res) {
+                break;
+            }
+            occ ^= bb & (~bb + 1ULL);
+            if ((bishop_pseudo_attacks(to) & diag_sliders & occ) != 0ULL) {
+                attackers |= bishop_attacks(to, occ) & diag_sliders;
+            }
+            if ((rook_pseudo_attacks(to) & orth_sliders & occ) != 0ULL) {
+                attackers |= rook_attacks(to, occ) & orth_sliders;
+            }
+        } else {
+            return (attackers & ~color_occ[stm]) != 0ULL ? (res ^ 1) != 0 : res != 0;
+        }
+        attackers &= occ;
+        stm ^= 1U;
+    }
+    return res != 0;
+}
+
 // Evaluates one move against an already-built position baseline.  Callers that
 // evaluate several moves of the same position (GameState::finalize_metadata,
 // SearchMoveOrdering::order, SearchMovePicker) build the context once instead
