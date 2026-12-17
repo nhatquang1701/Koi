@@ -1745,6 +1745,12 @@ void test_piece_to_continuation_history_isolation_weighting_and_batch_parity() {
             const int batched = batch.score(*m);
             require(single == batched && pair.quiet == batched,
                     "QuietHistoryBatch must match scalar piece-to quiet history exactly");
+            if (batch.all_pt_cont && batch.low_ply_row == nullptr) {
+                using ContMode = SearchOrderingTables::QuietHistoryBatch::ContMode;
+                const int specialized = batch.score_legal<ContMode::all_pt, true>(*m);
+                require(specialized == batched,
+                        "specialized all_pt_cont fast path must match generic QuietHistoryBatch exactly");
+            }
         }
     }
 

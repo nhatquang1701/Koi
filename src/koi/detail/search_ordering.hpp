@@ -392,7 +392,7 @@ private:
     KOI_PICKER_NOINLINE void prepare_main_captures();
     KOI_PICKER_NOINLINE void prepare_main_quiets_deferred();
     KOI_PICKER_NOINLINE void prepare_main_quiets();
-    template <bool AllCont, bool SkipLowPly>
+    template <SearchOrderingTables::QuietHistoryBatch::ContMode Mode, bool SkipLowPly>
     void prepare_main_quiets_impl(Color side, const SearchOrderingTables::QuietHistoryBatch& quiet_batch);
     KOI_PICKER_NOINLINE void score_quiescence_quiet_checks();
     KOI_PICKER_NOINLINE void sort_stage_tail(std::size_t rank) noexcept;

@@ -135,6 +135,8 @@ public:
     }
 
     struct QuietHistoryBatch {
+        enum class ContMode : std::uint8_t { generic, all_pt, all_legacy };
+
         static constexpr std::uint16_t kInvalidOffset = 0xFFFFU;
         static constexpr std::size_t kContSize = 16U * 1024U;
         static constexpr std::size_t kContMask = kContSize - 1U;
@@ -163,7 +165,7 @@ public:
 #define KOI_TABLES_ALWAYS_INLINE inline
 #endif
 
-        template <bool AllCont, bool SkipLowPly, bool Unchecked>
+        template <ContMode Mode, bool SkipLowPly, bool Unchecked>
         [[nodiscard]] KOI_TABLES_ALWAYS_INLINE int score_impl(
             const MoveMetadata& metadata) const noexcept {
             if constexpr (!Unchecked) {
@@ -193,43 +195,66 @@ public:
                     total += low_ply_row[move_idx];
                 }
             }
-            if (use_pt_cont && piece_idx >= 1U) [[likely]] {
-                const std::size_t cur_pt = (piece_idx - 1U) * 64U + to_sq;
-                if (all_pt_cont) [[likely]] {
+            if constexpr (Mode == ContMode::all_pt) {
+                if (piece_idx >= 1U) [[likely]] {
+                    const std::size_t cur_pt = (piece_idx - 1U) * 64U + to_sq;
                     total += cont_pt_rows[0][cur_pt];
                     total += cont_pt_rows[1][cur_pt];
                     total += static_cast<std::int32_t>(cont_pt_rows[2][cur_pt]) / 2;
                     total += static_cast<std::int32_t>(cont_pt_rows[3][cur_pt]) / 4;
-                } else {
-                    if (cont_pt_rows[0] != nullptr) total += cont_pt_rows[0][cur_pt];
-                    if (cont_pt_rows[1] != nullptr) total += cont_pt_rows[1][cur_pt];
-                    if (cont_pt_rows[2] != nullptr) total += static_cast<std::int32_t>(cont_pt_rows[2][cur_pt]) / 2;
-                    if (cont_pt_rows[3] != nullptr) total += static_cast<std::int32_t>(cont_pt_rows[3][cur_pt]) / 4;
                 }
-            } else {
+            } else if constexpr (Mode == ContMode::all_legacy) {
                 const std::size_t scaled_move = move_idx * 17U;
-                if (AllCont || cont_prev[0] != kInvalidOffset) {
-                    total += cont0[(static_cast<std::size_t>(cont_prev[0]) + scaled_move) & kContMask];
-                }
-                if (AllCont || cont_prev[1] != kInvalidOffset) {
-                    total += static_cast<std::int32_t>(
-                        multi_cont[(static_cast<std::size_t>(cont_prev[1]) + scaled_move) & kContMask]) / 2;
-                }
-                if (AllCont || cont_prev[2] != kInvalidOffset) {
-                    total += static_cast<std::int32_t>(
-                        multi_cont[kContSize + ((static_cast<std::size_t>(cont_prev[2]) + scaled_move) & kContMask)]) / 3;
-                }
-                if (AllCont || cont_prev[3] != kInvalidOffset) {
-                    total += static_cast<std::int32_t>(
-                        multi_cont[2U * kContSize + ((static_cast<std::size_t>(cont_prev[3]) + scaled_move) & kContMask)]) / 4;
-                }
-                if (AllCont || cont_prev[4] != kInvalidOffset) {
-                    total += static_cast<std::int32_t>(
-                        multi_cont[3U * kContSize + ((static_cast<std::size_t>(cont_prev[4]) + scaled_move) & kContMask)]) / 5;
-                }
-                if (AllCont || cont_prev[5] != kInvalidOffset) {
-                    total += static_cast<std::int32_t>(
-                        multi_cont[4U * kContSize + ((static_cast<std::size_t>(cont_prev[5]) + scaled_move) & kContMask)]) / 6;
+                total += cont0[(static_cast<std::size_t>(cont_prev[0]) + scaled_move) & kContMask];
+                total += static_cast<std::int32_t>(
+                    multi_cont[(static_cast<std::size_t>(cont_prev[1]) + scaled_move) & kContMask]) / 2;
+                total += static_cast<std::int32_t>(
+                    multi_cont[kContSize + ((static_cast<std::size_t>(cont_prev[2]) + scaled_move) & kContMask)]) / 3;
+                total += static_cast<std::int32_t>(
+                    multi_cont[2U * kContSize + ((static_cast<std::size_t>(cont_prev[3]) + scaled_move) & kContMask)]) / 4;
+                total += static_cast<std::int32_t>(
+                    multi_cont[3U * kContSize + ((static_cast<std::size_t>(cont_prev[4]) + scaled_move) & kContMask)]) / 5;
+                total += static_cast<std::int32_t>(
+                    multi_cont[4U * kContSize + ((static_cast<std::size_t>(cont_prev[5]) + scaled_move) & kContMask)]) / 6;
+            } else {
+                if (use_pt_cont && piece_idx >= 1U) [[likely]] {
+                    const std::size_t cur_pt = (piece_idx - 1U) * 64U + to_sq;
+                    if (all_pt_cont) [[likely]] {
+                        total += cont_pt_rows[0][cur_pt];
+                        total += cont_pt_rows[1][cur_pt];
+                        total += static_cast<std::int32_t>(cont_pt_rows[2][cur_pt]) / 2;
+                        total += static_cast<std::int32_t>(cont_pt_rows[3][cur_pt]) / 4;
+                    } else {
+                        if (cont_pt_rows[0] != nullptr) total += cont_pt_rows[0][cur_pt];
+                        if (cont_pt_rows[1] != nullptr) total += cont_pt_rows[1][cur_pt];
+                        if (cont_pt_rows[2] != nullptr) total += static_cast<std::int32_t>(cont_pt_rows[2][cur_pt]) / 2;
+                        if (cont_pt_rows[3] != nullptr) total += static_cast<std::int32_t>(cont_pt_rows[3][cur_pt]) / 4;
+                    }
+                } else {
+                    const std::size_t scaled_move = move_idx * 17U;
+                    if (cont_prev[0] != kInvalidOffset) {
+                        total += cont0[(static_cast<std::size_t>(cont_prev[0]) + scaled_move) & kContMask];
+                    }
+                    if (cont_prev[1] != kInvalidOffset) {
+                        total += static_cast<std::int32_t>(
+                            multi_cont[(static_cast<std::size_t>(cont_prev[1]) + scaled_move) & kContMask]) / 2;
+                    }
+                    if (cont_prev[2] != kInvalidOffset) {
+                        total += static_cast<std::int32_t>(
+                            multi_cont[kContSize + ((static_cast<std::size_t>(cont_prev[2]) + scaled_move) & kContMask)]) / 3;
+                    }
+                    if (cont_prev[3] != kInvalidOffset) {
+                        total += static_cast<std::int32_t>(
+                            multi_cont[2U * kContSize + ((static_cast<std::size_t>(cont_prev[3]) + scaled_move) & kContMask)]) / 4;
+                    }
+                    if (cont_prev[4] != kInvalidOffset) {
+                        total += static_cast<std::int32_t>(
+                            multi_cont[3U * kContSize + ((static_cast<std::size_t>(cont_prev[4]) + scaled_move) & kContMask)]) / 5;
+                    }
+                    if (cont_prev[5] != kInvalidOffset) {
+                        total += static_cast<std::int32_t>(
+                            multi_cont[4U * kContSize + ((static_cast<std::size_t>(cont_prev[5]) + scaled_move) & kContMask)]) / 6;
+                    }
                 }
             }
             const std::uint64_t dims =
@@ -242,15 +267,15 @@ public:
                                          static_cast<std::int32_t>(kHistoryMax)));
         }
 
-        template <bool AllCont, bool SkipLowPly>
+        template <ContMode Mode, bool SkipLowPly>
         [[nodiscard]] KOI_TABLES_ALWAYS_INLINE int score_legal(
             const MoveMetadata& metadata) const noexcept {
-            return score_impl<AllCont, SkipLowPly, true>(metadata);
+            return score_impl<Mode, SkipLowPly, true>(metadata);
         }
 
         [[nodiscard]] KOI_TABLES_ALWAYS_INLINE int score(
             const MoveMetadata& metadata) const noexcept {
-            return score_impl<false, false, false>(metadata);
+            return score_impl<ContMode::generic, false, false>(metadata);
         }
 #undef KOI_TABLES_ALWAYS_INLINE
     };

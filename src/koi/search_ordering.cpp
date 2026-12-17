@@ -92,12 +92,12 @@ struct TableQuietScorer {
     }
 };
 
-template <bool AllCont, bool SkipLowPly>
+template <SearchOrderingTables::QuietHistoryBatch::ContMode Mode, bool SkipLowPly>
 struct LegalBatchQuietScorer {
     const SearchOrderingTables::QuietHistoryBatch& batch;
 
     [[nodiscard]] KOI_ORD_ALWAYS_INLINE int score(const MoveMetadata& metadata) const noexcept {
-        return batch.score_legal<AllCont, SkipLowPly>(metadata);
+        return batch.score_legal<Mode, SkipLowPly>(metadata);
     }
 };
 
@@ -132,14 +132,20 @@ template <typename Scorer>
     const Move killer1,
     const Move proven_counter,
     const SearchOrderingTables::QuietHistoryBatch& batch) noexcept {
+    using ContMode = SearchOrderingTables::QuietHistoryBatch::ContMode;
+    if (batch.all_pt_cont && batch.low_ply_row == nullptr) {
+        return quiet_priority_core(
+            metadata, killer0, killer1, proven_counter,
+            LegalBatchQuietScorer<ContMode::all_pt, true>{batch});
+    }
     if (batch.all_cont && batch.low_ply_row == nullptr) {
         return quiet_priority_core(
             metadata, killer0, killer1, proven_counter,
-            LegalBatchQuietScorer<true, true>{batch});
+            LegalBatchQuietScorer<ContMode::all_legacy, true>{batch});
     }
     return quiet_priority_core(
         metadata, killer0, killer1, proven_counter,
-        LegalBatchQuietScorer<false, false>{batch});
+        LegalBatchQuietScorer<ContMode::generic, false>{batch});
 }
 
 [[nodiscard]] int quiet_priority_preloaded(
@@ -685,14 +691,14 @@ void SearchMovePicker::prepare_main_captures() {
     stage_cursor_[cap_rank] = 0;
 }
 
-template <bool AllCont, bool SkipLowPly>
+template <SearchOrderingTables::QuietHistoryBatch::ContMode Mode, bool SkipLowPly>
 void SearchMovePicker::prepare_main_quiets_impl(
     const Color side, const SearchOrderingTables::QuietHistoryBatch& quiet_batch) {
     const auto [killer0, killer1] = ordering_.tables_.killers_at_ply(history_context_->ply);
     const Move previous = history_context_->count > 0 ?
         history_context_->continuation_moves[0] : Move::no_move();
     const Move proven_counter = ordering_.tables_.proven_counter_move(side, previous);
-    const LegalBatchQuietScorer<AllCont, SkipLowPly> scorer{quiet_batch};
+    const LegalBatchQuietScorer<Mode, SkipLowPly> scorer{quiet_batch};
     std::size_t good_cursor = main_captures_end_;
     std::size_t bad_cursor = kMaximumLegalMoves;
     for (std::size_t index = main_quiet_start_; index < moves_.size(); ++index) {
@@ -753,10 +759,13 @@ void SearchMovePicker::prepare_main_quiets() {
     }
     const Color side = side_to_move();
     const auto quiet_batch = ordering_.tables_.prepare_quiet_history_batch(side, *history_context_);
-    if (quiet_batch.all_cont && quiet_batch.low_ply_row == nullptr) {
-        prepare_main_quiets_impl<true, true>(side, quiet_batch);
+    using ContMode = SearchOrderingTables::QuietHistoryBatch::ContMode;
+    if (quiet_batch.all_pt_cont && quiet_batch.low_ply_row == nullptr) {
+        prepare_main_quiets_impl<ContMode::all_pt, true>(side, quiet_batch);
+    } else if (quiet_batch.all_cont && quiet_batch.low_ply_row == nullptr) {
+        prepare_main_quiets_impl<ContMode::all_legacy, true>(side, quiet_batch);
     } else {
-        prepare_main_quiets_impl<false, false>(side, quiet_batch);
+        prepare_main_quiets_impl<ContMode::generic, false>(side, quiet_batch);
     }
 }
 
