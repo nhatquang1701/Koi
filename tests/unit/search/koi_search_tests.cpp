@@ -5410,6 +5410,47 @@ void test_singular_double_and_negative_extensions_preserve_determinism_and_prove
     }
 }
 
+void test_reverse_futility_prunes_before_null_move() {
+    // At a non-PV interior node where both static RFP and NMP are eligible
+    // (depth >= 4, both sides have non-pawn material, static_eval well above
+    // beta + RFP margin), O(1) static RFP must short-circuit before launching
+    // a recursive null-move search.
+    auto evaluator = std::make_shared<koi::test::MaterialEvaluator>();
+    koi::GameState pos = require_state(
+        "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQK2R w KQkq - 0 5");
+    koi::TranspositionTable table(4);
+    koi::SearchLimits probe_limits;
+    koi::TimeManager time_manager(probe_limits, koi::Color::white);
+    std::atomic_bool stop{false};
+    koi::detail::SearchContext context(*evaluator, table, time_manager, stop);
+    context.begin_iteration(nullptr);
+
+    const int static_eval = evaluator->evaluate(pos, koi::Color::white);
+    // Depth 5, improving=true (via static_eval >= beta) => RFP margin is
+    // 70 + 55*5 - 32 = 313 cp. Place beta 400 cp below static_eval so both
+    // RFP and NMP (depth >= 4, static_eval >= beta) would qualify.
+    const int beta = static_eval - 400;
+    const int alpha = beta - 1;
+    koi::detail::PrincipalVariation pv;
+    bool selective_bound = false;
+    bool lower_bound = true;
+    const int score = context.negamax(
+        pos, 5, alpha, beta, 1, pv, std::nullopt, true,
+        koi::detail::kMaximumCheckExtensionsPerPath, koi::Move::no_move(),
+        nullptr, &selective_bound, &lower_bound, nullptr,
+        koi::detail::kMaximumSingularExtensionsPerPath, true);
+
+    require(score >= beta, "RFP-before-NMP cutoff must return at least beta");
+    require(selective_bound && !lower_bound,
+            "RFP cutoff must preserve selective/non-lower-bound provenance");
+    require(context.stats.reverse_futility_prunes == 1,
+            "RFP must fire directly at the node");
+    require(context.stats.null_cutoffs == 0,
+            "RFP must short-circuit before launching null-move pruning");
+    require(context.stats.nodes == 1,
+            "RFP cutoff must not visit any child null-move subtree nodes");
+}
+
 int main(int argc, char** argv) {
     const std::vector<koi::test::TestCase> tests{
         {"classical evaluator", test_evaluator_returns_material_and_pst_from_requested_perspective},
@@ -5571,6 +5612,8 @@ int main(int argc, char** argv) {
          test_knn_vs_k_finds_mate_and_avoids_mating_blunder},
         {"singular double and negative extensions",
          test_singular_double_and_negative_extensions_preserve_determinism_and_provenance},
+        {"reverse futility prunes before null move",
+         test_reverse_futility_prunes_before_null_move},
     };
 
     // Every prior known failure now runs as an ordinary fatal behavior test.

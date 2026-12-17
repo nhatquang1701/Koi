@@ -1590,6 +1590,37 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             node_info.has_non_pawn_material(opposite(side_to_move));
         const bool pawn_endgame = !parent_has_non_pawn_material ||
             !opponent_has_non_pawn_material;
+
+        // Reverse futility is useful at quiet scout nodes whose static score
+        // is already comfortably above beta. Run the O(1) static cutoff before
+        // launching a recursive null-move subtree while keeping the existing
+        // `static_eval >= beta` improving signal for the RFP margin. Keep the
+        // live envelope narrow: no root/PV/check/excluded/repetition-sensitive
+        // or pawn-endgame position may turn this evaluation estimate into a
+        // cutoff. The result is explicitly selective, so neither this node nor
+        // a parent may promote it to nominal-depth exact information.
+        const bool reverse_futility_allowed = !claimable_draw && !excluded_search && ply > 0 &&
+            !frame.tt_pv && !repetition_sensitive &&
+            !pawn_endgame &&
+            static_eval_valid;
+        const ReverseFutilityDecision reverse_futility =
+            SearchPolicy::reverse_futility(
+                depth, beta, static_eval, checked, pv_node,
+                reverse_futility_allowed,
+                improving || (static_eval_valid && static_eval >= beta),
+                opponent_worsening);
+        if (reverse_futility.eligible) {
+            path_selective_bound = true;
+            // The static margin is a pruning estimate, not a proof that the
+            // position reaches beta at this node's requested horizon. Its
+            // direction is therefore unknown to a parent after negation.
+            path_lower_bound = false;
+            ++stats.reverse_futility_prunes;
+            return (kReverseFutilityBetaBlendWeight * beta +
+                    kReverseFutilityEvalBlendWeight * static_eval) /
+                kReverseFutilityBlendDenominator;
+        }
+
         const DynamicNullMoveDecision null_move_decision = SearchPolicy::dynamic_null_move(
             depth, alpha, beta, static_eval, checked,
             null_move_allowed, pawn_endgame);
@@ -1670,32 +1701,6 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
         // opponent-worsening signal remains reserved for hindsight depth
         // compensation, where it has a different meaning.
         improving = improving || (static_eval_valid && static_eval >= beta);
-
-        // Reverse futility is useful at quiet scout nodes whose static score
-        // is already comfortably above beta.  Keep the live envelope narrow:
-        // no root/PV/check/tactical/excluded/repetition-sensitive or sparse
-        // material position may turn this evaluation estimate into a cutoff.
-        // The result is explicitly selective, so neither this node nor a
-        // parent may promote it to nominal-depth exact information.
-        const bool reverse_futility_allowed = !claimable_draw && !excluded_search && ply > 0 &&
-            !frame.tt_pv && !repetition_sensitive &&
-            !pawn_endgame &&
-            static_eval_valid;
-        const ReverseFutilityDecision reverse_futility =
-            SearchPolicy::reverse_futility(
-                depth, beta, static_eval, checked, pv_node,
-                reverse_futility_allowed, improving, opponent_worsening);
-        if (reverse_futility.eligible) {
-            path_selective_bound = true;
-            // The static margin is a pruning estimate, not a proof that the
-            // position reaches beta at this node's requested horizon. Its
-            // direction is therefore unknown to a parent after negation.
-            path_lower_bound = false;
-            ++stats.reverse_futility_prunes;
-            return (kReverseFutilityBetaBlendWeight * beta +
-                    kReverseFutilityEvalBlendWeight * static_eval) /
-                kReverseFutilityBlendDenominator;
-        }
 
         // Internal iterative reduction trims one ply when move ordering lacks a
         // fresh non-PV hint: missing TT moves reduce from depth 4 in dense,
