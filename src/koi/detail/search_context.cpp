@@ -1910,6 +1910,9 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
             tt_entry->depth >= depth - kSingularTtDepthSlack &&
             std::abs(tt_entry->score) < kMateThreshold;
         bool lmr_parent_features_ready = false;
+        bool quiet_see_occ_ready = false;
+        std::uint64_t quiet_see_occ0 = 0ULL;
+        std::uint64_t quiet_see_occ1 = 0ULL;
         const Color moving_side = history_side(side_to_move, false);
         // The denominator is 1 when `improving` and 2 otherwise, and the
         // numerator kQuietSkipBaseMoves + depth^2 is always positive, so the
@@ -2120,6 +2123,34 @@ int SearchContext::negamax(GameState& state, int depth, int alpha, int beta, int
                     ++move_number;
                     frame.move_count = move_number;
                     continue;
+                }
+                if (!excluded_search && !repetition_sensitive &&
+                    best_score > -kMateThreshold && parent_has_non_pawn_material &&
+                    pre_lmr_depth <= kQuietSeeMaxLmrDepth &&
+                    metadata.moving_piece != PieceType::king) {
+                    const int see_d = std::max(1, pre_lmr_depth);
+                    const int see_threshold =
+                        -kQuietSeeDepthSquaredMargin * see_d * see_d;
+                    if (exchange_piece_value(metadata.moving_piece) > -see_threshold) {
+                        if (!quiet_see_occ_ready) {
+                            quiet_see_occ_ready = true;
+                            const auto& bb = *node_info.piece_bitboards;
+                            quiet_see_occ0 = bb[0][1] | bb[0][2] | bb[0][3] | bb[0][4] | bb[0][5] | bb[0][6];
+                            quiet_see_occ1 = bb[1][1] | bb[1][2] | bb[1][3] | bb[1][4] | bb[1][5] | bb[1][6];
+                        }
+                        if (!quiet_see_ge(*node_info.piece_bitboards, quiet_see_occ0,
+                                          quiet_see_occ1, side_to_move, metadata,
+                                          see_threshold)) {
+                            if (pre_lmr.reduced) {
+                                ++stats.lmr_reductions;
+                            }
+                            selective_pruning = true;
+                            ++stats.see_prunes;
+                            ++move_number;
+                            frame.move_count = move_number;
+                            continue;
+                        }
+                    }
                 }
                 pre_lmr_decision = pre_lmr;
             }

@@ -113,6 +113,8 @@ inline constexpr int kCaptureFutilityDepthMargin = 247;
 inline constexpr int kCaptureFutilityHistoryDivisor = 32;
 inline constexpr int kCaptureSeeDepthMargin = 177;
 inline constexpr int kCaptureSeeHistoryDivisor = 128;
+inline constexpr int kQuietSeeMaxLmrDepth = 6;
+inline constexpr int kQuietSeeDepthSquaredMargin = 20;
 
 // -----------------------------------------------------------------------------
 // Internal iterative reduction / deepening, ProbCut & singular extensions

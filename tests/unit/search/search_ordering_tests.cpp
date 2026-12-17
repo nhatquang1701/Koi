@@ -1787,6 +1787,61 @@ void test_piece_to_continuation_history_isolation_weighting_and_batch_parity() {
             "clear must reset piece-to continuation history to zero");
 }
 
+void test_pin_free_quiet_see_ge_thresholds_xrays_and_king_guards() {
+    const auto eval_quiet_see = [](const char* fen, const char* uci, const int threshold) -> bool {
+        const koi::GameState state = require_state(fen);
+        const auto move = koi::Move::parse_uci(uci);
+        require(move.has_value() && state.is_legal(*move),
+                std::string("quiet_see_ge fixture move must be legal: ") + uci);
+        const auto meta = state.describe_move(*move);
+        require(meta.has_value() && !meta->is_capture(),
+                std::string("quiet_see_ge fixture move must be quiet: ") + uci);
+        const auto info = state.search_node_info();
+        const auto& bb = *info.piece_bitboards;
+        const std::uint64_t occ0 = bb[0][1] | bb[0][2] | bb[0][3] | bb[0][4] | bb[0][5] | bb[0][6];
+        const std::uint64_t occ1 = bb[1][1] | bb[1][2] | bb[1][3] | bb[1][4] | bb[1][5] | bb[1][6];
+        return koi::detail::quiet_see_ge(bb, occ0, occ1, state.side_to_move(), *meta, threshold);
+    };
+
+    // 1. Exact threshold boundary: knight (320) moves to e5 attacked by black pawn (100),
+    //    defended by white knight on c4 -> SEE = -320 + 100 = -220.
+    const char* knight_vs_pawn = "4k3/8/3p4/8/2N5/5N2/8/4K3 w - - 0 1";
+    require(eval_quiet_see(knight_vs_pawn, "f3e5", -220),
+            "SEE == threshold (-220 >= -220) must pass");
+    require(!eval_quiet_see(knight_vs_pawn, "f3e5", -219),
+            "SEE < threshold (-220 < -219) must fail");
+    // Unattacked square always passes even at threshold 0.
+    require(eval_quiet_see(knight_vs_pawn, "f3h4", 0),
+            "unattacked destination square must pass quiet_see_ge");
+
+    // 2. Material fast-exit: pawn (100) stepping onto undefended attacked square
+    //    (g5 knight attacks e4) fails at -99 but passes at -100.
+    const char* hanging_pawn = "4k3/8/8/6n1/8/4P3/8/4K3 w - - 0 1";
+    require(eval_quiet_see(hanging_pawn, "e3e4", -100),
+            "pawn SEE (-100) must pass at threshold -100");
+    require(!eval_quiet_see(hanging_pawn, "e3e4", -99),
+            "undefended hanging pawn must fail at threshold -99");
+
+    // 3. X-ray battery uncover behind `from`: white rook on e2 moves to e5,
+    //    uncovering white rook on e1 behind it against black rook on e8 -> SEE = 0.
+    const char* xray_battery = "4r1k1/8/8/8/8/8/4R3/4R1K1 w - - 0 1";
+    require(eval_quiet_see(xray_battery, "e2e5", 0),
+            "x-ray rook behind departure square must defend destination (SEE == 0)");
+
+    // 4. King recapture guard: white knight moves to g6 attacked only by black king on h7.
+    //    Undefended -> SEE = -320; defended by white bishop on e4 -> black king cannot take (SEE = 0).
+    require(!eval_quiet_see("8/7k/8/8/5N2/8/8/4K3 w - - 0 1", "f4g6", -319),
+            "undefended knight attacked by enemy king must fail quiet_see_ge");
+    require(eval_quiet_see("8/7k/8/8/4BN2/8/8/4K3 w - - 0 1", "f4g6", 0),
+            "defended knight attacked only by enemy king must pass quiet_see_ge");
+
+    // 5. Castling and king quiet moves always pass safely.
+    require(eval_quiet_see("4k3/8/8/8/8/8/8/4K2R w K - 0 1", "e1g1", 0),
+            "castling must pass quiet_see_ge");
+    require(eval_quiet_see("4k3/8/8/8/8/8/8/4K3 w - - 0 1", "e1d2", 0),
+            "king quiet moves must pass quiet_see_ge");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1832,6 +1887,8 @@ int main(int argc, char** argv) {
          test_picker_lazy_history_and_quiet_move_piece_fast_paths},
         {"piece-to continuation history isolation weighting and batch parity",
          test_piece_to_continuation_history_isolation_weighting_and_batch_parity},
+        {"pin-free quiet SEE thresholds x-rays and king guards",
+         test_pin_free_quiet_see_ge_thresholds_xrays_and_king_guards},
     };
 
     return koi::test::run_tests(tests, argc, argv);
