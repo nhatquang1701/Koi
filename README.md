@@ -28,8 +28,8 @@
 
 ### Playing Strength
 
+- **Koi v2.0.0-rc.1 (pre-release)** ships **Official NNUE v11** (`koi-v11-hm10-h256-l16-l232-selfplay-13m-sf19.nnue`, `halfka-hm-v2`, 10 horizontally-mirrored king buckets, `7680 → 256×2 → 8` SCReLU + dual-layer residual `L1=16 → L2=32`, 20-slot Finny tables, trained on 78.9M Stockfish 19 positions) along with major search, transposition-table, time-management, and PGO+SIMD upgrades. A thorough 3,240-game `2+1` CCRL Blitz 6-anchor calibration is in progress ahead of formal `v2.0.0` (preliminary `720/3,240`-game pooled MLE **`3348.6 ± 27.5`**, `0` anomalies; see [v2.0.0-rc.1 release notes](docs/releases/v2.0.0.md)).
 - **Koi v1.2.0** measured **2727 Elo** (`95% CI 2674–2778`, `+998 Elo` over v1.1.5) against Stockfish 19 `UCI_Elo` anchors (`mac-mini` arm64, `200 ms`/move, `Threads=4`, `Hash=512`, `no-book`, bundled `v7` h128 net; see [v1.2.0 release notes](docs/releases/v1.2.0.md)).
-- **Active development (`main`)** has since promoted **Official NNUE v11** (`halfka-hm-v2`, 10 horizontally-mirrored king buckets, `7680 → 256×2 → 8` SCReLU + dual-layer residual `L1=16 → L2=32`, 20-slot Finny tables, trained on 78.9M Stockfish 19 positions — `+250+ Elo` over `v7`), added PGO+LTO build support, and improved search pruning and SIMD evaluation.
 
 ---
 
@@ -54,9 +54,9 @@ Prebuilt archives and standalone official networks are published on [GitHub Rele
 
 | Platform | Archive |
 | :--- | :--- |
-| **Windows x64** | `koi-v1.2.0.zip` |
-| **Linux x86-64** | `koi-v1.2.0-linux-x86_64.tar.gz` |
-| **macOS arm64 (Apple Silicon)** | `koi-v1.2.0-macos-arm64.tar.gz` |
+| **Windows x64** | `koi-v2.0.0.zip` |
+| **Linux x86-64** | `koi-v2.0.0-linux-x86_64.tar.gz` |
+| **macOS arm64 (Apple Silicon)** | `koi-v2.0.0-macos-arm64.tar.gz` |
 
 Each archive is minimal and self-contained: engine binaries (`koi`, plus AVX2/AVX-512 siblings on x86-64), the promoted NNUE network (`koi.nnue`), the Stockfish-verified CC0 opening book (`book.bin`), and `LICENSE`.
 

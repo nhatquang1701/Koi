@@ -1,7 +1,7 @@
 # Koi engine specification
 
 !!! info "Specification Scope"
-    This page documents observed behaviour on branch `main` from the v1.2.0 baseline forward, naming the implementation files and constants that define each contract. Koi targets standard 8×8 chess in C++26 (`Threads=1` deterministic, `Threads>1` Lazy SMP), boots with the gated Koi-native NNUE (`koi.nnue` beside the executable, advertised via `EvalFile` default `<autodiscovery>`, exiting `4` with a diagnostic when absent), and provides a clean classical evaluator (`src/koi/classical_evaluator.{hpp,cpp}`) via `--hce`, `EvalMode=hce`, or `KOI_EVALUATOR=hce`.
+    This page documents observed behaviour on branch `main` at the v2.0.0 baseline, naming the implementation files and constants that define each contract. Koi targets standard 8×8 chess in C++26 (`Threads=1` deterministic, `Threads>1` Lazy SMP), boots with the gated Koi-native NNUE (`koi.nnue` beside the executable, advertised via `EvalFile` default `<autodiscovery>`, exiting `4` with a diagnostic when absent), and provides a clean classical evaluator (`src/koi/classical_evaluator.{hpp,cpp}`) via `--hce`, `EvalMode=hce`, or `KOI_EVALUATOR=hce`.
 
 ## 1. Identity and platforms
 
@@ -15,7 +15,7 @@
 | Rules variant | Standard chess only; no Chess960 or other variants | `src/koi/position.cpp` |
 | Language | C++26 (`CMAKE_CXX_STANDARD 26`) | `CMakeLists.txt` |
 | License | GPL-3.0-or-later | `LICENSE` |
-| Current build version pin | `1.2.0` | `project(koi VERSION 1.2.0 ...)`, `CMakeLists.txt:3` |
+| Current build version pin | `2.0.0` | `project(koi VERSION 2.0.0 ...)`, `CMakeLists.txt:3` |
 | Compiled build identity | `KOI_ENGINE_BUILD_VERSION="${PROJECT_VERSION}"` | `CMakeLists.txt` |
 | UCI identity/version | `id name Koi <version>` (CMake project pin), `id author`, and `info string build <commit>`; there is no separate `uci` version field | `src/koi/uci_controller.cpp` |
 
@@ -25,13 +25,13 @@ the core library and is consumed by `koi-bench` for its JSON
 instead comes from the external package manifest written by
 `tools/build/package_release.ps1` (`<package>.package.json` beside the
 archive): schema `koi-package-v1`, hard-coded
-`version = '1.2.0'`, archive hash, per-file SHA-256 hashes, and a `provenance`
+`version = '2.0.0'`, archive hash, per-file SHA-256 hashes, and a `provenance`
 object with `source_commit`, `source_dirty`, `source_ref`, and `created_utc`. A
 package archive also gets a local `.sha256` sidecar and `.package.json` manifest for CI/developer verification, while public GitHub Releases publish strictly the platform archives and standalone `koi.nnue` (relying on GitHub's built-in asset SHA-256 digests and SLSA attestations).
 
-The v1.2.0 release is cut at this commit: the version pins, the packaging
-script, and the documentation read `1.2.0`, so the compiled build identity is
-1.2.0 from here on.
+The v2.0.0 release is cut at this commit: the version pins, the packaging
+script, and the documentation read `2.0.0`, so the compiled build identity is
+2.0.0 from here on.
 
 ### 1.2 Supported operating systems and CPUs
 
@@ -1164,7 +1164,7 @@ Determinism rules: `Threads=1` is the deterministic configuration; threaded test
 assert legality, coverage, completed depth, ranked MultiPV lines, and coherent
 bestmove/PV rather than byte equality. Timing-sensitive cases use the retry
 mechanism (`KOI_TEST_RETRIES`); known-failure and intermittent registries are
-empty for the 1.2.0 gate.
+empty for the 2.0.0 gate.
 
 ### 9.3 Benchmark and verification tools
 
@@ -1221,7 +1221,7 @@ measurement commands, never CTest thresholds.
    attach `.nnue` files only.
 
 No tablebase data is packaged. Version strings in the packaging script and
-manifest are `1.2.0` on this tree. Release titles use a readable product
+manifest are `2.0.0` on this tree. Release titles use a readable product
 name and version while the tag is the version alone.
 
 ## 10. Known limitations, experimental items, and deferred work

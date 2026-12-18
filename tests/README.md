@@ -274,7 +274,7 @@ Every test carries CTest labels; combine them with `-L`/`-LE`, for example
 ## Search failure reporting
 
 `koi_search_tests` retains `known_failures` and `intermittent` registries for
-explicit triage. Both registries are empty for the current 1.2.0 full-release gate, so
+explicit triage. Both registries are empty for the current 2.0.0 full-release gate, so
 every search behavior failure is fatal. The harness reports:
 
 - A listed test that fails prints `XFAIL` and does not fail the run.
@@ -393,7 +393,7 @@ cancellation):
   regressions fail CI.
 - `shadow-diff` builds with `-DKOI_BUILD_SHADOW_DIFF=ON` and runs
   `koi_shadow_diff_tests`.
-- `windows-package` builds Release, packages the `koi-v1.2.0.zip` with
+- `windows-package` builds Release, packages the `koi-v2.0.0.zip` with
   `tools/build/package_release.ps1`, runs the package manifest and smoke test,
   and uploads the archive with its `.sha256` sidecar.
 
@@ -407,7 +407,7 @@ cancellation):
   and time-manager suites three times with `KOI_TEST_RETRIES=1` and no
   `--repeat`, so a first-attempt flake cannot hide behind a retry.
 - `linux-tarball` builds inside an Ubuntu 22.04 container, packages the
-  portable `koi-v1.2.0-linux-x86_64.tar.gz` with
+  portable `koi-v2.0.0-linux-x86_64.tar.gz` with
   `tools/build/package_release.ps1`, verifies and extracts the archive, then
   runs bounded UCI smokes with the automatic and `KOI_CPU_VARIANT=generic`
   variants.
@@ -427,7 +427,7 @@ cancellation):
   the Linux legs. The x86-only AVX-512 binary smoke and the three-binary
   variant process test are omitted, and diagnostics upload on failure.
 - `macos-package` builds Release, packages the
-  `koi-v1.2.0-macos-arm64.tar.gz` with
+  `koi-v2.0.0-macos-arm64.tar.gz` with
   `tools/build/package_release.ps1`, verifies and extracts the archive, runs
   the bounded UCI smokes, and uploads the tarball with its `.sha256` sidecar.
 
@@ -472,7 +472,7 @@ git worktree add --detach build/<name>-baseline-src <baseline-revision>
 tools/build/launch_gate_macos.sh \
   -BaselineExecutable build/<name>-baseline-release/koi-bench \
   -CandidateExecutable build/release/koi-bench \
-  -NnuePath artifacts/networks/koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue \
+  -NnuePath artifacts/networks/koi-v11-hm10-h256-l16-l232-selfplay-13m-sf19.nnue \
   -OutputDirectory artifacts/verification/speed-gate/<name> \
   -Runs 5 -Threads 1 -DepthSweep 2..5 \
   -FenFile artifacts/verification/speed-gate/<name>/sparse-qsearch-fens.txt

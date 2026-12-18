@@ -44,7 +44,7 @@ $isMacOSHost = -not $isWindowsHost -and
     [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::OSX)
 $binarySuffix = if ($isWindowsHost) { '.exe' } else { '' }
 $platformTag = if ($isWindowsHost) { '' } elseif ($isMacOSHost) { '-macos-arm64' } else { '-linux-x86_64' }
-$packageName = "koi-v1.2.0$platformTag"
+$packageName = "koi-v2.0.0$platformTag"
 $packageDirectory = Join-Path $outputRoot $packageName
 $archivePath = if ($isWindowsHost) {
     Join-Path $outputRoot "$packageName.zip"
@@ -302,7 +302,7 @@ Write-Utf8Atomic -Path "$archivePath.sha256" -Content "$archiveHash  $([System.I
 
 $manifest = [ordered]@{
     schema = 'koi-package-v1'
-    version = '1.2.0'
+    version = '2.0.0'
     platform = if ($isWindowsHost) { 'windows-x86_64' } elseif ($isMacOSHost) { 'macos-arm64' } else { 'linux-x86_64' }
     build_configuration = 'Release'
     archive = [ordered]@{

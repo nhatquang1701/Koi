@@ -9,7 +9,7 @@
 #include "koi/game_state.hpp"
 
 #ifndef KOI_ENGINE_BUILD_VERSION
-#define KOI_ENGINE_BUILD_VERSION "1.2.0"
+#define KOI_ENGINE_BUILD_VERSION "2.0.0"
 #endif
 #ifndef KOI_ENGINE_BUILD_COMMIT
 #define KOI_ENGINE_BUILD_COMMIT "unknown"
