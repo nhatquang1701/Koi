@@ -44,7 +44,7 @@ MAJOR.MINOR.PATCH-rc.N      (release candidate)
 - Release candidates prior to a formal release use `-rc.1`, `-rc.2`, etc. (for example, `2.0.0-rc.1`).
 
 ### CCRL Blitz Calibration Gate & Pre-Release Policy
-- **Minimum calibration for every formal release (`X.Y.Z`):** Every full public release requires a thorough paired, color-reversed **CCRL Blitz (`2+1`, `Threads=1`, `Hash=128`, no book)** calibration across native CCRL-rated anchor engines targeting a **~1-day soft ETA** (roughly `1,000+` games on `mac-mini` arm64, zero anomalies; major generational releases may run longer multi-day calibrations for tighter confidence intervals).
+- **Minimum calibration for every formal release (`X.Y.Z`):** Every full public release requires a thorough paired, color-reversed **CCRL Blitz (`2+1`, `Threads=1`, `Hash=128`, no book)** calibration across native CCRL-rated anchor engines targeting a **~3-day soft ETA** (roughly `3,000+` games on `mac-mini` arm64, zero anomalies).
 - **Pre-release before full release:** Whenever a release candidate is ready to ship **without** a completed thorough CCRL Blitz anchor calibration, publish a **pre-release** first (tagged `X.Y.Z-rc.N` and marked as a GitHub Pre-release by `.github/workflows/release.yml`). Promote to the formal `X.Y.Z` release only once the thorough CCRL Blitz anchor calibration completes and its verified results are recorded in `docs/releases/vX.Y.Z.md`.
 
 ### Independent NNUE Container & Asset Versioning
