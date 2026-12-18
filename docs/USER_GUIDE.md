@@ -18,7 +18,7 @@ both configurations.
 
 The engine is called **Koi**. Historical releases through v1.1.5 used the name
 "Koi Engine" in package text and documentation; the v1.1.5+ handshake already
-identifies as `Koi <version>` (e.g., `Koi 1.2.0`). Those historical releases are
+identifies as `Koi <version>` (e.g., `Koi 2.0.0`). Those historical releases are
 not renamed. New builds identify themselves as **Koi** in the UCI handshake, and
 this guide uses **Koi** throughout. Binary and archive file names keep the
 `koi` spelling so existing scripts keep working.
@@ -127,7 +127,7 @@ under `artifacts/verification`:
 
 ```powershell
 pwsh -NoProfile -File .\tools\build\release_verify.ps1 `
-  -NnuePath .\artifacts\networks\koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue `
+  -NnuePath .\artifacts\networks\koi-v11-hm10-h256-l16-l232-selfplay-13m-sf19.nnue `
   -OutputDirectory .\artifacts\verification\release-verify
 ```
 
@@ -148,9 +148,9 @@ From the configured build directory:
     .\build\release\koi-perft.exe 4
     .\build\release\koi-perft.exe --suite
     .\build\release\koi-perft.exe --divide 3 "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
-    .\build\release\koi-bench.exe --nnue .\artifacts\networks\koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue --threads 4 --speed 100 --timed
-    .\build\release\koi-bench.exe --nnue .\artifacts\networks\koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue --optional --profile-json .\artifacts\verification\optional-strength.json
-    .\build\release\koi-bench.exe --nnue .\artifacts\networks\koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue --nodes 20000 --timed --warm-hash --warmup 1 --repeat 5 --profile-json .\artifacts\verification\steady-state.json
+    .\build\release\koi-bench.exe --nnue .\artifacts\networks\koi-v11-hm10-h256-l16-l232-selfplay-13m-sf19.nnue --threads 4 --speed 100 --timed
+    .\build\release\koi-bench.exe --nnue .\artifacts\networks\koi-v11-hm10-h256-l16-l232-selfplay-13m-sf19.nnue --optional --profile-json .\artifacts\verification\optional-strength.json
+    .\build\release\koi-bench.exe --nnue .\artifacts\networks\koi-v11-hm10-h256-l16-l232-selfplay-13m-sf19.nnue --nodes 20000 --timed --warm-hash --warmup 1 --repeat 5 --profile-json .\artifacts\verification\steady-state.json
     .\build\release\koi-replay.exe --pgn startpos moves e4 e5 Nf3
     ```
 
@@ -160,9 +160,9 @@ From the configured build directory:
     ./build/release/koi-perft 4
     ./build/release/koi-perft --suite
     ./build/release/koi-perft --divide 3 "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
-    ./build/release/koi-bench --nnue ./artifacts/networks/koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue --threads 4 --speed 100 --timed
-    ./build/release/koi-bench --nnue ./artifacts/networks/koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue --optional --profile-json ./artifacts/verification/optional-strength.json
-    ./build/release/koi-bench --nnue ./artifacts/networks/koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue --nodes 20000 --timed --warm-hash --warmup 1 --repeat 5 --profile-json ./artifacts/verification/steady-state.json
+    ./build/release/koi-bench --nnue ./artifacts/networks/koi-v11-hm10-h256-l16-l232-selfplay-13m-sf19.nnue --threads 4 --speed 100 --timed
+    ./build/release/koi-bench --nnue ./artifacts/networks/koi-v11-hm10-h256-l16-l232-selfplay-13m-sf19.nnue --optional --profile-json ./artifacts/verification/optional-strength.json
+    ./build/release/koi-bench --nnue ./artifacts/networks/koi-v11-hm10-h256-l16-l232-selfplay-13m-sf19.nnue --nodes 20000 --timed --warm-hash --warmup 1 --repeat 5 --profile-json ./artifacts/verification/steady-state.json
     ./build/release/koi-replay --pgn startpos moves e4 e5 Nf3
     ```
 
@@ -185,7 +185,7 @@ sample as the primary result and retaining every sample in the profile's `runs`
 array. Combine all three for steady-state throughput comparisons. `--timed` is
 opt-in and adds wall-clock `elapsed_ms` and measured NPS to text and JSON; it is
 intentionally absent from the default CI-shaped output. Untimed JSON profiles use
-the stable `Koi 1.2.0` build identity, set `timed` to `false`, and record
+the stable `Koi 2.0.0` build identity, set `timed` to `false`, and record
 `nps` as unmeasured (`0`). Each profile carries `hash_state` (`cold` or `warm`) at
 the top level and on every position. It is a separate process and never writes to
 the UCI engine's stdout.
@@ -232,7 +232,7 @@ or `--hce` to select Koi's evaluator):
     python .\tools\measurement\elo_oracle.py `
       --pgn .\tests\data\games\2026-09-08-koi-vs-stockfish-19.pgn `
       --koi .\build\release\koi.exe `
-      --koi-eval-file .\artifacts\networks\koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue `
+      --koi-eval-file .\artifacts\networks\koi-v11-hm10-h256-l16-l232-selfplay-13m-sf19.nnue `
       --stockfish .\third_party\stockfish-19\stockfish-windows-x86-64-universal\stockfish\stockfish-windows-x86-64-universal.exe `
       --output .\artifacts\verification\elo-oracle.json `
       --movetime-ms 250 --threads 4
@@ -244,7 +244,7 @@ or `--hce` to select Koi's evaluator):
     python3 ./tools/measurement/elo_oracle.py \
       --pgn ./tests/data/games/2026-09-08-koi-vs-stockfish-19.pgn \
       --koi ./build/release/koi \
-      --koi-eval-file ./artifacts/networks/koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue \
+      --koi-eval-file ./artifacts/networks/koi-v11-hm10-h256-l16-l232-selfplay-13m-sf19.nnue \
       --stockfish /path/to/stockfish \
       --output ./artifacts/verification/elo-oracle.json \
       --movetime-ms 250 --threads 4
@@ -260,7 +260,7 @@ kept outside the normal search metrics:
     python .\tools\measurement\elo_oracle.py `
       --pgn .\tests\data\games\2026-09-08-koi-vs-stockfish-19.pgn `
       --koi .\build\release\koi.exe `
-      --koi-eval-file .\artifacts\networks\koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue `
+      --koi-eval-file .\artifacts\networks\koi-v11-hm10-h256-l16-l232-selfplay-13m-sf19.nnue `
       --stockfish .\third_party\stockfish-19\stockfish-windows-x86-64-universal\stockfish\stockfish-windows-x86-64-universal.exe `
       --book C:\LicensedBooks\book.bin --book-audit `
       --output .\artifacts\verification\book-audit.json `
@@ -273,7 +273,7 @@ kept outside the normal search metrics:
     python3 ./tools/measurement/elo_oracle.py \
       --pgn ./tests/data/games/2026-09-08-koi-vs-stockfish-19.pgn \
       --koi ./build/release/koi \
-      --koi-eval-file ./artifacts/networks/koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue \
+      --koi-eval-file ./artifacts/networks/koi-v11-hm10-h256-l16-l232-selfplay-13m-sf19.nnue \
       --stockfish /path/to/stockfish \
       --book /path/to/licensed/book.bin --book-audit \
       --output ./artifacts/verification/book-audit.json \
@@ -336,7 +336,7 @@ the PyTorch CPU trainer (`tools/measurement/train_nnue_koi.py`):
     ```powershell
     python .\tools\nnue\run_bullet.py --help
     pwsh -NoProfile -File .\tools\nnue\net_match.ps1 -NnueNet .\artifacts\training\candidate.nnue `
-      -OpponentNet .\artifacts\networks\koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue -Games 160
+      -OpponentNet .\artifacts\networks\koi-v11-hm10-h256-l16-l232-selfplay-13m-sf19.nnue -Games 160
     ```
 
 === "Linux & macOS"
@@ -344,7 +344,7 @@ the PyTorch CPU trainer (`tools/measurement/train_nnue_koi.py`):
     ```bash
     python3 ./tools/nnue/run_bullet.py --help
     pwsh -NoProfile -File ./tools/nnue/net_match.ps1 -NnueNet ./artifacts/training/candidate.nnue \
-      -OpponentNet ./artifacts/networks/koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue -Games 160
+      -OpponentNet ./artifacts/networks/koi-v11-hm10-h256-l16-l232-selfplay-13m-sf19.nnue -Games 160
     ```
 
 Validation runs the 64-position `koi-bench --nnue` gate and a colour-split
@@ -465,7 +465,7 @@ with their opening books disabled, and every repeated game derives its own seed.
 The tool defaults to one game per opening and color; repeated move sequences are
 counted once as `effective_games` and raise a loud duplicate-game warning. The script exits 0 on
 accept, 1 on reject, and 2 when more games are needed.
-The v1.2.0 release comparison uses the fixed, color-reversed opening sample and
+The v2.0.0 release comparison uses the fixed, color-reversed opening sample and
 exact bound described in the release evidence report; this SPRT utility is exploratory.
 
 === "Windows (PowerShell)"
@@ -1102,9 +1102,9 @@ transcript but cannot automate a locally installed Lucas Chess GUI.
 
 ## Configuration and release packaging
 
-The Koi v1.2.0 Windows package is `koi-v1.2.0.zip`; the portable
+The Koi v2.0.0 Windows package is `koi-v2.0.0.zip`; the portable
 Linux archive is
-`koi-v1.2.0-linux-x86_64.tar.gz`; macOS arm64 (Apple Silicon) archives
+`koi-v2.0.0-linux-x86_64.tar.gz`; macOS arm64 (Apple Silicon) archives
 are published alongside them. Each user-facing archive is intentionally minimal
 and contains only the platform engine executables (`koi` plus AVX2/AVX-512
 siblings on Windows/Linux), the bundled `koi.nnue`, the bundled Stockfish-verified

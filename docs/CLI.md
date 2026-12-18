@@ -116,7 +116,7 @@ koi help          # or -h, --help
 === "`koi compiler`"
 
     ```text
-    Koi 1.2.0 (<commit>)
+    Koi 2.0.0 (<commit>)
     Compiled by    : AppleClang 21.0.0
     C++ standard   : C++26
     Architecture   : arm64
@@ -126,13 +126,13 @@ koi help          # or -h, --help
 === "`koi nnue`"
 
     ```text
-    NNUE file      : koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue
+    NNUE file      : koi-v11-hm10-h256-l16-l232-selfplay-13m-sf19.nnue
     Format version : v11
     Feature set    : halfka-hm-v2
-    Architecture   : 7680 -> 256 x 2 -> 8 (+ residual L1=16, L2=16)
+    Architecture   : 7680 -> 256 x 2 -> 8 (+ residual L1=16, L2=32)
     Quantization   : int16/int8 (QA=255, QB=64, scale=400)
-    Payload bytes  : 4008480
-    Payload SHA256 : 5d3aedbd499b...
+    Payload bytes  : 4013344
+    Payload SHA256 : 1cd24c360078...
     Status         : valid (checksum verified)
     ```
 
@@ -141,7 +141,7 @@ koi help          # or -h, --help
     ```text
     Protocol        : uci
     Evaluator       : NNUE
-    EvalFile        : koi-v11-hm10-h256-l16-l216-selfplay-7m-sf19.nnue (boot)
+    EvalFile        : koi-v11-hm10-h256-l16-l232-selfplay-13m-sf19.nnue (boot)
     Hash            : 512 MB
     Threads         : 1
     MultiPV         : 1

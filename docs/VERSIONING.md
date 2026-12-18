@@ -43,6 +43,10 @@ MAJOR.MINOR.PATCH-rc.N      (release candidate)
   - `koi --version` (which prints the pinned version alongside the Git commit hash).
 - Release candidates prior to a formal release use `-rc.1`, `-rc.2`, etc. (for example, `2.0.0-rc.1`).
 
+### CCRL Blitz Calibration Gate & Pre-Release Policy
+- **Minimum calibration for every formal release (`X.Y.Z`):** Every full public release requires a thorough paired, color-reversed **CCRL Blitz (`2+1`, `Threads=1`, `Hash=128`, no book)** calibration across native CCRL-rated anchor engines targeting a **~1-day soft ETA** (roughly `1,000+` games on `mac-mini` arm64, zero anomalies; major generational releases may run longer multi-day calibrations for tighter confidence intervals).
+- **Pre-release before full release:** Whenever a release candidate is ready to ship **without** a completed thorough CCRL Blitz anchor calibration, publish a **pre-release** first (tagged `X.Y.Z-rc.N` and marked as a GitHub Pre-release by `.github/workflows/release.yml`). Promote to the formal `X.Y.Z` release only once the thorough CCRL Blitz anchor calibration completes and its verified results are recorded in `docs/releases/vX.Y.Z.md`.
+
 ### Independent NNUE Container & Asset Versioning
 - NNUE container format versions (`v4`, `v9`, `v10`, `v11`, `v14`, …) evolve independently of the engine release number. Adding read/eval support for a new container version is backwards-compatible (`MINOR` when shipped); dropping support for an older shipped container version is breaking (`MAJOR`).
 - Rolling networks published under the [`koi-nnues`](https://github.com/nhatquang1701/Koi/releases/tag/koi-nnues) pre-release are identified by their descriptive architecture/corpus filename and SHA-256 checksum rather than forcing an engine version bump for every training run.
@@ -58,7 +62,7 @@ MAJOR.MINOR.PATCH-rc.N      (release candidate)
 | `1.1.0` | `MINOR` | Verified playing-strength and feature improvements backwards-compatible with `1.0.x`. |
 | `1.1.5` → `1.1.6` | `PATCH` | Reliability hardening, time-management fixes, and maintenance updates without breaking changes. |
 | `1.2.0` | `MINOR` | Verified multi-hundred-game strength gains (search/TM/SMP improvements) and backwards-compatible features. |
-| `2.0.0` *(next major)* | `MAJOR` | Generational jump: `+500+ Elo` cumulative verified strength gain (`v9`/`v10`/`v11` NNUE + search/SMP/TM overhauls), CLI/multi-protocol expansion, and breaking binary/package rename (`koi-engine` → `koi`). |
+| `2.0.0` | `MAJOR` | Generational jump: `+500+ Elo` cumulative verified strength gain (`v9`/`v10`/`v11` NNUE + search/SMP/TM overhauls), CLI/tooling expansion, and breaking binary/package rename (`koi-engine` → `koi`). |
 
 ---
 

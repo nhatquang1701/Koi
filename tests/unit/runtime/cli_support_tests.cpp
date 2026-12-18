@@ -135,7 +135,7 @@ std::optional<int> invoke_parse(const std::vector<std::string>& args, koi::cli::
         argv.push_back(arg.data());
     }
     return koi::cli::parse_cli_options(
-        static_cast<int>(argv.size()), argv.data(), "1.2.0", "testsha", 10, 16, 1,
+        static_cast<int>(argv.size()), argv.data(), "2.0.0", "testsha", 10, 16, 1,
         &is_valid_protocol_stub, out);
 }
 
@@ -430,7 +430,7 @@ void test_unquoted_fen_and_inspection_subcommands() {
         std::array<char*, 1> argv{{storage[0].data()}};
         ScopedStreamCapture out(std::cout);
         const auto run_exit = koi::cli::run_zero_network_cli_command(
-            epd_opts, static_cast<int>(argv.size()), argv.data(), "1.2.0", "testsha");
+            epd_opts, static_cast<int>(argv.size()), argv.data(), "2.0.0", "testsha");
         koi::test::require(
             run_exit == std::optional<int>(0) &&
                 out.str() ==
@@ -461,7 +461,7 @@ void test_unquoted_fen_and_inspection_subcommands() {
         std::array<char*, 1> argv{{storage[0].data()}};
         ScopedStreamCapture out(std::cout);
         const auto run_exit = koi::cli::run_zero_network_cli_command(
-            san_moves_opts, static_cast<int>(argv.size()), argv.data(), "1.2.0", "testsha");
+            san_moves_opts, static_cast<int>(argv.size()), argv.data(), "2.0.0", "testsha");
         koi::test::require(run_exit == std::optional<int>(0) &&
                                out.str().find("Legal moves (29):") != std::string::npos &&
                                out.str().find(" Nf3 ") != std::string::npos &&
@@ -491,7 +491,7 @@ void test_unquoted_fen_and_inspection_subcommands() {
         std::array<char*, 1> argv{{storage[0].data()}};
         ScopedStreamCapture out(std::cout);
         const auto run_exit = koi::cli::run_zero_network_cli_command(
-            pgn_opts, static_cast<int>(argv.size()), argv.data(), "1.2.0", "testsha");
+            pgn_opts, static_cast<int>(argv.size()), argv.data(), "2.0.0", "testsha");
         koi::test::require(run_exit == std::optional<int>(0) &&
                                out.str().find("[Event \"Koi Session\"]\n") != std::string::npos &&
                                out.str().find("1. e4 e5 2. Nf3 *\n") != std::string::npos,
@@ -514,7 +514,7 @@ void test_unquoted_fen_and_inspection_subcommands() {
         std::array<char*, 1> argv{{storage[0].data()}};
         ScopedStreamCapture out(std::cout);
         const auto run_exit = koi::cli::run_zero_network_cli_command(
-            history_opts, static_cast<int>(argv.size()), argv.data(), "1.2.0", "testsha");
+            history_opts, static_cast<int>(argv.size()), argv.data(), "2.0.0", "testsha");
         koi::test::require(run_exit == std::optional<int>(0) &&
                                out.str().find("Origin  : startpos\n") != std::string::npos &&
                                out.str().find("Moves   : e2e4 e7e5 g1f3\n") != std::string::npos &&
@@ -717,7 +717,7 @@ void test_long_and_short_cli_flag_aliases() {
         koi::cli::CliOptions opts;
         const auto exit_code = invoke_parse({std::string(flag)}, opts);
         koi::test::require(exit_code == std::optional<int>(0) &&
-                               out.str().find("Koi 1.2.0") != std::string::npos,
+                               out.str().find("Koi 2.0.0") != std::string::npos,
                            "-v/--version must exit 0 with version banner");
     }
 
@@ -779,7 +779,7 @@ void test_zero_network_cli_error_paths_and_env_commands() {
 
     const auto run_zero = [&](const koi::cli::CliOptions& opts) {
         return koi::cli::run_zero_network_cli_command(
-            opts, static_cast<int>(argv.size()), argv.data(), "1.2.0", "testsha");
+            opts, static_cast<int>(argv.size()), argv.data(), "2.0.0", "testsha");
     };
 
     // Invalid FEN in inspect / see / book / tb / perft must exit 2 with stderr.

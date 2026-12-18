@@ -14,7 +14,7 @@ $isMacOSHost = -not $isWindowsHost -and
     [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::OSX)
 $platformTag = if ($isWindowsHost) { '' } elseif ($isMacOSHost) { '-macos-arm64' } else { '-linux-x86_64' }
 $binarySuffix = if ($isWindowsHost) { '.exe' } else { '' }
-$packageName = "koi-v1.2.0$platformTag"
+$packageName = "koi-v2.0.0$platformTag"
 $archivePathName = if ($isWindowsHost) { "$packageName.zip" } else { "$packageName.tar.gz" }
 $outputDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ('koi-package-test-' + [guid]::NewGuid().ToString('N'))
 
@@ -187,7 +187,7 @@ try {
             Assert-True ($versionInfo.CompanyName -ceq 'Koi Chess Engine Contributors') "$exeName CompanyName metadata is missing: '$($versionInfo.CompanyName)'"
             Assert-True ($versionInfo.OriginalFilename -ceq $exeName) "$exeName OriginalFilename metadata mismatch: '$($versionInfo.OriginalFilename)'"
             Assert-True (-not [string]::IsNullOrWhiteSpace($versionInfo.FileDescription)) "$exeName FileDescription metadata is missing"
-            Assert-True ($versionInfo.FileVersion -match '^1\.2\.0(\.|$)') "$exeName FileVersion metadata mismatch: '$($versionInfo.FileVersion)'"
+            Assert-True ($versionInfo.FileVersion -match '^2\.0\.0(\.|$)') "$exeName FileVersion metadata mismatch: '$($versionInfo.FileVersion)'"
             $peText = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($exePath))
             Assert-True ($peText.Contains('<longPathAware') -and $peText.Contains('UTF-8</activeCodePage>')) "$exeName is missing embedded longPathAware/UTF-8 activeCodePage manifest"
         }
@@ -201,7 +201,7 @@ try {
     $manifestText = [System.IO.File]::ReadAllText($manifestPath, [System.Text.Encoding]::UTF8)
     $manifest = $manifestText | ConvertFrom-Json
     Assert-True ($manifest.schema -ceq 'koi-package-v1') 'package manifest schema is incorrect'
-    Assert-True ($manifest.version -ceq '1.2.0') 'package manifest version is not 1.2.0'
+    Assert-True ($manifest.version -ceq '2.0.0') 'package manifest version is not 2.0.0'
     $expectedPlatform = if ($isWindowsHost) { 'windows-x86_64' } elseif ($isMacOSHost) { 'macos-arm64' } else { 'linux-x86_64' }
     Assert-True ($manifest.platform -ceq $expectedPlatform) 'manifest platform does not match the host'
     Assert-True ($manifest.build_configuration -ceq 'Release') 'manifest build configuration is not Release'
@@ -397,7 +397,7 @@ try {
         '-BuildDirectory', $BuildDirectory, '-OutputDirectory', $fileAsOutput) -TimeoutMilliseconds 30000
     Assert-True ($fileOutputResult.ExitCode -ne 0) 'packaging must reject an existing regular file as -OutputDirectory'
 
-    Write-Output 'PASS v1.2.0 release package manifest, checksums, provenance, and extracted archive smoke'
+    Write-Output 'PASS v2.0.0 release package manifest, checksums, provenance, and extracted archive smoke'
 } finally {
     if (Test-Path -LiteralPath $outputDirectory) {
         for ($cleanupAttempt = 0; $cleanupAttempt -lt 5; ++$cleanupAttempt) {

@@ -100,4 +100,4 @@ Inside a UCI session, Koi also accepts `d`, `fen`, `epd`, `key`, `moves [san]`, 
 | **[NNUE Pipeline](docs/NNUE_PIPELINE.md)** | Self-play corpus generation, Bullet/PyTorch training, quantization, and equal-time SPRT promotion gates. |
 | **[Contributing](CONTRIBUTING.md) & [CLA](CLA.md)** | Prerequisites, CMake Presets, CTest matrix, engineering rules, pull-request standards, and the Contributor License Agreement. |
 | **[Developer Tools](tools/README.md) & [Test Suite](tests/README.md)** | `koi-bench`, `koi-perft`, `koi-replay`, PGO, Elo/SPRT harnesses, reliability fuzzers, and CTest labels. |
-| **[Releases](docs/releases/v1.2.0.md) & [Security](SECURITY.md)** | Release highlights, strength measurements, changelog, and vulnerability disclosure policy. |
+| **[Releases](docs/releases/v2.0.0.md) & [Security](SECURITY.md)** | Release highlights, strength measurements, changelog, and vulnerability disclosure policy. |

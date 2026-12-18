@@ -99,7 +99,7 @@ class KoiBotScriptTests(unittest.TestCase):
             mock_engine = engines_dir / "koi"
             mock_engine.write_text(
                 "#!/usr/bin/env bash\n"
-                "echo 'id name Koi 1.2.0'\n"
+                "echo 'id name Koi 2.0.0'\n"
                 "echo 'info string build deadbeef1234'\n"
                 "echo 'option name Contempt type spin default 0 min 0 max 200'\n"
                 "echo 'option name Dynamic Overhead type check default false'\n"

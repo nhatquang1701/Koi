@@ -209,7 +209,7 @@ $timedJson = Get-Content -LiteralPath $timedProfile -Raw -Encoding UTF8 | Conver
 if ((Get-Content -LiteralPath $coldProfile -Raw -Encoding UTF8) -cne $coldReplayText) {
     throw 'untimed profile JSON must be byte-identical across repeated runs.'
 }
-if ($coldJson.build -cne 'Koi 1.2.0') {
+if ($coldJson.build -cne 'Koi 2.0.0') {
     throw "untimed profile JSON must expose a stable build identity, got: $($coldJson.build)"
 }
 if ($warm.Stdout -notmatch '(?m)^config threads 1 speed 100 timed 0 hash warm\r?$') {

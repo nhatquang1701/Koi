@@ -61,7 +61,7 @@ python tools/measurement/train_nnue_hm.py \
 
 ## Current Official Network (v11)
 
-The current development and next-release official network is a **v11 `halfka-hm-v2` dual-activation residual `L1=16 → L2=32`** network:
+The official **Koi v2.0.0** default network is a **v11 `halfka-hm-v2` dual-activation residual `L1=16 → L2=32`** network:
 
 | Property | Value |
 | :--- | :--- |

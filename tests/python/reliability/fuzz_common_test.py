@@ -50,7 +50,7 @@ class FuzzCommonTests(unittest.TestCase):
     def test_check_uci_stdout_and_extra_validator(self) -> None:
         valid_out = "\n".join(
             [
-                "id name Koi 1.2.0",
+                "id name Koi 2.0.0",
                 "option name Hash type spin default 512 min 1 max 32768",
                 "uciok",
                 "readyok",
