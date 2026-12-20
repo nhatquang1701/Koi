@@ -6,9 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-## [2.0.0-rc.1] - 2026-12-18 (Pre-Release)
+## [2.0.0] - 2026-12-20
 
-Pre-release ahead of formal **Koi 2.0.0** while the thorough 3,240-game `2+1` CCRL Blitz 6-anchor calibration completes per [docs/VERSIONING.md](docs/VERSIONING.md). Combines the `v11` HalfKA-HM dual-activation residual NNUE architecture, major search, transposition-table, time-management, and SIMD overhauls, a full terminal CLI and developer tool suite, and the `koi-engine` → `koi` binary/package rename.
+Major release reaching **`3352.1 ± 13.0` CCRL Blitz** (`3,240` games @ `2+1`, `Threads=1`, `Hash=128`, `no-book`, `0` anomalies across 6 native arm64 CCRL Blitz 1CPU anchors; `3408.2 ± 17.7` vs the 3 NNUE anchors). Combines the `v11` HalfKA-HM dual-activation residual NNUE default, major search, transposition-table, time-management, and SIMD overhauls, a full terminal CLI and developer tool suite, and the `koi-engine` → `koi` binary/package rename.
 Full details: [docs/releases/v2.0.0.md](docs/releases/v2.0.0.md).
 
 ### Breaking Changes
