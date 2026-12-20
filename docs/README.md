@@ -27,7 +27,7 @@ Welcome to the **Koi** documentation index. Start with the **[Documentation Home
 
 ## Releases & Archive
 
-- **[Release Notes (v2.0.0-rc.1)](releases/v2.0.0.md)** — Pre-release highlights, breaking changes, ongoing CCRL Blitz calibration, official v11 NNUE, and package provenance (earlier notes: [v1.2.0](releases/v1.2.0.md), [v1.1.6](releases/v1.1.6.md), [v1.1.5](releases/v1.1.5.md), [v1.1.4](releases/v1.1.4.md), [v1.1.3](releases/v1.1.3.md), [v1.1.2](releases/v1.1.2.md), [v1.1.1](releases/v1.1.1.md), [v1.1.0](releases/v1.1.0.md), [v1.0.0](releases/v1.0.0.md)).
+- **[Release Notes (v2.0.0)](releases/v2.0.0.md)** — Release highlights, breaking changes, 3,240-game `2+1` CCRL Blitz calibration (`3352.1 ± 13.0`), official v11 NNUE, and package provenance (earlier notes: [v1.2.0](releases/v1.2.0.md), [v1.1.6](releases/v1.1.6.md), [v1.1.5](releases/v1.1.5.md), [v1.1.4](releases/v1.1.4.md), [v1.1.3](releases/v1.1.3.md), [v1.1.2](releases/v1.1.2.md), [v1.1.1](releases/v1.1.1.md), [v1.1.0](releases/v1.1.0.md), [v1.0.0](releases/v1.0.0.md)).
 - **[Versioning Policy](VERSIONING.md)** — Koi's modified semantic versioning rules for `MAJOR.MINOR.PATCH`, strength milestones, compatibility, and rolling NNUE assets.
 - **[Changelog](../CHANGELOG.md)** — Version-by-version summary including unreleased changes.
 - **[Security Policy](../SECURITY.md)** — Responsible vulnerability disclosure and hardened input scope.
