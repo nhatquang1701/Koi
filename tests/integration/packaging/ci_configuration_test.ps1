@@ -443,6 +443,10 @@ $koiBotScript = Join-Path $repositoryRoot 'tools/bot/koi-bot.sh'
 if (-not (Test-Path -LiteralPath $koiBotScript -PathType Leaf)) {
     throw "Bot management script is missing: $koiBotScript"
 }
+$koiDrawPolicyScript = Join-Path $repositoryRoot 'tools/bot/koi_draw_policy.py'
+if (-not (Test-Path -LiteralPath $koiDrawPolicyScript -PathType Leaf)) {
+    throw "Bot unavoidable-draw policy module is missing: $koiDrawPolicyScript"
+}
 $koiBotContent = Get-Content -LiteralPath $koiBotScript -Raw -Encoding UTF8
 if ($koiBotContent -notmatch 'koi\\\.nnue\$' -or $koiBotContent -notmatch 'nnue/koi\\\.nnue\$') {
     throw 'tools/bot/koi-bot.sh must handle both flat koi.nnue and legacy nnue/koi.nnue tarball entries without overwriting newer flat networks.'
@@ -450,9 +454,9 @@ if ($koiBotContent -notmatch 'koi\\\.nnue\$' -or $koiBotContent -notmatch 'nnue/
 if ($koiBotContent -notmatch '(?s)cmd_update\(\).*?SPRT_HOLD_FILE.*?bot_is_playing') {
     throw 'tools/bot/koi-bot.sh cmd_update must defer during SPRT mode and active games unless --force is given.'
 }
-foreach ($botToken in @('KOI_BOT_RATING_DIFF', 'KOI_BOT_MATCHMAKING_TIMEOUT', 'max_base: 10800', 'max_increment: 180', 'challenge_filter: "fine"', 'overrides:', 'classical:')) {
+foreach ($botToken in @('KOI_BOT_RATING_DIFF', 'KOI_BOT_MATCHMAKING_TIMEOUT', 'KOI_BOT_OFFER_DRAW', 'offer_draw_enabled:', 'koi_draw_policy.py', 'max_base: 10800', 'max_increment: 180', 'challenge_filter: "fine"', 'overrides:', 'classical:')) {
     if (-not $koiBotContent.Contains($botToken)) {
-        throw "tools/bot/koi-bot.sh must preserve matchmaking/time-control setting '$botToken'."
+        throw "tools/bot/koi-bot.sh must preserve matchmaking/draw/time-control setting '$botToken'."
     }
 }
 if ($koiBotContent.Contains('- correspondence')) {
