@@ -62,36 +62,63 @@ class _FakePlayResult:
         self.resigned = resigned
 
 
+class _FakeLegalMoves:
+    def __init__(self, count: int) -> None:
+        self._count = count
+
+    def count(self) -> int:
+        return self._count
+
+
 class _FakeBoard:
     def __init__(
         self,
         *,
         pieces: int = 12,
+        queens: int = 0,
         halfmove_clock: int = 0,
         plies: int = 20,
         pv_draw_kind: str | None = None,
         pv_draw_at_ply: int = 2,
+        irreversible_moves: set[str] | None = None,
+        opp_legal_count: int = 1,
+        root_is_twofold: bool = False,
     ) -> None:
         self.occupied = (1 << pieces) - 1
+        self.queens = queens
         self.halfmove_clock = halfmove_clock
         self.move_stack = [f"m{i}" for i in range(plies)]
         self._pv_draw_kind = pv_draw_kind
         self._pv_draw_at_ply = pv_draw_at_ply
+        self._irreversible_moves = set(irreversible_moves or ())
+        self._opp_legal_count = opp_legal_count
+        self._root_is_twofold = root_is_twofold
         self._pushed = 0
+
+    @property
+    def legal_moves(self) -> _FakeLegalMoves:
+        return _FakeLegalMoves(self._opp_legal_count if self._pushed == 1 else 20)
 
     def copy(self, *, stack: bool = True) -> "_FakeBoard":  # noqa: ARG002
         clone = _FakeBoard(
             pieces=self.occupied.bit_count(),
+            queens=self.queens,
             halfmove_clock=self.halfmove_clock,
             plies=len(self.move_stack),
             pv_draw_kind=self._pv_draw_kind,
             pv_draw_at_ply=self._pv_draw_at_ply,
+            irreversible_moves=self._irreversible_moves,
+            opp_legal_count=self._opp_legal_count,
+            root_is_twofold=self._root_is_twofold,
         )
         clone._pushed = self._pushed
         return clone
 
     def is_legal(self, move: object) -> bool:
         return bool(move)
+
+    def is_irreversible(self, move: object) -> bool:
+        return str(move) in self._irreversible_moves
 
     def push(self, move: object) -> None:
         self._pushed += 1
@@ -107,6 +134,8 @@ class _FakeBoard:
         return self._pv_draw_kind == "fifty" and self._pushed >= self._pv_draw_at_ply
 
     def is_repetition(self, count: int = 3) -> bool:
+        if self._pushed == 0 and self._root_is_twofold and count <= 2:
+            return True
         if self._pv_draw_kind == "threefold" and count <= 3:
             return self._pushed >= self._pv_draw_at_ply
         if self._pv_draw_kind == "twofold" and count <= 2:
@@ -132,8 +161,8 @@ class KoiBotScriptTests(unittest.TestCase):
             'MATCHMAKING_RATING_DIFF="${KOI_BOT_RATING_DIFF:-200}"',
             'MATCHMAKING_RATING_PREF="${KOI_BOT_RATING_PREFERENCE:-none}"',
             'OFFER_DRAW="${KOI_BOT_OFFER_DRAW:-true}"',
-            'OFFER_DRAW_MOVES="${KOI_BOT_OFFER_DRAW_MOVES:-6}"',
-            'OFFER_DRAW_PIECES="${KOI_BOT_OFFER_DRAW_PIECES:-10}"',
+            'OFFER_DRAW_MOVES="${KOI_BOT_OFFER_DRAW_MOVES:-8}"',
+            'OFFER_DRAW_PIECES="${KOI_BOT_OFFER_DRAW_PIECES:-8}"',
             'DRAW_RUNNER="$BOT_HOME/koi_draw_policy.py"',
             "  draw_or_resign:",
             "    offer_draw_enabled: $OFFER_DRAW",
@@ -243,8 +272,8 @@ class KoiBotScriptTests(unittest.TestCase):
             self.assertIn("Dynamic Overhead: true", cfg)
             self.assertIn("Move Overhead: 250", cfg)
             self.assertIn("offer_draw_enabled: true", cfg)
-            self.assertIn("offer_draw_moves: 6", cfg)
-            self.assertIn("offer_draw_pieces: 10", cfg)
+            self.assertIn("offer_draw_moves: 8", cfg)
+            self.assertIn("offer_draw_pieces: 8", cfg)
             self.assertIn("resign_enabled: false", cfg)
             self.assertIn(f'EvalFile: "{engines_dir / "koi.nnue"}"', cfg)
             self.assertIn("commit deadbeef1234", cfg)
@@ -265,8 +294,8 @@ class KoiBotScriptTests(unittest.TestCase):
             env["KOI_BOT_MATCHMAKING_TIMEOUT"] = "5"
             env["KOI_BOT_RATING_PREFERENCE"] = "higher"
             env["KOI_BOT_OFFER_DRAW"] = "false"
-            env["KOI_BOT_OFFER_DRAW_MOVES"] = "8"
-            env["KOI_BOT_OFFER_DRAW_PIECES"] = "8"
+            env["KOI_BOT_OFFER_DRAW_MOVES"] = "10"
+            env["KOI_BOT_OFFER_DRAW_PIECES"] = "6"
             reconf2 = subprocess.run(
                 ["bash", str(BOT_SCRIPT), "reconfigure"],
                 env=env,
@@ -281,8 +310,8 @@ class KoiBotScriptTests(unittest.TestCase):
             self.assertIn("challenge_timeout: 5", cfg2)
             self.assertIn('rating_preference: "higher"', cfg2)
             self.assertIn("offer_draw_enabled: false", cfg2)
-            self.assertIn("offer_draw_moves: 8", cfg2)
-            self.assertIn("offer_draw_pieces: 8", cfg2)
+            self.assertIn("offer_draw_moves: 10", cfg2)
+            self.assertIn("offer_draw_pieces: 6", cfg2)
 
             sprt_status = subprocess.run(
                 ["bash", str(BOT_SCRIPT), "sprt-mode", "status"],
@@ -335,27 +364,89 @@ class KoiDrawPolicyTests(unittest.TestCase):
         self.assertTrue(decision2.offer_draw)
         self.assertEqual(decision2.reason, "syzygy_draw")
 
-    def test_forced_pv_draws_trigger_under_contempt_even_in_high_piece_middlegame(self) -> None:
-        for draw_kind, expected_reason in (
-            ("stalemate", "pv_stalemate"),
-            ("insufficient", "pv_insufficient_material"),
-            ("fifty", "pv_fifty_move_rule"),
-            ("threefold", "pv_threefold_repetition"),
-            ("twofold", "pv_repetition"),
-        ):
+    def test_imminent_forced_pv_draws_trigger_strictly_when_unavoidable(self) -> None:
+        cases = (
+            ("stalemate", "pv_stalemate", 2, 1, 2),
+            ("insufficient", "pv_insufficient_material", 2, 1, 2),
+            ("fifty", "pv_fifty_move_rule", 3, 20, 98),
+            ("threefold", "pv_threefold_repetition", 3, 20, 6),
+        )
+        for draw_kind, expected_reason, at_ply, opp_legal, halfmove in cases:
             policy = koi_draw_policy.KoiDrawPolicy(koi_draw_policy.KoiDrawConfig(contempt_cp=50))
-            board = _FakeBoard(pieces=22, halfmove_clock=2, plies=34, pv_draw_kind=draw_kind, pv_draw_at_ply=2)
+            board = _FakeBoard(
+                pieces=18,
+                halfmove_clock=halfmove,
+                plies=34,
+                pv_draw_kind=draw_kind,
+                pv_draw_at_ply=at_ply,
+                opp_legal_count=opp_legal,
+            )
             res = _FakePlayResult(
                 "e8e7",
-                {"score": _FakeScore(-50), "depth": 10, "pv": ["e8e7", "g7g8", "e7e8", "g8g7"]},
+                {"score": _FakeScore(-50), "depth": 12, "pv": ["e8e7", "g7g8", "e7e8", "g8g7"]},
             )
             decision = policy.evaluate(res, board)
             self.assertTrue(decision.offer_draw, f"Expected draw offer for {draw_kind}")
             self.assertEqual(decision.reason, expected_reason)
 
+    def test_speculative_middlegame_repetition_pv_like_pga6qmd_is_rejected(self) -> None:
+        # Regression: game Pga6QMdp move 29 had pieces=19, halfmove=0, capture 29...cxb3,
+        # and a 13-ply PV drifting into repetition after 31. axb3; White deviated on move 30.
+        policy = koi_draw_policy.KoiDrawPolicy(koi_draw_policy.KoiDrawConfig(contempt_cp=50))
+
+        # 1) Irreversible capture + deep repetition PV (halfmove=0) -> MUST NOT offer.
+        board_capture = _FakeBoard(
+            pieces=19,
+            queens=2,
+            halfmove_clock=0,
+            plies=57,
+            pv_draw_kind="threefold",
+            pv_draw_at_ply=11,
+            irreversible_moves={"c4b3", "a2b3"},
+        )
+        res_capture = _FakePlayResult(
+            "c4b3",
+            {
+                "score": _FakeScore(-50),
+                "depth": 23,
+                "pv": ["c4b3", "f6e8", "g7g8", "a2b3", "c6d4", "e8f6", "g8g7", "f6e8", "g7g8", "e8f6", "g8g7"],
+            },
+        )
+        self.assertFalse(policy.evaluate(res_capture, board_capture).offer_draw)
+
+        # 2) Speculative 2-fold repetition only (no 3-fold yet) -> MUST NOT offer.
+        board_twofold = _FakeBoard(
+            pieces=16, halfmove_clock=6, plies=40, pv_draw_kind="twofold", pv_draw_at_ply=2
+        )
+        res_twofold = _FakePlayResult(
+            "e8e7", {"score": _FakeScore(-50), "depth": 14, "pv": ["e8e7", "g7g8", "e7e8", "g8g7"]}
+        )
+        self.assertFalse(policy.evaluate(res_twofold, board_twofold).offer_draw)
+
+        # 3) 3-fold repetition 6 plies away (> 4 plies) -> MUST NOT offer yet.
+        board_far = _FakeBoard(
+            pieces=14, halfmove_clock=8, plies=40, pv_draw_kind="threefold", pv_draw_at_ply=6
+        )
+        res_far = _FakePlayResult(
+            "e8e7",
+            {"score": _FakeScore(-50), "depth": 14, "pv": ["e8e7", "g7g8", "e7e8", "g8g7", "e8e7", "g7g8"]},
+        )
+        self.assertFalse(policy.evaluate(res_far, board_far).offer_draw)
+
+        # 4) Ply-2 stalemate/insufficient material when opponent has OTHER legal moves -> MUST NOT offer.
+        board_nonforced = _FakeBoard(
+            pieces=6, halfmove_clock=0, plies=60, pv_draw_kind="insufficient", pv_draw_at_ply=2, opp_legal_count=5
+        )
+        res_nonforced = _FakePlayResult(
+            "e2e1", {"score": _FakeScore(-50), "depth": 14, "pv": ["e2e1", "f1e1"]}
+        )
+        self.assertFalse(policy.evaluate(res_nonforced, board_nonforced).offer_draw)
+
     def test_false_positive_guards_reject_non_draws_shallow_book_and_mate(self) -> None:
         policy = koi_draw_policy.KoiDrawPolicy(koi_draw_policy.KoiDrawConfig(contempt_cp=50))
-        board = _FakeBoard(pieces=20, halfmove_clock=2, plies=30, pv_draw_kind="twofold", pv_draw_at_ply=2)
+        board = _FakeBoard(
+            pieces=20, halfmove_clock=8, plies=30, pv_draw_kind="threefold", pv_draw_at_ply=2
+        )
 
         # Winning/pressing (+50 cp), slight disadvantage (-49/-51 cp), shallow depth, mate, book move.
         for res in (
@@ -363,39 +454,52 @@ class KoiDrawPolicyTests(unittest.TestCase):
             _FakePlayResult("e8e7", {"score": _FakeScore(0), "depth": 14, "pv": ["e8e7", "g7g8"]}),
             _FakePlayResult("e8e7", {"score": _FakeScore(-49), "depth": 14, "pv": ["e8e7", "g7g8"]}),
             _FakePlayResult("e8e7", {"score": _FakeScore(-51), "depth": 14, "pv": ["e8e7", "g7g8"]}),
-            _FakePlayResult("e8e7", {"score": _FakeScore(-50), "depth": 6, "pv": ["e8e7", "g7g8"]}),
+            _FakePlayResult("e8e7", {"score": _FakeScore(-50), "depth": 8, "pv": ["e8e7", "g7g8"]}),
             _FakePlayResult("e8e7", {"score": _FakeScore(mate=3), "depth": 14, "pv": ["e8e7", "g7g8"]}),
             _FakePlayResult("e2e4", {}),
             _FakePlayResult(None, {"score": _FakeScore(-50), "depth": 14}),
         ):
             self.assertFalse(policy.evaluate(res, board).offer_draw)
 
-    def test_tt_truncated_repeated_search_draw_triggers_after_three_exact_contempt_moves(self) -> None:
-        policy = koi_draw_policy.KoiDrawPolicy(koi_draw_policy.KoiDrawConfig(contempt_cp=50))
-        for move_idx in range(3):
-            board = _FakeBoard(pieces=18, halfmove_clock=6 + move_idx * 2, plies=40 + move_idx * 2)
-            res = _FakePlayResult("e8e7", {"score": _FakeScore(-50), "depth": 12, "pv": ["e8e7"]})
-            decision = policy.evaluate(res, board)
-            if move_idx < 2:
+    def test_tt_truncated_repeated_search_draw_requires_four_reversible_moves_and_repetition_or_endgame(self) -> None:
+        # Middlegame with NO repetition observed -> MUST NOT trigger even after 4 moves at -50.
+        no_rep_policy = koi_draw_policy.KoiDrawPolicy(koi_draw_policy.KoiDrawConfig(contempt_cp=50))
+        for move_idx in range(4):
+            board = _FakeBoard(pieces=18, halfmove_clock=8 + move_idx * 2, plies=40 + move_idx * 2)
+            res = _FakePlayResult("e8e7", {"score": _FakeScore(-50), "depth": 14, "pv": ["e8e7"]})
+            self.assertFalse(no_rep_policy.evaluate(res, board).offer_draw)
+
+        # Middlegame where an in-game repetition WAS observed during the 4-move streak -> triggers on 4th.
+        rep_policy = koi_draw_policy.KoiDrawPolicy(koi_draw_policy.KoiDrawConfig(contempt_cp=50))
+        for move_idx in range(4):
+            board = _FakeBoard(
+                pieces=18,
+                halfmove_clock=8 + move_idx * 2,
+                plies=40 + move_idx * 2,
+                root_is_twofold=(move_idx == 2),
+            )
+            res = _FakePlayResult("e8e7", {"score": _FakeScore(-50), "depth": 14, "pv": ["e8e7"]})
+            decision = rep_policy.evaluate(res, board)
+            if move_idx < 3:
                 self.assertFalse(decision.offer_draw)
             else:
                 self.assertTrue(decision.offer_draw)
                 self.assertEqual(decision.reason, "repeated_search_draw")
 
-    def test_dead_endgame_fortress_requires_low_pieces_stale_halfmove_and_streak(self) -> None:
+    def test_dead_endgame_fortress_requires_queenless_low_pieces_stale_halfmove_and_streak(self) -> None:
         policy = koi_draw_policy.KoiDrawPolicy(koi_draw_policy.KoiDrawConfig(contempt_cp=50))
-        # High halfmove but too many pieces -> does not trigger.
-        for i in range(6):
-            board = _FakeBoard(pieces=12, halfmove_clock=24 + i * 2, plies=70 + i * 2)
-            res = _FakePlayResult("a1a2", {"score": _FakeScore(4), "depth": 14, "pv": ["a1a2"]})
+        # Queen endgame (<= 8 pieces, high halfmove) -> MUST NOT trigger fortress heuristic.
+        for i in range(8):
+            board = _FakeBoard(pieces=6, queens=2, halfmove_clock=30 + i * 2, plies=70 + i * 2)
+            res = _FakePlayResult("a1a2", {"score": _FakeScore(2), "depth": 16, "pv": ["a1a2"]})
             self.assertFalse(policy.evaluate(res, board).offer_draw)
 
-        # <= 10 pieces, halfmove >= 20, depth >= 12, |cp| <= 10 for 6 moves -> triggers on 6th.
-        for i in range(6):
-            board = _FakeBoard(pieces=8, halfmove_clock=20 + i * 2, plies=90 + i * 2)
-            res = _FakePlayResult("a1a2", {"score": _FakeScore(-6 if i % 2 else 7), "depth": 14, "pv": ["a1a2"]})
+        # Queenless <= 8 pieces, halfmove >= 30, depth >= 14, |cp| <= 5 for 8 reversible moves -> triggers on 8th.
+        for i in range(8):
+            board = _FakeBoard(pieces=8, queens=0, halfmove_clock=30 + i * 2, plies=90 + i * 2)
+            res = _FakePlayResult("a1a2", {"score": _FakeScore(-4 if i % 2 else 5), "depth": 16, "pv": ["a1a2"]})
             decision = policy.evaluate(res, board)
-            if i < 5:
+            if i < 7:
                 self.assertFalse(decision.offer_draw)
             else:
                 self.assertTrue(decision.offer_draw)
@@ -405,20 +509,26 @@ class KoiDrawPolicyTests(unittest.TestCase):
         policy = koi_draw_policy.KoiDrawPolicy(
             koi_draw_policy.KoiDrawConfig(contempt_cp=50, offer_cooldown_moves=5)
         )
-        board1 = _FakeBoard(pieces=14, halfmove_clock=4, plies=40, pv_draw_kind="twofold", pv_draw_at_ply=2)
-        pv_draw = _FakePlayResult("e8e7", {"score": _FakeScore(-50), "depth": 10, "pv": ["e8e7", "g7g8"]})
+        board1 = _FakeBoard(
+            pieces=14, halfmove_clock=6, plies=40, pv_draw_kind="threefold", pv_draw_at_ply=2
+        )
+        pv_draw = _FakePlayResult("e8e7", {"score": _FakeScore(-50), "depth": 12, "pv": ["e8e7", "g7g8"]})
 
         d1 = policy.evaluate(pv_draw, board1)
         self.assertTrue(d1.offer_draw)
 
         # Next move (2 plies later): suppressed by 5-move (10-ply) cooldown.
-        board2 = _FakeBoard(pieces=14, halfmove_clock=6, plies=42, pv_draw_kind="twofold", pv_draw_at_ply=2)
+        board2 = _FakeBoard(
+            pieces=14, halfmove_clock=8, plies=42, pv_draw_kind="threefold", pv_draw_at_ply=2
+        )
         d2 = policy.evaluate(pv_draw, board2)
         self.assertFalse(d2.offer_draw)
         self.assertTrue(d2.reason.startswith("cooldown:"))
 
         # Opponent offers a draw on ply 44 -> accepted immediately despite cooldown.
-        board3 = _FakeBoard(pieces=14, halfmove_clock=8, plies=44, pv_draw_kind="twofold", pv_draw_at_ply=2)
+        board3 = _FakeBoard(
+            pieces=14, halfmove_clock=10, plies=44, pv_draw_kind="threefold", pv_draw_at_ply=2
+        )
         d3 = policy.evaluate(pv_draw, board3, opponent_offered_draw=True)
         self.assertTrue(d3.offer_draw)
 
@@ -452,8 +562,8 @@ class KoiDrawPolicyTests(unittest.TestCase):
     def test_install_lichess_bot_draw_hook_wraps_engine_wrapper_cleanly(self) -> None:
         class _FakeDrawCfg:
             offer_draw_enabled = True
-            offer_draw_moves = 6
-            offer_draw_pieces = 10
+            offer_draw_moves = 8
+            offer_draw_pieces = 8
 
         class _MockEngineWrapper:
             def __init__(self) -> None:
@@ -498,12 +608,12 @@ class KoiDrawPolicyTests(unittest.TestCase):
         res_equal = wrapper.search(_FakeBoard(pieces=28, halfmove_clock=0, plies=12), None, True, False, None)
         self.assertFalse(res_equal.draw_offered)
 
-        # Forced PV draw at -50 cp (matching Contempt: 50) -> offers draw!
+        # Imminent forced threefold draw at -50 cp (matching Contempt: 50) -> offers draw!
         wrapper._next_result = _FakePlayResult(
-            "e8e7", {"score": _FakeScore(-50), "depth": 10, "pv": ["e8e7", "g7g8", "e7e8", "g8g7"]}
+            "e8e7", {"score": _FakeScore(-50), "depth": 12, "pv": ["e8e7", "g7g8", "e7e8", "g8g7"]}
         )
         res_forced = wrapper.search(
-            _FakeBoard(pieces=18, halfmove_clock=2, plies=40, pv_draw_kind="twofold", pv_draw_at_ply=2),
+            _FakeBoard(pieces=18, halfmove_clock=6, plies=40, pv_draw_kind="threefold", pv_draw_at_ply=2),
             None,
             True,
             False,
@@ -525,28 +635,43 @@ class KoiDrawPolicyTests(unittest.TestCase):
         except ImportError:
             self.skipTest("python-chess not installed in this environment")
 
-        # Real perpetual-check position verified against Koi 2.0.0 with Contempt=50.
-        board = chess.Board("4Q2k/7p/6p1/8/8/8/rq5P/7K b - - 0 1")
-        board.push_uci("h8g7")
-        # Pad move_stack conceptually via a normal game prefix? Use min_pv_draw_ply=1 here.
+        # 1) First pass of perpetual (no repetition yet in real game) -> must NOT jump the gun!
+        board_first = chess.Board("4Q2k/7p/6p1/8/8/8/rq5P/7K b - - 0 1")
+        board_first.push_uci("h8g7")
         policy = koi_draw_policy.KoiDrawPolicy(
             koi_draw_policy.KoiDrawConfig(contempt_cp=50, min_pv_draw_ply=1)
         )
-        pv_moves = [chess.Move.from_uci(u) for u in ("e8e7", "g7g8", "e7e8", "g8g7", "e8e7", "g7h6", "e7h4", "h6g7", "h4e7")]
-        res = chess.engine.PlayResult(
-            pv_moves[0],
-            pv_moves[1],
+        pv_first = [chess.Move.from_uci(u) for u in ("e8e7", "g7g8", "e7e8", "g8g7", "e8e7", "g7h6", "e7h4", "h6g7", "h4e7")]
+        res_first = chess.engine.PlayResult(
+            pv_first[0],
+            pv_first[1],
             info={
-                "depth": 10,
+                "depth": 12,
                 "score": chess.engine.PovScore(chess.engine.Cp(-50), chess.WHITE),
-                "pv": pv_moves,
+                "pv": pv_first,
             },
         )
-        decision = policy.evaluate(res, board)
-        self.assertTrue(decision.offer_draw)
-        self.assertEqual(decision.reason, "pv_repetition")
+        self.assertFalse(policy.evaluate(res_first, board_first).offer_draw)
 
-        # Real Syzygy draw WDL (0, 1000, 0).
+        # 2) Once the cycle has already occurred twice in-game, imminent 3-fold within <= 4 plies DOES offer!
+        board_rep = chess.Board("6k1/7p/6p1/8/8/8/1r1q3P/4Q2K w - - 0 1")
+        for u in ("e1e6", "g8g7", "e6e7", "g7g8", "e7e8", "g8g7", "e8e7", "g7g8", "e7e8", "g8g7"):
+            board_rep.push_uci(u)
+        pv_rep = [chess.Move.from_uci(u) for u in ("e8e7", "g7g8", "e7e8")]
+        res_rep = chess.engine.PlayResult(
+            pv_rep[0],
+            pv_rep[1],
+            info={
+                "depth": 12,
+                "score": chess.engine.PovScore(chess.engine.Cp(-50), chess.WHITE),
+                "pv": pv_rep,
+            },
+        )
+        decision = policy.evaluate(res_rep, board_rep)
+        self.assertTrue(decision.offer_draw)
+        self.assertEqual(decision.reason, "pv_threefold_repetition")
+
+        # 3) Real Syzygy draw WDL (0, 1000, 0).
         tb_board = chess.Board("8/8/4k3/8/8/4K3/3R4/4r3 w - - 0 1")
         tb_res = chess.engine.PlayResult(
             chess.Move.from_uci("e3f2"),

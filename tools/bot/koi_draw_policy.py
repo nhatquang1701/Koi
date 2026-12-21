@@ -4,28 +4,32 @@
 Standard UCI has no ``offer draw`` command, and lichess-bot's built-in
 ``draw_or_resign`` filter compares ``abs(score) <= offer_draw_score`` which
 breaks under Koi's ``Contempt`` (where search-proven draws score ``-Contempt``,
-e.g. ``-50 cp``) and ignores both Koi's exact Syzygy ``wdl 0 1000 0`` output
-and forced middlegame perpetual-check PVs.
+e.g. ``-50 cp``) and ignores Koi's exact Syzygy ``wdl 0 1000 0`` output.
 
 Running ``lichess-bot`` through this launcher keeps the upstream
 ``lichess-bot`` git clone completely unmodified while teaching every spawned
-game worker to offer (or immediately accept) a draw whenever Koi determines
-that a draw is unavoidable:
+game worker to offer (or immediately accept) a draw strictly when Koi
+determines that a draw is unavoidable right now — never on speculative
+future middlegame repetitions or lines containing captures/pawn pushes:
 
 1. **Syzygy tablebase draw** — ``tbhits > 0``, exact ``wdl 0 1000 0``, and
    ``cp <= 0`` (drawn or blessed-loss; never offers on a cursed win).
-2. **Search-proven forced draw in Koi's PV** — ``depth >= 8``, exact draw score
-   (``-Contempt``), and replaying Koi's principal variation reaches stalemate,
-   insufficient material, the 50-move rule, threefold repetition, or a
-   search-interior repetition cycle.
-3. **Consecutive exact contempt-draw lock** — when ``Contempt > 0`` and a
-   transposition-table cutoff truncates the PV before the repetition ply,
-   ``>= 3`` consecutive depth-10+ moves locked at exact ``-Contempt`` with no
-   recent irreversible move (``halfmove_clock >= 6``) or ``<= 12`` pieces.
-4. **Dead-drawn endgame fortress** — ``<= 10`` pieces, ``halfmove_clock >= 20``
-   (10+ full moves without a capture or pawn push), ``depth >= 12``, and
-   ``>= 6`` consecutive moves within ``+-10 cp`` of zero (or exact
-   ``-Contempt``).
+2. **Imminent forced rule draw** — ``depth >= 10`` and exact draw score
+   (``-Contempt``) where:
+   - Koi's move itself (ply 1) or the opponent's *sole* legal reply (ply 2,
+     ``legal_moves == 1``) produces stalemate or insufficient material; OR
+   - a reversible-only PV prefix (zero captures/pawn pushes) reaches
+     threefold repetition within ``<= 4`` plies (with ``halfmove_clock >= 4``)
+     or the 50-move rule within ``<= 4`` plies (with ``halfmove_clock >= 96``).
+3. **Confirmed multi-move search draw lock** — when ``Contempt > 0`` and a
+   transposition-table cutoff truncates the PV, ``>= 4`` consecutive reversible
+   depth-12+ moves locked at exact ``-Contempt`` with ``halfmove_clock >= 8``
+   and either a late endgame (``<= 8`` pieces) or an actual in-game repetition
+   observed during the streak.
+4. **Dead-drawn queenless endgame fortress** — ``<= 8`` pieces, no queens,
+   ``halfmove_clock >= 30`` (15+ full moves without a capture or pawn push),
+   reversible chosen move, ``depth >= 14``, and ``>= 8`` consecutive moves
+   within ``+-5 cp`` of zero (or exact ``-Contempt``).
 """
 
 from __future__ import annotations
@@ -45,15 +49,17 @@ class KoiDrawConfig:
 
     enabled: bool = True
     contempt_cp: int = 0
-    min_pv_draw_depth: int = 8
+    min_pv_draw_depth: int = 10
     min_pv_draw_ply: int = 10
-    min_exact_draw_depth: int = 10
-    exact_draw_moves: int = 3
-    min_endgame_depth: int = 12
-    dead_endgame_moves: int = 6
-    dead_endgame_pieces: int = 10
-    dead_endgame_score_cp: int = 10
-    min_endgame_halfmove_clock: int = 20
+    max_pv_draw_plies: int = 4
+    min_exact_draw_depth: int = 12
+    exact_draw_moves: int = 4
+    min_exact_draw_halfmove_clock: int = 8
+    min_endgame_depth: int = 14
+    dead_endgame_moves: int = 8
+    dead_endgame_pieces: int = 8
+    dead_endgame_score_cp: int = 5
+    min_endgame_halfmove_clock: int = 30
     offer_cooldown_moves: int = 5
 
 
@@ -82,6 +88,42 @@ def extract_relative_cp(score: Any) -> int | None:
     return None
 
 
+def is_irreversible_move(board: Any, move: Any) -> bool:
+    """True when ``move`` is a capture, pawn move, or loses castling/EP rights."""
+    if move is None:
+        return False
+    for attr in ("is_irreversible", "is_zeroing"):
+        fn = getattr(board, attr, None)
+        if callable(fn):
+            try:
+                return bool(fn(move))
+            except Exception:
+                return True
+    return False
+
+
+def legal_move_count(board: Any) -> int | None:
+    """Return the exact number of legal moves in ``board``, or None if unavailable."""
+    legal = getattr(board, "legal_moves", None)
+    if legal is None:
+        return None
+    count_fn = getattr(legal, "count", None)
+    if callable(count_fn):
+        try:
+            return int(count_fn())
+        except Exception:
+            return None
+    try:
+        return len(list(legal))
+    except Exception:
+        return None
+
+
+def has_queens(board: Any) -> bool:
+    """True when either side still has a queen on the board."""
+    return bool(getattr(board, "queens", 0))
+
+
 def is_syzygy_draw(info: dict[str, Any], cp: int | None) -> bool:
     """True when Koi emitted an exact Syzygy root draw or blessed-loss WDL."""
     if cp is None or cp > 0:
@@ -102,31 +144,53 @@ def is_syzygy_draw(info: dict[str, Any], cp: int | None) -> bool:
     return wins == 0 and draws == 1000 and losses == 0
 
 
-def pv_reaches_rule_draw(board: Any, pv: Any, *, allow_twofold: bool) -> str | None:
-    """Replay ``pv`` on a copy of ``board`` and return the rule-draw reason if reached."""
-    if not pv:
+def pv_reaches_imminent_rule_draw(
+    board: Any,
+    pv: Any,
+    *,
+    max_plies: int = 4,
+) -> str | None:
+    """Return the rule-draw reason only when ``pv`` proves an imminent unavoidable draw."""
+    if not pv or max_plies <= 0:
         return None
     try:
         sim = board.copy(stack=True)
     except TypeError:
         sim = board.copy()
-    for ply_in_pv, move in enumerate(pv, start=1):
+
+    root_halfmove = int(board.halfmove_clock)
+    saw_irreversible = False
+    opp_reply_forced = False
+
+    for ply_in_pv, move in enumerate(pv[:max_plies], start=1):
         try:
             if not sim.is_legal(move):
                 break
+        except Exception:
+            break
+
+        if ply_in_pv == 2:
+            opp_reply_forced = legal_move_count(sim) == 1
+        if is_irreversible_move(sim, move):
+            saw_irreversible = True
+
+        try:
             sim.push(move)
         except Exception:
             break
-        if sim.is_stalemate():
-            return "pv_stalemate"
-        if sim.is_insufficient_material():
-            return "pv_insufficient_material"
-        if sim.is_fifty_moves():
-            return "pv_fifty_move_rule"
-        if sim.is_repetition(3):
-            return "pv_threefold_repetition"
-        if allow_twofold and ply_in_pv >= 2 and sim.is_repetition(2):
-            return "pv_repetition"
+
+        if ply_in_pv == 1 or (ply_in_pv == 2 and opp_reply_forced):
+            if sim.is_stalemate():
+                return "pv_stalemate"
+            if sim.is_insufficient_material():
+                return "pv_insufficient_material"
+
+        if not saw_irreversible:
+            if root_halfmove >= 96 and sim.is_fifty_moves():
+                return "pv_fifty_move_rule"
+            if root_halfmove >= 4 and sim.is_repetition(3):
+                return "pv_threefold_repetition"
+
     return None
 
 
@@ -136,12 +200,14 @@ class KoiDrawPolicy:
     def __init__(self, config: KoiDrawConfig | None = None) -> None:
         self.config = config or KoiDrawConfig()
         self.exact_draw_streak = 0
+        self.streak_saw_repetition = False
         self.dead_endgame_streak = 0
         self.last_offer_ply: int | None = None
         self.offered_syzygy_draw = False
 
     def reset_streaks(self) -> None:
         self.exact_draw_streak = 0
+        self.streak_saw_repetition = False
         self.dead_endgame_streak = 0
 
     def evaluate(
@@ -153,7 +219,8 @@ class KoiDrawPolicy:
     ) -> DrawDecision:
         """Inspect one ``PlayResult`` and return whether Koi should offer/accept a draw."""
         cfg = self.config
-        if not cfg.enabled or getattr(result, "move", None) is None:
+        move = getattr(result, "move", None)
+        if not cfg.enabled or move is None:
             return DrawDecision(False, "disabled")
 
         info = getattr(result, "info", None) or {}
@@ -170,18 +237,32 @@ class KoiDrawPolicy:
         halfmove = int(board.halfmove_clock)
         game_ply = len(board.move_stack)
         draw_cp = -cfg.contempt_cp
+        irreversible = is_irreversible_move(board, move)
 
-        if cfg.contempt_cp > 0 and cp == draw_cp and depth >= cfg.min_exact_draw_depth:
+        if (
+            cfg.contempt_cp > 0
+            and cp == draw_cp
+            and depth >= cfg.min_exact_draw_depth
+            and not irreversible
+        ):
             self.exact_draw_streak += 1
+            try:
+                if board.is_repetition(2):
+                    self.streak_saw_repetition = True
+            except Exception:
+                pass
         else:
             self.exact_draw_streak = 0
+            self.streak_saw_repetition = False
 
         endgame_draw_score = abs(cp) <= cfg.dead_endgame_score_cp or (
             cfg.contempt_cp > 0 and cp == draw_cp
         )
         if (
             pieces <= cfg.dead_endgame_pieces
+            and not has_queens(board)
             and halfmove >= cfg.min_endgame_halfmove_clock
+            and not irreversible
             and depth >= cfg.min_endgame_depth
             and endgame_draw_score
         ):
@@ -194,17 +275,18 @@ class KoiDrawPolicy:
             reason = "syzygy_draw"
         elif depth >= cfg.min_pv_draw_depth and game_ply >= cfg.min_pv_draw_ply and cp == draw_cp:
             pv = info.get("pv") or ()
-            if pv and pv[0] == result.move:
-                reason = pv_reaches_rule_draw(
+            if pv and pv[0] == move:
+                reason = pv_reaches_imminent_rule_draw(
                     board,
                     pv,
-                    allow_twofold=(cfg.contempt_cp > 0 or game_ply >= 20),
+                    max_plies=cfg.max_pv_draw_plies,
                 )
 
         if reason is None and (
             cfg.contempt_cp > 0
             and self.exact_draw_streak >= cfg.exact_draw_moves
-            and (halfmove >= 6 or pieces <= 12)
+            and halfmove >= cfg.min_exact_draw_halfmove_clock
+            and (pieces <= cfg.dead_endgame_pieces or self.streak_saw_repetition)
         ):
             reason = "repeated_search_draw"
 
@@ -239,13 +321,13 @@ def build_policy_config(draw_or_resign: Any, contempt_cp: int) -> KoiDrawConfig:
     """Build a ``KoiDrawConfig`` from lichess-bot's ``draw_or_resign`` block."""
     enabled = bool(getattr(draw_or_resign, "offer_draw_enabled", False))
     try:
-        moves = max(1, int(getattr(draw_or_resign, "offer_draw_moves", 6)))
+        moves = max(1, int(getattr(draw_or_resign, "offer_draw_moves", 8)))
     except (TypeError, ValueError):
-        moves = 6
+        moves = 8
     try:
-        pieces = max(2, int(getattr(draw_or_resign, "offer_draw_pieces", 10)))
+        pieces = max(2, int(getattr(draw_or_resign, "offer_draw_pieces", 8)))
     except (TypeError, ValueError):
-        pieces = 10
+        pieces = 8
     return KoiDrawConfig(
         enabled=enabled,
         contempt_cp=max(0, int(contempt_cp)),
