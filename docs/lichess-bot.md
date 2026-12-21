@@ -27,9 +27,10 @@ release asset.
 ## Install
 
 ```bash
-# 1. put the control script and the token in place (the token never leaves the host)
+# 1. put the control script, unavoidable-draw wrapper, and token in place (the token never leaves the host)
 install -d -m 700 ~/koi-bot
-cp tools/bot/koi-bot.sh ~/koi-bot/ && chmod +x ~/koi-bot/koi-bot.sh
+cp tools/bot/koi-bot.sh tools/bot/koi_draw_policy.py ~/koi-bot/
+chmod +x ~/koi-bot/koi-bot.sh ~/koi-bot/koi_draw_policy.py
 printf '%s' 'lip_...' > ~/koi-bot/token
 chmod 600 ~/koi-bot/token
 
@@ -97,6 +98,7 @@ back to manual control.
 ```
 ~/koi-bot/
   koi-bot.sh          # this control script
+  koi_draw_policy.py  # Koi-aware unavoidable-draw offer launcher
   token               # OAuth token, mode 600
   config.yml          # generated, mode 600 - edits are overwritten
   python-bin          # interpreter used for the venv
@@ -179,4 +181,20 @@ the opening, which matters most in short games.
   never dropping below the configured floor or auto-learned HTTP round trip). The last options
   are active from the first engine release that advertises them; older engines
   ignore unknown options.
+- **Unavoidable-draw offers (`KOI_BOT_OFFER_DRAW`, default `true`).** Because
+  `Contempt: 50` makes Koi score search-proven draws at `-50 cp` rather than
+  `0 cp`, `koi-bot.sh` launches `lichess-bot` through `koi_draw_policy.py`
+  (without modifying the upstream `lichess-bot` clone). The bot offers a draw
+  (or immediately accepts an opponent's draw offer) only when Koi determines a
+  draw is unavoidable: (1) a Syzygy root draw or blessed loss (`wdl 0 1000 0`,
+  `tbhits > 0`, `cp <= 0`), (2) a depth ≥ 8 search scoring exact `-Contempt`
+  whose PV reaches stalemate, insufficient material, the 50-move rule, or a
+  repetition cycle (including middlegame perpetual checks), (3) 3 consecutive
+  depth ≥ 10 moves locked at exact `-Contempt` when TT cutoffs truncate the PV
+  (`halfmove_clock >= 6` or `<= 12` pieces), or (4) a dead-drawn endgame
+  fortress (`<= 10` pieces, `halfmove_clock >= 20`, depth ≥ 12, 6 consecutive
+  moves within `±10 cp` or at `-Contempt`). Unsolicited repeat offers wait a
+  5-move cooldown; incoming opponent draw offers are accepted immediately when
+  any criterion holds. Set `KOI_BOT_OFFER_DRAW=false` and run
+  `koi-bot.sh reconfigure` to disable draw offers.
 - The bridge is AGPLv3; it is cloned at setup time and never vendored here.

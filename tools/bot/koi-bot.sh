@@ -50,6 +50,10 @@ MATCHMAKING="${KOI_BOT_MATCHMAKING:-true}"
 MATCHMAKING_TIMEOUT="${KOI_BOT_MATCHMAKING_TIMEOUT:-2}"
 MATCHMAKING_RATING_DIFF="${KOI_BOT_RATING_DIFF:-200}"
 MATCHMAKING_RATING_PREF="${KOI_BOT_RATING_PREFERENCE:-none}"
+OFFER_DRAW="${KOI_BOT_OFFER_DRAW:-true}"
+OFFER_DRAW_MOVES="${KOI_BOT_OFFER_DRAW_MOVES:-6}"
+OFFER_DRAW_PIECES="${KOI_BOT_OFFER_DRAW_PIECES:-10}"
+DRAW_RUNNER="$BOT_HOME/koi_draw_policy.py"
 PYTHON_PIN_FILE="$BOT_HOME/python-bin"
 WORK_TMP=""
 cleanup() { if [ -n "$WORK_TMP" ]; then rm -rf "$WORK_TMP"; fi; }
@@ -186,6 +190,13 @@ engine:
   ponder: true
   working_dir: "$ENGINE_DIR"
   silence_stderr: false
+  draw_or_resign:
+    resign_enabled: false
+    offer_draw_enabled: $OFFER_DRAW
+    offer_draw_score: 0
+    offer_draw_for_egtb_zero: true
+    offer_draw_moves: $OFFER_DRAW_MOVES
+    offer_draw_pieces: $OFFER_DRAW_PIECES
   uci_options:
     Threads: $THREADS
     Hash: $HASH_MB
@@ -404,12 +415,36 @@ bot_pid() {
     fi
 }
 
+resolve_draw_runner() {
+    if [ -f "$DRAW_RUNNER" ]; then
+        printf '%s' "$DRAW_RUNNER"
+        return 0
+    fi
+    local sibling_dir sibling_runner
+    sibling_dir="$(cd "$(dirname "$0")" && pwd)"
+    sibling_runner="$sibling_dir/koi_draw_policy.py"
+    if [ -f "$sibling_runner" ]; then
+        cp -f "$sibling_runner" "$DRAW_RUNNER"
+        chmod 755 "$DRAW_RUNNER"
+        printf '%s' "$DRAW_RUNNER"
+        return 0
+    fi
+    return 1
+}
+
 run_foreground() {
     # launchd runs this path; opening the status window here survives the ssh
     # session that may have kicked the service, and the window shows immediately.
     show_status_window
     [ -f "$CONFIG" ] || die "no config: run '$0 install --token <token>' first"
+    local runner=""
+    runner="$(resolve_draw_runner || true)"
     cd "$CLONE"
+    if [ -n "$runner" ]; then
+        export KOI_BOT_ENABLE_DRAW_HOOK=1
+        export KOI_BOT_LICHESS_DIR="$CLONE"
+        exec "$CLONE/.venv/bin/python" "$runner" --config "$CONFIG"
+    fi
     exec "$CLONE/.venv/bin/python" lichess-bot.py --config "$CONFIG"
 }
 
@@ -429,6 +464,7 @@ cmd_install() {
         chmod 600 "$TOKEN_FILE"
     fi
     install_upstream
+    resolve_draw_runner >/dev/null || true
     FORCE=0 install_engine || true
     write_config
     log "installed: engine $(installed_version), config $CONFIG"
@@ -532,7 +568,7 @@ active_game_summary() {
 }
 
 last_state=""
-while pgrep -f "lichess-bot.py --config $CONFIG" >/dev/null 2>&1; do
+while pgrep -f "(lichess-bot\.py|koi_draw_policy\.py) --config $CONFIG" >/dev/null 2>&1; do
     ts="$(date '+%H:%M:%S')"
     game_info="$(active_game_summary || true)"
     if [ -n "$game_info" ] || pgrep -f "$BOT_ENGINE" >/dev/null 2>&1; then
@@ -702,10 +738,18 @@ cmd_start() {
         return 0
     fi
     : > "$BOT_LOG"
+    local runner=""
+    runner="$(resolve_draw_runner || true)"
     # `cd` in this shell (not a subshell) so `$!` is lichess-bot's own pid.
     cd "$CLONE" || die "missing clone: $CLONE"
-    nohup "$CLONE/.venv/bin/python" lichess-bot.py --config "$CONFIG" \
-        >> "$BOT_LOG" 2>&1 &
+    if [ -n "$runner" ]; then
+        KOI_BOT_ENABLE_DRAW_HOOK=1 KOI_BOT_LICHESS_DIR="$CLONE" \
+            nohup "$CLONE/.venv/bin/python" "$runner" --config "$CONFIG" \
+            >> "$BOT_LOG" 2>&1 &
+    else
+        nohup "$CLONE/.venv/bin/python" lichess-bot.py --config "$CONFIG" \
+            >> "$BOT_LOG" 2>&1 &
+    fi
     local pid=$!
     cd "$OLDPWD" || true
     printf '%s' "$pid" > "$PID_FILE"
@@ -717,7 +761,7 @@ cmd_start() {
 
 # Every process running this bot's config, whether or not the pidfile matches.
 bot_processes() {
-    pgrep -f "lichess-bot.py --config $CONFIG" 2>/dev/null || true
+    pgrep -f "(lichess-bot\.py|koi_draw_policy\.py) --config $CONFIG" 2>/dev/null || true
 }
 
 # lichess-bot runs its engines through a multiprocessing pool; those workers
