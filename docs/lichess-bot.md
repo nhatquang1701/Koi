@@ -185,15 +185,19 @@ the opening, which matters most in short games.
   `Contempt: 50` makes Koi score search-proven draws at `-50 cp` rather than
   `0 cp`, `koi-bot.sh` launches `lichess-bot` through `koi_draw_policy.py`
   (without modifying the upstream `lichess-bot` clone). The bot offers a draw
-  (or immediately accepts an opponent's draw offer) only when Koi determines a
-  draw is unavoidable: (1) a Syzygy root draw or blessed loss (`wdl 0 1000 0`,
-  `tbhits > 0`, `cp <= 0`), (2) a depth ≥ 8 search scoring exact `-Contempt`
-  whose PV reaches stalemate, insufficient material, the 50-move rule, or a
-  repetition cycle (including middlegame perpetual checks), (3) 3 consecutive
-  depth ≥ 10 moves locked at exact `-Contempt` when TT cutoffs truncate the PV
-  (`halfmove_clock >= 6` or `<= 12` pieces), or (4) a dead-drawn endgame
-  fortress (`<= 10` pieces, `halfmove_clock >= 20`, depth ≥ 12, 6 consecutive
-  moves within `±10 cp` or at `-Contempt`). Unsolicited repeat offers wait a
+  (or immediately accepts an opponent's draw offer) strictly when Koi determines
+  a draw is unavoidable right now — never on speculative future repetitions or
+  lines containing captures/pawn pushes: (1) a Syzygy root draw or blessed loss
+  (`wdl 0 1000 0`, `tbhits > 0`, `cp <= 0`), (2) an imminent forced rule draw at
+  depth ≥ 10 scoring exact `-Contempt` (Koi's own move or the opponent's sole
+  legal reply produces stalemate/insufficient material, or a reversible-only PV
+  reaches threefold repetition within ≤ 4 plies with `halfmove_clock >= 4` or
+  the 50-move rule within ≤ 4 plies with `halfmove_clock >= 96`), (3) 4
+  consecutive reversible depth ≥ 12 moves locked at exact `-Contempt` with
+  `halfmove_clock >= 8` and either ≤ 8 pieces or an in-game repetition already
+  observed, or (4) a dead-drawn queenless endgame fortress (`<= 8` pieces, no
+  queens, `halfmove_clock >= 30`, reversible move, depth ≥ 14, 8 consecutive
+  moves within `±5 cp` or at `-Contempt`). Unsolicited repeat offers wait a
   5-move cooldown; incoming opponent draw offers are accepted immediately when
   any criterion holds. Set `KOI_BOT_OFFER_DRAW=false` and run
   `koi-bot.sh reconfigure` to disable draw offers.
