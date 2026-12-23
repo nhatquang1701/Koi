@@ -113,12 +113,17 @@ back to manual control.
 
 ## Engine options used
 
-The generated config sends only options Koi defines:
+The generated config runs **2 concurrent games** (`challenge.concurrency: 2`,
+`matchmaking.allow_during_games: true`) with hardware scaled per game
+(`KOI_BOT_CONCURRENCY=2`, `KOI_BOT_THREADS=2`, `KOI_BOT_HASH=256`) so two
+simultaneous pondering engines use at most `4` search threads (`4/4` Apple M4
+Performance cores) and `512 MB` total transposition-table memory, sending only
+options Koi defines:
 
 ```yaml
 uci_options:
-  Threads: 4
-  Hash: 512
+  Threads: 2
+  Hash: 256
   UCI_ShowWDL: true
   Contempt: 50
   Dynamic Overhead: true
