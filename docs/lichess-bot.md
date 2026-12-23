@@ -14,15 +14,16 @@ release asset.
 ## Prerequisites
 
 - A Lichess account upgraded to a **bot account**, plus an OAuth token with the
-  `bot:play` scope (account menu: *Play with the Lichess API*). A token that is
-  only allowed to play bot games is fine — that is the normal bot scope.
+  `bot:play` scope (account menu: *Play with the Lichess API*). Add `team:read`,
+  `team:write`, and `tournament:write` if you want the bot to auto-join open bot
+  teams and bot Arena/Swiss tournaments via the Lichess API.
 - **Python 3.11 or newer** (lichess-bot refuses older interpreters). macOS ships
   3.9/3.10, so build or install a newer one first; the script records whichever
   interpreter it used in `~/koi-bot/python-bin`.
 - `git`, `curl`, and a Koi release for the host platform.
 
-!!! tip "Bot token scope"
-    Only an OAuth token with `bot:play` is needed; keep `~/koi-bot/token` readable solely by your user (`chmod 600`).
+!!! tip "Bot token scopes"
+    `bot:play` alone covers regular challenges and tournaments joined manually in a browser. Adding `team:write` and `tournament:write` enables automatic bot-team and bot-tournament entry; keep `~/koi-bot/token` readable solely by your user (`chmod 600`).
 
 ## Install
 
@@ -77,6 +78,10 @@ rotates across bullet, blitz, rapid, and classical pools via `matchmaking.overri
 | `koi-bot.sh status` | engine version, net, service state, last log lines |
 | `koi-bot.sh reconfigure` | rewrite `config.yml` from current environment settings |
 | `koi-bot.sh logs [N]` | tail the bot log |
+| `koi-bot.sh tournaments` | inspect OAuth scope readiness, joined bot teams, and eligible upcoming/active bot tournaments |
+| `koi-bot.sh join-team <team>` | join an open Lichess bot team |
+| `koi-bot.sh join-tournament <id\|url>` | join a specific Lichess Arena or Swiss tournament (`--team`, `--password`, `--swiss`, `--pair`) |
+| `koi-bot.sh set-token <token>` | update `~/koi-bot/token` (mode 600), rewrite `config.yml`, and verify OAuth scopes |
 | `koi-bot.sh update [--force]` | stage/verify the newest release and restart only when the tag changed (defers during SPRT mode or live games unless `--force`) |
 | `koi-bot.sh install-launchd` | start at login, restart on crash, check for a new release hourly, and enable idle-aware autostart |
 | `koi-bot.sh uninstall-launchd` | remove those agents |
@@ -231,4 +236,21 @@ the opening, which matters most in short games.
   5-move cooldown; incoming opponent draw offers are accepted immediately when
   any criterion holds. Set `KOI_BOT_OFFER_DRAW=false` and run
   `koi-bot.sh reconfigure` to disable draw offers.
+- **Bot tournaments (`KOI_BOT_TOURNAMENTS`, default `true`).** When the Lichess
+  token includes `tournament:write`, the launcher automatically scans every team
+  the bot belongs to (and auto-joins open bot teams listed in
+  `KOI_BOT_TOURNAMENT_TEAMS`, defaulting to
+  `daily-bot-tournaments,lichess-bots,bots-fan-club,darkonbot` when `team:write`
+  is granted) every `KOI_BOT_TOURNAMENT_POLL_S` seconds (default `300`). It
+  filters strictly to standard chess in allowed real-time pools (`bullet`,
+  `blitz`, `rapid`, `classical` — excluding `ultraBullet`, correspondence,
+  variants, and password-protected events) where Lichess confirms
+  `botsAllowed: true` and `verdicts.accepted: true`. Upcoming Arenas starting
+  within `KOI_BOT_TOURNAMENT_JOIN_HORIZON_S` (default 48 h) and eligible Swiss
+  tournaments are joined once; at most one `started` Arena is pinned at a time
+  with `pairMeAsap=true` refreshed every `KOI_BOT_TOURNAMENT_PAIR_S` seconds
+  (default `45`, staying within Lichess's 60 s API pairing TTL) while reserving
+  one concurrency slot for tournament rounds. Without `tournament:write`, the
+  monitor logs one actionable warning and still plays any bot tournament joined
+  manually in a browser.
 - The bridge is AGPLv3; it is cloned at setup time and never vendored here.
