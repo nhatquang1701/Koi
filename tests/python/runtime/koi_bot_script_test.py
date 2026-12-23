@@ -1024,17 +1024,39 @@ class KoiDynamicResourceScalingTests(unittest.TestCase):
 
 
 class KoiMatchmakingDuringGamesTests(unittest.TestCase):
-    def test_matchmaking_hook_shortens_during_game_wait_and_enforces_concurrency_cap(self) -> None:
-        calls: list[tuple[int, int, int]] = []
+    def test_matchmaking_hook_shortens_wait_excludes_active_opponents_and_shortens_later_decline(self) -> None:
+        calls: list[tuple[int, int, int, bool, bool]] = []
 
         class _MockMatchmaking:
             def __init__(self, li: object, config: object, user_profile: object) -> None:  # noqa: ARG002
                 self.matchmaking_cfg = config.matchmaking  # type: ignore[attr-defined]
+                self.permablock = False
+                self.challenge_type_acceptable: dict[tuple[str, str], datetime.timedelta] = {}
                 self.max_wait_time = (
                     datetime.timedelta(minutes=10)
                     if self.matchmaking_cfg.allow_during_games
                     else datetime.timedelta(days=365000)
                 )
+
+            def in_block_list(self, username: str) -> bool:
+                return (username, "") in self.challenge_type_acceptable
+
+            def add_challenge_filter(
+                self,
+                username: str,
+                game_aspect: str,
+                timeout: datetime.timedelta,
+                *,
+                add_to_file: bool,  # noqa: ARG002
+            ) -> None:
+                self.challenge_type_acceptable[(username, game_aspect)] = timeout
+
+            def declined_challenge(self, event: dict[str, object], active_games: dict[str, str]) -> None:  # noqa: ARG002
+                ch = event["challenge"]  # type: ignore[index]
+                dest = ch["destUser"]["name"]  # type: ignore[index]
+                reason = ch["declineReasonKey"]  # type: ignore[index]
+                aspect = "classical" if reason == "tooSlow" else ""
+                self.add_challenge_filter(dest, aspect, datetime.timedelta(days=1), add_to_file=True)
 
             def challenge(
                 self,
@@ -1042,12 +1064,24 @@ class KoiMatchmakingDuringGamesTests(unittest.TestCase):
                 challenge_queue: list[object],
                 max_bot_games: int,
             ) -> None:
-                calls.append((len(active_games), len(challenge_queue), max_bot_games))
+                calls.append(
+                    (
+                        len(active_games),
+                        len(challenge_queue),
+                        max_bot_games,
+                        self.in_block_list("BotA"),
+                        self.in_block_list("OtherBot"),
+                    )
+                )
 
         fake_mod = types.SimpleNamespace(Matchmaking=_MockMatchmaking)
-        koi_draw_policy.install_lichess_bot_matchmaking_hook(fake_mod, during_game_wait_s=60)
+        koi_draw_policy.install_lichess_bot_matchmaking_hook(
+            fake_mod, during_game_wait_s=60, later_cooldown_s=600
+        )
         # Idempotent second install does not double-wrap.
-        koi_draw_policy.install_lichess_bot_matchmaking_hook(fake_mod, during_game_wait_s=60)
+        koi_draw_policy.install_lichess_bot_matchmaking_hook(
+            fake_mod, during_game_wait_s=60, later_cooldown_s=600
+        )
 
         cfg_on = types.SimpleNamespace(
             challenge=types.SimpleNamespace(concurrency=4),
@@ -1056,15 +1090,35 @@ class KoiMatchmakingDuringGamesTests(unittest.TestCase):
         mm_on = _MockMatchmaking(None, cfg_on, {})
         self.assertEqual(mm_on.max_wait_time, datetime.timedelta(seconds=60))
 
-        # Active games < concurrency (1, 2, 3 games running) -> outgoing challenges proceed!
-        mm_on.challenge({"g1": "BotA"}, [], 4)
+        # Active games < concurrency -> outgoing challenges proceed AND skip BotA (already playing).
+        mm_on.challenge({"g1": "BOT BotA"}, [], 4)
         mm_on.challenge({"g1": "BotA", "g2": "HumanB", "g3": "BotC"}, [], 4)
-        self.assertEqual(calls, [(1, 0, 4), (3, 0, 4)])
+        self.assertEqual(calls, [(1, 0, 4, True, False), (3, 0, 4, True, False)])
+        # After challenge() exits, BotA is no longer temporarily blocked.
+        self.assertFalse(mm_on.in_block_list("BotA"))
 
         # At full concurrency (4 active, or 3 active + 1 queued) -> blocked to protect cap.
         mm_on.challenge({"g1": "BotA", "g2": "HumanB", "g3": "HumanC", "g4": "HumanD"}, [], 4)
         mm_on.challenge({"g1": "BotA", "g2": "HumanB", "g3": "BotC"}, [object()], 4)
         self.assertEqual(len(calls), 2)
+
+        # Temporary "later" busy decline is shortened from 24h to 10 min (600 s).
+        mm_on.declined_challenge(
+            {"challenge": {"destUser": {"name": "BusyBot"}, "declineReasonKey": "later"}},
+            {},
+        )
+        self.assertEqual(
+            mm_on.challenge_type_acceptable[("BusyBot", "")], datetime.timedelta(seconds=600)
+        )
+
+        # Policy decline ("tooSlow") keeps upstream's full 24h cooldown on that speed.
+        mm_on.declined_challenge(
+            {"challenge": {"destUser": {"name": "FastOnlyBot"}, "declineReasonKey": "tooSlow"}},
+            {},
+        )
+        self.assertEqual(
+            mm_on.challenge_type_acceptable[("FastOnlyBot", "classical")], datetime.timedelta(days=1)
+        )
 
         # When allow_during_games is False, max_wait_time remains forever (untouched).
         cfg_off = types.SimpleNamespace(
