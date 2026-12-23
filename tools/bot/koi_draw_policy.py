@@ -714,8 +714,21 @@ def install_lichess_bot_matchmaking_hook(
     matchmaking_module: Any,
     *,
     during_game_wait_s: int | None = None,
+    later_cooldown_s: int | None = None,
 ) -> None:
-    """Allow outgoing bot challenges during active games without a 10-minute stall."""
+    """Allow smooth concurrent outgoing challenges during active games.
+
+    1. Replaces upstream lichess-bot's hardcoded 10-minute ``max_wait_time``
+       with ``KOI_BOT_DURING_GAME_WAIT_S`` (default 60 s, matching
+       ``min_wait_time``) when ``allow_during_games`` is enabled.
+    2. Caps outgoing challenges when ``len(active_games) + len(challenge_queue)``
+       reaches ``config.challenge.concurrency`` (even with human games active).
+    3. Excludes currently-active opponents during ``choose_opponent()`` so Koi
+       seeks distinct concurrent opponents instead of triggering busy declines.
+    4. Shortens temporary ``later`` ("not right now") busy-decline cooldowns
+       from 24 hours to ``KOI_BOT_LATER_COOLDOWN_S`` (default 600 s = 10 min)
+       so long concurrent runs do not exhaust the online bot pool.
+    """
     cls = matchmaking_module.Matchmaking
     if getattr(cls, "_koi_matchmaking_hook_installed", False):
         return
@@ -725,11 +738,19 @@ def install_lichess_bot_matchmaking_hook(
         if during_game_wait_s is not None
         else _env_int("KOI_BOT_DURING_GAME_WAIT_S", 60, minimum=60)
     )
+    busy_s = (
+        max(60, int(later_cooldown_s))
+        if later_cooldown_s is not None
+        else _env_int("KOI_BOT_LATER_COOLDOWN_S", 600, minimum=60)
+    )
     orig_init = cls.__init__
     orig_challenge = cls.challenge
+    orig_in_block_list = getattr(cls, "in_block_list", None)
+    orig_declined_challenge = getattr(cls, "declined_challenge", None)
 
     def _init(self: Any, li: Any, config: Any, user_profile: Any) -> None:
         orig_init(self, li, config, user_profile)
+        self._koi_active_opponents: set[str] = set()
         challenge_cfg = getattr(config, "challenge", None)
         raw_concurrency = getattr(challenge_cfg, "concurrency", None)
         try:
@@ -739,9 +760,10 @@ def install_lichess_bot_matchmaking_hook(
         if getattr(self.matchmaking_cfg, "allow_during_games", False):
             self.max_wait_time = datetime.timedelta(seconds=wait_s)
             logger.info(
-                "Koi matchmaking active during games: max_wait_time=%ds, max_games=%s",
+                "Koi matchmaking active during games: max_wait_time=%ds, max_games=%s, later_cooldown=%ds",
                 wait_s,
                 self._koi_max_games,
+                busy_s,
             )
 
     def _challenge(
@@ -753,10 +775,53 @@ def install_lichess_bot_matchmaking_hook(
         total_cap = getattr(self, "_koi_max_games", None)
         if total_cap is not None and (len(active_games) + len(challenge_queue)) >= total_cap:
             return None
-        return orig_challenge(self, active_games, challenge_queue, max_bot_games)
+        self._koi_active_opponents = {
+            name.split()[-1].lower()
+            for name in active_games.values()
+            if isinstance(name, str) and name.strip()
+        }
+        try:
+            return orig_challenge(self, active_games, challenge_queue, max_bot_games)
+        finally:
+            self._koi_active_opponents = set()
 
     cls.__init__ = _init
     cls.challenge = _challenge
+    if callable(orig_in_block_list):
+        def _in_block_list(self: Any, username: str) -> bool:
+            if isinstance(username, str) and username.split()[-1].lower() in getattr(
+                self, "_koi_active_opponents", ()
+            ):
+                return True
+            return bool(orig_in_block_list(self, username))
+        cls.in_block_list = _in_block_list
+    if callable(orig_declined_challenge):
+        def _declined_challenge(self: Any, event: Any, active_games: dict[str, str]) -> Any:
+            result = orig_declined_challenge(self, event, active_games)
+            try:
+                challenge_data = event.get("challenge", {}) if isinstance(event, dict) else {}
+                reason_key = str(challenge_data.get("declineReasonKey", "")).lower()
+                if reason_key == "later" and not getattr(self, "permablock", False):
+                    dest = challenge_data.get("destUser") or {}
+                    opponent_name = str(dest.get("name") or dest.get("id") or "")
+                    table = getattr(self, "challenge_type_acceptable", None)
+                    add_filter = getattr(self, "add_challenge_filter", None)
+                    if (
+                        opponent_name
+                        and isinstance(table, dict)
+                        and (opponent_name, "") in table
+                        and callable(add_filter)
+                    ):
+                        add_filter(
+                            opponent_name,
+                            "",
+                            datetime.timedelta(seconds=busy_s),
+                            add_to_file=False,
+                        )
+            except Exception:
+                pass
+            return result
+        cls.declined_challenge = _declined_challenge
     cls._koi_matchmaking_hook_installed = True
 
 

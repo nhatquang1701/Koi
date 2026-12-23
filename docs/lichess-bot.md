@@ -56,7 +56,10 @@ already in progress up to `challenge.concurrency` (`4`, with
 default (`KOI_BOT_MATCHMAKING=true`, `KOI_BOT_ALLOW_DURING_GAMES=true`,
 `KOI_BOT_MATCHMAKING_TIMEOUT=1` minute idle, `KOI_BOT_DURING_GAME_WAIT_S=60` s
 between outgoing challenges during active games instead of upstream
-lichess-bot's hardcoded 10-minute wait, full `0–4000` Elo range via
+lichess-bot's hardcoded 10-minute wait, currently-active opponents skipped so
+concurrent slots pair distinct bots, temporary `later` busy declines cooled
+down for 10 minutes via `KOI_BOT_LATER_COOLDOWN_S=600` instead of 24 hours,
+full `0–4000` Elo range via
 `KOI_BOT_MIN_RATING=0`, `KOI_BOT_MAX_RATING=4000`, and
 `KOI_BOT_RATING_DIFF=null`, `challenge_filter: fine`) and
 rotates across bullet, blitz, rapid, and classical pools via `matchmaking.overrides`.
