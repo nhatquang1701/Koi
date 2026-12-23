@@ -156,7 +156,11 @@ class KoiBotScriptTests(unittest.TestCase):
     def test_matchmaking_defaults_and_config_template_contract(self) -> None:
         text = BOT_SCRIPT.read_text(encoding="utf-8")
         expected_snippets = (
+            'CONCURRENCY="${KOI_BOT_CONCURRENCY:-2}"',
+            'THREADS="${KOI_BOT_THREADS:-2}"',
+            'HASH_MB="${KOI_BOT_HASH:-256}"',
             'MATCHMAKING="${KOI_BOT_MATCHMAKING:-true}"',
+            'ALLOW_DURING_GAMES="${KOI_BOT_ALLOW_DURING_GAMES:-true}"',
             'MATCHMAKING_TIMEOUT="${KOI_BOT_MATCHMAKING_TIMEOUT:-2}"',
             'MATCHMAKING_RATING_DIFF="${KOI_BOT_RATING_DIFF:-200}"',
             'MATCHMAKING_RATING_PREF="${KOI_BOT_RATING_PREFERENCE:-none}"',
@@ -169,6 +173,7 @@ class KoiBotScriptTests(unittest.TestCase):
             "    offer_draw_moves: $OFFER_DRAW_MOVES",
             "    offer_draw_pieces: $OFFER_DRAW_PIECES",
             "KOI_BOT_ENABLE_DRAW_HOOK=1",
+            "  concurrency: $CONCURRENCY",
             "max_increment: 180",
             "max_base: 10800",
             "bullet_requires_increment: false",
@@ -177,6 +182,7 @@ class KoiBotScriptTests(unittest.TestCase):
             "    - rapid",
             "    - classical",
             "allow_matchmaking: $MATCHMAKING",
+            "allow_during_games: $ALLOW_DURING_GAMES",
             "challenge_timeout: $MATCHMAKING_TIMEOUT",
             "opponent_rating_difference: $MATCHMAKING_RATING_DIFF",
             'rating_preference: "$MATCHMAKING_RATING_PREF"',
@@ -246,10 +252,17 @@ class KoiBotScriptTests(unittest.TestCase):
 
             env = os.environ.copy()
             env["KOI_BOT_HOME"] = str(bot_home)
-            env.pop("KOI_BOT_RATING_DIFF", None)
-            env.pop("KOI_BOT_MATCHMAKING_TIMEOUT", None)
-            env.pop("KOI_BOT_RATING_PREFERENCE", None)
-            env.pop("KOI_BOT_MATCHMAKING", None)
+            for key in (
+                "KOI_BOT_CONCURRENCY",
+                "KOI_BOT_THREADS",
+                "KOI_BOT_HASH",
+                "KOI_BOT_ALLOW_DURING_GAMES",
+                "KOI_BOT_RATING_DIFF",
+                "KOI_BOT_MATCHMAKING_TIMEOUT",
+                "KOI_BOT_RATING_PREFERENCE",
+                "KOI_BOT_MATCHMAKING",
+            ):
+                env.pop(key, None)
 
             reconf = subprocess.run(
                 ["bash", str(BOT_SCRIPT), "reconfigure"],
@@ -268,6 +281,9 @@ class KoiBotScriptTests(unittest.TestCase):
 
             cfg = config_path.read_text(encoding="utf-8")
             self.assertIn('token: "lip_testtoken1234567890"', cfg)
+            self.assertIn("concurrency: 2", cfg)
+            self.assertIn("Threads: 2", cfg)
+            self.assertIn("Hash: 256", cfg)
             self.assertIn("Contempt: 50", cfg)
             self.assertIn("Dynamic Overhead: true", cfg)
             self.assertIn("Move Overhead: 250", cfg)
@@ -278,6 +294,7 @@ class KoiBotScriptTests(unittest.TestCase):
             self.assertIn(f'EvalFile: "{engines_dir / "koi.nnue"}"', cfg)
             self.assertIn("commit deadbeef1234", cfg)
             self.assertIn("allow_matchmaking: true", cfg)
+            self.assertIn("allow_during_games: true", cfg)
             self.assertIn("challenge_timeout: 2", cfg)
             self.assertIn("opponent_rating_difference: 200", cfg)
             self.assertIn('rating_preference: "none"', cfg)
@@ -290,6 +307,10 @@ class KoiBotScriptTests(unittest.TestCase):
             self.assertNotIn("challenge_days:", cfg)
 
             # Verify env overrides apply cleanly.
+            env["KOI_BOT_CONCURRENCY"] = "1"
+            env["KOI_BOT_THREADS"] = "4"
+            env["KOI_BOT_HASH"] = "512"
+            env["KOI_BOT_ALLOW_DURING_GAMES"] = "false"
             env["KOI_BOT_RATING_DIFF"] = "150"
             env["KOI_BOT_MATCHMAKING_TIMEOUT"] = "5"
             env["KOI_BOT_RATING_PREFERENCE"] = "higher"
@@ -306,6 +327,10 @@ class KoiBotScriptTests(unittest.TestCase):
             )
             self.assertEqual(reconf2.returncode, 0, reconf2.stderr)
             cfg2 = config_path.read_text(encoding="utf-8")
+            self.assertIn("concurrency: 1", cfg2)
+            self.assertIn("Threads: 4", cfg2)
+            self.assertIn("Hash: 512", cfg2)
+            self.assertIn("allow_during_games: false", cfg2)
             self.assertIn("opponent_rating_difference: 150", cfg2)
             self.assertIn("challenge_timeout: 5", cfg2)
             self.assertIn('rating_preference: "higher"', cfg2)

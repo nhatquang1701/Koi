@@ -44,9 +44,11 @@ AUTOSTART_LABEL="org.koi.lichess-bot-autostart"
 AUTOSTART_PLIST="$HOME/Library/LaunchAgents/$AUTOSTART_LABEL.plist"
 AUTOSTART_LOG="$LOG_DIR/autostart.log"
 SPRT_HOLD_FILE="$BOT_HOME/sprt-hold"
-THREADS="${KOI_BOT_THREADS:-4}"
-HASH_MB="${KOI_BOT_HASH:-512}"
+CONCURRENCY="${KOI_BOT_CONCURRENCY:-2}"
+THREADS="${KOI_BOT_THREADS:-2}"
+HASH_MB="${KOI_BOT_HASH:-256}"
 MATCHMAKING="${KOI_BOT_MATCHMAKING:-true}"
+ALLOW_DURING_GAMES="${KOI_BOT_ALLOW_DURING_GAMES:-true}"
 MATCHMAKING_TIMEOUT="${KOI_BOT_MATCHMAKING_TIMEOUT:-2}"
 MATCHMAKING_RATING_DIFF="${KOI_BOT_RATING_DIFF:-200}"
 MATCHMAKING_RATING_PREF="${KOI_BOT_RATING_PREFERENCE:-none}"
@@ -214,7 +216,7 @@ quit_after_all_games_finish: true
 pgn_directory: "$BOT_HOME/games"
 
 challenge:
-  concurrency: 1
+  concurrency: $CONCURRENCY
   sort_by: "best"
   preference: "none"
   accept_bot: true
@@ -243,7 +245,7 @@ greeting:
 
 matchmaking:
   allow_matchmaking: $MATCHMAKING
-  allow_during_games: false
+  allow_during_games: $ALLOW_DURING_GAMES
   challenge_variant: "random"
   challenge_timeout: $MATCHMAKING_TIMEOUT
   # Default matchmaking pool (blitz); overrides below cover bullet, rapid, and classical.
