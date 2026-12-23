@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import os
 import pathlib
 import stat
@@ -169,7 +170,8 @@ class KoiBotScriptTests(unittest.TestCase):
             'ACTIVE_ENGINES_DIR="$BOT_HOME/.active-engines"',
             'MATCHMAKING="${KOI_BOT_MATCHMAKING:-true}"',
             'ALLOW_DURING_GAMES="${KOI_BOT_ALLOW_DURING_GAMES:-true}"',
-            'MATCHMAKING_TIMEOUT="${KOI_BOT_MATCHMAKING_TIMEOUT:-2}"',
+            'MATCHMAKING_TIMEOUT="${KOI_BOT_MATCHMAKING_TIMEOUT:-1}"',
+            'DURING_GAME_WAIT_S="${KOI_BOT_DURING_GAME_WAIT_S:-60}"',
             'MATCHMAKING_MIN_RATING="${KOI_BOT_MIN_RATING:-0}"',
             'MATCHMAKING_MAX_RATING="${KOI_BOT_MAX_RATING:-4000}"',
             'MATCHMAKING_RATING_DIFF="${KOI_BOT_RATING_DIFF:-null}"',
@@ -184,6 +186,7 @@ class KoiBotScriptTests(unittest.TestCase):
             "    offer_draw_pieces: $OFFER_DRAW_PIECES",
             "KOI_BOT_ENABLE_DRAW_HOOK=1",
             "  concurrency: $CONCURRENCY",
+            "  games_reserved_for_humans: 0",
             "  min_rating: 0",
             "  max_rating: 4000",
             "  rating_difference: null",
@@ -299,6 +302,7 @@ class KoiBotScriptTests(unittest.TestCase):
             cfg = config_path.read_text(encoding="utf-8")
             self.assertIn('token: "lip_testtoken1234567890"', cfg)
             self.assertIn("concurrency: 4", cfg)
+            self.assertIn("games_reserved_for_humans: 0", cfg)
             self.assertIn("Threads: 1", cfg)
             self.assertIn("Hash: 128", cfg)
             self.assertIn("Contempt: 50", cfg)
@@ -312,7 +316,7 @@ class KoiBotScriptTests(unittest.TestCase):
             self.assertIn("commit deadbeef1234", cfg)
             self.assertIn("allow_matchmaking: true", cfg)
             self.assertIn("allow_during_games: true", cfg)
-            self.assertIn("challenge_timeout: 2", cfg)
+            self.assertIn("challenge_timeout: 1", cfg)
             self.assertIn("min_rating: 0", cfg)
             self.assertIn("max_rating: 4000", cfg)
             self.assertIn("rating_difference: null", cfg)
@@ -1017,6 +1021,58 @@ class KoiDynamicResourceScalingTests(unittest.TestCase):
                 ],
             )
             g1.quit()
+
+
+class KoiMatchmakingDuringGamesTests(unittest.TestCase):
+    def test_matchmaking_hook_shortens_during_game_wait_and_enforces_concurrency_cap(self) -> None:
+        calls: list[tuple[int, int, int]] = []
+
+        class _MockMatchmaking:
+            def __init__(self, li: object, config: object, user_profile: object) -> None:  # noqa: ARG002
+                self.matchmaking_cfg = config.matchmaking  # type: ignore[attr-defined]
+                self.max_wait_time = (
+                    datetime.timedelta(minutes=10)
+                    if self.matchmaking_cfg.allow_during_games
+                    else datetime.timedelta(days=365000)
+                )
+
+            def challenge(
+                self,
+                active_games: dict[str, str],
+                challenge_queue: list[object],
+                max_bot_games: int,
+            ) -> None:
+                calls.append((len(active_games), len(challenge_queue), max_bot_games))
+
+        fake_mod = types.SimpleNamespace(Matchmaking=_MockMatchmaking)
+        koi_draw_policy.install_lichess_bot_matchmaking_hook(fake_mod, during_game_wait_s=60)
+        # Idempotent second install does not double-wrap.
+        koi_draw_policy.install_lichess_bot_matchmaking_hook(fake_mod, during_game_wait_s=60)
+
+        cfg_on = types.SimpleNamespace(
+            challenge=types.SimpleNamespace(concurrency=4),
+            matchmaking=types.SimpleNamespace(allow_during_games=True),
+        )
+        mm_on = _MockMatchmaking(None, cfg_on, {})
+        self.assertEqual(mm_on.max_wait_time, datetime.timedelta(seconds=60))
+
+        # Active games < concurrency (1, 2, 3 games running) -> outgoing challenges proceed!
+        mm_on.challenge({"g1": "BotA"}, [], 4)
+        mm_on.challenge({"g1": "BotA", "g2": "HumanB", "g3": "BotC"}, [], 4)
+        self.assertEqual(calls, [(1, 0, 4), (3, 0, 4)])
+
+        # At full concurrency (4 active, or 3 active + 1 queued) -> blocked to protect cap.
+        mm_on.challenge({"g1": "BotA", "g2": "HumanB", "g3": "HumanC", "g4": "HumanD"}, [], 4)
+        mm_on.challenge({"g1": "BotA", "g2": "HumanB", "g3": "BotC"}, [object()], 4)
+        self.assertEqual(len(calls), 2)
+
+        # When allow_during_games is False, max_wait_time remains forever (untouched).
+        cfg_off = types.SimpleNamespace(
+            challenge=types.SimpleNamespace(concurrency=4),
+            matchmaking=types.SimpleNamespace(allow_during_games=False),
+        )
+        mm_off = _MockMatchmaking(None, cfg_off, {})
+        self.assertEqual(mm_off.max_wait_time, datetime.timedelta(days=365000))
 
 
 if __name__ == "__main__":

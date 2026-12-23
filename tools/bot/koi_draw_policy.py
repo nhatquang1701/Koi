@@ -35,6 +35,7 @@ future middlegame repetitions or lines containing captures/pawn pushes:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import datetime
 import logging
 import os
 import pathlib
@@ -709,13 +710,64 @@ def install_lichess_bot_draw_hook(
     wrapper_cls._koi_draw_hook_installed = True
 
 
+def install_lichess_bot_matchmaking_hook(
+    matchmaking_module: Any,
+    *,
+    during_game_wait_s: int | None = None,
+) -> None:
+    """Allow outgoing bot challenges during active games without a 10-minute stall."""
+    cls = matchmaking_module.Matchmaking
+    if getattr(cls, "_koi_matchmaking_hook_installed", False):
+        return
+
+    wait_s = (
+        max(60, int(during_game_wait_s))
+        if during_game_wait_s is not None
+        else _env_int("KOI_BOT_DURING_GAME_WAIT_S", 60, minimum=60)
+    )
+    orig_init = cls.__init__
+    orig_challenge = cls.challenge
+
+    def _init(self: Any, li: Any, config: Any, user_profile: Any) -> None:
+        orig_init(self, li, config, user_profile)
+        challenge_cfg = getattr(config, "challenge", None)
+        raw_concurrency = getattr(challenge_cfg, "concurrency", None)
+        try:
+            self._koi_max_games = max(1, int(raw_concurrency)) if raw_concurrency is not None else None
+        except (TypeError, ValueError):
+            self._koi_max_games = None
+        if getattr(self.matchmaking_cfg, "allow_during_games", False):
+            self.max_wait_time = datetime.timedelta(seconds=wait_s)
+            logger.info(
+                "Koi matchmaking active during games: max_wait_time=%ds, max_games=%s",
+                wait_s,
+                self._koi_max_games,
+            )
+
+    def _challenge(
+        self: Any,
+        active_games: dict[str, str],
+        challenge_queue: Any,
+        max_bot_games: int,
+    ) -> Any:
+        total_cap = getattr(self, "_koi_max_games", None)
+        if total_cap is not None and (len(active_games) + len(challenge_queue)) >= total_cap:
+            return None
+        return orig_challenge(self, active_games, challenge_queue, max_bot_games)
+
+    cls.__init__ = _init
+    cls.challenge = _challenge
+    cls._koi_matchmaking_hook_installed = True
+
+
 def _activate_hook_for_lichess_bot() -> None:
     lichess_dir = os.environ.get("KOI_BOT_LICHESS_DIR") or os.getcwd()
     if lichess_dir and lichess_dir not in sys.path:
         sys.path.insert(0, lichess_dir)
-    from lib import engine_wrapper
+    from lib import engine_wrapper, matchmaking
 
     install_lichess_bot_draw_hook(engine_wrapper)
+    install_lichess_bot_matchmaking_hook(matchmaking)
 
 
 # Executed in both the parent process and every multiprocessing "spawn" worker

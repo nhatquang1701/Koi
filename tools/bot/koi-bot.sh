@@ -57,7 +57,8 @@ DYNAMIC_RESOURCES="${KOI_BOT_DYNAMIC_RESOURCES:-true}"
 ACTIVE_ENGINES_DIR="$BOT_HOME/.active-engines"
 MATCHMAKING="${KOI_BOT_MATCHMAKING:-true}"
 ALLOW_DURING_GAMES="${KOI_BOT_ALLOW_DURING_GAMES:-true}"
-MATCHMAKING_TIMEOUT="${KOI_BOT_MATCHMAKING_TIMEOUT:-2}"
+MATCHMAKING_TIMEOUT="${KOI_BOT_MATCHMAKING_TIMEOUT:-1}"
+DURING_GAME_WAIT_S="${KOI_BOT_DURING_GAME_WAIT_S:-60}"
 MATCHMAKING_MIN_RATING="${KOI_BOT_MIN_RATING:-0}"
 MATCHMAKING_MAX_RATING="${KOI_BOT_MAX_RATING:-4000}"
 MATCHMAKING_RATING_DIFF="${KOI_BOT_RATING_DIFF:-null}"
@@ -231,6 +232,7 @@ pgn_directory: "$BOT_HOME/games"
 
 challenge:
   concurrency: $CONCURRENCY
+  games_reserved_for_humans: 0
   sort_by: "best"
   preference: "none"
   accept_bot: true
@@ -472,6 +474,7 @@ run_foreground() {
         export KOI_BOT_CONCURRENT_HASH="$TWO_GAME_HASH_MB"
         export KOI_BOT_QUAD_THREADS="$QUAD_THREADS"
         export KOI_BOT_QUAD_HASH="$QUAD_HASH_MB"
+        export KOI_BOT_DURING_GAME_WAIT_S="$DURING_GAME_WAIT_S"
         export KOI_BOT_ACTIVE_ENGINES_DIR="$ACTIVE_ENGINES_DIR"
         exec "$CLONE/.venv/bin/python" "$runner" --config "$CONFIG"
     fi
@@ -782,6 +785,7 @@ cmd_start() {
             KOI_BOT_CONCURRENT_HASH="$TWO_GAME_HASH_MB" \
             KOI_BOT_QUAD_THREADS="$QUAD_THREADS" \
             KOI_BOT_QUAD_HASH="$QUAD_HASH_MB" \
+            KOI_BOT_DURING_GAME_WAIT_S="$DURING_GAME_WAIT_S" \
             KOI_BOT_ACTIVE_ENGINES_DIR="$ACTIVE_ENGINES_DIR" \
             nohup "$CLONE/.venv/bin/python" "$runner" --config "$CONFIG" \
             >> "$BOT_LOG" 2>&1 &
