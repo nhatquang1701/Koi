@@ -47,6 +47,10 @@ SPRT_HOLD_FILE="$BOT_HOME/sprt-hold"
 CONCURRENCY="${KOI_BOT_CONCURRENCY:-2}"
 THREADS="${KOI_BOT_THREADS:-2}"
 HASH_MB="${KOI_BOT_HASH:-256}"
+SOLO_THREADS="${KOI_BOT_SOLO_THREADS:-4}"
+SOLO_HASH_MB="${KOI_BOT_SOLO_HASH:-512}"
+DYNAMIC_RESOURCES="${KOI_BOT_DYNAMIC_RESOURCES:-true}"
+ACTIVE_ENGINES_DIR="$BOT_HOME/.active-engines"
 MATCHMAKING="${KOI_BOT_MATCHMAKING:-true}"
 ALLOW_DURING_GAMES="${KOI_BOT_ALLOW_DURING_GAMES:-true}"
 MATCHMAKING_TIMEOUT="${KOI_BOT_MATCHMAKING_TIMEOUT:-2}"
@@ -439,12 +443,19 @@ run_foreground() {
     # session that may have kicked the service, and the window shows immediately.
     show_status_window
     [ -f "$CONFIG" ] || die "no config: run '$0 install --token <token>' first"
+    mkdir -p "$ACTIVE_ENGINES_DIR"
     local runner=""
     runner="$(resolve_draw_runner || true)"
     cd "$CLONE"
     if [ -n "$runner" ]; then
         export KOI_BOT_ENABLE_DRAW_HOOK=1
         export KOI_BOT_LICHESS_DIR="$CLONE"
+        export KOI_BOT_DYNAMIC_RESOURCES="$DYNAMIC_RESOURCES"
+        export KOI_BOT_SOLO_THREADS="$SOLO_THREADS"
+        export KOI_BOT_SOLO_HASH="$SOLO_HASH_MB"
+        export KOI_BOT_CONCURRENT_THREADS="$THREADS"
+        export KOI_BOT_CONCURRENT_HASH="$HASH_MB"
+        export KOI_BOT_ACTIVE_ENGINES_DIR="$ACTIVE_ENGINES_DIR"
         exec "$CLONE/.venv/bin/python" "$runner" --config "$CONFIG"
     fi
     exec "$CLONE/.venv/bin/python" lichess-bot.py --config "$CONFIG"
@@ -740,12 +751,19 @@ cmd_start() {
         return 0
     fi
     : > "$BOT_LOG"
+    mkdir -p "$ACTIVE_ENGINES_DIR"
     local runner=""
     runner="$(resolve_draw_runner || true)"
     # `cd` in this shell (not a subshell) so `$!` is lichess-bot's own pid.
     cd "$CLONE" || die "missing clone: $CLONE"
     if [ -n "$runner" ]; then
         KOI_BOT_ENABLE_DRAW_HOOK=1 KOI_BOT_LICHESS_DIR="$CLONE" \
+            KOI_BOT_DYNAMIC_RESOURCES="$DYNAMIC_RESOURCES" \
+            KOI_BOT_SOLO_THREADS="$SOLO_THREADS" \
+            KOI_BOT_SOLO_HASH="$SOLO_HASH_MB" \
+            KOI_BOT_CONCURRENT_THREADS="$THREADS" \
+            KOI_BOT_CONCURRENT_HASH="$HASH_MB" \
+            KOI_BOT_ACTIVE_ENGINES_DIR="$ACTIVE_ENGINES_DIR" \
             nohup "$CLONE/.venv/bin/python" "$runner" --config "$CONFIG" \
             >> "$BOT_LOG" 2>&1 &
     else
