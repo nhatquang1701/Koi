@@ -1484,6 +1484,138 @@ void test_clock_ponderhit_aborts_surplus_ponder_iteration_promptly() {
             "mid-iteration clock ponderhit must publish one legal completed result");
 }
 
+// Pauses once at a chosen interior side-to-move after a target depth has been
+// completed so mid-iteration ponderhit conversion can be exercised
+// deterministically on both even and odd plies.
+class SideGatedMaterialEvaluator final : public Evaluator {
+public:
+    explicit SideGatedMaterialEvaluator(const Color gate_side) noexcept
+        : gate_side_(gate_side) {}
+
+    int evaluate(const GameState& state, Color perspective) const override {
+        if (armed_.load(std::memory_order_acquire) &&
+            state.side_to_move() == gate_side_ &&
+            !triggered_.exchange(true, std::memory_order_acq_rel)) {
+            const auto deadline = std::chrono::steady_clock::now() + 5s;
+            while (!released_.load(std::memory_order_acquire) &&
+                   std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(1ms);
+            }
+        }
+        return inner_.evaluate(state, perspective);
+    }
+
+    [[nodiscard]] bool supports_concurrent_evaluation() const noexcept override { return true; }
+
+    void arm() noexcept { armed_.store(true, std::memory_order_release); }
+    void release() noexcept { released_.store(true, std::memory_order_release); }
+    [[nodiscard]] bool triggered() const noexcept {
+        return triggered_.load(std::memory_order_acquire);
+    }
+
+private:
+    Color gate_side_;
+    koi::test::MaterialEvaluator inner_;
+    std::atomic_bool armed_{false};
+    mutable std::atomic_bool triggered_{false};
+    std::atomic_bool released_{false};
+};
+
+void test_mid_iteration_ponderhit_uses_root_side_clock_on_odd_plies() {
+    struct Case {
+        const char* fen;
+        Color root_side;
+        Color gate_side;
+        bool omit_opponent_clock;
+    };
+    const std::array<Case, 6> cases{{
+        {"4k3/8/4bPP1/2B3K1/8/7P/8/8 w - - 7 77", Color::white, Color::white, false},
+        {"4k3/8/4bPP1/2B3K1/8/7P/8/8 w - - 7 77", Color::white, Color::black, false},
+        {"4k3/8/4bPP1/2B3K1/8/7P/8/8 w - - 7 77", Color::white, Color::white, true},
+        {"R7/8/6k1/4B1p1/6bp/4K3/6r1/8 b - - 11 127", Color::black, Color::black, false},
+        {"R7/8/6k1/4B1p1/6bp/4K3/6r1/8 b - - 11 127", Color::black, Color::white, false},
+        {"R7/8/6k1/4B1p1/6bp/4K3/6r1/8 b - - 11 127", Color::black, Color::black, true},
+    }};
+
+    constexpr auto kOwnClock = std::chrono::milliseconds{2'000};
+    constexpr auto kOpponentClock = std::chrono::milliseconds{3'000'000};
+    for (const Case& test_case : cases) {
+        const auto root = GameState::from_fen(test_case.fen);
+        require(root.has_value() && root->side_to_move() == test_case.root_side,
+                "asymmetric ponderhit test position must parse with expected side to move");
+
+        auto evaluator = std::make_shared<SideGatedMaterialEvaluator>(test_case.gate_side);
+        SearchService service(evaluator, {}, 16);
+
+        std::atomic<int> completions{0};
+        std::optional<SearchResult> result;
+        SearchEventSink sink;
+        sink.on_info = [&evaluator](const SearchInfo& info) {
+            if (info.depth >= 3) {
+                evaluator->arm();
+            }
+        };
+        sink.on_complete = [&completions, &result](const SearchResult& completed) {
+            result = completed;
+            completions.fetch_add(1, std::memory_order_release);
+        };
+
+        SearchLimits ponder_limits;
+        ponder_limits.ponder = true;
+        if (test_case.root_side == Color::white) {
+            ponder_limits.white_clock = koi::ClockLimit{kOwnClock, std::chrono::milliseconds{0}};
+            if (!test_case.omit_opponent_clock) {
+                ponder_limits.black_clock =
+                    koi::ClockLimit{kOpponentClock, std::chrono::milliseconds{0}};
+            }
+        } else {
+            ponder_limits.black_clock = koi::ClockLimit{kOwnClock, std::chrono::milliseconds{0}};
+            if (!test_case.omit_opponent_clock) {
+                ponder_limits.white_clock =
+                    koi::ClockLimit{kOpponentClock, std::chrono::milliseconds{0}};
+            }
+        }
+
+        SearchOptions options;
+        options.move_overhead_ms = 250;
+        auto handle = service.start(*root, ponder_limits, sink, options);
+        const bool paused_mid_search = wait_for([&evaluator] { return evaluator->triggered(); }, 10s);
+        if (!paused_mid_search) {
+            evaluator->release();
+            handle.stop();
+            handle.wait();
+        }
+        require(paused_mid_search,
+                "ponder search must enter an interior evaluation before ponderhit");
+
+        SearchLimits converted = ponder_limits;
+        converted.ponder = false;
+        const auto hit_sent = std::chrono::steady_clock::now();
+        handle.request_ponderhit(converted, 0U);
+        evaluator->release();
+
+        const bool finished = wait_for([&handle] { return !handle.running(); }, 2s);
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - hit_sent);
+        if (!finished) {
+            handle.stop();
+        }
+        handle.wait();
+
+        require(finished && elapsed < std::chrono::milliseconds{1'500},
+                "mid-iteration ponderhit with asymmetric clocks must never adopt the opponent's clock");
+        require(completions.load(std::memory_order_acquire) == 1 && result.has_value() &&
+                    result->best_move.has_value() && root->is_legal(*result->best_move),
+                "asymmetric mid-iteration ponderhit must publish one legal move");
+        require(result->timing.usable > std::chrono::milliseconds::zero() &&
+                    result->timing.usable <= kOwnClock,
+                "reconfigured ponderhit usable clock must reflect the root side's clock");
+        require(result->timing.hard_budget > std::chrono::milliseconds::zero() &&
+                    result->timing.hard_budget <= kOwnClock / 4,
+                "reconfigured ponderhit hard budget must stay within the root side's ceiling");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1528,6 +1660,8 @@ int main(int argc, char** argv) {
          test_overlapping_single_thread_handles_share_service_cleanly},
         {"clock ponderhit aborts surplus ponder iteration mid-ply",
          test_clock_ponderhit_aborts_surplus_ponder_iteration_promptly},
+        {"mid-iteration ponderhit uses root side clock on odd plies",
+         test_mid_iteration_ponderhit_uses_root_side_clock_on_odd_plies},
     };
     return koi::test::run_tests(tests, argc, argv);
 }

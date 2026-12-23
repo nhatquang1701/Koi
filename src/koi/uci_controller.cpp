@@ -1858,22 +1858,21 @@ void UciController::handle_ponderhit() {
             state_ = ControllerState::Searching;
             generation = generation_;
         }
-        active_search_->request_ponderhit(std::move(converted), observed_overhead);
-        // The worker consumes the conversion only at the next iteration
-        // boundary; until then the pondering search has no deadline even though
-        // the GUI clock is running. Arm a hard-budget fallback timer so a long
-        // in-flight iteration cannot flag the engine.
+        // Arm the hard-budget fallback timer *before* signaling the worker so
+        // an in-flight parallel/stalled iteration still has an immediate
+        // deadline, while a serial/LazySMP worker consuming the conversion
+        // mid-iteration supersedes it with the exact watchdog anchored to
+        // `conversion->received_at` instead of being overwritten afterward.
+        // Do not add slack: the budget already includes the flag-proof safety
+        // ceiling, and an extra 50 ms was enough to flag a low-clock ponderhit
+        // when the GUI round trip was slow.
         if (fallback_budget.has_value()) {
             try {
-                // The timer is only a fallback until the worker consumes the
-                // conversion at its next iteration boundary.  Do not add slack:
-                // the budget already includes the flag-proof safety ceiling, and
-                // an extra 50 ms was enough to flag a low-clock ponderhit when
-                // the GUI round trip was slow.
                 active_search_->stop_after(*fallback_budget);
             } catch (...) {
             }
         }
+        active_search_->request_ponderhit(std::move(converted), observed_overhead);
         debug_json_event("ponderhit",
                          "\"continued\":true,\"generation\":" + std::to_string(generation));
         return;

@@ -5224,6 +5224,66 @@ void test_ponderhit_terminal_infinite_and_fast_completion_preserve_controller_st
         require(line_index(lines, "readyok") != std::numeric_limits<std::size_t>::max(),
                 "isready after depth-satisfied ponderhit must reply readyok; got:\n" + text);
     }
+
+    // 3. Asymmetric-clock mid-iteration `go ponder` -> `ponderhit` must always
+    //    budget from the root side's clock (never the opponent's clock when
+    //    conversion lands on an odd interior ply).
+    struct AsymmetricPonderCase {
+        const char* fen;
+        const char* go_cmd;
+    };
+    const std::array<AsymmetricPonderCase, 2> asymmetric_cases{{
+        {"4k3/8/4bPP1/2B3K1/8/7P/8/8 w - - 7 77",
+         "go ponder wtime 1500 btime 3000000 winc 0 binc 0"},
+        {"R7/8/6k1/4B1p1/6bp/4K3/6r1/8 b - - 11 127",
+         "go ponder wtime 3000000 btime 1500 winc 0 binc 0"},
+    }};
+    for (const AsymmetricPonderCase& entry : asymmetric_cases) {
+        const auto expected_root = koi::GameState::from_fen(entry.fen);
+        require(expected_root.has_value(), "asymmetric UCI ponderhit FEN must parse");
+        for (int round = 0; round < 3; ++round) {
+            GatedInputBuffer input(
+                std::string("setoption name Move Overhead value 200\n") +
+                    "setoption name Ponder value true\n"
+                    "position fen " + entry.fen + "\n" +
+                    entry.go_cmd + "\n",
+                "ponderhit\n"
+                "wait\n"
+                "quit\n");
+            std::istream input_stream(&input);
+            ReleaseOnDepthBuffer output_buffer(input, 4);
+            std::ostream output(&output_buffer);
+            std::ostringstream diagnostics;
+            int exit_code = -1;
+            const auto started = std::chrono::steady_clock::now();
+            std::thread controller_thread([&] {
+                auto controller_holder =
+                    koi::test::make_uci_controller(input_stream, output, diagnostics);
+                exit_code = controller_holder->run();
+            });
+            const bool marker_seen = input.wait_for_marker(std::chrono::seconds(5));
+            if (!marker_seen) {
+                input.release();
+            }
+            controller_thread.join();
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - started);
+
+            const std::string text = output_buffer.str();
+            const std::vector<std::string> lines = output_lines(text);
+            const std::vector<std::string> bestmoves = lines_starting_with(lines, "bestmove ");
+            require(marker_seen && exit_code == 0 && diagnostics.str().empty(),
+                    "asymmetric-clock ponderhit must shut down cleanly");
+            require(elapsed < std::chrono::milliseconds{2'500},
+                    "asymmetric-clock ponderhit must respect the root side's 1.5 s clock; took " +
+                        std::to_string(elapsed.count()) + " ms");
+            require(bestmoves.size() == 1,
+                    "asymmetric-clock ponderhit must emit exactly one bestmove; got:\n" + text);
+            const auto parsed_best = koi::Move::parse_uci(first_bestmove_move(bestmoves[0]));
+            require(parsed_best.has_value() && expected_root->is_legal(*parsed_best),
+                    "asymmetric-clock ponderhit bestmove must be legal");
+        }
+    }
 }
 
 void test_combo_option_validation_and_dynamic_overhead_toggle() {
