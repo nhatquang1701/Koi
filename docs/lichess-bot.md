@@ -47,11 +47,13 @@ chmod 600 ~/koi-bot/token
 `koi` plus the shipped `.nnue` under `~/koi-bot/engines`, and writes
 `~/koi-bot/config.yml` (mode 600) pointing `EvalFile` at that net. Incoming
 challenges accept all standard real-time Lichess pools (`bullet`, `blitz`,
-`rapid`, and `classical`, casual or rated, up to Lichess's 3-hour base / 180 s
+`rapid`, and `classical`, casual or rated, across the full `0–4000` Elo range
+with no rating-difference restriction, up to Lichess's 3-hour base / 180 s
 increment limits; variants and correspondence stay excluded). Rated bot-vs-bot
 matchmaking is enabled by default (`KOI_BOT_MATCHMAKING=true`,
-`KOI_BOT_MATCHMAKING_TIMEOUT=2` minutes idle, `KOI_BOT_RATING_DIFF=200` Elo
-around Koi's live rating in each time control, `challenge_filter: fine`) and
+`KOI_BOT_MATCHMAKING_TIMEOUT=2` minutes idle, full `0–4000` Elo range via
+`KOI_BOT_MIN_RATING=0`, `KOI_BOT_MAX_RATING=4000`, and
+`KOI_BOT_RATING_DIFF=null`, `challenge_filter: fine`) and
 rotates across bullet, blitz, rapid, and classical pools via `matchmaking.overrides`.
 
 ## Commands

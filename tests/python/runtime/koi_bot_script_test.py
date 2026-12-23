@@ -170,7 +170,9 @@ class KoiBotScriptTests(unittest.TestCase):
             'MATCHMAKING="${KOI_BOT_MATCHMAKING:-true}"',
             'ALLOW_DURING_GAMES="${KOI_BOT_ALLOW_DURING_GAMES:-true}"',
             'MATCHMAKING_TIMEOUT="${KOI_BOT_MATCHMAKING_TIMEOUT:-2}"',
-            'MATCHMAKING_RATING_DIFF="${KOI_BOT_RATING_DIFF:-200}"',
+            'MATCHMAKING_MIN_RATING="${KOI_BOT_MIN_RATING:-0}"',
+            'MATCHMAKING_MAX_RATING="${KOI_BOT_MAX_RATING:-4000}"',
+            'MATCHMAKING_RATING_DIFF="${KOI_BOT_RATING_DIFF:-null}"',
             'MATCHMAKING_RATING_PREF="${KOI_BOT_RATING_PREFERENCE:-none}"',
             'OFFER_DRAW="${KOI_BOT_OFFER_DRAW:-true}"',
             'OFFER_DRAW_MOVES="${KOI_BOT_OFFER_DRAW_MOVES:-8}"',
@@ -182,6 +184,9 @@ class KoiBotScriptTests(unittest.TestCase):
             "    offer_draw_pieces: $OFFER_DRAW_PIECES",
             "KOI_BOT_ENABLE_DRAW_HOOK=1",
             "  concurrency: $CONCURRENCY",
+            "  min_rating: 0",
+            "  max_rating: 4000",
+            "  rating_difference: null",
             "max_increment: 180",
             "max_base: 10800",
             "bullet_requires_increment: false",
@@ -192,7 +197,9 @@ class KoiBotScriptTests(unittest.TestCase):
             "allow_matchmaking: $MATCHMAKING",
             "allow_during_games: $ALLOW_DURING_GAMES",
             "challenge_timeout: $MATCHMAKING_TIMEOUT",
-            "opponent_rating_difference: $MATCHMAKING_RATING_DIFF",
+            "opponent_min_rating: $MATCHMAKING_MIN_RATING",
+            "opponent_max_rating: $MATCHMAKING_MAX_RATING",
+            "opponent_rating_difference: $rating_diff_yaml",
             'rating_preference: "$MATCHMAKING_RATING_PREF"',
             'challenge_filter: "fine"',
             "  overrides:",
@@ -265,6 +272,8 @@ class KoiBotScriptTests(unittest.TestCase):
                 "KOI_BOT_THREADS",
                 "KOI_BOT_HASH",
                 "KOI_BOT_ALLOW_DURING_GAMES",
+                "KOI_BOT_MIN_RATING",
+                "KOI_BOT_MAX_RATING",
                 "KOI_BOT_RATING_DIFF",
                 "KOI_BOT_MATCHMAKING_TIMEOUT",
                 "KOI_BOT_RATING_PREFERENCE",
@@ -304,7 +313,12 @@ class KoiBotScriptTests(unittest.TestCase):
             self.assertIn("allow_matchmaking: true", cfg)
             self.assertIn("allow_during_games: true", cfg)
             self.assertIn("challenge_timeout: 2", cfg)
-            self.assertIn("opponent_rating_difference: 200", cfg)
+            self.assertIn("min_rating: 0", cfg)
+            self.assertIn("max_rating: 4000", cfg)
+            self.assertIn("rating_difference: null", cfg)
+            self.assertIn("opponent_min_rating: 0", cfg)
+            self.assertIn("opponent_max_rating: 4000", cfg)
+            self.assertIn("opponent_rating_difference: null", cfg)
             self.assertIn('rating_preference: "none"', cfg)
             self.assertIn('challenge_filter: "fine"', cfg)
             self.assertIn("max_base: 10800", cfg)
@@ -319,6 +333,8 @@ class KoiBotScriptTests(unittest.TestCase):
             env["KOI_BOT_THREADS"] = "4"
             env["KOI_BOT_HASH"] = "512"
             env["KOI_BOT_ALLOW_DURING_GAMES"] = "false"
+            env["KOI_BOT_MIN_RATING"] = "1200"
+            env["KOI_BOT_MAX_RATING"] = "2800"
             env["KOI_BOT_RATING_DIFF"] = "150"
             env["KOI_BOT_MATCHMAKING_TIMEOUT"] = "5"
             env["KOI_BOT_RATING_PREFERENCE"] = "higher"
@@ -339,6 +355,8 @@ class KoiBotScriptTests(unittest.TestCase):
             self.assertIn("Threads: 4", cfg2)
             self.assertIn("Hash: 512", cfg2)
             self.assertIn("allow_during_games: false", cfg2)
+            self.assertIn("opponent_min_rating: 1200", cfg2)
+            self.assertIn("opponent_max_rating: 2800", cfg2)
             self.assertIn("opponent_rating_difference: 150", cfg2)
             self.assertIn("challenge_timeout: 5", cfg2)
             self.assertIn('rating_preference: "higher"', cfg2)
