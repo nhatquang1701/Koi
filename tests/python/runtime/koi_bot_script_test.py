@@ -1128,6 +1128,377 @@ class KoiMatchmakingDuringGamesTests(unittest.TestCase):
         mm_off = _MockMatchmaking(None, cfg_off, {})
         self.assertEqual(mm_off.max_wait_time, datetime.timedelta(days=365000))
 
+        # Active bot tournament reserves one concurrency slot (4 -> 3) for tournament rounds.
+        mm_on._koi_tournament_manager = types.SimpleNamespace(has_active_tournament=True)
+        mm_on.challenge({"g1": "BotA", "g2": "HumanB", "g3": "BotC"}, [], 4)
+        self.assertEqual(len(calls), 2)
+        mm_on.challenge({"g1": "BotA", "g2": "HumanB"}, [], 4)
+        self.assertEqual(len(calls), 3)
+
+
+class KoiBotTournamentManagerTests(unittest.TestCase):
+    def test_parse_tournament_identifier_and_clock_perf_classification(self) -> None:
+        self.assertEqual(
+            koi_draw_policy.parse_tournament_identifier("WXEoWldU"),
+            ("arena", "WXEoWldU"),
+        )
+        self.assertEqual(
+            koi_draw_policy.parse_tournament_identifier("https://lichess.org/tournament/WXEoWldU"),
+            ("arena", "WXEoWldU"),
+        )
+        self.assertEqual(
+            koi_draw_policy.parse_tournament_identifier("https://lichess.org/swiss/AbCdEf12"),
+            ("swiss", "AbCdEf12"),
+        )
+        with self.assertRaises(ValueError):
+            koi_draw_policy.parse_tournament_identifier("not valid id!!!")
+
+        self.assertEqual(
+            koi_draw_policy.classify_clock_perf({"limit": 30, "increment": 0}),
+            "ultraBullet",
+        )
+        self.assertEqual(
+            koi_draw_policy.classify_clock_perf({"limit": 15, "increment": 0}),
+            "ultraBullet",
+        )
+        self.assertEqual(
+            koi_draw_policy.classify_clock_perf({"limit": 60, "increment": 0}),
+            "bullet",
+        )
+        self.assertEqual(
+            koi_draw_policy.classify_clock_perf({"limit": 180, "increment": 2}),
+            "blitz",
+        )
+        self.assertEqual(
+            koi_draw_policy.classify_clock_perf({"limit": 360, "increment": 7}),
+            "rapid",
+        )
+        self.assertEqual(
+            koi_draw_policy.classify_clock_perf({"limit": 1800, "increment": 15}),
+            "classical",
+        )
+        self.assertEqual(
+            koi_draw_policy.classify_clock_perf({"limit": 30, "increment": 60}),
+            "classical",
+        )
+
+    def test_missing_tournament_write_scope_joins_open_teams_but_skips_tournament_joins(self) -> None:
+        import json
+
+        calls: list[tuple[str, str, str]] = []
+
+        def fake_request(
+            method: str,
+            url: str,
+            *,
+            headers: dict[str, str] | None = None,  # noqa: ARG001
+            data: bytes | None = None,
+            timeout: float = 15.0,  # noqa: ARG001
+        ) -> tuple[int, str, dict[str, str]]:
+            body_text = data.decode("utf-8") if data else ""
+            calls.append((method, url, body_text))
+            if url.endswith("/api/token/test"):
+                return (200, json.dumps({"tok": {"scopes": "bot:play,team:read,team:write"}}), {})
+            if url.endswith("/api/team/of/koi_engine"):
+                return (200, json.dumps([]), {})
+            if url.endswith("/api/team/daily-bot-tournaments"):
+                return (200, json.dumps({"id": "daily-bot-tournaments", "open": True}), {})
+            if url.endswith("/api/team/closed-team"):
+                return (200, json.dumps({"id": "closed-team", "open": False}), {})
+            if url.endswith("/team/daily-bot-tournaments/join"):
+                return (200, json.dumps({"ok": True}), {})
+            raise AssertionError(f"Unexpected request: {method} {url}")
+
+        now = 1_700_000_000.0
+        mgr = koi_draw_policy.KoiTournamentManager(
+            base_url="https://lichess.org",
+            token="tok",
+            username="koi_engine",
+            config=koi_draw_policy.KoiTournamentConfig(
+                teams=("daily-bot-tournaments", "closed-team"),
+                auto_join_teams=True,
+            ),
+            request_fn=fake_request,
+            now_fn=lambda: now,
+        )
+        mgr.tick()
+        self.assertFalse(mgr.has_tournament_write)
+        self.assertTrue(mgr.has_team_write)
+        self.assertEqual(mgr.joined_teams, {"daily-bot-tournaments"})
+        self.assertFalse(any("/api/tournament/" in u for _, u, _ in calls))
+        self.assertFalse(any("/team/closed-team/join" in u for _, u, _ in calls))
+
+    def test_auto_joins_eligible_arenas_swiss_and_keeps_single_started_arena_paired(self) -> None:
+        import json
+
+        now_box = [1_700_000_000.0]
+        arena_a_finished = [False]
+        post_calls: list[tuple[str, str]] = []
+
+        upcoming_ts = int((now_box[0] + 3600) * 1000)
+        far_future_ts = int((now_box[0] + 10 * 86_400) * 1000)
+
+        arena_details: dict[str, dict[str, object]] = {
+            "startedA": {
+                "id": "startedA",
+                "fullName": "Daily BOT Blitz Arena",
+                "variant": "standard",
+                "perf": {"key": "blitz"},
+                "clock": {"limit": 180, "increment": 2},
+                "isStarted": True,
+                "isFinished": False,
+                "botsAllowed": True,
+                "nbPlayers": 14,
+                "secondsToFinish": 1800,
+                "verdicts": {"accepted": True},
+            },
+            "startedB": {
+                "id": "startedB",
+                "fullName": "Overlapping BOT Team Battle",
+                "variant": "standard",
+                "perf": {"key": "rapid"},
+                "clock": {"limit": 600, "increment": 0},
+                "isStarted": True,
+                "isFinished": False,
+                "botsAllowed": True,
+                "nbPlayers": 10,
+                "secondsToFinish": 3600,
+                "verdicts": {"accepted": True},
+                "teamBattle": {"teams": {"daily-bot-tournaments": ["Daily Bot Tournaments", None]}},
+            },
+            "upcomingOK": {
+                "id": "upcomingOK",
+                "fullName": "Upcoming BOT Team Battle",
+                "variant": "standard",
+                "perf": {"key": "blitz"},
+                "clock": {"limit": 180, "increment": 0},
+                "startsAt": upcoming_ts,
+                "isStarted": False,
+                "isFinished": False,
+                "botsAllowed": True,
+                "verdicts": {"accepted": True},
+                "teamBattle": {"teams": {"daily-bot-tournaments": ["Daily Bot Tournaments", None]}},
+            },
+            "noBots": {
+                "id": "noBots",
+                "fullName": "Humans Only Arena",
+                "variant": "standard",
+                "perf": {"key": "blitz"},
+                "clock": {"limit": 180, "increment": 0},
+                "startsAt": upcoming_ts,
+                "isStarted": False,
+                "isFinished": False,
+                "botsAllowed": False,
+                "verdicts": {"accepted": False},
+            },
+            "tooFar": {
+                "id": "tooFar",
+                "fullName": "Far Future BOT Arena",
+                "variant": "standard",
+                "perf": {"key": "blitz"},
+                "clock": {"limit": 180, "increment": 0},
+                "startsAt": far_future_ts,
+                "isStarted": False,
+                "isFinished": False,
+                "botsAllowed": True,
+                "verdicts": {"accepted": True},
+            },
+        }
+        swiss_details: dict[str, dict[str, object]] = {
+            "swissOK": {
+                "id": "swissOK",
+                "name": "Bot Swiss Standard",
+                "status": "created",
+                "variant": "standard",
+                "clock": {"limit": 300, "increment": 3},
+                "startsAt": upcoming_ts,
+                "verdicts": {"accepted": True},
+            },
+            "swissNoBot": {
+                "id": "swissNoBot",
+                "name": "Human Swiss",
+                "status": "created",
+                "variant": "standard",
+                "clock": {"limit": 300, "increment": 3},
+                "startsAt": upcoming_ts,
+                "verdicts": {"accepted": False},
+            },
+        }
+
+        def fake_request(
+            method: str,
+            url: str,
+            *,
+            headers: dict[str, str] | None = None,  # noqa: ARG001
+            data: bytes | None = None,
+            timeout: float = 15.0,  # noqa: ARG001
+        ) -> tuple[int, str, dict[str, str]]:
+            body_text = data.decode("utf-8") if data else ""
+            if method == "POST" and not url.endswith("/api/token/test"):
+                post_calls.append((url, body_text))
+                return (200, json.dumps({"ok": True}), {})
+            if url.endswith("/api/token/test"):
+                return (
+                    200,
+                    json.dumps({"tok": {"scopes": "bot:play,team:write,tournament:write"}}),
+                    {},
+                )
+            if url.endswith("/api/team/of/koi_engine"):
+                return (200, json.dumps([{"id": "daily-bot-tournaments"}]), {})
+            if "/api/team/daily-bot-tournaments/arena" in url and "status=started" in url:
+                rows = [
+                    {
+                        "id": "startedA",
+                        "status": 20,
+                        "variant": {"key": "standard"},
+                        "perf": {"key": "blitz"},
+                        "clock": {"limit": 180, "increment": 2},
+                    },
+                    {
+                        "id": "startedB",
+                        "status": 20,
+                        "variant": {"key": "standard"},
+                        "perf": {"key": "rapid"},
+                        "clock": {"limit": 600, "increment": 0},
+                    },
+                    {
+                        "id": "bad960",
+                        "status": 20,
+                        "variant": {"key": "chess960"},
+                        "perf": {"key": "chess960"},
+                        "clock": {"limit": 180, "increment": 0},
+                    },
+                    {
+                        "id": "badUltra",
+                        "status": 20,
+                        "variant": {"key": "standard"},
+                        "clock": {"limit": 30, "increment": 0},
+                    },
+                ]
+                return (200, "\n".join(json.dumps(r) for r in rows), {})
+            if "/api/team/daily-bot-tournaments/arena" in url and "status=created" in url:
+                rows = [
+                    {
+                        "id": "upcomingOK",
+                        "status": 10,
+                        "variant": {"key": "standard"},
+                        "perf": {"key": "blitz"},
+                        "clock": {"limit": 180, "increment": 0},
+                        "startsAt": upcoming_ts,
+                    },
+                    {
+                        "id": "noBots",
+                        "status": 10,
+                        "variant": {"key": "standard"},
+                        "perf": {"key": "blitz"},
+                        "clock": {"limit": 180, "increment": 0},
+                        "startsAt": upcoming_ts,
+                    },
+                    {
+                        "id": "tooFar",
+                        "status": 10,
+                        "variant": {"key": "standard"},
+                        "perf": {"key": "blitz"},
+                        "clock": {"limit": 180, "increment": 0},
+                        "startsAt": far_future_ts,
+                    },
+                ]
+                return (200, "\n".join(json.dumps(r) for r in rows), {})
+            if "/api/team/daily-bot-tournaments/swiss" in url and "status=started" in url:
+                return (200, "", {})
+            if "/api/team/daily-bot-tournaments/swiss" in url and "status=created" in url:
+                rows = [
+                    {
+                        "id": "swissOK",
+                        "status": "created",
+                        "variant": "standard",
+                        "clock": {"limit": 300, "increment": 3},
+                        "startsAt": upcoming_ts,
+                    },
+                    {
+                        "id": "swissNoBot",
+                        "status": "created",
+                        "variant": "standard",
+                        "clock": {"limit": 300, "increment": 3},
+                        "startsAt": upcoming_ts,
+                    },
+                ]
+                return (200, "\n".join(json.dumps(r) for r in rows), {})
+            if "/api/tournament/" in url:
+                tid = url.rsplit("/", 1)[-1]
+                d = dict(arena_details[tid])
+                if tid == "startedA" and arena_a_finished[0]:
+                    d["isFinished"] = True
+                return (200, json.dumps(d), {})
+            if "/api/swiss/" in url:
+                sid = url.rsplit("/", 1)[-1]
+                return (200, json.dumps(swiss_details[sid]), {})
+            raise AssertionError(f"Unexpected request: {method} {url}")
+
+        mgr = koi_draw_policy.KoiTournamentManager(
+            base_url="https://lichess.org",
+            token="tok",
+            username="koi_engine",
+            config=koi_draw_policy.KoiTournamentConfig(
+                teams=("daily-bot-tournaments",),
+                poll_interval_s=300,
+                pair_keepalive_s=45,
+            ),
+            request_fn=fake_request,
+            now_fn=lambda: now_box[0],
+        )
+
+        # Tick 1: joins upcomingOK (with team), pins startedA ONLY (pairMeAsap=true), joins swissOK.
+        mgr.tick()
+        self.assertEqual(mgr.active_arena_id, "startedA")
+        self.assertTrue(mgr.has_active_tournament)
+        self.assertIn(("https://lichess.org/api/tournament/upcomingOK/join", "team=daily-bot-tournaments"), post_calls)
+        self.assertIn(("https://lichess.org/api/tournament/startedA/join", "pairMeAsap=true"), post_calls)
+        self.assertIn(("https://lichess.org/api/swiss/swissOK/join", ""), post_calls)
+        # Never joins startedB while startedA is pinned, nor chess960/ultra/noBots/tooFar/swissNoBot.
+        joined_urls = [u for u, _ in post_calls]
+        for forbidden in ("startedB", "bad960", "badUltra", "noBots", "tooFar", "swissNoBot"):
+            self.assertFalse(any(forbidden in u for u in joined_urls), f"Should not join {forbidden}")
+
+        # Tick 2 (+50s): refreshes pairMeAsap=true on startedA only (no full poll yet).
+        post_calls.clear()
+        now_box[0] += 50.0
+        mgr.tick()
+        self.assertEqual(
+            post_calls,
+            [("https://lichess.org/api/tournament/startedA/join", "pairMeAsap=true")],
+        )
+
+        # Tick 3 (+310s, startedA finished): unpins startedA and pins startedB with team + pairMeAsap!
+        post_calls.clear()
+        arena_a_finished[0] = True
+        now_box[0] += 310.0
+        mgr.tick()
+        self.assertEqual(mgr.active_arena_id, "startedB")
+        self.assertEqual(
+            post_calls,
+            [
+                (
+                    "https://lichess.org/api/tournament/startedB/join",
+                    "team=daily-bot-tournaments&pairMeAsap=true",
+                )
+            ],
+        )
+
+    def test_bot_script_wires_tournament_env_and_subcommands(self) -> None:
+        script = BOT_SCRIPT.read_text(encoding="utf-8")
+        for token in (
+            "KOI_BOT_TOURNAMENTS",
+            "KOI_BOT_TOURNAMENT_TEAMS",
+            "KOI_BOT_AUTO_JOIN_TEAMS",
+            "KOI_BOT_TOURNAMENT_PAIR_S",
+            "tournaments) run_koi_cli tournaments",
+            "join-team) run_koi_cli join-team",
+            "join-tournament) run_koi_cli join-tournament",
+            "set-token) cmd_set_token",
+        ):
+            self.assertIn(token, script)
+
 
 if __name__ == "__main__":
     unittest.main()

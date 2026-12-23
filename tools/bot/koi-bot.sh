@@ -9,6 +9,10 @@
 #   koi-bot.sh update [--force]          install the newest Koi release and
 #                                        restart the bot when it changed
 #   koi-bot.sh logs [N]                  tail the bot log
+#   koi-bot.sh tournaments               inspect scopes, bot teams, and eligible tournaments
+#   koi-bot.sh join-team <team>          join an open Lichess bot team
+#   koi-bot.sh join-tournament <id|url>  join a Lichess Arena or Swiss tournament
+#   koi-bot.sh set-token <token>         update OAuth token (chmod 600), rewrite config, check scopes
 #   koi-bot.sh install-launchd           start at login, restart on crash,
 #                                        check for a new release every hour, and
 #                                        autostart only when the Mac is idle
@@ -66,6 +70,13 @@ MATCHMAKING_RATING_PREF="${KOI_BOT_RATING_PREFERENCE:-none}"
 OFFER_DRAW="${KOI_BOT_OFFER_DRAW:-true}"
 OFFER_DRAW_MOVES="${KOI_BOT_OFFER_DRAW_MOVES:-8}"
 OFFER_DRAW_PIECES="${KOI_BOT_OFFER_DRAW_PIECES:-8}"
+TOURNAMENTS="${KOI_BOT_TOURNAMENTS:-true}"
+TOURNAMENT_TEAMS="${KOI_BOT_TOURNAMENT_TEAMS:-daily-bot-tournaments,lichess-bots,bots-fan-club,darkonbot}"
+AUTO_JOIN_TEAMS="${KOI_BOT_AUTO_JOIN_TEAMS:-true}"
+TOURNAMENT_SWISS="${KOI_BOT_TOURNAMENT_SWISS:-true}"
+TOURNAMENT_JOIN_HORIZON_S="${KOI_BOT_TOURNAMENT_JOIN_HORIZON_S:-172800}"
+TOURNAMENT_POLL_S="${KOI_BOT_TOURNAMENT_POLL_S:-300}"
+TOURNAMENT_PAIR_S="${KOI_BOT_TOURNAMENT_PAIR_S:-45}"
 DRAW_RUNNER="$BOT_HOME/koi_draw_policy.py"
 PYTHON_PIN_FILE="$BOT_HOME/python-bin"
 WORK_TMP=""
@@ -476,6 +487,13 @@ run_foreground() {
         export KOI_BOT_QUAD_HASH="$QUAD_HASH_MB"
         export KOI_BOT_DURING_GAME_WAIT_S="$DURING_GAME_WAIT_S"
         export KOI_BOT_ACTIVE_ENGINES_DIR="$ACTIVE_ENGINES_DIR"
+        export KOI_BOT_TOURNAMENTS="$TOURNAMENTS"
+        export KOI_BOT_TOURNAMENT_TEAMS="$TOURNAMENT_TEAMS"
+        export KOI_BOT_AUTO_JOIN_TEAMS="$AUTO_JOIN_TEAMS"
+        export KOI_BOT_TOURNAMENT_SWISS="$TOURNAMENT_SWISS"
+        export KOI_BOT_TOURNAMENT_JOIN_HORIZON_S="$TOURNAMENT_JOIN_HORIZON_S"
+        export KOI_BOT_TOURNAMENT_POLL_S="$TOURNAMENT_POLL_S"
+        export KOI_BOT_TOURNAMENT_PAIR_S="$TOURNAMENT_PAIR_S"
         exec "$CLONE/.venv/bin/python" "$runner" --config "$CONFIG"
     fi
     exec "$CLONE/.venv/bin/python" lichess-bot.py --config "$CONFIG"
@@ -787,6 +805,13 @@ cmd_start() {
             KOI_BOT_QUAD_HASH="$QUAD_HASH_MB" \
             KOI_BOT_DURING_GAME_WAIT_S="$DURING_GAME_WAIT_S" \
             KOI_BOT_ACTIVE_ENGINES_DIR="$ACTIVE_ENGINES_DIR" \
+            KOI_BOT_TOURNAMENTS="$TOURNAMENTS" \
+            KOI_BOT_TOURNAMENT_TEAMS="$TOURNAMENT_TEAMS" \
+            KOI_BOT_AUTO_JOIN_TEAMS="$AUTO_JOIN_TEAMS" \
+            KOI_BOT_TOURNAMENT_SWISS="$TOURNAMENT_SWISS" \
+            KOI_BOT_TOURNAMENT_JOIN_HORIZON_S="$TOURNAMENT_JOIN_HORIZON_S" \
+            KOI_BOT_TOURNAMENT_POLL_S="$TOURNAMENT_POLL_S" \
+            KOI_BOT_TOURNAMENT_PAIR_S="$TOURNAMENT_PAIR_S" \
             nohup "$CLONE/.venv/bin/python" "$runner" --config "$CONFIG" \
             >> "$BOT_LOG" 2>&1 &
     else
@@ -939,6 +964,37 @@ cmd_logs() {
     tail -n "$count" "$BOT_LOG"
 }
 
+run_koi_cli() {
+    local runner=""
+    runner="$(resolve_draw_runner || true)"
+    [ -n "$runner" ] || die "missing koi_draw_policy.py next to $0 or in $BOT_HOME"
+    local py="$CLONE/.venv/bin/python"
+    if [ ! -x "$py" ]; then
+        py="$(bot_python)"
+    fi
+    KOI_BOT_TOKEN_FILE="$TOKEN_FILE" \
+        KOI_BOT_TOURNAMENTS="$TOURNAMENTS" \
+        KOI_BOT_TOURNAMENT_TEAMS="$TOURNAMENT_TEAMS" \
+        KOI_BOT_AUTO_JOIN_TEAMS="$AUTO_JOIN_TEAMS" \
+        KOI_BOT_TOURNAMENT_SWISS="$TOURNAMENT_SWISS" \
+        KOI_BOT_TOURNAMENT_JOIN_HORIZON_S="$TOURNAMENT_JOIN_HORIZON_S" \
+        KOI_BOT_TOURNAMENT_POLL_S="$TOURNAMENT_POLL_S" \
+        KOI_BOT_TOURNAMENT_PAIR_S="$TOURNAMENT_PAIR_S" \
+        "$py" "$runner" --koi-cli "$@"
+}
+
+cmd_set_token() {
+    local token="${1:-}"
+    [ -n "$token" ] || die "usage: $0 set-token <lichess-oauth-token>"
+    ensure_dirs
+    umask 077
+    printf '%s' "$token" > "$TOKEN_FILE"
+    chmod 600 "$TOKEN_FILE"
+    write_config
+    log "updated token in $TOKEN_FILE and rewrote $CONFIG"
+    run_koi_cli check-token || true
+}
+
 cmd_install_launchd() {
     [ -f "$CONFIG" ] || die "run '$0 install --token <token>' first"
     mkdir -p "$HOME/Library/LaunchAgents"
@@ -1017,7 +1073,7 @@ cmd_uninstall_launchd() {
 }
 
 usage() {
-    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 main() {
@@ -1034,6 +1090,10 @@ main() {
         status) cmd_status "$@" ;;
         reconfigure) write_config; log "reconfigured $CONFIG" ;;
         logs) cmd_logs "$@" ;;
+        tournaments) run_koi_cli tournaments "$@" ;;
+        join-team) run_koi_cli join-team "$@" ;;
+        join-tournament) run_koi_cli join-tournament "$@" ;;
+        set-token) cmd_set_token "$@" ;;
         run) run_foreground ;;
         install-launchd) cmd_install_launchd "$@" ;;
         uninstall-launchd) cmd_uninstall_launchd "$@" ;;
