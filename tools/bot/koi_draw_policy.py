@@ -387,7 +387,7 @@ class ActiveEngineRegistry:
         self.directory.mkdir(parents=True, exist_ok=True)
         marker = self.directory / str(pid)
         try:
-            marker.write_text(f"{pid}\n", encoding="utf-8")
+            marker.write_text(f"{pid}\n", encoding="utf-8", newline="\n")
         except OSError:
             pass
 
