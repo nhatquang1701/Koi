@@ -454,7 +454,7 @@ if ($koiBotContent -notmatch 'koi\\\.nnue\$' -or $koiBotContent -notmatch 'nnue/
 if ($koiBotContent -notmatch '(?s)cmd_update\(\).*?SPRT_HOLD_FILE.*?bot_is_playing') {
     throw 'tools/bot/koi-bot.sh cmd_update must defer during SPRT mode and active games unless --force is given.'
 }
-foreach ($botToken in @('KOI_BOT_CONCURRENCY', 'KOI_BOT_DYNAMIC_RESOURCES', 'KOI_BOT_SOLO_THREADS', 'KOI_BOT_SOLO_HASH', 'KOI_BOT_RATING_DIFF', 'KOI_BOT_MATCHMAKING_TIMEOUT', 'KOI_BOT_OFFER_DRAW', 'offer_draw_enabled:', 'koi_draw_policy.py', 'max_base: 10800', 'max_increment: 180', 'challenge_filter: "fine"', 'overrides:', 'classical:')) {
+foreach ($botToken in @('KOI_BOT_CONCURRENCY', 'KOI_BOT_DYNAMIC_RESOURCES', 'KOI_BOT_SOLO_THREADS', 'KOI_BOT_SOLO_HASH', 'KOI_BOT_CONCURRENT_THREADS', 'KOI_BOT_CONCURRENT_HASH', 'KOI_BOT_QUAD_THREADS', 'KOI_BOT_QUAD_HASH', 'KOI_BOT_RATING_DIFF', 'KOI_BOT_MATCHMAKING_TIMEOUT', 'KOI_BOT_OFFER_DRAW', 'offer_draw_enabled:', 'koi_draw_policy.py', 'max_base: 10800', 'max_increment: 180', 'challenge_filter: "fine"', 'overrides:', 'classical:')) {
     if (-not $koiBotContent.Contains($botToken)) {
         throw "tools/bot/koi-bot.sh must preserve matchmaking/draw/time-control setting '$botToken'."
     }

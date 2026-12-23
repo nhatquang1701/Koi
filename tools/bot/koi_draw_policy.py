@@ -347,6 +347,8 @@ class KoiResourceConfig:
     solo_hash_mb: int = 512
     concurrent_threads: int = 2
     concurrent_hash_mb: int = 256
+    quad_threads: int = 1
+    quad_hash_mb: int = 128
     min_scale_down_hash_clock_s: float = 5.0
     min_scale_up_hash_clock_s: float = 10.0
 
@@ -440,7 +442,7 @@ def extract_remaining_clock_s(board: Any, time_limit: Any) -> float | None:
 
 
 class KoiResourceScaler:
-    """Choose solo (4T/512M) vs concurrent (2T/256M) Threads and Hash cleanly."""
+    """Choose per-engine Threads and Hash across 1, 2, 3-4, and >4 live games."""
 
     def __init__(self, config: KoiResourceConfig | None = None) -> None:
         self.config = config or KoiResourceConfig()
@@ -449,7 +451,14 @@ class KoiResourceScaler:
         cfg = self.config
         if active_engines <= 1:
             return (cfg.solo_threads, cfg.solo_hash_mb)
-        return (cfg.concurrent_threads, cfg.concurrent_hash_mb)
+        if active_engines == 2:
+            return (cfg.concurrent_threads, cfg.concurrent_hash_mb)
+        if active_engines <= 4:
+            return (cfg.quad_threads, cfg.quad_hash_mb)
+        return (
+            max(1, cfg.solo_threads // active_engines),
+            max(16, cfg.solo_hash_mb // active_engines),
+        )
 
     def initial_options(self, active_engines: int) -> dict[str, int]:
         if not self.config.enabled:
@@ -515,6 +524,8 @@ def build_resource_config_from_env() -> KoiResourceConfig:
         solo_hash_mb=_env_int("KOI_BOT_SOLO_HASH", 512, minimum=1),
         concurrent_threads=_env_int("KOI_BOT_CONCURRENT_THREADS", 2, minimum=1),
         concurrent_hash_mb=_env_int("KOI_BOT_CONCURRENT_HASH", 256, minimum=1),
+        quad_threads=_env_int("KOI_BOT_QUAD_THREADS", 1, minimum=1),
+        quad_hash_mb=_env_int("KOI_BOT_QUAD_HASH", 128, minimum=1),
     )
 
 

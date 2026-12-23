@@ -156,11 +156,15 @@ class KoiBotScriptTests(unittest.TestCase):
     def test_matchmaking_defaults_and_config_template_contract(self) -> None:
         text = BOT_SCRIPT.read_text(encoding="utf-8")
         expected_snippets = (
-            'CONCURRENCY="${KOI_BOT_CONCURRENCY:-2}"',
-            'THREADS="${KOI_BOT_THREADS:-2}"',
-            'HASH_MB="${KOI_BOT_HASH:-256}"',
+            'CONCURRENCY="${KOI_BOT_CONCURRENCY:-4}"',
+            'THREADS="${KOI_BOT_THREADS:-1}"',
+            'HASH_MB="${KOI_BOT_HASH:-128}"',
             'SOLO_THREADS="${KOI_BOT_SOLO_THREADS:-4}"',
             'SOLO_HASH_MB="${KOI_BOT_SOLO_HASH:-512}"',
+            'TWO_GAME_THREADS="${KOI_BOT_CONCURRENT_THREADS:-2}"',
+            'TWO_GAME_HASH_MB="${KOI_BOT_CONCURRENT_HASH:-256}"',
+            'QUAD_THREADS="${KOI_BOT_QUAD_THREADS:-$THREADS}"',
+            'QUAD_HASH_MB="${KOI_BOT_QUAD_HASH:-$HASH_MB}"',
             'DYNAMIC_RESOURCES="${KOI_BOT_DYNAMIC_RESOURCES:-true}"',
             'ACTIVE_ENGINES_DIR="$BOT_HOME/.active-engines"',
             'MATCHMAKING="${KOI_BOT_MATCHMAKING:-true}"',
@@ -285,9 +289,9 @@ class KoiBotScriptTests(unittest.TestCase):
 
             cfg = config_path.read_text(encoding="utf-8")
             self.assertIn('token: "lip_testtoken1234567890"', cfg)
-            self.assertIn("concurrency: 2", cfg)
-            self.assertIn("Threads: 2", cfg)
-            self.assertIn("Hash: 256", cfg)
+            self.assertIn("concurrency: 4", cfg)
+            self.assertIn("Threads: 1", cfg)
+            self.assertIn("Hash: 128", cfg)
             self.assertIn("Contempt: 50", cfg)
             self.assertIn("Dynamic Overhead: true", cfg)
             self.assertIn("Move Overhead: 250", cfg)
@@ -737,7 +741,7 @@ class KoiDynamicResourceScalingTests(unittest.TestCase):
             reg.unregister(1001)
             self.assertEqual(reg.active_count(), 1)  # always clamped >= 1
 
-    def test_resource_scaler_solo_concurrent_steady_state_and_low_clock_guards(self) -> None:
+    def test_resource_scaler_ladder_steady_state_and_low_clock_guards(self) -> None:
         scaler = koi_draw_policy.KoiResourceScaler(
             koi_draw_policy.KoiResourceConfig(
                 enabled=True,
@@ -745,33 +749,43 @@ class KoiDynamicResourceScalingTests(unittest.TestCase):
                 solo_hash_mb=512,
                 concurrent_threads=2,
                 concurrent_hash_mb=256,
+                quad_threads=1,
+                quad_hash_mb=128,
                 min_scale_down_hash_clock_s=5.0,
                 min_scale_up_hash_clock_s=10.0,
             )
         )
         self.assertEqual(scaler.initial_options(1), {"Threads": 4, "Hash": 512})
         self.assertEqual(scaler.initial_options(2), {"Threads": 2, "Hash": 256})
+        self.assertEqual(scaler.initial_options(3), {"Threads": 1, "Hash": 128})
+        self.assertEqual(scaler.initial_options(4), {"Threads": 1, "Hash": 128})
+        self.assertEqual(scaler.initial_options(5), {"Threads": 1, "Hash": 102})
 
-        # Steady state returns empty dict (zero setoption -> preserves ponderhit).
-        self.assertEqual(
-            scaler.rebalance_changes(
-                active_engines=1, current_threads=4, current_hash_mb=512, remaining_clock_s=60.0
-            ),
-            {},
-        )
-        self.assertEqual(
-            scaler.rebalance_changes(
-                active_engines=2, current_threads=2, current_hash_mb=256, remaining_clock_s=60.0
-            ),
-            {},
-        )
+        # Steady state across 1, 2, 3, 4 games (including 3 <-> 4 churn!) emits
+        # zero setoption commands so python-chess preserves ponderhit and TT.
+        for active, cur_t, cur_h in ((1, 4, 512), (2, 2, 256), (3, 1, 128), (4, 1, 128)):
+            self.assertEqual(
+                scaler.rebalance_changes(
+                    active_engines=active,
+                    current_threads=cur_t,
+                    current_hash_mb=cur_h,
+                    remaining_clock_s=60.0,
+                ),
+                {},
+            )
 
-        # Normal clock scale down 1 -> 2 switches both Threads and Hash.
+        # Normal clock scale down 1 -> 2 and 2 -> 3 switches both Threads and Hash.
         self.assertEqual(
             scaler.rebalance_changes(
                 active_engines=2, current_threads=4, current_hash_mb=512, remaining_clock_s=30.0
             ),
             {"Threads": 2, "Hash": 256},
+        )
+        self.assertEqual(
+            scaler.rebalance_changes(
+                active_engines=3, current_threads=2, current_hash_mb=256, remaining_clock_s=30.0
+            ),
+            {"Threads": 1, "Hash": 128},
         )
         # Low-clock (<5s) scale down drops Threads immediately without wiping TT.
         self.assertEqual(
@@ -780,8 +794,20 @@ class KoiDynamicResourceScalingTests(unittest.TestCase):
             ),
             {"Threads": 2},
         )
+        self.assertEqual(
+            scaler.rebalance_changes(
+                active_engines=3, current_threads=2, current_hash_mb=256, remaining_clock_s=3.0
+            ),
+            {"Threads": 1},
+        )
 
-        # Normal clock scale up 2 -> 1 upgrades both Threads and Hash.
+        # Normal clock scale up 3 -> 2 and 2 -> 1 upgrades both Threads and Hash.
+        self.assertEqual(
+            scaler.rebalance_changes(
+                active_engines=2, current_threads=1, current_hash_mb=128, remaining_clock_s=45.0
+            ),
+            {"Threads": 2, "Hash": 256},
+        )
         self.assertEqual(
             scaler.rebalance_changes(
                 active_engines=1, current_threads=2, current_hash_mb=256, remaining_clock_s=45.0
@@ -791,14 +817,51 @@ class KoiDynamicResourceScalingTests(unittest.TestCase):
         # Low-clock (<10s) scale up upgrades Threads immediately without wiping TT.
         self.assertEqual(
             scaler.rebalance_changes(
+                active_engines=2, current_threads=1, current_hash_mb=128, remaining_clock_s=6.0
+            ),
+            {"Threads": 2},
+        )
+        self.assertEqual(
+            scaler.rebalance_changes(
                 active_engines=1, current_threads=2, current_hash_mb=256, remaining_clock_s=6.0
             ),
             {"Threads": 4},
         )
 
-    def test_engine_wrapper_hook_scales_solo_to_concurrent_and_back_mid_game(self) -> None:
+    def test_build_resource_config_from_env_reads_all_tiers(self) -> None:
+        keys = (
+            "KOI_BOT_DYNAMIC_RESOURCES",
+            "KOI_BOT_SOLO_THREADS",
+            "KOI_BOT_SOLO_HASH",
+            "KOI_BOT_CONCURRENT_THREADS",
+            "KOI_BOT_CONCURRENT_HASH",
+            "KOI_BOT_QUAD_THREADS",
+            "KOI_BOT_QUAD_HASH",
+        )
+        saved = {k: os.environ.get(k) for k in keys}
+        try:
+            os.environ["KOI_BOT_DYNAMIC_RESOURCES"] = "true"
+            os.environ["KOI_BOT_SOLO_THREADS"] = "4"
+            os.environ["KOI_BOT_SOLO_HASH"] = "512"
+            os.environ["KOI_BOT_CONCURRENT_THREADS"] = "2"
+            os.environ["KOI_BOT_CONCURRENT_HASH"] = "256"
+            os.environ["KOI_BOT_QUAD_THREADS"] = "1"
+            os.environ["KOI_BOT_QUAD_HASH"] = "128"
+            cfg = koi_draw_policy.build_resource_config_from_env()
+            self.assertTrue(cfg.enabled)
+            self.assertEqual((cfg.solo_threads, cfg.solo_hash_mb), (4, 512))
+            self.assertEqual((cfg.concurrent_threads, cfg.concurrent_hash_mb), (2, 256))
+            self.assertEqual((cfg.quad_threads, cfg.quad_hash_mb), (1, 128))
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_engine_wrapper_hook_scales_across_four_concurrent_games_and_back(self) -> None:
         with tempfile.TemporaryDirectory(prefix="koi-hook-res-") as tmp:
-            alive_pids = {5001, 5002}
+            alive_pids = {5001, 5002, 5003, 5004}
             reg = koi_draw_policy.ActiveEngineRegistry(tmp, pid_alive_fn=lambda pid: pid in alive_pids)
 
             class _FakeDrawCfg:
@@ -848,12 +911,18 @@ class KoiDynamicResourceScalingTests(unittest.TestCase):
             koi_draw_policy.install_lichess_bot_draw_hook(
                 fake_module,
                 resource_config=koi_draw_policy.KoiResourceConfig(
-                    enabled=True, solo_threads=4, solo_hash_mb=512, concurrent_threads=2, concurrent_hash_mb=256
+                    enabled=True,
+                    solo_threads=4,
+                    solo_hash_mb=512,
+                    concurrent_threads=2,
+                    concurrent_hash_mb=256,
+                    quad_threads=1,
+                    quad_hash_mb=128,
                 ),
                 registry=reg,
             )
 
-            base_opts = {"Threads": 2, "Hash": 256, "Contempt": 50}
+            base_opts = {"Threads": 1, "Hash": 128, "Contempt": 50}
             board = _FakeBoard(pieces=28, halfmove_clock=0, plies=12)
             board.turn = True  # type: ignore[attr-defined]
             limit = types.SimpleNamespace(white_clock=60.0, black_clock=60.0)
@@ -861,38 +930,73 @@ class KoiDynamicResourceScalingTests(unittest.TestCase):
             # Startup config validation (game=None) does NOT register a PID or scale.
             probe = _MockWrapper(5001)
             probe.configure(base_opts, None)
-            self.assertEqual(probe.initial_opts["Threads"], 2)
-            self.assertEqual(probe.initial_opts["Hash"], 256)
+            self.assertEqual(probe.initial_opts["Threads"], 1)
+            self.assertEqual(probe.initial_opts["Hash"], 128)
 
             # Game 1 starts solo -> gets 4 threads / 512 MB.
             g1 = _MockWrapper(5001)
             g1.configure(base_opts, object())
             self.assertEqual(g1.initial_opts["Threads"], 4)
             self.assertEqual(g1.initial_opts["Hash"], 512)
-            # Steady-state solo move -> no mid-game configure call.
             g1.search(board, limit, True, False, None)
             self.assertEqual(g1.engine.reconfigs, [])
 
-            # Game 2 starts concurrently -> gets 2 threads / 256 MB immediately.
+            # Game 2 starts -> gets 2 threads / 256 MB; Game 1 scales down to 2 / 256.
             g2 = _MockWrapper(5002)
             g2.configure(base_opts, object())
             self.assertEqual(g2.initial_opts["Threads"], 2)
             self.assertEqual(g2.initial_opts["Hash"], 256)
-
-            # Game 1's next move scales down to 2 threads / 256 MB.
             g1.search(board, limit, True, False, None)
             self.assertEqual(g1.engine.reconfigs, [{"Threads": 2, "Hash": 256}])
-            # Subsequent concurrent move -> steady state, no extra configure call.
-            g1.search(board, limit, True, False, None)
-            self.assertEqual(len(g1.engine.reconfigs), 1)
 
-            # Game 2 finishes -> unregisters PID 5002.
+            # Game 3 starts -> gets 1 thread / 128 MB; Games 1 and 2 scale down to 1 / 128.
+            g3 = _MockWrapper(5003)
+            g3.configure(base_opts, object())
+            self.assertEqual(g3.initial_opts["Threads"], 1)
+            self.assertEqual(g3.initial_opts["Hash"], 128)
+            g1.search(board, limit, True, False, None)
+            g2.search(board, limit, True, False, None)
+            self.assertEqual(
+                g1.engine.reconfigs,
+                [{"Threads": 2, "Hash": 256}, {"Threads": 1, "Hash": 128}],
+            )
+            self.assertEqual(g2.engine.reconfigs, [{"Threads": 1, "Hash": 128}])
+
+            # Game 4 starts -> gets 1 thread / 128 MB; Games 1-3 stay steady (no TT wipe!).
+            g4 = _MockWrapper(5004)
+            g4.configure(base_opts, object())
+            self.assertEqual(g4.initial_opts["Threads"], 1)
+            self.assertEqual(g4.initial_opts["Hash"], 128)
+            g1.search(board, limit, True, False, None)
+            g2.search(board, limit, True, False, None)
+            g3.search(board, limit, True, False, None)
+            self.assertEqual(len(g1.engine.reconfigs), 2)
+            self.assertEqual(len(g2.engine.reconfigs), 1)
+            self.assertEqual(g3.engine.reconfigs, [])
+
+            # Game 4 finishes (4 -> 3) -> still in 1T/128M tier, zero churn!
+            g4.quit()
+            g1.search(board, limit, True, False, None)
+            self.assertEqual(len(g1.engine.reconfigs), 2)
+
+            # Game 3 finishes (3 -> 2) -> Games 1 and 2 scale up to 2 threads / 256 MB.
+            g3.quit()
+            g1.search(board, limit, True, False, None)
+            g2.search(board, limit, True, False, None)
+            self.assertEqual(g1.engine.reconfigs[-1], {"Threads": 2, "Hash": 256})
+            self.assertEqual(g2.engine.reconfigs[-1], {"Threads": 2, "Hash": 256})
+
+            # Game 2 finishes (2 -> 1) -> Game 1 scales back up to 4 threads / 512 MB.
             g2.quit()
-            # Game 1's next move scales back up to 4 threads / 512 MB!
             g1.search(board, limit, True, False, None)
             self.assertEqual(
                 g1.engine.reconfigs,
-                [{"Threads": 2, "Hash": 256}, {"Threads": 4, "Hash": 512}],
+                [
+                    {"Threads": 2, "Hash": 256},
+                    {"Threads": 1, "Hash": 128},
+                    {"Threads": 2, "Hash": 256},
+                    {"Threads": 4, "Hash": 512},
+                ],
             )
             g1.quit()
 
