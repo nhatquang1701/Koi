@@ -41,6 +41,7 @@ import logging
 import os
 import pathlib
 import re
+import ssl
 import sys
 import threading
 import time
@@ -863,6 +864,27 @@ def _normalize_tournament_status(raw: Any) -> str:
     return "unknown"
 
 
+_SSL_CONTEXT: ssl.SSLContext | None = None
+
+
+def _get_ssl_context() -> ssl.SSLContext:
+    global _SSL_CONTEXT
+    if _SSL_CONTEXT is None:
+        cafile: str | None = None
+        try:
+            import certifi  # type: ignore[import-not-found]
+
+            cafile = certifi.where()
+        except Exception:
+            cafile = None
+        _SSL_CONTEXT = (
+            ssl.create_default_context(cafile=cafile)
+            if cafile
+            else ssl.create_default_context()
+        )
+    return _SSL_CONTEXT
+
+
 def _default_http_request(
     method: str,
     url: str,
@@ -873,7 +895,7 @@ def _default_http_request(
 ) -> tuple[int, str, dict[str, str]]:
     req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=_get_ssl_context()) as resp:
             resp_headers = {k.lower(): v for k, v in resp.headers.items()}
             return (resp.status, resp.read().decode("utf-8", errors="replace"), resp_headers)
     except urllib.error.HTTPError as exc:
@@ -1042,7 +1064,7 @@ class KoiTournamentManager:
         status, body, resp_headers = self._request(
             "GET",
             f"{self.base_url}/api/team/of/{urllib.parse.quote(self.username)}",
-            headers=self._headers(auth=False),
+            headers=self._headers(auth=True),
             timeout=15.0,
         )
         if self._handle_rate_limit(status, resp_headers) or status != 200:
@@ -1107,7 +1129,7 @@ class KoiTournamentManager:
             status, body, resp_headers = self._request(
                 "GET",
                 f"{self.base_url}/api/team/{urllib.parse.quote(team_id)}",
-                headers=self._headers(auth=False),
+                headers=self._headers(auth=True),
                 timeout=15.0,
             )
             if self._handle_rate_limit(status, resp_headers):
@@ -1336,7 +1358,7 @@ class KoiTournamentManager:
         status, body, resp_headers = self._request(
             "GET",
             url,
-            headers=self._headers(auth=False),
+            headers=self._headers(auth=True),
             timeout=15.0,
         )
         if self._handle_rate_limit(status, resp_headers) or status != 200:
