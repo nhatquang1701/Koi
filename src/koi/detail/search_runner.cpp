@@ -353,8 +353,12 @@ struct RunnerContext {
             return;
         }
         limits = std::move(conversion->limits);
+        // Use the immutable root side rather than `root.side_to_move()`:
+        // mid-iteration ponderhit conversions fire from inside recursive
+        // search where `root` is mutated in place, so odd plies carry the
+        // opponent's side to move and would budget from the opponent's clock.
         time_manager.reconfigure(
-            limits, root.side_to_move(),
+            limits, root_side,
             options.move_overhead_ms, options.slow_mover_percent,
             timing_context, options.dynamic_move_overhead,
             conversion->received_at,
@@ -1736,7 +1740,7 @@ void run_parallel_driver(RunnerContext& ctx) {
         worker_count, *ctx.evaluator, *ctx.table, ctx.time_manager,
         ctx.session->stop_requested(), global_nodes_ptr, ctx.evaluator_mutex, true,
         ctx.options.quiet_history_side_hook, ctx.tablebase_binding,
-        ctx.root.side_to_move(), ctx.options.contempt_cp,
+        ctx.root_side, ctx.options.contempt_cp,
         ctx.ordering_pool.get(), ctx.eval_worker_pool.get());
     SearchStats total_stats;
     SearchOrderingPool::Lease root_ordering_lease;
@@ -1751,7 +1755,7 @@ void run_parallel_driver(RunnerContext& ctx) {
         *ctx.evaluator, *ctx.table, ctx.time_manager, ctx.session->stop_requested(),
         global_nodes_ptr, ctx.evaluator_mutex, nullptr, true,
         ctx.options.quiet_history_side_hook, ctx.tablebase_binding,
-        ctx.root.side_to_move(), ctx.options.contempt_cp,
+        ctx.root_side, ctx.options.contempt_cp,
         root_ordering_lease.tables.get(), root_eval_worker_lease.worker.get());
     SearchContext& root_context = *root_context_storage;
 
