@@ -114,11 +114,13 @@ back to manual control.
 ## Engine options used
 
 The generated config runs **2 concurrent games** (`challenge.concurrency: 2`,
-`matchmaking.allow_during_games: true`) with hardware scaled per game
-(`KOI_BOT_CONCURRENCY=2`, `KOI_BOT_THREADS=2`, `KOI_BOT_HASH=256`) so two
-simultaneous pondering engines use at most `4` search threads (`4/4` Apple M4
-Performance cores) and `512 MB` total transposition-table memory, sending only
-options Koi defines:
+`matchmaking.allow_during_games: true`) with **dynamic solo/concurrent resource
+scaling** (`KOI_BOT_DYNAMIC_RESOURCES=true` via `koi_draw_policy.py`):
+
+- **1 active engine process (solo game):** `Threads: 4`, `Hash: 512 MB` (`KOI_BOT_SOLO_THREADS=4`, `KOI_BOT_SOLO_HASH=512`) — uses all 4 Apple M4 Performance cores.
+- **2+ active engine processes (concurrent games):** `Threads: 2`, `Hash: 256 MB` per game (`KOI_BOT_THREADS=2`, `KOI_BOT_HASH=256`, written as the safe baseline in `config.yml`) — `4` total search threads (`4/4` P-cores) and `512 MB` total TT memory. Active games rebalance cleanly at their next move boundary (zero `setoption` traffic in steady state so `ponderhit` stays intact; `Threads` always switches immediately while mid-game `Hash` resizing is skipped during low-clock `< 5–10 s` scrambles to avoid wiping a hot TT).
+
+The baseline `config.yml` sends only options Koi defines:
 
 ```yaml
 uci_options:

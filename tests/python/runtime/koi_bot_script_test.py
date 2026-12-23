@@ -159,6 +159,10 @@ class KoiBotScriptTests(unittest.TestCase):
             'CONCURRENCY="${KOI_BOT_CONCURRENCY:-2}"',
             'THREADS="${KOI_BOT_THREADS:-2}"',
             'HASH_MB="${KOI_BOT_HASH:-256}"',
+            'SOLO_THREADS="${KOI_BOT_SOLO_THREADS:-4}"',
+            'SOLO_HASH_MB="${KOI_BOT_SOLO_HASH:-512}"',
+            'DYNAMIC_RESOURCES="${KOI_BOT_DYNAMIC_RESOURCES:-true}"',
+            'ACTIVE_ENGINES_DIR="$BOT_HOME/.active-engines"',
             'MATCHMAKING="${KOI_BOT_MATCHMAKING:-true}"',
             'ALLOW_DURING_GAMES="${KOI_BOT_ALLOW_DURING_GAMES:-true}"',
             'MATCHMAKING_TIMEOUT="${KOI_BOT_MATCHMAKING_TIMEOUT:-2}"',
@@ -713,6 +717,184 @@ class KoiDrawPolicyTests(unittest.TestCase):
         tb_decision = tb_policy.evaluate(tb_res, tb_board)
         self.assertTrue(tb_decision.offer_draw)
         self.assertEqual(tb_decision.reason, "syzygy_draw")
+
+
+class KoiDynamicResourceScalingTests(unittest.TestCase):
+    def test_active_engine_registry_tracks_live_pids_and_prunes_dead_markers(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="koi-reg-test-") as tmp:
+            alive_pids = {1001, 1002}
+            reg = koi_draw_policy.ActiveEngineRegistry(tmp, pid_alive_fn=lambda pid: pid in alive_pids)
+            reg.register(1001)
+            self.assertEqual(reg.active_count(), 1)
+            reg.register(1002)
+            self.assertEqual(reg.active_count(), 2)
+
+            # Simulate PID 1002 crashing without unregister -> auto-pruned on next count.
+            alive_pids.remove(1002)
+            self.assertEqual(reg.active_count(), 1)
+            self.assertFalse((pathlib.Path(tmp) / "1002").exists())
+
+            reg.unregister(1001)
+            self.assertEqual(reg.active_count(), 1)  # always clamped >= 1
+
+    def test_resource_scaler_solo_concurrent_steady_state_and_low_clock_guards(self) -> None:
+        scaler = koi_draw_policy.KoiResourceScaler(
+            koi_draw_policy.KoiResourceConfig(
+                enabled=True,
+                solo_threads=4,
+                solo_hash_mb=512,
+                concurrent_threads=2,
+                concurrent_hash_mb=256,
+                min_scale_down_hash_clock_s=5.0,
+                min_scale_up_hash_clock_s=10.0,
+            )
+        )
+        self.assertEqual(scaler.initial_options(1), {"Threads": 4, "Hash": 512})
+        self.assertEqual(scaler.initial_options(2), {"Threads": 2, "Hash": 256})
+
+        # Steady state returns empty dict (zero setoption -> preserves ponderhit).
+        self.assertEqual(
+            scaler.rebalance_changes(
+                active_engines=1, current_threads=4, current_hash_mb=512, remaining_clock_s=60.0
+            ),
+            {},
+        )
+        self.assertEqual(
+            scaler.rebalance_changes(
+                active_engines=2, current_threads=2, current_hash_mb=256, remaining_clock_s=60.0
+            ),
+            {},
+        )
+
+        # Normal clock scale down 1 -> 2 switches both Threads and Hash.
+        self.assertEqual(
+            scaler.rebalance_changes(
+                active_engines=2, current_threads=4, current_hash_mb=512, remaining_clock_s=30.0
+            ),
+            {"Threads": 2, "Hash": 256},
+        )
+        # Low-clock (<5s) scale down drops Threads immediately without wiping TT.
+        self.assertEqual(
+            scaler.rebalance_changes(
+                active_engines=2, current_threads=4, current_hash_mb=512, remaining_clock_s=3.0
+            ),
+            {"Threads": 2},
+        )
+
+        # Normal clock scale up 2 -> 1 upgrades both Threads and Hash.
+        self.assertEqual(
+            scaler.rebalance_changes(
+                active_engines=1, current_threads=2, current_hash_mb=256, remaining_clock_s=45.0
+            ),
+            {"Threads": 4, "Hash": 512},
+        )
+        # Low-clock (<10s) scale up upgrades Threads immediately without wiping TT.
+        self.assertEqual(
+            scaler.rebalance_changes(
+                active_engines=1, current_threads=2, current_hash_mb=256, remaining_clock_s=6.0
+            ),
+            {"Threads": 4},
+        )
+
+    def test_engine_wrapper_hook_scales_solo_to_concurrent_and_back_mid_game(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="koi-hook-res-") as tmp:
+            alive_pids = {5001, 5002}
+            reg = koi_draw_policy.ActiveEngineRegistry(tmp, pid_alive_fn=lambda pid: pid in alive_pids)
+
+            class _FakeDrawCfg:
+                offer_draw_enabled = False
+                offer_draw_moves = 8
+                offer_draw_pieces = 8
+
+            class _FakeSimpleEngine:
+                def __init__(self) -> None:
+                    self.reconfigs: list[dict[str, object]] = []
+
+                def configure(self, opts: dict[str, object]) -> None:
+                    self.reconfigs.append(dict(opts))
+
+            class _MockWrapper:
+                def __init__(self, pid: int) -> None:
+                    self._pid = pid
+                    self.draw_or_resign = _FakeDrawCfg()
+                    self.engine = _FakeSimpleEngine()
+                    self.initial_opts: dict[str, object] = {}
+
+                def get_pid(self) -> str:
+                    return str(self._pid)
+
+                def configure(self, options: dict[str, object], game: object) -> None:  # noqa: ARG002
+                    self.initial_opts = dict(options)
+
+                def offer_draw_or_resign(self, result: _FakePlayResult, board: _FakeBoard) -> _FakePlayResult:  # noqa: ARG002
+                    return result
+
+                def search(
+                    self,
+                    board: _FakeBoard,
+                    time_limit: object,  # noqa: ARG002
+                    ponder: bool,  # noqa: ARG002
+                    draw_offered: bool,  # noqa: ARG002
+                    root_moves: object,  # noqa: ARG002
+                ) -> _FakePlayResult:
+                    return self.offer_draw_or_resign(
+                        _FakePlayResult("e2e4", {"score": _FakeScore(20), "depth": 12}), board
+                    )
+
+                def quit(self) -> None:
+                    return None
+
+            fake_module = types.SimpleNamespace(EngineWrapper=_MockWrapper)
+            koi_draw_policy.install_lichess_bot_draw_hook(
+                fake_module,
+                resource_config=koi_draw_policy.KoiResourceConfig(
+                    enabled=True, solo_threads=4, solo_hash_mb=512, concurrent_threads=2, concurrent_hash_mb=256
+                ),
+                registry=reg,
+            )
+
+            base_opts = {"Threads": 2, "Hash": 256, "Contempt": 50}
+            board = _FakeBoard(pieces=28, halfmove_clock=0, plies=12)
+            board.turn = True  # type: ignore[attr-defined]
+            limit = types.SimpleNamespace(white_clock=60.0, black_clock=60.0)
+
+            # Startup config validation (game=None) does NOT register a PID or scale.
+            probe = _MockWrapper(5001)
+            probe.configure(base_opts, None)
+            self.assertEqual(probe.initial_opts["Threads"], 2)
+            self.assertEqual(probe.initial_opts["Hash"], 256)
+
+            # Game 1 starts solo -> gets 4 threads / 512 MB.
+            g1 = _MockWrapper(5001)
+            g1.configure(base_opts, object())
+            self.assertEqual(g1.initial_opts["Threads"], 4)
+            self.assertEqual(g1.initial_opts["Hash"], 512)
+            # Steady-state solo move -> no mid-game configure call.
+            g1.search(board, limit, True, False, None)
+            self.assertEqual(g1.engine.reconfigs, [])
+
+            # Game 2 starts concurrently -> gets 2 threads / 256 MB immediately.
+            g2 = _MockWrapper(5002)
+            g2.configure(base_opts, object())
+            self.assertEqual(g2.initial_opts["Threads"], 2)
+            self.assertEqual(g2.initial_opts["Hash"], 256)
+
+            # Game 1's next move scales down to 2 threads / 256 MB.
+            g1.search(board, limit, True, False, None)
+            self.assertEqual(g1.engine.reconfigs, [{"Threads": 2, "Hash": 256}])
+            # Subsequent concurrent move -> steady state, no extra configure call.
+            g1.search(board, limit, True, False, None)
+            self.assertEqual(len(g1.engine.reconfigs), 1)
+
+            # Game 2 finishes -> unregisters PID 5002.
+            g2.quit()
+            # Game 1's next move scales back up to 4 threads / 512 MB!
+            g1.search(board, limit, True, False, None)
+            self.assertEqual(
+                g1.engine.reconfigs,
+                [{"Threads": 2, "Hash": 256}, {"Threads": 4, "Hash": 512}],
+            )
+            g1.quit()
 
 
 if __name__ == "__main__":
