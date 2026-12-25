@@ -12,6 +12,7 @@
 #   koi-bot.sh tournaments               inspect scopes, bot teams, and eligible tournaments
 #   koi-bot.sh join-team <team>          join an open Lichess bot team
 #   koi-bot.sh join-tournament <id|url>  join a Lichess Arena or Swiss tournament
+#   koi-bot.sh quota                     inspect rolling 24h bot-vs-bot quota and active pacing tier
 #   koi-bot.sh set-token <token>         update OAuth token (chmod 600), rewrite config, check scopes
 #   koi-bot.sh install-launchd           start at login, restart on crash,
 #                                        check for a new release every hour, and
@@ -77,6 +78,12 @@ TOURNAMENT_SWISS="${KOI_BOT_TOURNAMENT_SWISS:-true}"
 TOURNAMENT_JOIN_HORIZON_S="${KOI_BOT_TOURNAMENT_JOIN_HORIZON_S:-172800}"
 TOURNAMENT_POLL_S="${KOI_BOT_TOURNAMENT_POLL_S:-300}"
 TOURNAMENT_PAIR_S="${KOI_BOT_TOURNAMENT_PAIR_S:-45}"
+QUOTA_PACING="${KOI_BOT_QUOTA_PACING:-true}"
+QUOTA_DAILY_LIMIT="${KOI_BOT_QUOTA_DAILY_LIMIT:-100}"
+QUOTA_MODERATE_AT="${KOI_BOT_QUOTA_MODERATE_AT:-50}"
+QUOTA_CONSERVE_AT="${KOI_BOT_QUOTA_CONSERVE_AT:-70}"
+QUOTA_CRITICAL_AT="${KOI_BOT_QUOTA_CRITICAL_AT:-85}"
+QUOTA_SYNC_S="${KOI_BOT_QUOTA_SYNC_S:-300}"
 DRAW_RUNNER="$BOT_HOME/koi_draw_policy.py"
 PYTHON_PIN_FILE="$BOT_HOME/python-bin"
 WORK_TMP=""
@@ -494,6 +501,12 @@ run_foreground() {
         export KOI_BOT_TOURNAMENT_JOIN_HORIZON_S="$TOURNAMENT_JOIN_HORIZON_S"
         export KOI_BOT_TOURNAMENT_POLL_S="$TOURNAMENT_POLL_S"
         export KOI_BOT_TOURNAMENT_PAIR_S="$TOURNAMENT_PAIR_S"
+        export KOI_BOT_QUOTA_PACING="$QUOTA_PACING"
+        export KOI_BOT_QUOTA_DAILY_LIMIT="$QUOTA_DAILY_LIMIT"
+        export KOI_BOT_QUOTA_MODERATE_AT="$QUOTA_MODERATE_AT"
+        export KOI_BOT_QUOTA_CONSERVE_AT="$QUOTA_CONSERVE_AT"
+        export KOI_BOT_QUOTA_CRITICAL_AT="$QUOTA_CRITICAL_AT"
+        export KOI_BOT_QUOTA_SYNC_S="$QUOTA_SYNC_S"
         exec "$CLONE/.venv/bin/python" "$runner" --config "$CONFIG"
     fi
     exec "$CLONE/.venv/bin/python" lichess-bot.py --config "$CONFIG"
@@ -812,6 +825,12 @@ cmd_start() {
             KOI_BOT_TOURNAMENT_JOIN_HORIZON_S="$TOURNAMENT_JOIN_HORIZON_S" \
             KOI_BOT_TOURNAMENT_POLL_S="$TOURNAMENT_POLL_S" \
             KOI_BOT_TOURNAMENT_PAIR_S="$TOURNAMENT_PAIR_S" \
+            KOI_BOT_QUOTA_PACING="$QUOTA_PACING" \
+            KOI_BOT_QUOTA_DAILY_LIMIT="$QUOTA_DAILY_LIMIT" \
+            KOI_BOT_QUOTA_MODERATE_AT="$QUOTA_MODERATE_AT" \
+            KOI_BOT_QUOTA_CONSERVE_AT="$QUOTA_CONSERVE_AT" \
+            KOI_BOT_QUOTA_CRITICAL_AT="$QUOTA_CRITICAL_AT" \
+            KOI_BOT_QUOTA_SYNC_S="$QUOTA_SYNC_S" \
             nohup "$CLONE/.venv/bin/python" "$runner" --config "$CONFIG" \
             >> "$BOT_LOG" 2>&1 &
     else
@@ -980,6 +999,12 @@ run_koi_cli() {
         KOI_BOT_TOURNAMENT_JOIN_HORIZON_S="$TOURNAMENT_JOIN_HORIZON_S" \
         KOI_BOT_TOURNAMENT_POLL_S="$TOURNAMENT_POLL_S" \
         KOI_BOT_TOURNAMENT_PAIR_S="$TOURNAMENT_PAIR_S" \
+        KOI_BOT_QUOTA_PACING="$QUOTA_PACING" \
+        KOI_BOT_QUOTA_DAILY_LIMIT="$QUOTA_DAILY_LIMIT" \
+        KOI_BOT_QUOTA_MODERATE_AT="$QUOTA_MODERATE_AT" \
+        KOI_BOT_QUOTA_CONSERVE_AT="$QUOTA_CONSERVE_AT" \
+        KOI_BOT_QUOTA_CRITICAL_AT="$QUOTA_CRITICAL_AT" \
+        KOI_BOT_QUOTA_SYNC_S="$QUOTA_SYNC_S" \
         "$py" "$runner" --koi-cli "$@"
 }
 
@@ -1073,7 +1098,7 @@ cmd_uninstall_launchd() {
 }
 
 usage() {
-    sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 main() {
@@ -1093,6 +1118,7 @@ main() {
         tournaments) run_koi_cli tournaments "$@" ;;
         join-team) run_koi_cli join-team "$@" ;;
         join-tournament) run_koi_cli join-tournament "$@" ;;
+        quota) run_koi_cli quota "$@" ;;
         set-token) cmd_set_token "$@" ;;
         run) run_foreground ;;
         install-launchd) cmd_install_launchd "$@" ;;

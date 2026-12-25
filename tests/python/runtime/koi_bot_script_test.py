@@ -1495,9 +1495,466 @@ class KoiBotTournamentManagerTests(unittest.TestCase):
             "tournaments) run_koi_cli tournaments",
             "join-team) run_koi_cli join-team",
             "join-tournament) run_koi_cli join-tournament",
+            "quota) run_koi_cli quota",
             "set-token) cmd_set_token",
+            "KOI_BOT_QUOTA_PACING",
+            "KOI_BOT_QUOTA_DAILY_LIMIT",
+            "KOI_BOT_QUOTA_MODERATE_AT",
+            "KOI_BOT_QUOTA_CONSERVE_AT",
+            "KOI_BOT_QUOTA_CRITICAL_AT",
+            "KOI_BOT_QUOTA_SYNC_S",
         ):
             self.assertIn(token, script)
+
+
+class KoiBotQuotaPacingTests(unittest.TestCase):
+    @staticmethod
+    def _make_game_row(
+        gid: str,
+        created_at_s: float,
+        *,
+        speed: str = "blitz",
+        source: str = "friend",
+        white_title: str = "BOT",
+        black_title: str = "BOT",
+    ) -> dict[str, object]:
+        return {
+            "id": gid,
+            "createdAt": int(created_at_s * 1000),
+            "speed": speed,
+            "source": source,
+            "players": {
+                "white": {"user": {"name": "koi_engine", "title": white_title}},
+                "black": {"user": {"name": "other_bot", "title": black_title}},
+            },
+        }
+
+    def test_tracker_sync_filters_tournaments_humans_expired_and_merges_live_games(self) -> None:
+        import json
+
+        now_box = [1_700_000_000.0]
+        rows = [
+            # Counts: 2 recent friend bot-vs-bot games (1 bullet, 1 classical).
+            self._make_game_row("bvb1", now_box[0] - 80_000, speed="bullet", source="friend"),
+            self._make_game_row("bvb2", now_box[0] - 3_600, speed="classical", source="friend"),
+            # Ignored: Arena and Swiss bot-vs-bot games (exempt from bot.vsBot.day).
+            self._make_game_row("arena1", now_box[0] - 1_200, speed="rapid", source="arena"),
+            self._make_game_row("swiss1", now_box[0] - 1_200, speed="blitz", source="swiss"),
+            # Ignored: Human vs bot games.
+            self._make_game_row("human1", now_box[0] - 600, speed="bullet", source="friend", black_title=""),
+            self._make_game_row("human2", now_box[0] - 600, speed="rapid", source="friend", white_title="GM"),
+            # Ignored: Older than rolling 24h window.
+            self._make_game_row("old1", now_box[0] - 90_000, speed="blitz", source="friend"),
+        ]
+        ndjson = "\n".join(json.dumps(r) for r in rows)
+        seen_urls: list[str] = []
+
+        def fake_request(
+            method: str,  # noqa: ARG001
+            url: str,
+            *,
+            headers: dict[str, str] | None = None,  # noqa: ARG001
+            data: bytes | None = None,  # noqa: ARG001
+            timeout: float = 15.0,  # noqa: ARG001
+        ) -> tuple[int, str, dict[str, str]]:
+            seen_urls.append(url)
+            return (200, ndjson, {})
+
+        tracker = koi_draw_policy.BotQuotaTracker(
+            base_url="https://lichess.org",
+            token="tok",
+            username="koi_engine",
+            config=koi_draw_policy.BotQuotaConfig(
+                daily_limit=100,
+                moderate_at=50,
+                conserve_at=70,
+                critical_at=85,
+                sync_interval_s=300,
+            ),
+            request_fn=fake_request,
+            now_fn=lambda: now_box[0],
+        )
+
+        # Record a brand-new live game before sync -> preserved across sync for 180s.
+        tracker.record_bot_game("live99", speed="rapid")
+        self.assertTrue(tracker.sync_from_lichess(force=True))
+        self.assertIn("ongoing=true", seen_urls[0])
+        st = tracker.status()
+        self.assertEqual(st.used, 3)
+        self.assertEqual(st.tier, "normal")
+        self.assertEqual(st.allowed_bot_speeds, ("bullet", "blitz", "rapid", "classical"))
+        self.assertEqual(st.speed_breakdown, {"bullet": 1, "classical": 1, "rapid": 1})
+        self.assertAlmostEqual(st.next_expiry_in_s or 0.0, 6_400.0, places=1)
+
+        # Throttled sync within sync_interval_s does not fire a second HTTP request.
+        self.assertFalse(tracker.sync_from_lichess())
+        self.assertEqual(len(seen_urls), 1)
+
+        # Advance past bvb1 expiry (>86400s from its createdAt) -> automatically pruned!
+        now_box[0] += 7_000.0
+        st2 = tracker.status()
+        self.assertEqual(st2.used, 2)
+        self.assertNotIn("bullet", st2.speed_breakdown)
+
+        # Rate-limit signal forces critical tier immediately until retry window passes.
+        tracker.note_rate_limited(300.0)
+        st_rl = tracker.status()
+        self.assertTrue(st_rl.rate_limited)
+        self.assertEqual(st_rl.tier, "critical")
+        self.assertEqual(st_rl.allowed_bot_speeds, ("classical",))
+
+        now_box[0] += 301.0
+        st_after = tracker.status()
+        self.assertFalse(st_after.rate_limited)
+        self.assertEqual(st_after.tier, "normal")
+
+    def test_four_tier_escalation_and_effective_matchmaking_configs(self) -> None:
+        class _FakeConfig:
+            def __init__(self, parameters: dict[str, object]) -> None:
+                self.config = parameters
+
+            def __getattr__(self, name: str) -> object:
+                val = self.config.get(name)
+                return _FakeConfig(val) if isinstance(val, dict) else val
+
+            def keys(self) -> list[str]:
+                return list(self.config.keys())
+
+            def lookup(self, name: str) -> object:
+                val = self.config.get(name)
+                return _FakeConfig(val) if isinstance(val, dict) else val
+
+            def __or__(self, other: object) -> "_FakeConfig":
+                other_dict = other.config if isinstance(other, _FakeConfig) else other
+                assert isinstance(other_dict, dict)
+                return _FakeConfig(self.config | other_dict)
+
+        base_cfg = _FakeConfig(
+            {
+                "allow_during_games": True,
+                "challenge_initial_time": [180, 300],
+                "challenge_increment": [0, 2, 3],
+                "opponent_min_rating": 0,
+                "opponent_max_rating": 4000,
+                "overrides": {
+                    "bullet": {"challenge_initial_time": [60, 120], "challenge_increment": [0, 1]},
+                    "rapid": {"challenge_initial_time": [600, 900], "challenge_increment": [0, 5, 10]},
+                    "classical": {"challenge_initial_time": [1800], "challenge_increment": [0, 15, 20]},
+                },
+            }
+        )
+
+        def no_network(*args: object, **kwargs: object) -> tuple[int, str, dict[str, str]]:  # noqa: ARG001
+            raise AssertionError("unexpected network call")
+
+        tracker = koi_draw_policy.BotQuotaTracker(
+            base_url="https://lichess.org",
+            token="tok",
+            username="koi_engine",
+            request_fn=no_network,
+            now_fn=lambda: 1_700_000_000.0,
+        )
+
+        # Tier 1: 0..49 -> normal (config untouched).
+        for i in range(49):
+            tracker.record_bot_game(f"g{i}", speed="blitz")
+        st_normal = tracker.status()
+        self.assertEqual(st_normal.tier, "normal")
+        self.assertEqual(st_normal.allowed_bot_speeds, ("bullet", "blitz", "rapid", "classical"))
+        eff_normal = koi_draw_policy.build_effective_matchmaking_config(base_cfg, st_normal)
+        self.assertIs(eff_normal, base_cfg)
+
+        # Tier 2: 50..69 -> moderate (no bullet; blitz 5+2/5+3 + rapid + classical).
+        tracker.record_bot_game("g49", speed="blitz")
+        st_mod = tracker.status()
+        self.assertEqual(st_mod.tier, "moderate")
+        self.assertEqual(st_mod.allowed_bot_speeds, ("blitz", "rapid", "classical"))
+        eff_mod = koi_draw_policy.build_effective_matchmaking_config(base_cfg, st_mod)
+        self.assertEqual(eff_mod.challenge_initial_time, [300])
+        self.assertEqual(eff_mod.challenge_increment, [2, 3])
+        self.assertEqual(sorted(eff_mod.overrides.keys()), ["classical", "rapid"])
+        self.assertEqual(eff_mod.opponent_max_rating, 4000)
+
+        # Tier 3: 70..84 -> conserve (no bullet, no blitz; 2/3 classical, 1/3 rapid).
+        for i in range(50, 70):
+            tracker.record_bot_game(f"g{i}", speed="rapid")
+        st_cons = tracker.status()
+        self.assertEqual(st_cons.tier, "conserve")
+        self.assertEqual(st_cons.allowed_bot_speeds, ("rapid", "classical"))
+        eff_cons = koi_draw_policy.build_effective_matchmaking_config(base_cfg, st_cons)
+        self.assertEqual(eff_cons.challenge_initial_time, [600, 900])
+        self.assertEqual(sorted(eff_cons.overrides.keys()), ["classical", "classical_long"])
+
+        # Tier 4: 85..100 -> critical (classical only, no overrides).
+        for i in range(70, 85):
+            tracker.record_bot_game(f"g{i}", speed="classical")
+        st_crit = tracker.status()
+        self.assertEqual(st_crit.tier, "critical")
+        self.assertEqual(st_crit.allowed_bot_speeds, ("classical",))
+        eff_crit = koi_draw_policy.build_effective_matchmaking_config(base_cfg, st_crit)
+        self.assertEqual(eff_crit.challenge_initial_time, [1800, 2700])
+        self.assertEqual(eff_crit.challenge_increment, [15, 20])
+        self.assertEqual(eff_crit.overrides.keys(), [])
+
+    def test_matchmaking_choose_opponent_swaps_and_restores_config_and_records_events(self) -> None:
+        class _FakeConfig:
+            def __init__(self, parameters: dict[str, object]) -> None:
+                self.config = parameters
+
+            def __getattr__(self, name: str) -> object:
+                val = self.config.get(name)
+                return _FakeConfig(val) if isinstance(val, dict) else val
+
+            def keys(self) -> list[str]:
+                return list(self.config.keys())
+
+        observed_in_choose: list[tuple[list[int], list[str]]] = []
+
+        class _MockMM:
+            def __init__(self, li: object, config: object, user_profile: object) -> None:  # noqa: ARG002
+                self.matchmaking_cfg = config.matchmaking  # type: ignore[attr-defined]
+                self.challenge_id = "out123"
+                self.max_wait_time = datetime.timedelta(minutes=10)
+
+            def challenge(self, active_games: dict[str, str], challenge_queue: list[object], max_bot_games: int) -> None:  # noqa: ARG002
+                return None
+
+            def choose_opponent(self) -> tuple[str, int, int, int, str, str]:
+                observed_in_choose.append(
+                    (
+                        list(self.matchmaking_cfg.challenge_initial_time),
+                        list(self.matchmaking_cfg.overrides.keys()),
+                    )
+                )
+                return ("SomeBot", 1800, 15, 0, "standard", "rated")
+
+            def accepted_challenge(self, event: dict[str, object], active_games: dict[str, str]) -> None:  # noqa: ARG002
+                self.challenge_id = ""
+
+            def handle_challenge_error_response(self, response: dict[str, object], username: str) -> None:  # noqa: ARG002
+                return None
+
+        tracker = koi_draw_policy.BotQuotaTracker(
+            base_url="https://lichess.org",
+            token="tok",
+            username="koi_engine",
+            request_fn=lambda *a, **kw: (503, "", {}),
+            now_fn=lambda: 1_700_000_000.0,
+        )
+        for i in range(86):
+            tracker.record_bot_game(f"seed{i}", speed="blitz")
+
+        fake_mod = types.SimpleNamespace(Matchmaking=_MockMM)
+        koi_draw_policy.install_lichess_bot_matchmaking_hook(
+            fake_mod,
+            tournament_config=koi_draw_policy.KoiTournamentConfig(enabled=False),
+            quota_tracker=tracker,
+        )
+
+        orig_mm_cfg = _FakeConfig(
+            {
+                "allow_during_games": True,
+                "challenge_initial_time": [180, 300],
+                "challenge_increment": [0, 2, 3],
+                "overrides": {
+                    "bullet": {"challenge_initial_time": [60], "challenge_increment": [0]},
+                },
+            }
+        )
+        cfg = types.SimpleNamespace(
+            challenge=types.SimpleNamespace(concurrency=4),
+            matchmaking=orig_mm_cfg,
+        )
+        mm = _MockMM(None, cfg, {})
+
+        # choose_opponent sees classical-only critical config AND restores orig_mm_cfg after returning.
+        mm.choose_opponent()
+        self.assertEqual(observed_in_choose, [([1800, 2700], [])])
+        self.assertIs(mm.matchmaking_cfg, orig_mm_cfg)
+
+        # accepted_challenge records outgoing bot game, ignores arena game, and ignores human game.
+        mm.accepted_challenge(
+            {"game": {"id": "out123", "source": "friend", "speed": "classical", "opponent": {"username": "OtherBot"}}},
+            {},
+        )
+        self.assertEqual(tracker.status().used, 87)
+
+        mm.accepted_challenge(
+            {"game": {"id": "arena99", "source": "arena", "speed": "rapid", "opponent": {"title": "BOT", "username": "ArenaBot"}}},
+            {},
+        )
+        self.assertEqual(tracker.status().used, 87)
+
+        mm.accepted_challenge(
+            {"game": {"id": "hum99", "source": "friend", "speed": "bullet", "opponent": {"username": "HumanPlayer"}}},
+            {},
+        )
+        self.assertEqual(tracker.status().used, 87)
+
+        # handle_challenge_error_response escalates tracker on bot_is_rate_limited.
+        mm.handle_challenge_error_response(
+            {"bot_is_rate_limited": True, "rate_limit_timeout": datetime.timedelta(minutes=15)},
+            "OtherBot",
+        )
+        self.assertTrue(tracker.status().rate_limited)
+
+    def test_incoming_challenge_hook_paces_bots_preserves_humans_sorts_and_records(self) -> None:
+        declined: list[tuple[str, str]] = []
+        accepted: list[str] = []
+        handled_by_upstream: list[str] = []
+
+        class _FakeLi:
+            def decline_challenge(self, cid: str, reason: str = "generic") -> None:
+                declined.append((cid, reason))
+
+            def accept_challenge(self, cid: str) -> None:
+                accepted.append(cid)
+
+        class _FakeChallenger:
+            def __init__(self, name: str, *, is_bot: bool, rating: int = 2200) -> None:
+                self.name = name
+                self.is_bot = is_bot
+                self.rating = rating
+
+        class _FakeChallenge:
+            def __init__(
+                self,
+                cid: str,
+                name: str,
+                *,
+                is_bot: bool,
+                speed: str,
+                score: int = 2200,
+                from_self: bool = False,
+            ) -> None:
+                self.id = cid
+                self.challenger = _FakeChallenger(name, is_bot=is_bot, rating=score)
+                self.speed = speed
+                self._score = score
+                self.from_self = from_self
+
+            def score(self) -> int:
+                return self._score
+
+        def orig_handle_challenge(
+            event: dict[str, object],
+            li: object,  # noqa: ARG001
+            challenge_queue: list[object],  # noqa: ARG001
+            challenge_config: object,  # noqa: ARG001
+            user_profile: object,  # noqa: ARG001
+            recent_bot_challenges: object,  # noqa: ARG001
+            online_block_list: object,  # noqa: ARG001
+        ) -> None:
+            ch = event["challenge"]  # type: ignore[index]
+            handled_by_upstream.append(str(ch["id"]))  # type: ignore[index]
+
+        def orig_sort_challenges(challenge_queue: list[_FakeChallenge], challenge_config: object) -> None:  # noqa: ARG001
+            challenge_queue.sort(key=lambda c: c.score(), reverse=True)
+
+        def orig_accept_challenges(
+            li: _FakeLi,
+            challenge_queue: list[_FakeChallenge],
+            active_games: dict[str, str],
+            max_games: int,
+            max_bot_games: int,  # noqa: ARG001
+        ) -> None:
+            while len(active_games) < max_games and challenge_queue:
+                ch = challenge_queue.pop(0)
+                li.accept_challenge(ch.id)
+                active_games[ch.id] = ch.challenger.name
+
+        tracker = koi_draw_policy.BotQuotaTracker(
+            base_url="https://lichess.org",
+            token="tok",
+            username="koi_engine",
+            request_fn=lambda *a, **kw: (503, "", {}),
+            now_fn=lambda: 1_700_000_000.0,
+        )
+        # Seed 72 games -> tier=conserve (allowed_bot_speeds=("rapid", "classical")).
+        for i in range(72):
+            tracker.record_bot_game(f"seed{i}", speed="blitz")
+
+        fake_lb = types.SimpleNamespace(
+            handle_challenge=orig_handle_challenge,
+            sort_challenges=orig_sort_challenges,
+            accept_challenges=orig_accept_challenges,
+        )
+        koi_draw_policy.install_lichess_bot_quota_challenge_hook(
+            fake_lb,
+            tracker_getter=lambda: tracker,
+        )
+        # Idempotent second install does not double-wrap.
+        koi_draw_policy.install_lichess_bot_quota_challenge_hook(
+            fake_lb,
+            tracker_getter=lambda: tracker,
+        )
+
+        li = _FakeLi()
+        profile = {"username": "koi_engine"}
+
+        # 1) Incoming BOT bullet & blitz at conserve tier -> declined immediately with tooFast.
+        for cid, spd in (("botBul", "bullet"), ("botBlz", "blitz")):
+            fake_lb.handle_challenge(
+                {"challenge": {"id": cid, "speed": spd, "challenger": {"name": "FastBot", "title": "BOT"}}},
+                li,
+                [],
+                None,
+                profile,
+                {},
+                None,
+            )
+        self.assertEqual(declined, [("botBul", "tooFast"), ("botBlz", "tooFast")])
+        self.assertEqual(handled_by_upstream, [])
+
+        # 2) Incoming BOT rapid & classical at conserve tier -> passed to upstream!
+        for cid, spd in (("botRap", "rapid"), ("botCls", "classical")):
+            fake_lb.handle_challenge(
+                {"challenge": {"id": cid, "speed": spd, "challenger": {"name": "SlowBot", "title": "BOT"}}},
+                li,
+                [],
+                None,
+                profile,
+                {},
+                None,
+            )
+        self.assertEqual(handled_by_upstream, ["botRap", "botCls"])
+
+        # 3) Incoming HUMAN bullet EVEN AT CRITICAL (95/100) -> ALWAYS allowed!
+        for i in range(72, 95):
+            tracker.record_bot_game(f"seed{i}", speed="rapid")
+        self.assertEqual(tracker.status().tier, "critical")
+        fake_lb.handle_challenge(
+            {"challenge": {"id": "humBul", "speed": "bullet", "challenger": {"name": "Alice", "title": None}}},
+            li,
+            [],
+            None,
+            profile,
+            {},
+            None,
+        )
+        self.assertIn("humBul", handled_by_upstream)
+        self.assertNotIn(("humBul", "tooFast"), declined)
+
+        # 4) sort_challenges stably prefers slower bots WITHOUT pushing humans back!
+        queue = [
+            _FakeChallenge("b_rap", "BotRapid", is_bot=True, speed="rapid", score=2700),
+            _FakeChallenge("h_bul", "HumanAlice", is_bot=False, speed="bullet", score=2500),
+            _FakeChallenge("b_cls", "BotClassical", is_bot=True, speed="classical", score=2300),
+        ]
+        fake_lb.sort_challenges(queue, None)
+        # Upstream sorted by score: [b_rap(2700), h_bul(2500), b_cls(2300)].
+        # Bot subsequence stably reordered slower-first -> [b_cls, h_bul, b_rap]!
+        self.assertEqual([c.id for c in queue], ["b_cls", "h_bul", "b_rap"])
+
+        # 5) accept_challenges declines stale queued disallowed bot challenges at critical,
+        #    accepts allowed classical bot AND human bullet, and records ONLY the bot game!
+        active_games: dict[str, str] = {}
+        declined.clear()
+        accepted.clear()
+        fake_lb.accept_challenges(li, queue, active_games, 4, 4)
+        self.assertEqual(declined, [("b_rap", "tooFast")])
+        self.assertEqual(accepted, ["b_cls", "h_bul"])
+        self.assertEqual(tracker.status().used, 96)  # 95 + b_cls (human h_bul NOT counted!)
 
 
 if __name__ == "__main__":

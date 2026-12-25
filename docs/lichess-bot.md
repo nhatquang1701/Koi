@@ -81,6 +81,7 @@ rotates across bullet, blitz, rapid, and classical pools via `matchmaking.overri
 | `koi-bot.sh tournaments` | inspect OAuth scope readiness, joined bot teams, and eligible upcoming/active bot tournaments |
 | `koi-bot.sh join-team <team>` | join an open Lichess bot team |
 | `koi-bot.sh join-tournament <id\|url>` | join a specific Lichess Arena or Swiss tournament (`--team`, `--password`, `--swiss`, `--pair`) |
+| `koi-bot.sh quota` | inspect rolling 24h bot-vs-bot challenge count, active pacing tier, and next slot expiry |
 | `koi-bot.sh set-token <token>` | update `~/koi-bot/token` (mode 600), rewrite `config.yml`, and verify OAuth scopes |
 | `koi-bot.sh update [--force]` | stage/verify the newest release and restart only when the tag changed (defers during SPRT mode or live games unless `--force`) |
 | `koi-bot.sh install-launchd` | start at login, restart on crash, check for a new release hourly, and enable idle-aware autostart |
@@ -253,4 +254,23 @@ the opening, which matters most in short games.
   one concurrency slot for tournament rounds. Without `tournament:write`, the
   monitor logs one actionable warning and still plays any bot tournament joined
   manually in a browser.
+- **Quota-aware bot-vs-bot time-control pacing (`KOI_BOT_QUOTA_PACING`, default `true`).**
+  Lichess caps non-tournament bot-vs-bot challenge games at 100 per rolling 24
+  hours (`bot.vsBot.day`; human games and Arena/Swiss tournament games do not
+  count against this limit). To avoid burning the daily budget on short bullet
+  and blitz games and sitting rate-limited, `koi_draw_policy.py` syncs the
+  account's rolling 24-hour non-tournament bot-vs-bot count via
+  `GET /api/games/user/<bot>?since=<24h>&moves=false&ongoing=true` (every
+  `KOI_BOT_QUOTA_SYNC_S`, default `300` s, plus live recording as new bot
+  challenge games start) and dynamically escalates bot-vs-bot time controls
+  across four tiers:
+  - `normal` (`< 50/100`, `KOI_BOT_QUOTA_MODERATE_AT`): all configured real-time pools (`bullet`, `blitz`, `rapid`, `classical`).
+  - `moderate` (`50–69/100`): drops `bullet` for outgoing challenges and declines incoming bot `bullet` challenges (`tooFast`), playing long blitz (`5+2`, `5+3`), rapid (`10+5`–`15+10`), and classical (`30+15`, `30+20`).
+  - `conserve` (`70–84/100`, `KOI_BOT_QUOTA_CONSERVE_AT`): drops `bullet` and `blitz` for bots, weighting outgoing matchmaking 2/3 toward classical (`30+15`–`45+20`) and 1/3 toward long rapid (`10+5`–`15+10`).
+  - `critical` (`>= 85/100`, `KOI_BOT_QUOTA_CRITICAL_AT`, or whenever Lichess reports `bot_is_rate_limited`): `classical` only (`30+15`, `30+20`, `45+15`, `45+20`) for bots.
+  Queued bot challenges are stably re-sorted slower-first under quota pressure.
+  **Human challenges are never restricted or penalized at any tier**, and
+  Arena/Swiss tournament games are excluded from the count. Run
+  `koi-bot.sh quota` to inspect the live count, tier, speed breakdown, and next
+  rolling-window expiry.
 - The bridge is AGPLv3; it is cloned at setup time and never vendored here.
