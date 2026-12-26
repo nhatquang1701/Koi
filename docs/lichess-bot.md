@@ -52,8 +52,9 @@ challenges accept all standard real-time Lichess pools (`bullet`, `blitz`,
 with no rating-difference restriction, up to Lichess's 3-hour base / 180 s
 increment limits; variants and correspondence stay excluded). Incoming
 challenges from humans and other bots are accepted immediately while games are
-already in progress up to `challenge.concurrency` (`4`, with
-`games_reserved_for_humans: 0`). Rated bot-vs-bot matchmaking is enabled by
+already in progress up to `challenge.concurrency` (`8`, with
+`games_reserved_for_humans: 4` and `preference: "human"` so bots occupy at most
+4 slots while 4 dedicated slots stay immediately open for humans at all times). Rated bot-vs-bot matchmaking is enabled by
 default (`KOI_BOT_MATCHMAKING=true`, `KOI_BOT_ALLOW_DURING_GAMES=true`,
 `KOI_BOT_MATCHMAKING_TIMEOUT=1` minute idle, `KOI_BOT_DURING_GAME_WAIT_S=60` s
 between outgoing challenges during active games instead of upstream
@@ -129,17 +130,26 @@ back to manual control.
 
 ## Engine options used
 
-The generated config runs up to **4 concurrent games** (`challenge.concurrency: 4`,
-`matchmaking.allow_during_games: true`) with **dynamic resource scaling**
-(`KOI_BOT_DYNAMIC_RESOURCES=true` via `koi_draw_policy.py`) capped to 4 total
-search threads (all 4 Apple M4 Performance cores) and 512 MB total TT memory:
+The generated config runs up to **4 concurrent bot games** plus **4 dedicated
+human-reserved slots** (`challenge.concurrency: 8`,
+`games_reserved_for_humans: 4`, `preference: "human"`,
+`matchmaking.allow_during_games: true`). Bot games use **dynamic resource
+scaling** (`KOI_BOT_DYNAMIC_RESOURCES=true` via `koi_draw_policy.py`) across
+the 4 Apple M4 Performance cores (512 MB total bot TT memory), while **human
+games automatically use a dedicated lightweight profile**
+(`KOI_BOT_HUMAN_LIGHT_MODE=true`) that never scales up to solo-bot budgets,
+disables pondering while the human thinks, runs at lower OS priority (`nice`
+`+10` on macOS/Linux so bursts favor Efficiency cores), and stays isolated from
+the bot-game scaler so starting or finishing a human game never wipes a
+concurrent bot game's transposition table:
 
-| Active engines | Per-engine `Threads` | Per-engine `Hash` | Total `Threads` / `Hash` | Env overrides |
+| Game / active count | Per-engine `Threads` | Per-engine `Hash` | Ponder / priority | Env overrides |
 | --- | --- | --- | --- | --- |
-| `1` (solo) | `4` | `512 MB` | `4T / 512 MB` | `KOI_BOT_SOLO_THREADS`, `KOI_BOT_SOLO_HASH` |
-| `2` | `2` | `256 MB` | `4T / 512 MB` | `KOI_BOT_CONCURRENT_THREADS`, `KOI_BOT_CONCURRENT_HASH` |
-| `3` or `4` | `1` | `128 MB` | `3–4T / 384–512 MB` | `KOI_BOT_QUAD_THREADS`, `KOI_BOT_QUAD_HASH` |
-| `> 4` | `max(1, solo // N)` | `max(16, solo // N)` | `<= 4T / <= 512 MB` | proportional fallback |
+| **Human game** (always) | `1` | `64 MB` | `ponder: false`, `nice +10` | `KOI_BOT_HUMAN_LIGHT_MODE`, `KOI_BOT_HUMAN_THREADS`, `KOI_BOT_HUMAN_HASH`, `KOI_BOT_HUMAN_PONDER`, `KOI_BOT_HUMAN_NICE` |
+| `1` bot game (solo) | `4` | `512 MB` | `ponder: true`, normal | `KOI_BOT_SOLO_THREADS`, `KOI_BOT_SOLO_HASH` |
+| `2` bot games | `2` | `256 MB` | `ponder: true`, normal | `KOI_BOT_CONCURRENT_THREADS`, `KOI_BOT_CONCURRENT_HASH` |
+| `3` or `4` bot games | `1` | `128 MB` | `ponder: true`, normal | `KOI_BOT_QUAD_THREADS`, `KOI_BOT_QUAD_HASH` |
+| `> 4` bot games | `max(1, solo // N)` | `max(16, solo // N)` | `ponder: true`, normal | proportional fallback |
 
 Keeping 3 and 4 concurrent games on the same `1T / 128 MB` tier (matching Koi
 2.0.0's CCRL Blitz profile) avoids unnecessary transposition-table wipes and

@@ -362,6 +362,33 @@ class KoiResourceConfig:
     quad_hash_mb: int = 128
     min_scale_down_hash_clock_s: float = 5.0
     min_scale_up_hash_clock_s: float = 10.0
+    human_light_mode: bool = True
+    human_threads: int = 1
+    human_hash_mb: int = 64
+    human_ponder: bool = False
+    human_nice: int = 10
+
+
+def is_human_game(game: Any) -> bool:
+    """True when ``game`` is a live game whose opponent is explicitly a human."""
+    if game is None:
+        return False
+    opponent = getattr(game, "opponent", None)
+    return getattr(opponent, "is_bot", None) is False
+
+
+def _default_set_process_nice(pid: int, nice_value: int) -> bool:
+    if pid <= 0 or nice_value <= 0:
+        return False
+    setprio = getattr(os, "setpriority", None)
+    prio_proc = getattr(os, "PRIO_PROCESS", None)
+    if not callable(setprio) or prio_proc is None:
+        return False
+    try:
+        setprio(prio_proc, pid, int(nice_value))
+        return True
+    except OSError:
+        return False
 
 
 def _default_pid_is_alive(pid: int) -> bool:
@@ -477,6 +504,12 @@ class KoiResourceScaler:
         threads, hash_mb = self.target_for_count(active_engines)
         return {"Threads": threads, "Hash": hash_mb}
 
+    def human_options(self) -> dict[str, int]:
+        """Return lightweight UCI resource options for games against human players."""
+        if not self.config.human_light_mode:
+            return {}
+        return {"Threads": self.config.human_threads, "Hash": self.config.human_hash_mb}
+
     def rebalance_changes(
         self,
         *,
@@ -528,7 +561,7 @@ def _env_int(name: str, default: int, *, minimum: int = 1) -> int:
 
 
 def build_resource_config_from_env() -> KoiResourceConfig:
-    """Read dynamic resource-scaling settings from environment variables."""
+    """Read dynamic resource-scaling and human-game light-hardware settings from env."""
     return KoiResourceConfig(
         enabled=_env_bool("KOI_BOT_DYNAMIC_RESOURCES", False),
         solo_threads=_env_int("KOI_BOT_SOLO_THREADS", 4, minimum=1),
@@ -537,6 +570,11 @@ def build_resource_config_from_env() -> KoiResourceConfig:
         concurrent_hash_mb=_env_int("KOI_BOT_CONCURRENT_HASH", 256, minimum=1),
         quad_threads=_env_int("KOI_BOT_QUAD_THREADS", 1, minimum=1),
         quad_hash_mb=_env_int("KOI_BOT_QUAD_HASH", 128, minimum=1),
+        human_light_mode=_env_bool("KOI_BOT_HUMAN_LIGHT_MODE", True),
+        human_threads=_env_int("KOI_BOT_HUMAN_THREADS", 1, minimum=1),
+        human_hash_mb=_env_int("KOI_BOT_HUMAN_HASH", 64, minimum=16),
+        human_ponder=_env_bool("KOI_BOT_HUMAN_PONDER", False),
+        human_nice=_env_int("KOI_BOT_HUMAN_NICE", 10, minimum=0),
     )
 
 
@@ -556,6 +594,7 @@ def install_lichess_bot_draw_hook(
     *,
     resource_config: KoiResourceConfig | None = None,
     registry: ActiveEngineRegistry | None = None,
+    set_nice_fn: Callable[[int, int], bool] | None = None,
 ) -> None:
     """Attach Koi's unavoidable-draw policy and dynamic resource scaler to ``EngineWrapper``."""
     wrapper_cls = engine_wrapper_module.EngineWrapper
@@ -570,6 +609,7 @@ def install_lichess_bot_draw_hook(
         )
         reg = ActiveEngineRegistry(reg_dir)
     scaler = KoiResourceScaler(res_cfg)
+    apply_nice = set_nice_fn or _default_set_process_nice
 
     orig_configure = wrapper_cls.configure
     orig_search = wrapper_cls.search
@@ -585,7 +625,33 @@ def install_lichess_bot_draw_hook(
 
     def _configure(self: Any, options: dict[str, Any], game: Any) -> None:
         effective: dict[str, Any] = dict(options) if isinstance(options, dict) else {}
-        if game is not None and res_cfg.enabled:
+        human_game = is_human_game(game)
+        self._koi_is_human_game = human_game
+        if human_game and res_cfg.human_light_mode:
+            # Keep human games on a lightweight hardware budget (never scaling up
+            # to solo-bot 4T/512MB, never pondering on the human's clock, and
+            # never causing concurrent bot games to shrink/wipe their TT).
+            pid = _extract_engine_pid(self)
+            for key, val in scaler.human_options().items():
+                if key in effective:
+                    effective[key] = val
+            niced = False
+            if pid > 0 and res_cfg.human_nice > 0:
+                niced = bool(apply_nice(pid, res_cfg.human_nice))
+            self._koi_live_game = True
+            self._koi_active_threads = int(effective["Threads"]) if "Threads" in effective else None
+            self._koi_active_hash_mb = int(effective["Hash"]) if "Hash" in effective else None
+            opp_name = str(getattr(getattr(game, "opponent", None), "name", "") or "human")
+            resource_logger.info(
+                "Koi human-game light profile (opponent=%s, pid=%s): Threads=%s, Hash=%s MB, ponder=%s, nice=%s",
+                opp_name,
+                pid or "n/a",
+                self._koi_active_threads,
+                self._koi_active_hash_mb,
+                res_cfg.human_ponder,
+                res_cfg.human_nice if niced else "default",
+            )
+        elif game is not None and res_cfg.enabled:
             pid = _extract_engine_pid(self)
             if pid > 0:
                 reg.register(pid)
@@ -628,6 +694,8 @@ def install_lichess_bot_draw_hook(
             raise
 
     def _rebalance_before_search(self: Any, board: Any, time_limit: Any) -> None:
+        if getattr(self, "_koi_is_human_game", False) and res_cfg.human_light_mode:
+            return
         if not res_cfg.enabled or not getattr(self, "_koi_live_game", False):
             return
         engine_obj = getattr(self, "engine", None)
@@ -667,9 +735,14 @@ def install_lichess_bot_draw_hook(
         root_moves: Any,
     ) -> Any:
         _rebalance_before_search(self, board, time_limit)
+        effective_ponder = (
+            bool(ponder) and res_cfg.human_ponder
+            if (getattr(self, "_koi_is_human_game", False) and res_cfg.human_light_mode)
+            else ponder
+        )
         self._koi_opponent_draw_offer = bool(draw_offered)
         try:
-            return orig_search(self, board, time_limit, ponder, draw_offered, root_moves)
+            return orig_search(self, board, time_limit, effective_ponder, draw_offered, root_moves)
         finally:
             self._koi_opponent_draw_offer = False
 
@@ -1992,18 +2065,47 @@ def get_active_quota_tracker() -> BotQuotaTracker | None:
     return _ACTIVE_QUOTA_TRACKER
 
 
+_KNOWN_BOT_NAMES_LOWER: set[str] = set()
+
+
+def _register_known_bot_username(name: str) -> None:
+    """Record ``name`` in both local tracking and upstream ``model.Player.bot_names``."""
+    if not name or not isinstance(name, str):
+        return
+    bare = name.split()[-1].strip()
+    if not bare:
+        return
+    _KNOWN_BOT_NAMES_LOWER.add(bare.lower())
+    try:
+        from lib import model
+
+        model.Player.bot_names.add(bare)
+    except Exception:
+        pass
+
+
 def _is_known_bot_username(name: str) -> bool:
     if not name or not isinstance(name, str):
         return False
     if name.startswith("BOT "):
         return True
+    bare = name.split()[-1].strip()
+    if bare.lower() in _KNOWN_BOT_NAMES_LOWER:
+        return True
     try:
         from lib import model
 
-        bare = name.split()[-1]
         return bool(model.Player.is_bot_name(name) or model.Player.is_bot_name(bare))
     except Exception:
         return False
+
+
+def _count_known_bot_games(active_games: dict[str, str]) -> int:
+    return sum(
+        1
+        for name in active_games.values()
+        if isinstance(name, str) and _is_known_bot_username(name)
+    )
 
 
 def _extract_retry_after_s(raw: Any, default: float = 600.0) -> float:
@@ -2166,7 +2268,26 @@ def install_lichess_bot_quota_challenge_hook(
                 if declined_any:
                     challenge_queue[:] = kept
 
+        # Upstream accept_challenges breaks on the first bot when bot slots are
+        # full. When bot slots are full (or max_bot_games == 0), stably bubble
+        # human challenges ahead of bots so humans are never stranded behind
+        # queued bot challenges.
+        if _count_known_bot_games(active_games) >= max_bot_games:
+            items = list(challenge_queue)
+            humans = [
+                ch
+                for ch in items
+                if not getattr(ch, "from_self", False)
+                and not getattr(getattr(ch, "challenger", None), "is_bot", False)
+            ]
+            if humans:
+                others = [ch for ch in items if ch not in humans]
+                reordered = humans + others
+                if reordered != items:
+                    challenge_queue[:] = reordered
+
         queued_bot_speeds: dict[str, str] = {}
+        queued_bot_names: dict[str, str] = {}
         for ch in list(challenge_queue):
             if not getattr(ch, "from_self", False) and getattr(
                 getattr(ch, "challenger", None), "is_bot", False
@@ -2174,12 +2295,16 @@ def install_lichess_bot_quota_challenge_hook(
                 cid = str(getattr(ch, "id", "") or "")
                 if cid:
                     queued_bot_speeds[cid] = str(getattr(ch, "speed", "") or "").strip().lower()
+                    cname = str(getattr(getattr(ch, "challenger", None), "name", "") or "")
+                    if cname:
+                        queued_bot_names[cid] = cname
         before_ids = set(active_games.keys())
         result = orig_accept_challenges(li, challenge_queue, active_games, max_games, max_bot_games)
-        if tracker is not None and tracker.config.enabled:
-            for gid in set(active_games.keys()) - before_ids:
-                if gid in queued_bot_speeds:
-                    tracker.record_bot_game(gid, speed=queued_bot_speeds[gid])
+        for gid in set(active_games.keys()) - before_ids:
+            if gid in queued_bot_names:
+                _register_known_bot_username(queued_bot_names[gid])
+            if tracker is not None and tracker.config.enabled and gid in queued_bot_speeds:
+                tracker.record_bot_game(gid, speed=queued_bot_speeds[gid])
         return result
 
     lichess_bot_module.handle_challenge = _handle_challenge
@@ -2327,18 +2452,23 @@ def install_lichess_bot_matchmaking_hook(
     ) -> Any:
         total_cap = getattr(self, "_koi_max_games", None)
         mgr = getattr(self, "_koi_tournament_manager", None)
+        reserve = 1 if (mgr is not None and mgr.has_active_tournament) else 0
         if total_cap is not None:
-            reserve = 1 if (mgr is not None and mgr.has_active_tournament) else 0
-            effective_cap = max(1, total_cap - reserve)
-            if (len(active_games) + len(challenge_queue)) >= effective_cap:
+            effective_total_cap = max(1, total_cap - reserve)
+            if (len(active_games) + len(challenge_queue)) >= effective_total_cap:
                 return None
+        effective_max_bot = max(0, int(max_bot_games) - reserve) if max_bot_games > 0 else 0
+        if effective_max_bot <= 0:
+            return None
+        if _count_known_bot_games(active_games) >= effective_max_bot:
+            return None
         self._koi_active_opponents = {
             name.split()[-1].lower()
             for name in active_games.values()
             if isinstance(name, str) and name.strip()
         }
         try:
-            return orig_challenge(self, active_games, challenge_queue, max_bot_games)
+            return orig_challenge(self, active_games, challenge_queue, effective_max_bot)
         finally:
             self._koi_active_opponents = set()
 
@@ -2348,7 +2478,10 @@ def install_lichess_bot_matchmaking_hook(
         def _choose_opponent(self: Any) -> Any:
             tracker = getattr(self, "_koi_quota_tracker", None)
             if tracker is None or not tracker.config.enabled:
-                return orig_choose_opponent(self)
+                chosen = orig_choose_opponent(self)
+                if isinstance(chosen, tuple) and chosen and isinstance(chosen[0], str) and chosen[0].strip():
+                    _register_known_bot_username(chosen[0])
+                return chosen
             try:
                 tracker.sync_from_lichess()
             except Exception:
@@ -2357,7 +2490,10 @@ def install_lichess_bot_matchmaking_hook(
             orig_cfg = self.matchmaking_cfg
             self.matchmaking_cfg = build_effective_matchmaking_config(orig_cfg, st)
             try:
-                return orig_choose_opponent(self)
+                chosen = orig_choose_opponent(self)
+                if isinstance(chosen, tuple) and chosen and isinstance(chosen[0], str) and chosen[0].strip():
+                    _register_known_bot_username(chosen[0])
+                return chosen
             finally:
                 self.matchmaking_cfg = orig_cfg
         cls.choose_opponent = _choose_opponent
@@ -2366,23 +2502,33 @@ def install_lichess_bot_matchmaking_hook(
             pending_id = getattr(self, "challenge_id", None)
             result = orig_accepted_challenge(self, event, active_games)
             tracker = getattr(self, "_koi_quota_tracker", None)
-            if tracker is not None and tracker.config.enabled and isinstance(event, dict):
+            if isinstance(event, dict):
                 game = event.get("game")
                 if isinstance(game, dict):
                     gid = str(game.get("id") or "").strip()
                     source = str(game.get("source") or "").strip().lower()
-                    if gid and source not in _NON_QUOTA_GAME_SOURCES:
-                        opp = game.get("opponent") if isinstance(game.get("opponent"), dict) else {}
-                        opp_title = str(opp.get("title") or "").upper()
-                        opp_name = str(opp.get("username") or opp.get("id") or "")
-                        is_bot_game = (
-                            bool(pending_id and gid == pending_id)
-                            or opp_title == "BOT"
-                            or _is_known_bot_username(opp_name)
-                        )
-                        if is_bot_game:
-                            spd = str(game.get("speed") or "").strip().lower()
-                            tracker.record_bot_game(gid, speed=spd)
+                    opp = game.get("opponent") if isinstance(game.get("opponent"), dict) else {}
+                    opp_title = str(opp.get("title") or "").upper()
+                    opp_name = str(opp.get("username") or opp.get("id") or "")
+                    is_bot_game = (
+                        bool(pending_id and gid == pending_id)
+                        or opp_title == "BOT"
+                        or _is_known_bot_username(opp_name)
+                    )
+                    # Register confirmed bot opponents (including outgoing
+                    # matchmaking games) so Player.count_bot_games accurately
+                    # protects games_reserved_for_humans.
+                    if is_bot_game:
+                        _register_known_bot_username(opp_name)
+                    if (
+                        tracker is not None
+                        and tracker.config.enabled
+                        and gid
+                        and source not in _NON_QUOTA_GAME_SOURCES
+                        and is_bot_game
+                    ):
+                        spd = str(game.get("speed") or "").strip().lower()
+                        tracker.record_bot_game(gid, speed=spd)
             return result
         cls.accepted_challenge = _accepted_challenge
     if callable(orig_handle_error):

@@ -157,7 +157,9 @@ class KoiBotScriptTests(unittest.TestCase):
     def test_matchmaking_defaults_and_config_template_contract(self) -> None:
         text = BOT_SCRIPT.read_text(encoding="utf-8")
         expected_snippets = (
-            'CONCURRENCY="${KOI_BOT_CONCURRENCY:-4}"',
+            'CONCURRENCY="${KOI_BOT_CONCURRENCY:-8}"',
+            'HUMAN_RESERVED_SLOTS="${KOI_BOT_HUMAN_SLOTS:-4}"',
+            'CHALLENGE_PREFERENCE="${KOI_BOT_CHALLENGE_PREFERENCE:-human}"',
             'THREADS="${KOI_BOT_THREADS:-1}"',
             'HASH_MB="${KOI_BOT_HASH:-128}"',
             'SOLO_THREADS="${KOI_BOT_SOLO_THREADS:-4}"',
@@ -166,6 +168,11 @@ class KoiBotScriptTests(unittest.TestCase):
             'TWO_GAME_HASH_MB="${KOI_BOT_CONCURRENT_HASH:-256}"',
             'QUAD_THREADS="${KOI_BOT_QUAD_THREADS:-$THREADS}"',
             'QUAD_HASH_MB="${KOI_BOT_QUAD_HASH:-$HASH_MB}"',
+            'HUMAN_LIGHT_MODE="${KOI_BOT_HUMAN_LIGHT_MODE:-true}"',
+            'HUMAN_THREADS="${KOI_BOT_HUMAN_THREADS:-1}"',
+            'HUMAN_HASH_MB="${KOI_BOT_HUMAN_HASH:-64}"',
+            'HUMAN_PONDER="${KOI_BOT_HUMAN_PONDER:-false}"',
+            'HUMAN_NICE="${KOI_BOT_HUMAN_NICE:-10}"',
             'DYNAMIC_RESOURCES="${KOI_BOT_DYNAMIC_RESOURCES:-true}"',
             'ACTIVE_ENGINES_DIR="$BOT_HOME/.active-engines"',
             'MATCHMAKING="${KOI_BOT_MATCHMAKING:-true}"',
@@ -185,8 +192,14 @@ class KoiBotScriptTests(unittest.TestCase):
             "    offer_draw_moves: $OFFER_DRAW_MOVES",
             "    offer_draw_pieces: $OFFER_DRAW_PIECES",
             "KOI_BOT_ENABLE_DRAW_HOOK=1",
+            "KOI_BOT_HUMAN_LIGHT_MODE=",
+            "KOI_BOT_HUMAN_THREADS=",
+            "KOI_BOT_HUMAN_HASH=",
+            "KOI_BOT_HUMAN_PONDER=",
+            "KOI_BOT_HUMAN_NICE=",
             "  concurrency: $CONCURRENCY",
-            "  games_reserved_for_humans: 0",
+            "  games_reserved_for_humans: $reserved_humans",
+            '  preference: "$CHALLENGE_PREFERENCE"',
             "  min_rating: 0",
             "  max_rating: 4000",
             "  rating_difference: null",
@@ -272,6 +285,8 @@ class KoiBotScriptTests(unittest.TestCase):
             env["KOI_BOT_HOME"] = str(bot_home)
             for key in (
                 "KOI_BOT_CONCURRENCY",
+                "KOI_BOT_HUMAN_SLOTS",
+                "KOI_BOT_CHALLENGE_PREFERENCE",
                 "KOI_BOT_THREADS",
                 "KOI_BOT_HASH",
                 "KOI_BOT_ALLOW_DURING_GAMES",
@@ -301,8 +316,9 @@ class KoiBotScriptTests(unittest.TestCase):
 
             cfg = config_path.read_text(encoding="utf-8")
             self.assertIn('token: "lip_testtoken1234567890"', cfg)
-            self.assertIn("concurrency: 4", cfg)
-            self.assertIn("games_reserved_for_humans: 0", cfg)
+            self.assertIn("concurrency: 8", cfg)
+            self.assertIn("games_reserved_for_humans: 4", cfg)
+            self.assertIn('preference: "human"', cfg)
             self.assertIn("Threads: 1", cfg)
             self.assertIn("Hash: 128", cfg)
             self.assertIn("Contempt: 50", cfg)
@@ -356,6 +372,7 @@ class KoiBotScriptTests(unittest.TestCase):
             self.assertEqual(reconf2.returncode, 0, reconf2.stderr)
             cfg2 = config_path.read_text(encoding="utf-8")
             self.assertIn("concurrency: 1", cfg2)
+            self.assertIn("games_reserved_for_humans: 0", cfg2)
             self.assertIn("Threads: 4", cfg2)
             self.assertIn("Hash: 512", cfg2)
             self.assertIn("allow_during_games: false", cfg2)
@@ -1955,6 +1972,274 @@ class KoiBotQuotaPacingTests(unittest.TestCase):
         self.assertEqual(declined, [("b_rap", "tooFast")])
         self.assertEqual(accepted, ["b_cls", "h_bul"])
         self.assertEqual(tracker.status().used, 96)  # 95 + b_cls (human h_bul NOT counted!)
+
+
+class KoiHumanGamePolicyTests(unittest.TestCase):
+    def test_build_resource_config_from_env_reads_human_light_profile(self) -> None:
+        keys = (
+            "KOI_BOT_HUMAN_LIGHT_MODE",
+            "KOI_BOT_HUMAN_THREADS",
+            "KOI_BOT_HUMAN_HASH",
+            "KOI_BOT_HUMAN_PONDER",
+            "KOI_BOT_HUMAN_NICE",
+        )
+        saved = {k: os.environ.get(k) for k in keys}
+        try:
+            os.environ["KOI_BOT_HUMAN_LIGHT_MODE"] = "true"
+            os.environ["KOI_BOT_HUMAN_THREADS"] = "1"
+            os.environ["KOI_BOT_HUMAN_HASH"] = "32"
+            os.environ["KOI_BOT_HUMAN_PONDER"] = "false"
+            os.environ["KOI_BOT_HUMAN_NICE"] = "12"
+            cfg = koi_draw_policy.build_resource_config_from_env()
+            self.assertTrue(cfg.human_light_mode)
+            self.assertEqual(cfg.human_threads, 1)
+            self.assertEqual(cfg.human_hash_mb, 32)
+            self.assertFalse(cfg.human_ponder)
+            self.assertEqual(cfg.human_nice, 12)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_human_game_uses_light_hardware_disables_ponder_and_isolates_bot_scaler(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="koi-human-light-") as tmp:
+            alive_pids = {6001, 6002}
+            reg = koi_draw_policy.ActiveEngineRegistry(tmp, pid_alive_fn=lambda pid: pid in alive_pids)
+            niced_calls: list[tuple[int, int]] = []
+
+            class _FakeDrawCfg:
+                offer_draw_enabled = False
+                offer_draw_moves = 8
+                offer_draw_pieces = 8
+
+            class _FakeSimpleEngine:
+                def __init__(self) -> None:
+                    self.reconfigs: list[dict[str, object]] = []
+
+                def configure(self, opts: dict[str, object]) -> None:
+                    self.reconfigs.append(dict(opts))
+
+            class _MockWrapper:
+                def __init__(self, pid: int) -> None:
+                    self._pid = pid
+                    self.draw_or_resign = _FakeDrawCfg()
+                    self.engine = _FakeSimpleEngine()
+                    self.initial_opts: dict[str, object] = {}
+                    self.seen_ponders: list[bool] = []
+
+                def get_pid(self) -> str:
+                    return str(self._pid)
+
+                def configure(self, options: dict[str, object], game: object) -> None:  # noqa: ARG002
+                    self.initial_opts = dict(options)
+
+                def offer_draw_or_resign(self, result: _FakePlayResult, board: _FakeBoard) -> _FakePlayResult:  # noqa: ARG002
+                    return result
+
+                def search(
+                    self,
+                    board: _FakeBoard,
+                    time_limit: object,  # noqa: ARG002
+                    ponder: bool,
+                    draw_offered: bool,  # noqa: ARG002
+                    root_moves: object,  # noqa: ARG002
+                ) -> _FakePlayResult:
+                    self.seen_ponders.append(bool(ponder))
+                    return self.offer_draw_or_resign(
+                        _FakePlayResult("e2e4", {"score": _FakeScore(20), "depth": 12}), board
+                    )
+
+                def quit(self) -> None:
+                    return None
+
+            fake_module = types.SimpleNamespace(EngineWrapper=_MockWrapper)
+            koi_draw_policy.install_lichess_bot_draw_hook(
+                fake_module,
+                resource_config=koi_draw_policy.KoiResourceConfig(
+                    enabled=True,
+                    solo_threads=4,
+                    solo_hash_mb=512,
+                    concurrent_threads=2,
+                    concurrent_hash_mb=256,
+                    quad_threads=1,
+                    quad_hash_mb=128,
+                    human_light_mode=True,
+                    human_threads=1,
+                    human_hash_mb=64,
+                    human_ponder=False,
+                    human_nice=10,
+                ),
+                registry=reg,
+                set_nice_fn=lambda pid, nice: (niced_calls.append((pid, nice)), True)[1],
+            )
+
+            base_opts = {"Threads": 1, "Hash": 128, "Contempt": 50}
+            board = _FakeBoard(pieces=28, halfmove_clock=0, plies=12)
+            board.turn = True  # type: ignore[attr-defined]
+            limit = types.SimpleNamespace(white_clock=300.0, black_clock=300.0)
+
+            human_game = types.SimpleNamespace(
+                opponent=types.SimpleNamespace(name="HumanAlice", is_bot=False)
+            )
+            bot_game = types.SimpleNamespace(
+                opponent=types.SimpleNamespace(name="StrongBot", is_bot=True)
+            )
+
+            # Solo human game stays on lightweight 1T/64MB, nice +10, ponder=False,
+            # and does NOT register in the bot engine registry!
+            gh = _MockWrapper(6001)
+            gh.configure(base_opts, human_game)
+            self.assertEqual(gh.initial_opts["Threads"], 1)
+            self.assertEqual(gh.initial_opts["Hash"], 64)
+            self.assertEqual(niced_calls, [(6001, 10)])
+            self.assertFalse((pathlib.Path(tmp) / "6001").exists())
+
+            gh.search(board, limit, True, False, None)
+            self.assertEqual(gh.seen_ponders, [False])
+            self.assertEqual(gh.engine.reconfigs, [])
+
+            # Bot game starting alongside the human game still gets full solo-bot
+            # 4T/512MB, keeps ponder=True, and is NOT niced!
+            gb = _MockWrapper(6002)
+            gb.configure(base_opts, bot_game)
+            self.assertEqual(gb.initial_opts["Threads"], 4)
+            self.assertEqual(gb.initial_opts["Hash"], 512)
+            self.assertEqual(niced_calls, [(6001, 10)])
+            gb.search(board, limit, True, False, None)
+            self.assertEqual(gb.seen_ponders, [True])
+            self.assertEqual(gb.engine.reconfigs, [])
+
+            # Human game finishing causes ZERO TT wipes / reconfigs in the bot game.
+            gh.quit()
+            gb.search(board, limit, True, False, None)
+            self.assertEqual(gb.engine.reconfigs, [])
+            gb.quit()
+
+    def test_human_challenges_bypass_full_bot_slots_and_matchmaking_respects_bot_cap(self) -> None:
+        saved_bots = set(koi_draw_policy._KNOWN_BOT_NAMES_LOWER)
+        try:
+            koi_draw_policy._KNOWN_BOT_NAMES_LOWER.clear()
+
+            # 1) accept_challenges bubbles humans ahead of blocked bots when bot slots are full.
+            accepted: list[str] = []
+
+            class _FakeLi:
+                def accept_challenge(self, cid: str) -> None:
+                    accepted.append(cid)
+
+                def decline_challenge(self, cid: str, reason: str = "generic") -> None:  # noqa: ARG002
+                    return None
+
+            class _FakeCh:
+                def __init__(self, cid: str, name: str, *, is_bot: bool, speed: str) -> None:
+                    self.id = cid
+                    self.challenger = types.SimpleNamespace(name=name, is_bot=is_bot)
+                    self.speed = speed
+                    self.from_self = False
+
+            def orig_accept(
+                li: _FakeLi,
+                queue: list[_FakeCh],
+                active: dict[str, str],
+                max_games: int,
+                max_bot_games: int,
+            ) -> None:
+                # Faithfully mirrors upstream lichess-bot's break-on-first-bot behavior.
+                while len(active) < max_games and queue:
+                    ch = queue[0]
+                    if ch.challenger.is_bot and koi_draw_policy._count_known_bot_games(active) >= max_bot_games:
+                        break
+                    queue.pop(0)
+                    li.accept_challenge(ch.id)
+                    active[ch.id] = ch.challenger.name
+
+            tracker = koi_draw_policy.BotQuotaTracker(
+                base_url="https://lichess.org",
+                token="tok",
+                username="koi_engine",
+                request_fn=lambda *a, **kw: (503, "", {}),
+                now_fn=lambda: 1_700_000_000.0,
+            )
+            fake_lb = types.SimpleNamespace(
+                handle_challenge=lambda *a, **kw: None,
+                sort_challenges=lambda q, c: None,
+                accept_challenges=orig_accept,
+            )
+            koi_draw_policy.install_lichess_bot_quota_challenge_hook(
+                fake_lb,
+                tracker_getter=lambda: tracker,
+            )
+
+            for b in ("BotOne", "BotTwo", "BotThree", "BotFour"):
+                koi_draw_policy._register_known_bot_username(b)
+            active_games = {
+                "g1": "BotOne",
+                "g2": "BotTwo",
+                "g3": "BotThree",
+                "g4": "BotFour",
+            }
+            # BotFive sits ahead of HumanBob in queue; bot slots (4/4) are full while
+            # total concurrency (8) has 4 slots reserved for humans.
+            queue = [
+                _FakeCh("bot5", "BotFive", is_bot=True, speed="classical"),
+                _FakeCh("hum1", "HumanBob", is_bot=False, speed="bullet"),
+            ]
+            fake_lb.accept_challenges(_FakeLi(), queue, active_games, max_games=8, max_bot_games=4)
+            self.assertEqual(accepted, ["hum1"])
+            self.assertEqual([c.id for c in queue], ["bot5"])
+            self.assertEqual(tracker.status().used, 0)
+
+            # 2) Matchmaking registers chosen bot names and stops challenging at max_bot_games
+            #    so reserved human slots stay free.
+            mm_calls: list[int] = []
+
+            class _MockMM:
+                def __init__(self, li: object, config: object, user_profile: object) -> None:  # noqa: ARG002
+                    self.matchmaking_cfg = config.matchmaking  # type: ignore[attr-defined]
+                    self.max_wait_time = datetime.timedelta(minutes=10)
+
+                def choose_opponent(self) -> tuple[str, int, int, int, str, str]:
+                    return ("FreshBot", 600, 5, 0, "standard", "rated")
+
+                def challenge(
+                    self,
+                    active: dict[str, str],  # noqa: ARG002
+                    q: list[object],  # noqa: ARG002
+                    max_bot_games: int,
+                ) -> None:
+                    mm_calls.append(max_bot_games)
+
+            fake_mm = types.SimpleNamespace(Matchmaking=_MockMM)
+            koi_draw_policy.install_lichess_bot_matchmaking_hook(
+                fake_mm,
+                tournament_config=koi_draw_policy.KoiTournamentConfig(enabled=False),
+                quota_tracker=tracker,
+            )
+            mm = _MockMM(
+                None,
+                types.SimpleNamespace(
+                    challenge=types.SimpleNamespace(concurrency=8),
+                    matchmaking=types.SimpleNamespace(allow_during_games=True),
+                ),
+                {},
+            )
+            # choose_opponent registers FreshBot so count_bot_games sees it.
+            mm.choose_opponent()
+            self.assertTrue(koi_draw_policy._is_known_bot_username("FreshBot"))
+
+            # 4 known bots + 1 human (5/8 total, 4/4 bots) -> matchmaking MUST NOT challenge!
+            mm.challenge(active_games, [], max_bot_games=4)
+            self.assertEqual(mm_calls, [])
+
+            # 3 known bots + 1 human (4/8 total, 3/4 bots) -> matchmaking proceeds cleanly!
+            three_bots_one_human = {"g1": "BotOne", "g2": "BotTwo", "g3": "FreshBot", "h1": "HumanBob"}
+            mm.challenge(three_bots_one_human, [], max_bot_games=4)
+            self.assertEqual(mm_calls, [4])
+        finally:
+            koi_draw_policy._KNOWN_BOT_NAMES_LOWER.clear()
+            koi_draw_policy._KNOWN_BOT_NAMES_LOWER.update(saved_bots)
 
 
 if __name__ == "__main__":
