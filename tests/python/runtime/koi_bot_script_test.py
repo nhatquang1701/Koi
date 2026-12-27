@@ -1513,13 +1513,25 @@ class KoiBotTournamentManagerTests(unittest.TestCase):
             "join-team) run_koi_cli join-team",
             "join-tournament) run_koi_cli join-tournament",
             "quota) run_koi_cli quota",
+            "brain|schedule) run_koi_cli brain",
             "set-token) cmd_set_token",
             "KOI_BOT_QUOTA_PACING",
             "KOI_BOT_QUOTA_DAILY_LIMIT",
             "KOI_BOT_QUOTA_MODERATE_AT",
             "KOI_BOT_QUOTA_CONSERVE_AT",
             "KOI_BOT_QUOTA_CRITICAL_AT",
+            "KOI_BOT_QUOTA_RESERVE_SLOTS",
             "KOI_BOT_QUOTA_SYNC_S",
+            "KOI_BOT_TOURNAMENT_PREP_S",
+            "KOI_BOT_TOURNAMENT_DRAIN_S",
+            "KOI_BOT_TOURNAMENT_EXCLUSIVE_BOTS",
+            "KOI_BOT_TOURNAMENT_THREADS",
+            "KOI_BOT_TOURNAMENT_HASH",
+            "KOI_BOT_TOURNAMENT_YIELD_THREADS",
+            "KOI_BOT_TOURNAMENT_YIELD_HASH",
+            "KOI_BOT_TOURNAMENT_YIELD_NICE",
+            "KOI_BOT_TOURNAMENT_STATE_FILE",
+            "KOI_BOT_DYNAMIC_CONTEMPT",
         ):
             self.assertIn(token, script)
 
@@ -2240,6 +2252,427 @@ class KoiHumanGamePolicyTests(unittest.TestCase):
         finally:
             koi_draw_policy._KNOWN_BOT_NAMES_LOWER.clear()
             koi_draw_policy._KNOWN_BOT_NAMES_LOWER.update(saved_bots)
+
+
+class KoiSmartGovernorTests(unittest.TestCase):
+    def test_tournament_prep_drain_and_active_phases_reserve_games_while_keeping_humans_open(self) -> None:
+        now_box = [1_700_000_000.0]
+        with tempfile.TemporaryDirectory(prefix="koi-tour-gov-") as tmp:
+            store = koi_draw_policy.TournamentStateStore(pathlib.Path(tmp) / "state.json")
+            mgr = koi_draw_policy.KoiTournamentManager(
+                base_url="https://lichess.org",
+                token="tok",
+                username="koi_engine",
+                config=koi_draw_policy.KoiTournamentConfig(
+                    prep_window_s=2700,
+                    drain_window_s=900,
+                    exclusive_bots=True,
+                ),
+                request_fn=lambda *a, **kw: (503, "", {}),
+                now_fn=lambda: now_box[0],
+                state_store=store,
+            )
+
+            # Schedule a joined Arena starting in 60 minutes (3600s > prep_window_s 2700s -> normal).
+            start_ts = now_box[0] + 3600.0
+            with mgr._lock:
+                mgr._record_upcoming_locked(
+                    tid="arenaNext",
+                    kind="arena",
+                    name="Daily BOT Arena",
+                    perf="rapid",
+                    starts_at=start_ts,
+                )
+            st_norm = mgr.schedule_state()
+            self.assertEqual(st_norm.phase, "normal")
+            self.assertFalse(st_norm.pause_bot_challenges)
+            self.assertIsNone(st_norm.max_bot_game_duration_s)
+
+            # Advance to 25 minutes before start (1500s -> prep phase!).
+            now_box[0] = start_ts - 1500.0
+            st_prep = mgr.schedule_state()
+            self.assertEqual(st_prep.phase, "prep")
+            self.assertFalse(st_prep.pause_bot_challenges)
+            self.assertAlmostEqual(st_prep.max_bot_game_duration_s or 0.0, 1500.0, places=1)
+
+            # Incoming challenge hook in prep phase:
+            # - Classical BOT (30+20 -> est 5600s > 1500s) -> declined with "later"
+            # - Blitz BOT (3+2 -> est 560s <= 1500s) -> ALLOWED (finishes before tournament!)
+            # - Classical HUMAN (30+20) -> ALWAYS ALLOWED!
+            declined: list[tuple[str, str]] = []
+            handled: list[str] = []
+
+            class _FakeLi:
+                def decline_challenge(self, cid: str, reason: str = "generic") -> None:
+                    declined.append((cid, reason))
+
+            fake_lb = types.SimpleNamespace(
+                handle_challenge=lambda ev, *a: handled.append(ev["challenge"]["id"]),
+                sort_challenges=lambda q, c: None,
+                accept_challenges=lambda *a: None,
+            )
+            koi_draw_policy.install_lichess_bot_quota_challenge_hook(
+                fake_lb,
+                tracker_getter=lambda: None,
+                tournament_getter=lambda: mgr,
+            )
+            li = _FakeLi()
+            profile = {"username": "koi_engine"}
+
+            fake_lb.handle_challenge(
+                {
+                    "challenge": {
+                        "id": "botCls",
+                        "speed": "classical",
+                        "timeControl": {"limit": 1800, "increment": 20},
+                        "challenger": {"name": "SlowBot", "title": "BOT"},
+                    }
+                },
+                li,
+                [],
+                None,
+                profile,
+                {},
+                None,
+            )
+            fake_lb.handle_challenge(
+                {
+                    "challenge": {
+                        "id": "botBlz",
+                        "speed": "blitz",
+                        "timeControl": {"limit": 180, "increment": 2},
+                        "challenger": {"name": "QuickBot", "title": "BOT"},
+                    }
+                },
+                li,
+                [],
+                None,
+                profile,
+                {},
+                None,
+            )
+            fake_lb.handle_challenge(
+                {
+                    "challenge": {
+                        "id": "humCls",
+                        "speed": "classical",
+                        "timeControl": {"limit": 1800, "increment": 20},
+                        "challenger": {"name": "HumanPlayer", "title": None},
+                    }
+                },
+                li,
+                [],
+                None,
+                profile,
+                {},
+                None,
+            )
+            self.assertEqual(declined, [("botCls", "later")])
+            self.assertEqual(handled, ["botBlz", "humCls"])
+
+            # Outgoing matchmaking config filtering in prep phase:
+            # - Under critical quota (classical only), 30+15 doesn't fit in 1500s -> returns None (pauses!)
+            crit_status = koi_draw_policy.BotQuotaStatus(
+                used=88,
+                limit=100,
+                tier="critical",
+                allowed_bot_speeds=("classical",),
+                next_expiry_in_s=None,
+                speed_breakdown={},
+            )
+            base_dict = {
+                "challenge_initial_time": [180, 300],
+                "challenge_increment": [0, 2, 3],
+                "overrides": {
+                    "bullet": {"challenge_initial_time": [60, 120], "challenge_increment": [0, 1]},
+                    "classical": {"challenge_initial_time": [1800], "challenge_increment": [15, 20]},
+                },
+            }
+            self.assertIsNone(
+                koi_draw_policy.build_effective_matchmaking_config(
+                    base_dict, crit_status, max_game_duration_s=1500.0
+                )
+            )
+            # - Under normal quota, blitz+bullet fit in 1500s while classical is stripped!
+            norm_status = koi_draw_policy.BotQuotaStatus(
+                used=10,
+                limit=100,
+                tier="normal",
+                allowed_bot_speeds=("bullet", "blitz", "rapid", "classical"),
+                next_expiry_in_s=None,
+                speed_breakdown={},
+            )
+            filtered = koi_draw_policy.build_effective_matchmaking_config(
+                base_dict, norm_status, max_game_duration_s=1500.0
+            )
+            self.assertIsNotNone(filtered)
+            self.assertNotIn("classical", filtered["overrides"])
+            self.assertIn("bullet", filtered["overrides"])
+
+            # Advance to 10 minutes before start (600s <= drain_window_s 900s -> drain phase!).
+            now_box[0] = start_ts - 600.0
+            st_drain = mgr.schedule_state()
+            self.assertEqual(st_drain.phase, "drain")
+            self.assertTrue(st_drain.pause_bot_challenges)
+
+            # In drain phase, EVEN a fast 1+0 bullet BOT is declined ("later"), while HUMAN is accepted!
+            declined.clear()
+            handled.clear()
+            fake_lb.handle_challenge(
+                {
+                    "challenge": {
+                        "id": "botBul",
+                        "speed": "bullet",
+                        "timeControl": {"limit": 60, "increment": 0},
+                        "challenger": {"name": "BulletBot", "title": "BOT"},
+                    }
+                },
+                li,
+                [],
+                None,
+                profile,
+                {},
+                None,
+            )
+            fake_lb.handle_challenge(
+                {
+                    "challenge": {
+                        "id": "humBul",
+                        "speed": "bullet",
+                        "timeControl": {"limit": 60, "increment": 0},
+                        "challenger": {"name": "HumanQuick", "title": None},
+                    }
+                },
+                li,
+                [],
+                None,
+                profile,
+                {},
+                None,
+            )
+            self.assertEqual(declined, [("botBul", "later")])
+            self.assertEqual(handled, ["humBul"])
+
+            # Active Swiss tournament ALSO triggers phase="active" and has_active_tournament=True!
+            with mgr._lock:
+                mgr._active_swiss["swiss1"] = {"id": "swiss1", "kind": "swiss", "name": "Bot Swiss", "perf": "rapid"}
+            self.assertTrue(mgr.has_active_tournament)
+            self.assertEqual(mgr.schedule_state().phase, "active")
+            self.assertTrue(mgr.schedule_state().pause_bot_challenges)
+
+    def test_tournament_priority_compute_leftover_bot_yield_and_dynamic_contempt(self) -> None:
+        # 1) Dynamic contempt curve checks.
+        self.assertEqual(koi_draw_policy.compute_dynamic_contempt(2600, 3100, base_contempt=50), 0)
+        self.assertEqual(koi_draw_policy.compute_dynamic_contempt(2600, 2700, base_contempt=50), 15)
+        self.assertEqual(koi_draw_policy.compute_dynamic_contempt(2600, 2550, base_contempt=50), 30)
+        self.assertEqual(koi_draw_policy.compute_dynamic_contempt(2600, 2000, base_contempt=50), 50)
+        self.assertEqual(koi_draw_policy.compute_dynamic_contempt(None, 3000, base_contempt=50), 50)
+
+        with tempfile.TemporaryDirectory(prefix="koi-tour-prio-") as tmp:
+            alive_pids = {7001, 7002, 7003}
+            reg = koi_draw_policy.ActiveEngineRegistry(tmp, pid_alive_fn=lambda pid: pid in alive_pids)
+            store = koi_draw_policy.TournamentStateStore(pathlib.Path(tmp) / "state.json")
+            store.record_tournament_game("tourGame1")
+            niced: list[tuple[int, int]] = []
+
+            class _FakeDrawCfg:
+                offer_draw_enabled = False
+                offer_draw_moves = 8
+                offer_draw_pieces = 8
+
+            class _FakeSimpleEngine:
+                def __init__(self) -> None:
+                    self.reconfigs: list[dict[str, object]] = []
+
+                def configure(self, opts: dict[str, object]) -> None:
+                    self.reconfigs.append(dict(opts))
+
+            class _MockWrapper:
+                def __init__(self, pid: int) -> None:
+                    self._pid = pid
+                    self.draw_or_resign = _FakeDrawCfg()
+                    self.engine = _FakeSimpleEngine()
+                    self.initial_opts: dict[str, object] = {}
+
+                def get_pid(self) -> str:
+                    return str(self._pid)
+
+                def configure(self, options: dict[str, object], game: object) -> None:  # noqa: ARG002
+                    self.initial_opts = dict(options)
+
+                def offer_draw_or_resign(self, result: _FakePlayResult, board: _FakeBoard) -> _FakePlayResult:  # noqa: ARG002
+                    return result
+
+                def search(
+                    self,
+                    board: _FakeBoard,
+                    time_limit: object,  # noqa: ARG002
+                    ponder: bool,  # noqa: ARG002
+                    draw_offered: bool,  # noqa: ARG002
+                    root_moves: object,  # noqa: ARG002
+                ) -> _FakePlayResult:
+                    return self.offer_draw_or_resign(
+                        _FakePlayResult("e2e4", {"score": _FakeScore(0), "depth": 12}), board
+                    )
+
+                def quit(self) -> None:
+                    return None
+
+            fake_mod = types.SimpleNamespace(EngineWrapper=_MockWrapper)
+            koi_draw_policy.install_lichess_bot_draw_hook(
+                fake_mod,
+                resource_config=koi_draw_policy.KoiResourceConfig(
+                    enabled=True,
+                    solo_threads=4,
+                    solo_hash_mb=512,
+                    tournament_threads=4,
+                    tournament_hash_mb=512,
+                    tournament_yield_threads=1,
+                    tournament_yield_hash_mb=128,
+                    tournament_yield_nice=5,
+                    dynamic_contempt=True,
+                ),
+                registry=reg,
+                set_nice_fn=lambda pid, nice: (niced.append((pid, nice)), True)[1],
+                tournament_state=store,
+            )
+
+            base_opts = {"Threads": 1, "Hash": 128, "Contempt": 50}
+            board = _FakeBoard(pieces=28, halfmove_clock=0, plies=12)
+            board.turn = True  # type: ignore[attr-defined]
+            limit = types.SimpleNamespace(white_clock=300.0, black_clock=300.0)
+
+            # 1) Regular bot game starts solo against weaker bot -> 4T/512MB, Contempt=50.
+            reg_bot = _MockWrapper(7001)
+            reg_game = types.SimpleNamespace(
+                id="regBot1",
+                me=types.SimpleNamespace(rating=2600, is_bot=True),
+                opponent=types.SimpleNamespace(name="WeakBot", rating=1900, is_bot=True),
+            )
+            reg_bot.configure(base_opts, reg_game)
+            self.assertEqual(reg_bot.initial_opts["Threads"], 4)
+            self.assertEqual(reg_bot.initial_opts["Hash"], 512)
+            self.assertEqual(reg_bot.initial_opts["Contempt"], 50)
+
+            # 2) Tournament game starts vs 3100 Stockfish bot -> gets priority 3T/384MB
+            #    (reserving 1T/128MB for the finishing regular bot) AND Contempt=0!
+            tour_bot = _MockWrapper(7002)
+            tour_game = types.SimpleNamespace(
+                id="tourGame1",
+                me=types.SimpleNamespace(rating=2600, is_bot=True),
+                opponent=types.SimpleNamespace(name="StockfishBot", rating=3100, is_bot=True),
+            )
+            tour_bot.configure(base_opts, tour_game)
+            self.assertEqual(tour_bot.initial_opts["Threads"], 3)
+            self.assertEqual(tour_bot.initial_opts["Hash"], 384)
+            self.assertEqual(tour_bot.initial_opts["Contempt"], 0)
+            self.assertEqual(tour_bot._koi_contempt_cp, 0)
+
+            # 3) On regular bot's next move, it auto-yields to 1T/128MB + nice +5!
+            reg_bot.search(board, limit, True, False, None)
+            self.assertEqual(reg_bot.engine.reconfigs, [{"Threads": 1, "Hash": 128}])
+            self.assertIn((7001, 5), niced)
+
+            # 4) Human game starting alongside tournament gets light 1T/64MB + nice +10
+            #    and does NOT reduce tournament game's compute!
+            hum_bot = _MockWrapper(7003)
+            hum_game = types.SimpleNamespace(
+                id="humGame1",
+                me=types.SimpleNamespace(rating=2600, is_bot=True),
+                opponent=types.SimpleNamespace(name="HumanAlice", rating=1500, is_bot=False),
+            )
+            hum_bot.configure(base_opts, hum_game)
+            self.assertEqual(hum_bot.initial_opts["Threads"], 1)
+            self.assertEqual(hum_bot.initial_opts["Hash"], 64)
+            self.assertIn((7003, 10), niced)
+
+            # 5) Regular bot finishes -> tournament game auto-promotes to FULL 4T/512MB!
+            reg_bot.quit()
+            tour_bot.search(board, limit, True, False, None)
+            self.assertEqual(tour_bot.engine.reconfigs, [{"Threads": 4, "Hash": 512}])
+            tour_bot.quit()
+            hum_bot.quit()
+
+    def test_quota_smoothed_concurrency_reserve_buffer_exponential_backoff_and_flaky_cooldown(self) -> None:
+        now_box = [1_700_000_000.0]
+        tracker = koi_draw_policy.BotQuotaTracker(
+            base_url="https://lichess.org",
+            token="tok",
+            username="koi_engine",
+            config=koi_draw_policy.BotQuotaConfig(
+                daily_limit=100,
+                moderate_at=50,
+                conserve_at=70,
+                critical_at=85,
+                reserve_slots=4,
+            ),
+            request_fn=lambda *a, **kw: (503, "", {}),
+            now_fn=lambda: now_box[0],
+        )
+
+        # Smooth concurrency & wait ladder across tiers.
+        st0 = tracker.status()
+        self.assertEqual((st0.tier, st0.max_bot_concurrency, st0.min_challenge_wait_s), ("normal", 4, 60))
+
+        for i in range(50):
+            tracker.record_bot_game(f"m{i}", speed="blitz")
+        st50 = tracker.status()
+        self.assertEqual((st50.tier, st50.max_bot_concurrency, st50.min_challenge_wait_s), ("moderate", 3, 120))
+
+        for i in range(50, 70):
+            tracker.record_bot_game(f"m{i}", speed="rapid")
+        st70 = tracker.status()
+        self.assertEqual((st70.tier, st70.max_bot_concurrency, st70.min_challenge_wait_s), ("conserve", 2, 240))
+        eff70 = koi_draw_policy.build_effective_matchmaking_config({"rating_preference": "none"}, st70)
+        self.assertEqual(eff70["rating_preference"], "high")
+
+        for i in range(70, 93):
+            tracker.record_bot_game(f"m{i}", speed="classical")
+        st93 = tracker.status()
+        self.assertEqual((st93.tier, st93.max_bot_concurrency, st93.min_challenge_wait_s), ("critical", 1, 360))
+        self.assertFalse(st93.pause_outgoing_matchmaking)
+
+        # >= 96/100 enters reserve buffer -> pauses outgoing matchmaking, still allows incoming classical bots.
+        for i in range(93, 96):
+            tracker.record_bot_game(f"m{i}", speed="classical")
+        st96 = tracker.status()
+        self.assertEqual(st96.tier, "reserve")
+        self.assertEqual(st96.max_bot_concurrency, 0)
+        self.assertTrue(st96.pause_outgoing_matchmaking)
+        self.assertTrue(tracker.is_bot_challenge_allowed("classical", st96))
+        self.assertFalse(tracker.is_bot_challenge_allowed("rapid", st96))
+
+        # Exponential anti-429 backoff (180s -> 360s -> 720s), reset cleanly on success.
+        rl_tracker = koi_draw_policy.BotQuotaTracker(
+            base_url="https://lichess.org",
+            token="tok",
+            username="koi_engine",
+            request_fn=lambda *a, **kw: (503, "", {}),
+            now_fn=lambda: now_box[0],
+        )
+        rl_tracker.note_rate_limited(60.0)
+        self.assertAlmostEqual(rl_tracker.status().rate_limit_remaining_s, 180.0, places=1)
+        self.assertTrue(rl_tracker.status().pause_outgoing_matchmaking)
+        rl_tracker.note_rate_limited(60.0)
+        self.assertAlmostEqual(rl_tracker.status().rate_limit_remaining_s, 360.0, places=1)
+        rl_tracker.note_challenge_succeeded()
+        now_box[0] += 400.0
+        rl_tracker.note_rate_limited(60.0)
+        self.assertAlmostEqual(rl_tracker.status().rate_limit_remaining_s, 180.0, places=1)
+
+        # FlakyOpponentTracker cools down after 2 cancels, expires after cooldown_s, resets on success.
+        flaky = koi_draw_policy.FlakyOpponentTracker(
+            threshold=2, window_s=1800.0, cooldown_s=1800.0, now_fn=lambda: now_box[0]
+        )
+        self.assertFalse(flaky.record_failure("DeadBot"))
+        self.assertFalse(flaky.is_cooling_down("DeadBot"))
+        self.assertTrue(flaky.record_failure("DeadBot"))
+        self.assertTrue(flaky.is_cooling_down("DeadBot"))
+        now_box[0] += 1801.0
+        self.assertFalse(flaky.is_cooling_down("DeadBot"))
+        flaky.record_failure("FlakyBot")
+        flaky.record_success("FlakyBot")
+        self.assertFalse(flaky.record_failure("FlakyBot"))
 
 
 if __name__ == "__main__":
