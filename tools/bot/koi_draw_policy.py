@@ -351,7 +351,7 @@ def build_policy_config(draw_or_resign: Any, contempt_cp: int) -> KoiDrawConfig:
 
 @dataclass(frozen=True)
 class KoiResourceConfig:
-    """Dynamic per-engine Threads/Hash profile based on live concurrent engines."""
+    """Dynamic per-engine Threads/Hash profile across bot, tournament, and human games."""
 
     enabled: bool = True
     solo_threads: int = 4
@@ -367,6 +367,39 @@ class KoiResourceConfig:
     human_hash_mb: int = 64
     human_ponder: bool = False
     human_nice: int = 10
+    tournament_threads: int = 4
+    tournament_hash_mb: int = 512
+    tournament_yield_threads: int = 1
+    tournament_yield_hash_mb: int = 128
+    tournament_yield_nice: int = 5
+    dynamic_contempt: bool = True
+
+
+def compute_dynamic_contempt(
+    my_rating: int | None,
+    opp_rating: int | None,
+    *,
+    base_contempt: int = 50,
+) -> int:
+    """Adapt Contempt to opponent strength: play objectively vs stronger engines, press weaker ones."""
+    floor_base = max(0, int(base_contempt))
+    if my_rating is None or opp_rating is None:
+        return floor_base
+    try:
+        mine = int(my_rating)
+        theirs = int(opp_rating)
+    except (TypeError, ValueError):
+        return floor_base
+    if mine <= 0 or theirs <= 0:
+        return floor_base
+    diff = theirs - mine
+    if diff >= 200:
+        return 0
+    if diff >= 50:
+        return min(floor_base, 15)
+    if diff >= -150:
+        return min(floor_base, 30)
+    return floor_base
 
 
 def is_human_game(game: Any) -> bool:
@@ -389,6 +422,134 @@ def _default_set_process_nice(pid: int, nice_value: int) -> bool:
         return True
     except OSError:
         return False
+
+
+class TournamentStateStore:
+    """Atomic JSON file sharing tournament schedule and game IDs across worker processes."""
+
+    def __init__(self, path: str | pathlib.Path) -> None:
+        self.path = pathlib.Path(path)
+        self._lock = threading.Lock()
+        self._cached_sig: tuple[int, int] | None = None
+        self._cached_data: dict[str, Any] = {}
+
+    def read(self) -> dict[str, Any]:
+        with self._lock:
+            try:
+                st = self.path.stat()
+            except OSError:
+                self._cached_sig = None
+                self._cached_data = {}
+                return {}
+            sig = (st.st_mtime_ns, st.st_size)
+            if sig == self._cached_sig:
+                return dict(self._cached_data)
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                return {}
+            if isinstance(raw, dict):
+                self._cached_sig = sig
+                self._cached_data = raw
+                return dict(raw)
+            return {}
+
+    def _write_locked(self, data: dict[str, Any]) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(data, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+            os.replace(tmp, self.path)
+            st = self.path.stat()
+            self._cached_sig = (st.st_mtime_ns, st.st_size)
+            self._cached_data = dict(data)
+        except OSError:
+            pass
+
+    def record_tournament_game(self, game_id: str, now_s: float | None = None) -> None:
+        gid = str(game_id or "").strip()
+        if not gid:
+            return
+        now = time.time() if now_s is None else float(now_s)
+        cutoff = now - 43_200.0
+        with self._lock:
+            data = self._read_unlocked()
+            gids = data.get("tournament_game_ids")
+            if not isinstance(gids, dict):
+                gids = {}
+            cleaned = {
+                str(k): float(v)
+                for k, v in gids.items()
+                if isinstance(v, (int, float)) and float(v) > cutoff
+            }
+            cleaned[gid] = now
+            data["tournament_game_ids"] = cleaned
+            data["updated_at"] = now
+            self._write_locked(data)
+
+    def update_schedule(
+        self,
+        *,
+        active_tournament: dict[str, Any] | None,
+        next_tournament: dict[str, Any] | None,
+        now_s: float | None = None,
+    ) -> None:
+        now = time.time() if now_s is None else float(now_s)
+        cutoff = now - 43_200.0
+        with self._lock:
+            data = self._read_unlocked()
+            gids = data.get("tournament_game_ids")
+            if isinstance(gids, dict):
+                data["tournament_game_ids"] = {
+                    str(k): float(v)
+                    for k, v in gids.items()
+                    if isinstance(v, (int, float)) and float(v) > cutoff
+                }
+            else:
+                data["tournament_game_ids"] = {}
+            data["active_tournament"] = active_tournament
+            data["next_tournament"] = next_tournament
+            data["updated_at"] = now
+            self._write_locked(data)
+
+    def _read_unlocked(self) -> dict[str, Any]:
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            return raw if isinstance(raw, dict) else {}
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    def is_tournament_game_id(self, game_id: str | None) -> bool:
+        gid = str(game_id or "").strip()
+        if not gid:
+            return False
+        data = self.read()
+        gids = data.get("tournament_game_ids")
+        return isinstance(gids, dict) and gid in gids
+
+
+def _default_tournament_state_store() -> TournamentStateStore:
+    state_path = os.environ.get("KOI_BOT_TOURNAMENT_STATE_FILE") or os.path.join(
+        os.path.expanduser("~"), "koi-bot", ".tournament-state.json"
+    )
+    return TournamentStateStore(state_path)
+
+
+def is_tournament_game(game: Any, state_store: TournamentStateStore | None = None) -> bool:
+    """True when ``game`` is a live Arena or Swiss tournament game."""
+    if game is None:
+        return False
+    source = str(getattr(game, "source", "") or "").strip().lower()
+    if source in ("arena", "swiss"):
+        return True
+    if getattr(game, "tournament_id", None) or getattr(game, "swiss_id", None):
+        return True
+    if getattr(game, "is_tournament", False):
+        return True
+    gid = getattr(game, "id", None)
+    if gid and state_store is not None:
+        return state_store.is_tournament_game_id(str(gid))
+    return False
 
 
 def _default_pid_is_alive(pid: int) -> bool:
@@ -437,14 +598,33 @@ class ActiveEngineRegistry:
         except OSError:
             pass
 
-    def active_count(self) -> int:
+    def register_tournament(self, pid: int) -> None:
+        if pid <= 0:
+            return
+        self.directory.mkdir(parents=True, exist_ok=True)
+        marker = self.directory / f"{pid}.tournament"
+        try:
+            marker.write_text(f"{pid}\n", encoding="utf-8", newline="\n")
+        except OSError:
+            pass
+
+    def unregister_tournament(self, pid: int) -> None:
+        if pid <= 0:
+            return
+        try:
+            (self.directory / f"{pid}.tournament").unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def active_bot_count(self) -> int:
+        """Exact count of live non-tournament bot engines (0 when none)."""
         if not self.directory.is_dir():
-            return 1
+            return 0
         live = 0
         try:
             entries = list(self.directory.iterdir())
         except OSError:
-            return 1
+            return 0
         for entry in entries:
             try:
                 pid = int(entry.name)
@@ -457,7 +637,35 @@ class ActiveEngineRegistry:
                     entry.unlink(missing_ok=True)
                 except OSError:
                     pass
-        return max(1, live)
+        return live
+
+    def active_tournament_count(self) -> int:
+        """Exact count of live tournament engines (0 when none)."""
+        if not self.directory.is_dir():
+            return 0
+        live = 0
+        try:
+            entries = list(self.directory.iterdir())
+        except OSError:
+            return 0
+        for entry in entries:
+            if not entry.name.endswith(".tournament"):
+                continue
+            try:
+                pid = int(entry.name[: -len(".tournament")])
+            except ValueError:
+                continue
+            if self._pid_alive(pid):
+                live += 1
+            else:
+                try:
+                    entry.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        return live
+
+    def active_count(self) -> int:
+        return max(1, self.active_bot_count())
 
 
 def extract_remaining_clock_s(board: Any, time_limit: Any) -> float | None:
@@ -498,6 +706,39 @@ class KoiResourceScaler:
             max(16, cfg.solo_hash_mb // active_engines),
         )
 
+    def target_for_tournament(
+        self,
+        *,
+        active_tournaments: int = 1,
+        active_regular_bots: int = 0,
+    ) -> tuple[int, int]:
+        """Priority compute budget for tournament games (full 4T/512MB when clear)."""
+        cfg = self.config
+        t_count = max(1, int(active_tournaments))
+        reg_bots = max(0, int(active_regular_bots))
+        if t_count == 1:
+            if reg_bots == 0:
+                return (cfg.tournament_threads, cfg.tournament_hash_mb)
+            yield_share = min(2, reg_bots)
+            threads = max(2, cfg.tournament_threads - yield_share * cfg.tournament_yield_threads)
+            hash_mb = max(256, cfg.tournament_hash_mb - yield_share * cfg.tournament_yield_hash_mb)
+            return (threads, hash_mb)
+        return (
+            max(1, cfg.tournament_threads // t_count),
+            max(128, cfg.tournament_hash_mb // t_count),
+        )
+
+    def target_for_bot(
+        self,
+        *,
+        active_regular_bots: int,
+        active_tournaments: int = 0,
+    ) -> tuple[int, int]:
+        """Compute budget for a regular bot game, yielding down during live tournaments."""
+        if active_tournaments > 0:
+            return (self.config.tournament_yield_threads, self.config.tournament_yield_hash_mb)
+        return self.target_for_count(max(1, active_regular_bots))
+
     def initial_options(self, active_engines: int) -> dict[str, int]:
         if not self.config.enabled:
             return {}
@@ -517,6 +758,8 @@ class KoiResourceScaler:
         current_threads: int | None,
         current_hash_mb: int | None,
         remaining_clock_s: float | None = None,
+        is_tournament: bool = False,
+        active_tournaments: int = 0,
     ) -> dict[str, int]:
         """Return only the UCI options that should change before the next move.
 
@@ -526,7 +769,16 @@ class KoiResourceScaler:
         cfg = self.config
         if not cfg.enabled:
             return {}
-        target_threads, target_hash_mb = self.target_for_count(active_engines)
+        if is_tournament:
+            target_threads, target_hash_mb = self.target_for_tournament(
+                active_tournaments=max(1, active_tournaments),
+                active_regular_bots=max(0, active_engines),
+            )
+        else:
+            target_threads, target_hash_mb = self.target_for_bot(
+                active_regular_bots=max(1, active_engines),
+                active_tournaments=max(0, active_tournaments),
+            )
         changes: dict[str, int] = {}
 
         if current_threads != target_threads:
@@ -561,7 +813,7 @@ def _env_int(name: str, default: int, *, minimum: int = 1) -> int:
 
 
 def build_resource_config_from_env() -> KoiResourceConfig:
-    """Read dynamic resource-scaling and human-game light-hardware settings from env."""
+    """Read dynamic resource-scaling, tournament priority, and human light settings from env."""
     return KoiResourceConfig(
         enabled=_env_bool("KOI_BOT_DYNAMIC_RESOURCES", False),
         solo_threads=_env_int("KOI_BOT_SOLO_THREADS", 4, minimum=1),
@@ -575,6 +827,12 @@ def build_resource_config_from_env() -> KoiResourceConfig:
         human_hash_mb=_env_int("KOI_BOT_HUMAN_HASH", 64, minimum=16),
         human_ponder=_env_bool("KOI_BOT_HUMAN_PONDER", False),
         human_nice=_env_int("KOI_BOT_HUMAN_NICE", 10, minimum=0),
+        tournament_threads=_env_int("KOI_BOT_TOURNAMENT_THREADS", 4, minimum=1),
+        tournament_hash_mb=_env_int("KOI_BOT_TOURNAMENT_HASH", 512, minimum=64),
+        tournament_yield_threads=_env_int("KOI_BOT_TOURNAMENT_YIELD_THREADS", 1, minimum=1),
+        tournament_yield_hash_mb=_env_int("KOI_BOT_TOURNAMENT_YIELD_HASH", 128, minimum=32),
+        tournament_yield_nice=_env_int("KOI_BOT_TOURNAMENT_YIELD_NICE", 5, minimum=0),
+        dynamic_contempt=_env_bool("KOI_BOT_DYNAMIC_CONTEMPT", True),
     )
 
 
@@ -595,8 +853,9 @@ def install_lichess_bot_draw_hook(
     resource_config: KoiResourceConfig | None = None,
     registry: ActiveEngineRegistry | None = None,
     set_nice_fn: Callable[[int, int], bool] | None = None,
+    tournament_state: TournamentStateStore | None = None,
 ) -> None:
-    """Attach Koi's unavoidable-draw policy and dynamic resource scaler to ``EngineWrapper``."""
+    """Attach Koi's draw policy, tournament compute priority, dynamic contempt, and resource scaler."""
     wrapper_cls = engine_wrapper_module.EngineWrapper
     if getattr(wrapper_cls, "_koi_draw_hook_installed", False):
         return
@@ -608,6 +867,7 @@ def install_lichess_bot_draw_hook(
             os.path.expanduser("~"), "koi-bot", ".active-engines"
         )
         reg = ActiveEngineRegistry(reg_dir)
+    t_store = tournament_state if tournament_state is not None else _default_tournament_state_store()
     scaler = KoiResourceScaler(res_cfg)
     apply_nice = set_nice_fn or _default_set_process_nice
 
@@ -620,17 +880,68 @@ def install_lichess_bot_draw_hook(
     def _unregister_pid(self: Any) -> None:
         pid = int(getattr(self, "_koi_registered_pid", 0) or 0)
         if pid > 0:
-            reg.unregister(pid)
+            if getattr(self, "_koi_is_tournament_game", False):
+                reg.unregister_tournament(pid)
+            else:
+                reg.unregister(pid)
             self._koi_registered_pid = 0
 
     def _configure(self: Any, options: dict[str, Any], game: Any) -> None:
         effective: dict[str, Any] = dict(options) if isinstance(options, dict) else {}
-        human_game = is_human_game(game)
+        tour_game = is_tournament_game(game, t_store)
+        human_game = (not tour_game) and is_human_game(game)
+        self._koi_is_tournament_game = tour_game
         self._koi_is_human_game = human_game
-        if human_game and res_cfg.human_light_mode:
+        self._koi_yielded_nice = False
+
+        if game is not None and res_cfg.dynamic_contempt and "Contempt" in effective:
+            me_rating = getattr(getattr(game, "me", None), "rating", None)
+            opp_rating = getattr(getattr(game, "opponent", None), "rating", None)
+            if isinstance(me_rating, int) and isinstance(opp_rating, int) and me_rating > 0 and opp_rating > 0:
+                try:
+                    base_c = max(0, int(effective["Contempt"]))
+                except (TypeError, ValueError):
+                    base_c = 50
+                adapted = compute_dynamic_contempt(me_rating, opp_rating, base_contempt=base_c)
+                if adapted != base_c:
+                    effective["Contempt"] = adapted
+                    resource_logger.info(
+                        "Koi dynamic contempt (me=%d, opp=%d, diff=%+d): Contempt=%d",
+                        me_rating,
+                        opp_rating,
+                        opp_rating - me_rating,
+                        adapted,
+                    )
+
+        if tour_game and res_cfg.enabled:
+            pid = _extract_engine_pid(self)
+            if pid > 0:
+                reg.register_tournament(pid)
+                self._koi_registered_pid = pid
+            active_t = max(1, reg.active_tournament_count())
+            active_reg_bots = reg.active_bot_count()
+            target_t, target_h = scaler.target_for_tournament(
+                active_tournaments=active_t,
+                active_regular_bots=active_reg_bots,
+            )
+            if "Threads" in effective:
+                effective["Threads"] = target_t
+            if "Hash" in effective:
+                effective["Hash"] = target_h
+            self._koi_live_game = True
+            self._koi_active_threads = int(effective["Threads"]) if "Threads" in effective else None
+            self._koi_active_hash_mb = int(effective["Hash"]) if "Hash" in effective else None
+            resource_logger.info(
+                "Koi tournament priority resources (tournaments=%d, regular_bots=%d): Threads=%s, Hash=%s MB",
+                active_t,
+                active_reg_bots,
+                self._koi_active_threads,
+                self._koi_active_hash_mb,
+            )
+        elif human_game and res_cfg.human_light_mode:
             # Keep human games on a lightweight hardware budget (never scaling up
             # to solo-bot 4T/512MB, never pondering on the human's clock, and
-            # never causing concurrent bot games to shrink/wipe their TT).
+            # never causing concurrent bot or tournament games to wipe their TT).
             pid = _extract_engine_pid(self)
             for key, val in scaler.human_options().items():
                 if key in effective:
@@ -656,17 +967,26 @@ def install_lichess_bot_draw_hook(
             if pid > 0:
                 reg.register(pid)
                 self._koi_registered_pid = pid
-            active = reg.active_count()
-            initial = scaler.initial_options(active)
-            for key, val in initial.items():
-                if key in effective:
-                    effective[key] = val
+            active_bots = reg.active_count()
+            active_t = reg.active_tournament_count()
+            target_t, target_h = scaler.target_for_bot(
+                active_regular_bots=active_bots,
+                active_tournaments=active_t,
+            )
+            if "Threads" in effective:
+                effective["Threads"] = target_t
+            if "Hash" in effective:
+                effective["Hash"] = target_h
+            if active_t > 0 and pid > 0 and res_cfg.tournament_yield_nice > 0:
+                apply_nice(pid, res_cfg.tournament_yield_nice)
+                self._koi_yielded_nice = True
             self._koi_live_game = True
             self._koi_active_threads = int(effective["Threads"]) if "Threads" in effective else None
             self._koi_active_hash_mb = int(effective["Hash"]) if "Hash" in effective else None
             resource_logger.info(
-                "Koi initial resources (active_engines=%d): Threads=%s, Hash=%s MB",
-                active,
+                "Koi initial resources (active_engines=%d, tournaments=%d): Threads=%s, Hash=%s MB",
+                active_bots,
+                active_t,
                 self._koi_active_threads,
                 self._koi_active_hash_mb,
             )
@@ -702,13 +1022,22 @@ def install_lichess_bot_draw_hook(
         configure_fn = getattr(engine_obj, "configure", None)
         if not callable(configure_fn):
             return
-        active = reg.active_count()
+        is_tour = bool(getattr(self, "_koi_is_tournament_game", False))
+        active_t = reg.active_tournament_count()
+        active_bots = reg.active_bot_count() if is_tour else reg.active_count()
+        if (not is_tour) and active_t > 0 and not getattr(self, "_koi_yielded_nice", False):
+            pid = int(getattr(self, "_koi_registered_pid", 0) or 0)
+            if pid > 0 and res_cfg.tournament_yield_nice > 0:
+                apply_nice(pid, res_cfg.tournament_yield_nice)
+                self._koi_yielded_nice = True
         remaining_s = extract_remaining_clock_s(board, time_limit)
         changes = scaler.rebalance_changes(
-            active_engines=active,
+            active_engines=active_bots,
             current_threads=getattr(self, "_koi_active_threads", None),
             current_hash_mb=getattr(self, "_koi_active_hash_mb", None),
             remaining_clock_s=remaining_s,
+            is_tournament=is_tour,
+            active_tournaments=active_t,
         )
         if not changes:
             return
@@ -719,8 +1048,10 @@ def install_lichess_bot_draw_hook(
             if "Hash" in changes:
                 self._koi_active_hash_mb = changes["Hash"]
             resource_logger.info(
-                "Koi dynamic rebalance (active_engines=%d): %s",
-                active,
+                "Koi dynamic rebalance (%s, bots=%d, tournaments=%d): %s",
+                "tournament" if is_tour else "bot",
+                active_bots,
+                active_t,
                 changes,
             )
         except Exception as exc:
@@ -818,6 +1149,9 @@ class KoiTournamentConfig:
     poll_interval_s: int = 300
     pair_keepalive_s: int = 45
     max_per_team: int = 20
+    prep_window_s: int = 2700
+    drain_window_s: int = 900
+    exclusive_bots: bool = True
 
 
 def _parse_team_list(raw: str | None) -> tuple[str, ...]:
@@ -836,6 +1170,8 @@ def _parse_team_list(raw: str | None) -> tuple[str, ...]:
 def build_tournament_config_from_env() -> KoiTournamentConfig:
     """Read bot tournament settings from environment variables."""
     pair_s = min(55, max(15, _env_int("KOI_BOT_TOURNAMENT_PAIR_S", 45, minimum=15)))
+    drain_s = _env_int("KOI_BOT_TOURNAMENT_DRAIN_S", 900, minimum=0)
+    prep_s = max(drain_s, _env_int("KOI_BOT_TOURNAMENT_PREP_S", 2700, minimum=0))
     return KoiTournamentConfig(
         enabled=_env_bool("KOI_BOT_TOURNAMENTS", True),
         teams=_parse_team_list(os.environ.get("KOI_BOT_TOURNAMENT_TEAMS")),
@@ -844,7 +1180,52 @@ def build_tournament_config_from_env() -> KoiTournamentConfig:
         join_horizon_s=_env_int("KOI_BOT_TOURNAMENT_JOIN_HORIZON_S", 172_800, minimum=60),
         poll_interval_s=_env_int("KOI_BOT_TOURNAMENT_POLL_S", 300, minimum=30),
         pair_keepalive_s=pair_s,
+        prep_window_s=prep_s,
+        drain_window_s=drain_s,
+        exclusive_bots=_env_bool("KOI_BOT_TOURNAMENT_EXCLUSIVE_BOTS", True),
     )
+
+
+def estimate_max_game_duration_s(base_s: float, inc_s: float) -> float:
+    """Conservative upper-bound wall-clock duration estimate for a real-time game."""
+    return max(60.0, 2.0 * (max(0.0, float(base_s)) + 50.0 * max(0.0, float(inc_s))))
+
+
+_SPEED_FALLBACK_DURATION_S: dict[str, float] = {
+    "bullet": 240.0,
+    "blitz": 600.0,
+    "rapid": 1800.0,
+    "classical": 5400.0,
+}
+
+
+def estimate_challenge_duration_s(challenge_data: dict[str, Any]) -> float:
+    """Estimate max wall-clock duration of an incoming Lichess challenge."""
+    tc = challenge_data.get("timeControl")
+    if isinstance(tc, dict):
+        limit = tc.get("limit")
+        inc = tc.get("increment", 0)
+        if isinstance(limit, (int, float)) and isinstance(inc, (int, float)) and (limit > 0 or inc > 0):
+            return estimate_max_game_duration_s(float(limit), float(inc))
+    speed = _extract_challenge_speed(challenge_data)
+    return _SPEED_FALLBACK_DURATION_S.get(speed, 1800.0)
+
+
+@dataclass(frozen=True)
+class TournamentScheduleState:
+    """Current tournament scheduling phase guiding pre-drain and exclusive compute."""
+
+    phase: str  # "normal", "prep", "drain", "active"
+    active_id: str | None = None
+    active_name: str | None = None
+    active_kind: str | None = None
+    next_id: str | None = None
+    next_name: str | None = None
+    next_kind: str | None = None
+    next_perf: str | None = None
+    next_starts_in_s: float | None = None
+    max_bot_game_duration_s: float | None = None
+    pause_bot_challenges: bool = False
 
 
 def parse_tournament_identifier(raw: str, *, default_kind: str = "arena") -> tuple[str, str]:
@@ -1030,6 +1411,7 @@ class KoiTournamentManager:
         config: KoiTournamentConfig | None = None,
         request_fn: Callable[..., tuple[int, str, dict[str, str]]] | None = None,
         now_fn: Callable[[], float] | None = None,
+        state_store: TournamentStateStore | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self._token = token.strip()
@@ -1037,6 +1419,7 @@ class KoiTournamentManager:
         self.config = config or KoiTournamentConfig()
         self._request = request_fn or _default_http_request
         self._now = now_fn or time.time
+        self._state_store = state_store
 
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -1059,6 +1442,12 @@ class KoiTournamentManager:
         self.active_arena_id: str | None = None
         self.active_arena_team: str | None = None
         self.active_arena_name: str = ""
+        self.active_arena_perf: str = ""
+        self.active_arena_ends_at: float | None = None
+
+        self._upcoming_events: dict[str, dict[str, Any]] = {}
+        self._active_swiss: dict[str, dict[str, Any]] = {}
+        self._last_logged_phase: str | None = None
 
     @property
     def has_tournament_write(self) -> bool:
@@ -1071,7 +1460,165 @@ class KoiTournamentManager:
     @property
     def has_active_tournament(self) -> bool:
         with self._lock:
-            return self.active_arena_id is not None
+            return self.active_arena_id is not None or bool(self._active_swiss)
+
+    def _record_upcoming_locked(
+        self,
+        *,
+        tid: str,
+        kind: str,
+        name: str,
+        perf: str,
+        starts_at: float | None,
+    ) -> None:
+        if not tid or starts_at is None:
+            return
+        self._upcoming_events[f"{kind}:{tid}"] = {
+            "id": tid,
+            "kind": kind,
+            "name": name,
+            "perf": perf,
+            "starts_at": float(starts_at),
+        }
+
+    def _persist_schedule(self) -> None:
+        if self._state_store is None:
+            return
+        now = self._now()
+        with self._lock:
+            active: dict[str, Any] | None = None
+            if self.active_arena_id:
+                active = {
+                    "id": self.active_arena_id,
+                    "kind": "arena",
+                    "name": self.active_arena_name,
+                    "perf": self.active_arena_perf,
+                    "ends_at": self.active_arena_ends_at,
+                }
+            elif self._active_swiss:
+                first = next(iter(self._active_swiss.values()))
+                active = dict(first)
+            next_event = self._select_next_upcoming_locked(now)
+        self._state_store.update_schedule(
+            active_tournament=active,
+            next_tournament=dict(next_event) if next_event else None,
+            now_s=now,
+        )
+
+    def _select_next_upcoming_locked(self, now: float) -> dict[str, Any] | None:
+        # Prune stale upcoming entries (> 5 min past start without becoming active).
+        stale_keys = [
+            k for k, ev in self._upcoming_events.items() if float(ev.get("starts_at", 0.0)) < (now - 300.0)
+        ]
+        for k in stale_keys:
+            self._upcoming_events.pop(k, None)
+        candidates = [
+            ev for ev in self._upcoming_events.values() if float(ev.get("starts_at", 0.0)) >= now
+        ]
+        if not candidates:
+            return None
+        candidates.sort(key=lambda ev: float(ev["starts_at"]))
+        return candidates[0]
+
+    def schedule_state(self, *, now_ts: float | None = None) -> TournamentScheduleState:
+        """Compute current tournament scheduling phase for pre-drain and exclusive mode."""
+        now = self._now() if now_ts is None else float(now_ts)
+        with self._lock:
+            active_id: str | None = None
+            active_name: str | None = None
+            active_kind: str | None = None
+            if self.active_arena_id:
+                active_id = self.active_arena_id
+                active_name = self.active_arena_name or self.active_arena_id
+                active_kind = "arena"
+            elif self._active_swiss:
+                sw = next(iter(self._active_swiss.values()))
+                active_id = str(sw.get("id") or "")
+                active_name = str(sw.get("name") or active_id)
+                active_kind = "swiss"
+            next_ev = self._select_next_upcoming_locked(now)
+
+        next_id = str(next_ev["id"]) if next_ev else None
+        next_name = str(next_ev["name"]) if next_ev else None
+        next_kind = str(next_ev["kind"]) if next_ev else None
+        next_perf = str(next_ev.get("perf") or "") if next_ev else None
+        next_in = max(0.0, float(next_ev["starts_at"]) - now) if next_ev else None
+
+        if active_id is not None:
+            state = TournamentScheduleState(
+                phase="active",
+                active_id=active_id,
+                active_name=active_name,
+                active_kind=active_kind,
+                next_id=next_id,
+                next_name=next_name,
+                next_kind=next_kind,
+                next_perf=next_perf,
+                next_starts_in_s=next_in,
+                max_bot_game_duration_s=0.0 if self.config.exclusive_bots else None,
+                pause_bot_challenges=self.config.exclusive_bots,
+            )
+        elif next_in is not None and self.config.drain_window_s > 0 and next_in <= self.config.drain_window_s:
+            state = TournamentScheduleState(
+                phase="drain",
+                next_id=next_id,
+                next_name=next_name,
+                next_kind=next_kind,
+                next_perf=next_perf,
+                next_starts_in_s=next_in,
+                max_bot_game_duration_s=0.0 if self.config.exclusive_bots else next_in,
+                pause_bot_challenges=self.config.exclusive_bots,
+            )
+        elif next_in is not None and self.config.prep_window_s > 0 and next_in <= self.config.prep_window_s:
+            state = TournamentScheduleState(
+                phase="prep",
+                next_id=next_id,
+                next_name=next_name,
+                next_kind=next_kind,
+                next_perf=next_perf,
+                next_starts_in_s=next_in,
+                max_bot_game_duration_s=next_in,
+                pause_bot_challenges=False,
+            )
+        else:
+            state = TournamentScheduleState(
+                phase="normal",
+                next_id=next_id,
+                next_name=next_name,
+                next_kind=next_kind,
+                next_perf=next_perf,
+                next_starts_in_s=next_in,
+                max_bot_game_duration_s=None,
+                pause_bot_challenges=False,
+            )
+
+        with self._lock:
+            changed = state.phase != self._last_logged_phase
+            if changed:
+                self._last_logged_phase = state.phase
+        if changed and state.phase != "normal":
+            if state.phase == "active":
+                tournament_logger.info(
+                    "Koi tournament governor: phase=active (%s %s: %s) -> reserving bot slots & full compute (humans always allowed)",
+                    state.active_kind,
+                    state.active_id,
+                    state.active_name,
+                )
+            elif state.phase == "drain":
+                tournament_logger.info(
+                    "Koi tournament governor: phase=drain (%s %s starts in %s) -> draining bot games for full compute (humans always allowed)",
+                    state.next_kind,
+                    state.next_name,
+                    _format_duration_s(state.next_starts_in_s),
+                )
+            elif state.phase == "prep":
+                tournament_logger.info(
+                    "Koi tournament governor: phase=prep (%s %s starts in %s) -> allowing only bot games finishing before start",
+                    state.next_kind,
+                    state.next_name,
+                    _format_duration_s(state.next_starts_in_s),
+                )
+        return state
 
     def _headers(self, *, auth: bool = True, content_type: str | None = None) -> dict[str, str]:
         headers = {
@@ -1504,11 +2051,14 @@ class KoiTournamentManager:
             self.active_arena_id = None
             self.active_arena_team = None
             self.active_arena_name = ""
+            self.active_arena_perf = ""
+            self.active_arena_ends_at = None
         if old_id:
             self.skipped_tournaments.add(old_id)
             tournament_logger.info(
                 "Koi finished active bot arena %s (%s): %s", old_id, old_name, reason
             )
+            self._persist_schedule()
 
     def _refresh_active_arena(self) -> None:
         with self._lock:
@@ -1551,15 +2101,22 @@ class KoiTournamentManager:
         tid = str(arena.get("id") or "")
         team = arena.get("_koi_team")
         name = str(arena.get("fullName") or arena.get("name") or tid)
+        perf = classify_clock_perf(arena.get("clock"), arena.get("perf")) or ""
         ok, status, msg = self.join_arena(tid, team=team, pair_me_asap=True)
         if ok:
+            now = self._now()
+            sec_left = arena.get("secondsToFinish")
+            ends_at = (now + float(sec_left)) if isinstance(sec_left, (int, float)) and sec_left > 0 else None
             with self._lock:
                 self.active_arena_id = tid
                 self.active_arena_team = team
                 self.active_arena_name = name
-            now = self._now()
+                self.active_arena_perf = perf
+                self.active_arena_ends_at = ends_at
+                self._upcoming_events.pop(f"arena:{tid}", None)
             self._last_pair_ping_at = now
             self._last_active_status_check_at = now
+            self._persist_schedule()
             tournament_logger.info(
                 "Koi active in started bot arena %s (%s%s); refreshing pairMeAsap every %ds",
                 tid,
@@ -1597,19 +2154,30 @@ class KoiTournamentManager:
 
         arenas, swiss_list = self.discover_candidates(teams)
 
-        # 1. Join eligible upcoming (`created`) Arenas once (without pairMeAsap).
+        # 1. Join eligible upcoming (`created`) Arenas once (without pairMeAsap)
+        #    and track their start timestamps for pre-tournament drain.
         started_arenas: list[dict[str, Any]] = []
         for arena in arenas:
             tid = str(arena.get("id") or "")
+            name = str(arena.get("fullName") or arena.get("name") or tid)
+            perf = classify_clock_perf(arena.get("clock"), arena.get("perf")) or ""
             if arena.get("isStarted"):
                 started_arenas.append(arena)
                 continue
+            starts_at = parse_timestamp_s(arena.get("startsAt"))
             if tid in self.joined_arenas:
+                with self._lock:
+                    self._record_upcoming_locked(
+                        tid=tid, kind="arena", name=name, perf=perf, starts_at=starts_at
+                    )
                 continue
             team = arena.get("_koi_team")
-            name = str(arena.get("fullName") or arena.get("name") or tid)
             ok, status, msg = self.join_arena(tid, team=team, pair_me_asap=False)
             if ok:
+                with self._lock:
+                    self._record_upcoming_locked(
+                        tid=tid, kind="arena", name=name, perf=perf, starts_at=starts_at
+                    )
                 tournament_logger.info(
                     "Koi registered for upcoming bot arena %s (%s%s)",
                     tid,
@@ -1637,21 +2205,48 @@ class KoiTournamentManager:
                 if self._pin_started_arena(candidate):
                     break
 
-        # 3. Join eligible Swiss tournaments (round pairings are server-driven).
+        # 3. Join eligible Swiss tournaments and track started/upcoming Swiss
+        #    schedules for drain and exclusive compute.
+        active_swiss_now: dict[str, dict[str, Any]] = {}
         for swiss in swiss_list:
             sid = str(swiss.get("id") or "")
-            if not sid or sid in self.joined_swiss:
+            if not sid:
                 continue
             name = str(swiss.get("name") or sid)
-            ok, status, msg = self.join_swiss(sid)
-            if ok:
-                tournament_logger.info("Koi registered for bot Swiss tournament %s (%s)", sid, name)
-            elif status in (401, 403):
-                self.check_token_scopes(force=True)
-                return
-            elif status == 400:
-                self.skipped_tournaments.add(sid)
-                tournament_logger.info("Koi skipped Swiss %s (%s): %s", sid, name, msg)
+            perf = classify_clock_perf(swiss.get("clock"), swiss.get("perf")) or ""
+            sw_status = _normalize_tournament_status(swiss.get("status"))
+            starts_at = parse_timestamp_s(swiss.get("startsAt"))
+            if sid not in self.joined_swiss:
+                ok, status, msg = self.join_swiss(sid)
+                if ok:
+                    tournament_logger.info("Koi registered for bot Swiss tournament %s (%s)", sid, name)
+                elif status in (401, 403):
+                    self.check_token_scopes(force=True)
+                    return
+                elif status == 400:
+                    self.skipped_tournaments.add(sid)
+                    tournament_logger.info("Koi skipped Swiss %s (%s): %s", sid, name, msg)
+                    continue
+                else:
+                    continue
+            if sw_status == "started":
+                active_swiss_now[sid] = {
+                    "id": sid,
+                    "kind": "swiss",
+                    "name": name,
+                    "perf": perf,
+                }
+                with self._lock:
+                    self._upcoming_events.pop(f"swiss:{sid}", None)
+            elif sw_status == "created":
+                with self._lock:
+                    self._record_upcoming_locked(
+                        tid=sid, kind="swiss", name=name, perf=perf, starts_at=starts_at
+                    )
+        with self._lock:
+            self._active_swiss = active_swiss_now
+        self._persist_schedule()
+        self.schedule_state(now_ts=now)
 
     def start_background(self) -> None:
         if not self.config.enabled or self._thread is not None:
@@ -1696,7 +2291,7 @@ _NON_QUOTA_GAME_SOURCES: frozenset[str] = frozenset({"arena", "swiss"})
 
 @dataclass(frozen=True)
 class BotQuotaConfig:
-    """Dynamic bot-vs-bot time-control pacing against Lichess's 24h challenge limit."""
+    """Dynamic bot-vs-bot time-control and concurrency pacing against Lichess's 24h limit."""
 
     enabled: bool = True
     daily_limit: int = 100
@@ -1704,6 +2299,7 @@ class BotQuotaConfig:
     moderate_at: int = 50
     conserve_at: int = 70
     critical_at: int = 85
+    reserve_slots: int = 4
     sync_interval_s: int = 300
 
 
@@ -1718,6 +2314,10 @@ class BotQuotaStatus:
     next_expiry_in_s: float | None
     speed_breakdown: dict[str, int]
     rate_limited: bool = False
+    max_bot_concurrency: int = 4
+    min_challenge_wait_s: int = 60
+    pause_outgoing_matchmaking: bool = False
+    rate_limit_remaining_s: float = 0.0
 
 
 def build_quota_config_from_env() -> BotQuotaConfig:
@@ -1730,6 +2330,8 @@ def build_quota_config_from_env() -> BotQuotaConfig:
     critical_at = min(
         daily_limit, max(conserve_at, _env_int("KOI_BOT_QUOTA_CRITICAL_AT", 85, minimum=1))
     )
+    max_reserve = max(0, daily_limit - critical_at)
+    reserve_slots = min(max_reserve, _env_int("KOI_BOT_QUOTA_RESERVE_SLOTS", 4, minimum=0))
     sync_interval_s = _env_int("KOI_BOT_QUOTA_SYNC_S", 300, minimum=30)
     return BotQuotaConfig(
         enabled=_env_bool("KOI_BOT_QUOTA_PACING", True),
@@ -1737,6 +2339,7 @@ def build_quota_config_from_env() -> BotQuotaConfig:
         moderate_at=moderate_at,
         conserve_at=conserve_at,
         critical_at=critical_at,
+        reserve_slots=reserve_slots,
         sync_interval_s=sync_interval_s,
     )
 
@@ -1758,22 +2361,90 @@ def _tier_and_allowed_speeds(
         return ("moderate", ("blitz", "rapid", "classical"))
     if effective_used < config.critical_at:
         return ("conserve", ("rapid", "classical"))
+    reserve_at = max(config.critical_at + 1, config.daily_limit - max(0, config.reserve_slots))
+    if config.reserve_slots > 0 and effective_used >= reserve_at:
+        return ("reserve", ("classical",))
     return ("critical", ("classical",))
 
 
-def build_effective_matchmaking_config(base_cfg: Any, status: BotQuotaStatus) -> Any:
-    """Return a shallow-cloned matchmaking config scaled to ``status.tier``.
+def _quota_pacing_controls(
+    tier: str,
+    used: int,
+    config: BotQuotaConfig,
+    *,
+    rate_limited: bool,
+) -> tuple[int, int, bool]:
+    """Return ``(max_bot_concurrency, min_challenge_wait_s, pause_outgoing)``."""
+    if not config.enabled:
+        return (4, 60, rate_limited)
+    if tier == "reserve":
+        return (0, 3600, True)
+    if tier == "critical":
+        reserve_at = max(config.critical_at + 1, config.daily_limit - max(0, config.reserve_slots))
+        max_conc = 1 if used >= (reserve_at - 4) else 2
+        return (max_conc, 360, rate_limited)
+    if tier == "conserve":
+        return (2, 240, rate_limited)
+    if tier == "moderate":
+        return (3, 120, rate_limited)
+    return (4, 60, rate_limited)
 
-    - ``normal``: returns ``base_cfg`` untouched.
+
+def _filter_pool_for_duration(
+    times: list[Any],
+    incs: list[Any],
+    max_duration_s: float,
+) -> tuple[list[int], list[int]] | None:
+    """Filter ``(initial_times, increments)`` so EVERY chosen pair fits within ``max_duration_s``."""
+    valid_t = [int(t) for t in times if isinstance(t, (int, float))]
+    valid_i = [int(i) for i in incs if isinstance(i, (int, float))]
+    if not valid_t or not valid_i:
+        return None
+    min_inc = min(valid_i)
+    kept_t = [t for t in valid_t if estimate_max_game_duration_s(t, min_inc) <= max_duration_s]
+    if not kept_t:
+        return None
+    max_t = max(kept_t)
+    kept_i = [i for i in valid_i if estimate_max_game_duration_s(max_t, i) <= max_duration_s]
+    if not kept_i:
+        # Shrink base time further so at least the smallest increment fits cleanly.
+        kept_i = [min_inc]
+        kept_t = [t for t in kept_t if estimate_max_game_duration_s(t, min_inc) <= max_duration_s]
+    if not kept_t:
+        return None
+    return (kept_t, kept_i)
+
+
+def build_effective_matchmaking_config(
+    base_cfg: Any,
+    status: BotQuotaStatus,
+    *,
+    max_game_duration_s: float | None = None,
+) -> Any:
+    """Return a shallow-cloned matchmaking config scaled to ``status.tier`` and duration cap.
+
+    - ``normal``: keeps base pools (filtered only if ``max_game_duration_s`` is set).
     - ``moderate``: drops ``bullet`` (long blitz / rapid / classical).
-    - ``conserve``: drops ``bullet`` and ``blitz`` (2/3 classical, 1/3 long rapid).
-    - ``critical``: ``classical`` only (30+15, 30+20, 45+15, 45+20).
+    - ``conserve``: drops ``bullet`` and ``blitz`` (2/3 classical, 1/3 long rapid; biases ``rating_preference="high"``).
+    - ``critical`` / ``reserve``: ``classical`` only (30+15..45+20; biases ``rating_preference="high"``).
+    - Returns ``None`` when ``max_game_duration_s`` leaves zero pools that finish before a tournament.
     """
-    if status.tier == "normal":
+    if status.tier == "normal" and max_game_duration_s is None:
         return base_cfg
 
-    if status.tier == "moderate":
+    if status.tier == "normal":
+        raw_base = getattr(base_cfg, "config", base_cfg) if isinstance(getattr(base_cfg, "config", base_cfg), dict) else {}
         patch: dict[str, Any] = {
+            "challenge_initial_time": list(raw_base.get("challenge_initial_time") or [180, 300]),
+            "challenge_increment": list(raw_base.get("challenge_increment") or [0, 2, 3]),
+            "overrides": {
+                k: dict(v)
+                for k, v in (raw_base.get("overrides") or {}).items()
+                if isinstance(v, dict)
+            },
+        }
+    elif status.tier == "moderate":
+        patch = {
             "challenge_initial_time": [300],
             "challenge_increment": [2, 3],
             "overrides": {
@@ -1791,6 +2462,7 @@ def build_effective_matchmaking_config(base_cfg: Any, status: BotQuotaStatus) ->
         patch = {
             "challenge_initial_time": [600, 900],
             "challenge_increment": [5, 10],
+            "rating_preference": "high",
             "overrides": {
                 "classical": {
                     "challenge_initial_time": [1800],
@@ -1806,8 +2478,39 @@ def build_effective_matchmaking_config(base_cfg: Any, status: BotQuotaStatus) ->
         patch = {
             "challenge_initial_time": [1800, 2700],
             "challenge_increment": [15, 20],
+            "rating_preference": "high",
             "overrides": {},
         }
+
+    if max_game_duration_s is not None:
+        filtered_overrides: dict[str, dict[str, Any]] = {}
+        for ov_name, ov_cfg in (patch.get("overrides") or {}).items():
+            ov_t = ov_cfg.get("challenge_initial_time", patch["challenge_initial_time"])
+            ov_i = ov_cfg.get("challenge_increment", patch["challenge_increment"])
+            kept = _filter_pool_for_duration(ov_t, ov_i, max_game_duration_s)
+            if kept is not None:
+                ov_copy = dict(ov_cfg)
+                ov_copy["challenge_initial_time"] = kept[0]
+                ov_copy["challenge_increment"] = kept[1]
+                filtered_overrides[ov_name] = ov_copy
+        default_kept = _filter_pool_for_duration(
+            patch["challenge_initial_time"],
+            patch["challenge_increment"],
+            max_game_duration_s,
+        )
+        if default_kept is not None:
+            patch["challenge_initial_time"] = default_kept[0]
+            patch["challenge_increment"] = default_kept[1]
+            patch["overrides"] = filtered_overrides
+        elif filtered_overrides:
+            # Promote the first fitting override into the default pool.
+            first_key = next(iter(filtered_overrides))
+            promoted = filtered_overrides.pop(first_key)
+            patch["challenge_initial_time"] = promoted["challenge_initial_time"]
+            patch["challenge_increment"] = promoted["challenge_increment"]
+            patch["overrides"] = filtered_overrides
+        else:
+            return None
 
     raw_dict = getattr(base_cfg, "config", None)
     if isinstance(raw_dict, dict):
@@ -1885,6 +2588,7 @@ class BotQuotaTracker:
         self._last_sync_at = 0.0
         self._http_backoff_until = 0.0
         self._rate_limited_until = 0.0
+        self._rate_limit_streak = 0
         self._last_logged_tier: str | None = None
 
     def _prune_locked(self, now: float) -> None:
@@ -1916,12 +2620,25 @@ class BotQuotaTracker:
             self._local_games[gid] = (now, norm_speed)
         self._maybe_log_tier_change()
 
-    def note_rate_limited(self, retry_after_s: float = 600.0) -> None:
-        """Escalate to critical pacing when Lichess signals ``bot_is_rate_limited``."""
-        now = self._now()
-        duration = max(60.0, min(86_400.0, float(retry_after_s)))
+    def note_challenge_succeeded(self) -> None:
+        """Reset consecutive rate-limit streak after a successful challenge."""
         with self._lock:
+            self._rate_limit_streak = 0
+
+    def note_rate_limited(self, retry_after_s: float = 600.0) -> None:
+        """Escalate pacing and apply exponential anti-429 backoff on ``bot_is_rate_limited``."""
+        now = self._now()
+        with self._lock:
+            self._rate_limit_streak += 1
+            exp_s = min(3600.0, 180.0 * (2 ** (self._rate_limit_streak - 1)))
+            duration = max(60.0, min(86_400.0, max(float(retry_after_s), exp_s)))
             self._rate_limited_until = max(self._rate_limited_until, now + duration)
+            streak = self._rate_limit_streak
+        quota_logger.warning(
+            "Koi outgoing challenge rate-limited (streak=%d); pausing outgoing bot challenges for %.0fs",
+            streak,
+            duration,
+        )
         self._maybe_log_tier_change()
 
     def sync_from_lichess(self, *, force: bool = False) -> bool:
@@ -2000,20 +2717,24 @@ class BotQuotaTracker:
         return True
 
     def status(self) -> BotQuotaStatus:
-        """Compute current rolling 24h usage, tier, allowed bot speeds, and next expiry."""
+        """Compute current rolling 24h usage, tier, allowed bot speeds, and pacing controls."""
         now = self._now()
         with self._lock:
             self._prune_locked(now)
             used = len(self._games)
-            rate_limited = now < self._rate_limited_until
+            rate_limit_rem = max(0.0, self._rate_limited_until - now)
+            rate_limited = rate_limit_rem > 0.0
             breakdown: dict[str, int] = {}
             oldest_ts: float | None = None
             for ts, spd in self._games.values():
                 breakdown[spd] = breakdown.get(spd, 0) + 1
                 if oldest_ts is None or ts < oldest_ts:
                     oldest_ts = ts
-        effective_used = max(used, self.config.daily_limit) if rate_limited else used
+        effective_used = max(used, self.config.critical_at) if rate_limited else used
         tier, allowed = _tier_and_allowed_speeds(effective_used, self.config)
+        max_conc, min_wait_s, pause_out = _quota_pacing_controls(
+            tier, used, self.config, rate_limited=rate_limited
+        )
         next_expiry = (
             max(0.0, (oldest_ts + float(self.config.window_s)) - now)
             if oldest_ts is not None
@@ -2027,6 +2748,10 @@ class BotQuotaTracker:
             next_expiry_in_s=next_expiry,
             speed_breakdown=breakdown,
             rate_limited=rate_limited,
+            max_bot_concurrency=max_conc,
+            min_challenge_wait_s=min_wait_s,
+            pause_outgoing_matchmaking=pause_out,
+            rate_limit_remaining_s=rate_limit_rem,
         )
 
     def is_bot_challenge_allowed(
@@ -2058,11 +2783,81 @@ class BotQuotaTracker:
 
 
 _ACTIVE_QUOTA_TRACKER: BotQuotaTracker | None = None
+_ACTIVE_TOURNAMENT_MANAGER: KoiTournamentManager | None = None
 
 
 def get_active_quota_tracker() -> BotQuotaTracker | None:
     """Return the process-wide ``BotQuotaTracker`` installed by ``Matchmaking``."""
     return _ACTIVE_QUOTA_TRACKER
+
+
+def get_active_tournament_manager() -> KoiTournamentManager | None:
+    """Return the process-wide ``KoiTournamentManager`` installed by ``Matchmaking``."""
+    return _ACTIVE_TOURNAMENT_MANAGER
+
+
+class FlakyOpponentTracker:
+    """Temporarily cools down unresponsive bots that repeatedly cancel/time out challenges."""
+
+    def __init__(
+        self,
+        *,
+        threshold: int = 2,
+        window_s: float = 1800.0,
+        cooldown_s: float = 1800.0,
+        now_fn: Callable[[], float] | None = None,
+    ) -> None:
+        self.threshold = max(1, int(threshold))
+        self.window_s = max(60.0, float(window_s))
+        self.cooldown_s = max(60.0, float(cooldown_s))
+        self._now = now_fn or time.time
+        self._failures: dict[str, list[float]] = {}
+        self._cooldown_until: dict[str, float] = {}
+
+    @staticmethod
+    def _norm(username: str) -> str:
+        return username.split()[-1].strip().lower() if isinstance(username, str) else ""
+
+    def record_failure(self, username: str) -> bool:
+        """Record an unanswered/cancelled challenge; returns True when cooldown activates."""
+        key = self._norm(username)
+        if not key:
+            return False
+        now = self._now()
+        cutoff = now - self.window_s
+        recent = [ts for ts in self._failures.get(key, []) if ts > cutoff]
+        recent.append(now)
+        self._failures[key] = recent
+        if len(recent) >= self.threshold:
+            self._cooldown_until[key] = now + self.cooldown_s
+            self._failures.pop(key, None)
+            quota_logger.info(
+                "Koi cooling down unresponsive bot '%s' for %.0fs (%d consecutive timeouts/cancels)",
+                key,
+                self.cooldown_s,
+                len(recent),
+            )
+            return True
+        return False
+
+    def record_success(self, username: str) -> None:
+        key = self._norm(username)
+        if not key:
+            return
+        self._failures.pop(key, None)
+        self._cooldown_until.pop(key, None)
+
+    def is_cooling_down(self, username: str) -> bool:
+        key = self._norm(username)
+        if not key:
+            return False
+        until = self._cooldown_until.get(key, 0.0)
+        if until <= 0.0:
+            return False
+        if self._now() >= until:
+            self._cooldown_until.pop(key, None)
+            return False
+        return True
 
 
 _KNOWN_BOT_NAMES_LOWER: set[str] = set()
@@ -2130,12 +2925,16 @@ def install_lichess_bot_quota_challenge_hook(
     lichess_bot_module: Any,
     *,
     tracker_getter: Callable[[], BotQuotaTracker | None] | None = None,
+    tournament_getter: Callable[[], Any] | None = None,
 ) -> None:
-    """Hook incoming challenge handling to preserve bot-vs-bot daily quota.
+    """Hook incoming challenge handling for quota pacing, tournament drain, and human priority.
 
+    - Declines incoming ``BOT`` challenges with ``reason="later"`` during active
+      tournaments, pre-tournament drain, or when the challenge would run past an
+      upcoming tournament start.
     - Declines fast incoming ``BOT`` challenges with ``reason="tooFast"`` when
       rolling 24h bot-vs-bot quota crosses configured thresholds.
-    - Never restricts or reorders human challenges behind bots.
+    - Never restricts, declines, or reorders human challenges behind bots.
     - Stably prefers slower bot challenges in ``challenge_queue`` under quota
       pressure and records newly accepted bot challenges immediately.
     """
@@ -2143,9 +2942,22 @@ def install_lichess_bot_quota_challenge_hook(
         return
 
     get_tracker = tracker_getter or get_active_quota_tracker
+    get_tournament = tournament_getter or get_active_tournament_manager
     orig_handle_challenge = lichess_bot_module.handle_challenge
     orig_sort_challenges = lichess_bot_module.sort_challenges
     orig_accept_challenges = lichess_bot_module.accept_challenges
+
+    def _current_tournament_schedule() -> TournamentScheduleState | None:
+        mgr = get_tournament()
+        if mgr is None:
+            return None
+        sched_fn = getattr(mgr, "schedule_state", None)
+        if callable(sched_fn):
+            try:
+                return sched_fn()
+            except Exception:
+                return None
+        return None
 
     def _handle_challenge(
         event: Any,
@@ -2157,7 +2969,8 @@ def install_lichess_bot_quota_challenge_hook(
         online_block_list: Any,
     ) -> Any:
         tracker = get_tracker()
-        if tracker is not None and tracker.config.enabled and isinstance(event, dict):
+        sched = _current_tournament_schedule()
+        if isinstance(event, dict):
             ch = event.get("challenge")
             if isinstance(ch, dict):
                 challenger = ch.get("challenger") or {}
@@ -2172,28 +2985,57 @@ def install_lichess_bot_quota_challenge_hook(
                 )
                 is_bot = str(challenger.get("title") or "").upper() == "BOT"
                 if is_bot and not from_self:
-                    try:
-                        tracker.sync_from_lichess()
-                    except Exception:
-                        pass
-                    speed = _extract_challenge_speed(ch)
-                    st = tracker.status()
-                    if not tracker.is_bot_challenge_allowed(speed, st):
-                        cid = str(ch.get("id") or "")
-                        quota_logger.info(
-                            "Koi quota pacer (%s, %d/%d in 24h): declining %s challenge %s from BOT %s "
-                            "(tooFast; allowed=%s)",
-                            st.tier,
-                            st.used,
-                            st.limit,
-                            speed,
+                    cid = str(ch.get("id") or "")
+                    if sched is not None and sched.pause_bot_challenges:
+                        tournament_logger.info(
+                            "Koi tournament governor (%s): declining BOT challenge %s from %s (later; reserving compute for tournament)",
+                            sched.phase,
                             cid,
                             challenger_name or "unknown",
-                            ",".join(st.allowed_bot_speeds),
                         )
                         if cid and hasattr(li, "decline_challenge"):
-                            li.decline_challenge(cid, reason="tooFast")
+                            li.decline_challenge(cid, reason="later")
                         return None
+                    if (
+                        sched is not None
+                        and sched.phase == "prep"
+                        and sched.max_bot_game_duration_s is not None
+                    ):
+                        est_s = estimate_challenge_duration_s(ch)
+                        if est_s > sched.max_bot_game_duration_s:
+                            tournament_logger.info(
+                                "Koi tournament governor (prep, starts in %s): declining BOT challenge %s from %s "
+                                "(est=%s > remaining; later)",
+                                _format_duration_s(sched.next_starts_in_s),
+                                cid,
+                                challenger_name or "unknown",
+                                _format_duration_s(est_s),
+                            )
+                            if cid and hasattr(li, "decline_challenge"):
+                                li.decline_challenge(cid, reason="later")
+                            return None
+                    if tracker is not None and tracker.config.enabled:
+                        try:
+                            tracker.sync_from_lichess()
+                        except Exception:
+                            pass
+                        speed = _extract_challenge_speed(ch)
+                        st = tracker.status()
+                        if not tracker.is_bot_challenge_allowed(speed, st):
+                            quota_logger.info(
+                                "Koi quota pacer (%s, %d/%d in 24h): declining %s challenge %s from BOT %s "
+                                "(tooFast; allowed=%s)",
+                                st.tier,
+                                st.used,
+                                st.limit,
+                                speed,
+                                cid,
+                                challenger_name or "unknown",
+                                ",".join(st.allowed_bot_speeds),
+                            )
+                            if cid and hasattr(li, "decline_challenge"):
+                                li.decline_challenge(cid, reason="tooFast")
+                            return None
         return orig_handle_challenge(
             event,
             li,
@@ -2237,11 +3079,37 @@ def install_lichess_bot_quota_challenge_hook(
         max_bot_games: int,
     ) -> Any:
         tracker = get_tracker()
+        sched = _current_tournament_schedule()
+        if sched is not None and sched.pause_bot_challenges:
+            items = list(challenge_queue)
+            kept: list[Any] = []
+            declined_any = False
+            for ch in items:
+                from_self = bool(getattr(ch, "from_self", False))
+                is_bot = bool(getattr(getattr(ch, "challenger", None), "is_bot", False))
+                if is_bot and not from_self:
+                    cid = str(getattr(ch, "id", "") or "")
+                    tournament_logger.info(
+                        "Koi tournament governor (%s): declining queued BOT challenge %s (later)",
+                        sched.phase,
+                        cid,
+                    )
+                    if cid and hasattr(li, "decline_challenge"):
+                        try:
+                            li.decline_challenge(cid, reason="later")
+                        except Exception:
+                            pass
+                    declined_any = True
+                    continue
+                kept.append(ch)
+            if declined_any:
+                challenge_queue[:] = kept
+
         if tracker is not None and tracker.config.enabled:
             st = tracker.status()
             if st.tier != "normal":
                 items = list(challenge_queue)
-                kept: list[Any] = []
+                kept = []
                 declined_any = False
                 for ch in items:
                     from_self = bool(getattr(ch, "from_self", False))
@@ -2342,26 +3210,24 @@ def install_lichess_bot_matchmaking_hook(
     tournament_config: KoiTournamentConfig | None = None,
     quota_config: BotQuotaConfig | None = None,
     quota_tracker: BotQuotaTracker | None = None,
+    tournament_manager: Any | None = None,
+    tournament_state: TournamentStateStore | None = None,
+    flaky_tracker: FlakyOpponentTracker | None = None,
 ) -> None:
-    """Allow smooth concurrent outgoing challenges, tournaments, and quota pacing.
+    """Allow smooth concurrent outgoing challenges, smart tournament reservation, and quota pacing.
 
     1. Replaces upstream lichess-bot's hardcoded 10-minute ``max_wait_time``
-       with ``KOI_BOT_DURING_GAME_WAIT_S`` (default 60 s, matching
-       ``min_wait_time``) when ``allow_during_games`` is enabled.
-    2. Caps outgoing challenges when ``len(active_games) + len(challenge_queue)``
-       reaches ``config.challenge.concurrency`` (reserving one slot while an
-       active bot Arena tournament is running).
-    3. Excludes currently-active opponents during ``choose_opponent()`` so Koi
-       seeks distinct concurrent opponents instead of triggering busy declines.
-    4. Shortens temporary ``later`` ("not right now") busy-decline cooldowns
-       from 24 hours to ``KOI_BOT_LATER_COOLDOWN_S`` (default 600 s = 10 min)
-       so long concurrent runs do not exhaust the online bot pool.
-    5. Starts ``KoiTournamentManager`` in the parent lichess-bot process to
-       auto-join open bot teams and eligible standard real-time bot Arena/Swiss
-       tournaments with ``pairMeAsap=true`` keepalives.
-    6. Tracks rolling 24h bot-vs-bot challenge games via ``BotQuotaTracker``
-       and dynamically escalates outgoing time controls toward longer pools as
-       Lichess's daily ``bot.vsBot.day`` quota approaches.
+       with ``KOI_BOT_DURING_GAME_WAIT_S`` (default 60 s) scaled smoothly by
+       rolling 24h quota tier.
+    2. Pre-drains and reserves bot slots + full M4 compute ahead of upcoming
+       joined Arena/Swiss tournaments (clock-aware prep window + exclusive drain
+       and active tournament mode).
+    3. Caps outgoing bot challenges by quota tier (4 -> 3 -> 2 -> 1 -> pause at
+       reserve buffer) and applies exponential anti-429 backoff.
+    4. Excludes active opponents and temporarily cools down flaky/unresponsive
+       bots that repeatedly cancel or ignore challenges.
+    5. Persists tournament schedule and live tournament game IDs to
+       ``TournamentStateStore`` before ``start_game`` spawns worker processes.
     """
     cls = matchmaking_module.Matchmaking
     if getattr(cls, "_koi_matchmaking_hook_installed", False):
@@ -2387,6 +3253,9 @@ def install_lichess_bot_matchmaking_hook(
         if quota_config is not None
         else build_quota_config_from_env()
     )
+    t_store = tournament_state if tournament_state is not None else _default_tournament_state_store()
+    flaky = flaky_tracker if flaky_tracker is not None else FlakyOpponentTracker()
+
     orig_init = cls.__init__
     orig_challenge = cls.challenge
     orig_choose_opponent = getattr(cls, "choose_opponent", None)
@@ -2394,13 +3263,18 @@ def install_lichess_bot_matchmaking_hook(
     orig_handle_error = getattr(cls, "handle_challenge_error_response", None)
     orig_in_block_list = getattr(cls, "in_block_list", None)
     orig_declined_challenge = getattr(cls, "declined_challenge", None)
+    orig_cancel_challenge = getattr(cls, "cancel_challenge", None)
 
     def _init(self: Any, li: Any, config: Any, user_profile: Any) -> None:
-        global _ACTIVE_QUOTA_TRACKER
+        global _ACTIVE_QUOTA_TRACKER, _ACTIVE_TOURNAMENT_MANAGER
         orig_init(self, li, config, user_profile)
         self._koi_active_opponents: set[str] = set()
-        self._koi_tournament_manager: KoiTournamentManager | None = None
+        self._koi_tournament_manager: Any | None = None
         self._koi_quota_tracker: BotQuotaTracker | None = None
+        self._koi_tournament_store: TournamentStateStore = t_store
+        self._koi_flaky_tracker: FlakyOpponentTracker = flaky
+        self._koi_last_challenged_bot: str = ""
+        self._koi_base_wait_s: int = wait_s
         challenge_cfg = getattr(config, "challenge", None)
         raw_concurrency = getattr(challenge_cfg, "concurrency", None)
         try:
@@ -2416,15 +3290,20 @@ def install_lichess_bot_matchmaking_hook(
                 busy_s,
             )
         creds = _extract_lichess_credentials(li, user_profile)
-        if tour_cfg.enabled and creds is not None:
+        if tournament_manager is not None:
+            self._koi_tournament_manager = tournament_manager
+            _ACTIVE_TOURNAMENT_MANAGER = tournament_manager
+        elif tour_cfg.enabled and creds is not None:
             base_url, token, username = creds
             mgr = KoiTournamentManager(
                 base_url=base_url,
                 token=token,
                 username=username,
                 config=tour_cfg,
+                state_store=t_store,
             )
             self._koi_tournament_manager = mgr
+            _ACTIVE_TOURNAMENT_MANAGER = mgr
             mgr.start_background()
         if quota_tracker is not None:
             self._koi_quota_tracker = quota_tracker
@@ -2444,6 +3323,18 @@ def install_lichess_bot_matchmaking_hook(
             except Exception as exc:
                 quota_logger.warning("Koi initial quota sync failed: %s", exc)
 
+    def _get_schedule(self: Any) -> TournamentScheduleState | None:
+        mgr = getattr(self, "_koi_tournament_manager", None)
+        if mgr is None:
+            return None
+        sched_fn = getattr(mgr, "schedule_state", None)
+        if callable(sched_fn):
+            try:
+                return sched_fn()
+            except Exception:
+                return None
+        return None
+
     def _challenge(
         self: Any,
         active_games: dict[str, str],
@@ -2452,16 +3343,64 @@ def install_lichess_bot_matchmaking_hook(
     ) -> Any:
         total_cap = getattr(self, "_koi_max_games", None)
         mgr = getattr(self, "_koi_tournament_manager", None)
-        reserve = 1 if (mgr is not None and mgr.has_active_tournament) else 0
+        tracker = getattr(self, "_koi_quota_tracker", None)
+        sched = _get_schedule(self)
+
+        # 1. Pre-tournament drain & active tournament exclusive mode.
+        if sched is not None and sched.pause_bot_challenges:
+            return None
+
+        # 2. Quota reserve buffer & anti-429 backoff pause.
+        quota_st: BotQuotaStatus | None = None
+        if tracker is not None and tracker.config.enabled:
+            try:
+                tracker.sync_from_lichess()
+            except Exception:
+                pass
+            quota_st = tracker.status()
+            if quota_st.pause_outgoing_matchmaking:
+                return None
+            if getattr(self.matchmaking_cfg, "allow_during_games", False):
+                self.max_wait_time = datetime.timedelta(
+                    seconds=max(self._koi_base_wait_s, quota_st.min_challenge_wait_s)
+                )
+
+        # 3. Pre-tournament prep window: skip outgoing challenges if no allowed
+        #    time control can finish before the tournament begins.
+        if sched is not None and sched.phase == "prep" and sched.max_bot_game_duration_s is not None:
+            probe_st = quota_st or BotQuotaStatus(
+                used=0,
+                limit=100,
+                tier="normal",
+                allowed_bot_speeds=REALTIME_BOT_SPEEDS,
+                next_expiry_in_s=None,
+                speed_breakdown={},
+            )
+            if (
+                build_effective_matchmaking_config(
+                    self.matchmaking_cfg,
+                    probe_st,
+                    max_game_duration_s=sched.max_bot_game_duration_s,
+                )
+                is None
+            ):
+                return None
+
+        # 4. Effective concurrency cap (combining total slots, legacy tournament
+        #    reservation, and quota-smoothed bot concurrency).
+        reserve = 1 if (mgr is not None and getattr(mgr, "has_active_tournament", False)) else 0
         if total_cap is not None:
             effective_total_cap = max(1, total_cap - reserve)
             if (len(active_games) + len(challenge_queue)) >= effective_total_cap:
                 return None
         effective_max_bot = max(0, int(max_bot_games) - reserve) if max_bot_games > 0 else 0
+        if quota_st is not None:
+            effective_max_bot = min(effective_max_bot, quota_st.max_bot_concurrency)
         if effective_max_bot <= 0:
             return None
         if _count_known_bot_games(active_games) >= effective_max_bot:
             return None
+
         self._koi_active_opponents = {
             name.split()[-1].lower()
             for name in active_games.values()
@@ -2477,22 +3416,51 @@ def install_lichess_bot_matchmaking_hook(
     if callable(orig_choose_opponent):
         def _choose_opponent(self: Any) -> Any:
             tracker = getattr(self, "_koi_quota_tracker", None)
-            if tracker is None or not tracker.config.enabled:
+            sched = _get_schedule(self)
+            max_dur = (
+                sched.max_bot_game_duration_s
+                if (sched is not None and sched.phase == "prep")
+                else None
+            )
+            st: BotQuotaStatus | None = None
+            if tracker is not None and tracker.config.enabled:
+                try:
+                    tracker.sync_from_lichess()
+                except Exception:
+                    pass
+                st = tracker.status()
+            elif max_dur is not None:
+                st = BotQuotaStatus(
+                    used=0,
+                    limit=100,
+                    tier="normal",
+                    allowed_bot_speeds=REALTIME_BOT_SPEEDS,
+                    next_expiry_in_s=None,
+                    speed_breakdown={},
+                )
+
+            if st is None:
                 chosen = orig_choose_opponent(self)
                 if isinstance(chosen, tuple) and chosen and isinstance(chosen[0], str) and chosen[0].strip():
                     _register_known_bot_username(chosen[0])
+                    self._koi_last_challenged_bot = chosen[0]
                 return chosen
-            try:
-                tracker.sync_from_lichess()
-            except Exception:
-                pass
-            st = tracker.status()
+
+            effective_cfg = build_effective_matchmaking_config(
+                self.matchmaking_cfg,
+                st,
+                max_game_duration_s=max_dur,
+            )
+            if effective_cfg is None:
+                return (None, 0, 0, 0, "standard", "rated")
+
             orig_cfg = self.matchmaking_cfg
-            self.matchmaking_cfg = build_effective_matchmaking_config(orig_cfg, st)
+            self.matchmaking_cfg = effective_cfg
             try:
                 chosen = orig_choose_opponent(self)
                 if isinstance(chosen, tuple) and chosen and isinstance(chosen[0], str) and chosen[0].strip():
                     _register_known_bot_username(chosen[0])
+                    self._koi_last_challenged_bot = chosen[0]
                 return chosen
             finally:
                 self.matchmaking_cfg = orig_cfg
@@ -2502,6 +3470,8 @@ def install_lichess_bot_matchmaking_hook(
             pending_id = getattr(self, "challenge_id", None)
             result = orig_accepted_challenge(self, event, active_games)
             tracker = getattr(self, "_koi_quota_tracker", None)
+            store = getattr(self, "_koi_tournament_store", None)
+            flaky_ref = getattr(self, "_koi_flaky_tracker", None)
             if isinstance(event, dict):
                 game = event.get("game")
                 if isinstance(game, dict):
@@ -2510,8 +3480,23 @@ def install_lichess_bot_matchmaking_hook(
                     opp = game.get("opponent") if isinstance(game.get("opponent"), dict) else {}
                     opp_title = str(opp.get("title") or "").upper()
                     opp_name = str(opp.get("username") or opp.get("id") or "")
+                    # Persist Arena/Swiss game ID BEFORE start_game spawns play_game
+                    # so the worker allocates full tournament priority compute.
+                    if gid and (
+                        source in _NON_QUOTA_GAME_SOURCES
+                        or game.get("tournamentId")
+                        or game.get("swissId")
+                    ):
+                        if store is not None:
+                            store.record_tournament_game(gid)
+                    is_outgoing = bool(pending_id and gid == pending_id)
+                    if is_outgoing:
+                        if tracker is not None:
+                            tracker.note_challenge_succeeded()
+                        if flaky_ref is not None and opp_name:
+                            flaky_ref.record_success(opp_name)
                     is_bot_game = (
-                        bool(pending_id and gid == pending_id)
+                        is_outgoing
                         or opp_title == "BOT"
                         or _is_known_bot_username(opp_name)
                     )
@@ -2545,11 +3530,23 @@ def install_lichess_bot_matchmaking_hook(
                 tracker.note_rate_limited(retry_s)
             return result
         cls.handle_challenge_error_response = _handle_challenge_error_response
+    if callable(orig_cancel_challenge):
+        def _cancel_challenge(self: Any, *args: Any, **kwargs: Any) -> Any:
+            flaky_ref = getattr(self, "_koi_flaky_tracker", None)
+            last_bot = getattr(self, "_koi_last_challenged_bot", "")
+            if flaky_ref is not None and last_bot:
+                flaky_ref.record_failure(last_bot)
+                self._koi_last_challenged_bot = ""
+            return orig_cancel_challenge(self, *args, **kwargs)
+        cls.cancel_challenge = _cancel_challenge
     if callable(orig_in_block_list):
         def _in_block_list(self: Any, username: str) -> bool:
             if isinstance(username, str) and username.split()[-1].lower() in getattr(
                 self, "_koi_active_opponents", ()
             ):
+                return True
+            flaky_ref = getattr(self, "_koi_flaky_tracker", None)
+            if flaky_ref is not None and flaky_ref.is_cooling_down(username):
                 return True
             return bool(orig_in_block_list(self, username))
         cls.in_block_list = _in_block_list
@@ -2614,7 +3611,7 @@ def _run_koi_cli(argv: list[str]) -> int:
     """Standalone CLI for koi-bot.sh tournament, quota, and team management commands."""
     if not argv:
         print(
-            "usage: koi_draw_policy.py --koi-cli <tournaments|join-team|join-tournament|quota|check-token> [args...]",
+            "usage: koi_draw_policy.py --koi-cli <tournaments|join-team|join-tournament|quota|brain|check-token> [args...]",
             file=sys.stderr,
         )
         return 2
@@ -2703,6 +3700,77 @@ def _run_koi_cli(argv: list[str]) -> int:
         print(f"join-{kind} {tid}: {'OK' if ok else f'FAILED (HTTP {status}: {msg})'}")
         return 0 if ok else 1
 
+    if subcmd in ("brain", "schedule"):
+        q_cfg = build_quota_config_from_env()
+        r_cfg = build_resource_config_from_env()
+        tracker = BotQuotaTracker(
+            base_url=base_url,
+            token=token,
+            username=username,
+            config=q_cfg,
+        )
+        synced = tracker.sync_from_lichess(force=True)
+        q_st = tracker.status()
+        teams = mgr.fetch_joined_teams()
+        scan_teams = teams or set(cfg.teams)
+        arenas, swiss_list = mgr.discover_candidates(scan_teams)
+        now = time.time()
+        started_ev: list[tuple[str, str, str]] = []
+        upcoming_ev: list[tuple[float, str, str, str]] = []
+        for a in arenas:
+            tid = str(a.get("id") or "")
+            name = str(a.get("fullName") or a.get("name") or tid)
+            perf = classify_clock_perf(a.get("clock"), a.get("perf")) or "?"
+            if a.get("isStarted"):
+                started_ev.append(("arena", tid, f"{name} ({perf})"))
+            else:
+                ts = parse_timestamp_s(a.get("startsAt"))
+                if ts is not None and ts >= now:
+                    upcoming_ev.append((ts, "arena", tid, f"{name} ({perf})"))
+        for s in swiss_list:
+            sid = str(s.get("id") or "")
+            name = str(s.get("name") or sid)
+            perf = classify_clock_perf(s.get("clock"), s.get("perf")) or "?"
+            st_str = _normalize_tournament_status(s.get("status"))
+            if st_str == "started":
+                started_ev.append(("swiss", sid, f"{name} ({perf})"))
+            else:
+                ts = parse_timestamp_s(s.get("startsAt"))
+                if ts is not None and ts >= now:
+                    upcoming_ev.append((ts, "swiss", sid, f"{name} ({perf})"))
+        upcoming_ev.sort(key=lambda item: item[0])
+        next_in = (upcoming_ev[0][0] - now) if upcoming_ev else None
+        if started_ev:
+            t_phase = "ACTIVE"
+        elif next_in is not None and cfg.drain_window_s > 0 and next_in <= cfg.drain_window_s:
+            t_phase = "DRAIN"
+        elif next_in is not None and cfg.prep_window_s > 0 and next_in <= cfg.prep_window_s:
+            t_phase = "PREP"
+        else:
+            t_phase = "NORMAL"
+
+        print(f"account:              {username or 'unknown'}")
+        print(f"tournament_phase:     {t_phase} (prep={cfg.prep_window_s}s, drain={cfg.drain_window_s}s, exclusive={cfg.exclusive_bots})")
+        if started_ev:
+            print(f"active_tournaments:   {'; '.join(f'{k}:{i} {n}' for k, i, n in started_ev)}")
+        if upcoming_ev:
+            ts0, k0, i0, n0 = upcoming_ev[0]
+            print(f"next_tournament:      {k0}:{i0} {n0} (in {_format_duration_s(ts0 - now)})")
+        else:
+            print("next_tournament:      none within join horizon")
+        print(
+            f"quota_status:         {q_st.used}/{q_st.limit} (tier={q_st.tier}, synced={'yes' if synced else 'no'}, "
+            f"max_bot_conc={q_st.max_bot_concurrency}, wait={q_st.min_challenge_wait_s}s, "
+            f"allowed={','.join(q_st.allowed_bot_speeds)}, next_free={_format_duration_s(q_st.next_expiry_in_s)})"
+        )
+        print(
+            f"compute_profiles:     tournament={r_cfg.tournament_threads}T/{r_cfg.tournament_hash_mb}MB (yield bots={r_cfg.tournament_yield_threads}T/{r_cfg.tournament_yield_hash_mb}MB nice+{r_cfg.tournament_yield_nice}) | "
+            f"bot={r_cfg.solo_threads}T/{r_cfg.solo_hash_mb}MB->{r_cfg.concurrent_threads}T/{r_cfg.concurrent_hash_mb}MB->{r_cfg.quad_threads}T/{r_cfg.quad_hash_mb}MB | "
+            f"human={r_cfg.human_threads}T/{r_cfg.human_hash_mb}MB ponder={r_cfg.human_ponder} nice+{r_cfg.human_nice}"
+        )
+        print(f"dynamic_contempt:     {'enabled' if r_cfg.dynamic_contempt else 'disabled'} (+200->0, +50->15, peer->30, weaker->50)")
+        return 0
+
     if subcmd == "quota":
         q_cfg = build_quota_config_from_env()
         tracker = BotQuotaTracker(
@@ -2725,13 +3793,13 @@ def _run_koi_cli(argv: list[str]) -> int:
         print(
             f"quota_pacing:       {'enabled' if q_cfg.enabled else 'disabled'} "
             f"(moderate>={q_cfg.moderate_at}, conserve>={q_cfg.conserve_at}, "
-            f"critical>={q_cfg.critical_at}, limit={q_cfg.daily_limit})"
+            f"critical>={q_cfg.critical_at}, reserve_slots={q_cfg.reserve_slots}, limit={q_cfg.daily_limit})"
         )
         print(
             f"rolling_24h_bot:    {st.used} / {st.limit} "
             f"(synced={'yes' if synced else 'no'})"
         )
-        print(f"active_tier:        {st.tier}")
+        print(f"active_tier:        {st.tier} (max_bot_concurrency={st.max_bot_concurrency}, min_wait={st.min_challenge_wait_s}s)")
         print(f"allowed_bot_speeds: {','.join(st.allowed_bot_speeds)}")
         print("human_challenges:   always allowed (all real-time pools)")
         print(f"breakdown_24h:      {', '.join(ordered_speeds) if ordered_speeds else 'none'}")

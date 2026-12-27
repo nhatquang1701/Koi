@@ -83,6 +83,7 @@ rotates across bullet, blitz, rapid, and classical pools via `matchmaking.overri
 | `koi-bot.sh join-team <team>` | join an open Lichess bot team |
 | `koi-bot.sh join-tournament <id\|url>` | join a specific Lichess Arena or Swiss tournament (`--team`, `--password`, `--swiss`, `--pair`) |
 | `koi-bot.sh quota` | inspect rolling 24h bot-vs-bot challenge count, active pacing tier, and next slot expiry |
+| `koi-bot.sh brain` | inspect live smart governor: tournament prep/drain phase, quota concurrency/backoff, compute profiles & dynamic contempt |
 | `koi-bot.sh set-token <token>` | update `~/koi-bot/token` (mode 600), rewrite `config.yml`, and verify OAuth scopes |
 | `koi-bot.sh update [--force]` | stage/verify the newest release and restart only when the tag changed (defers during SPRT mode or live games unless `--force`) |
 | `koi-bot.sh install-launchd` | start at login, restart on crash, check for a new release hourly, and enable idle-aware autostart |
@@ -145,6 +146,8 @@ concurrent bot game's transposition table:
 
 | Game / active count | Per-engine `Threads` | Per-engine `Hash` | Ponder / priority | Env overrides |
 | --- | --- | --- | --- | --- |
+| **Tournament game** (Arena/Swiss) | `4` (or `3`/`2` while leftover bots finish) | `512 MB` (or `384`/`256 MB`) | `ponder: true`, normal | `KOI_BOT_TOURNAMENT_THREADS`, `KOI_BOT_TOURNAMENT_HASH` |
+| Leftover bot game during tournament | `1` (auto-yields!) | `128 MB` | `ponder: true`, `nice +5` | `KOI_BOT_TOURNAMENT_YIELD_{THREADS,HASH,NICE}` |
 | **Human game** (always) | `1` | `64 MB` | `ponder: false`, `nice +10` | `KOI_BOT_HUMAN_LIGHT_MODE`, `KOI_BOT_HUMAN_THREADS`, `KOI_BOT_HUMAN_HASH`, `KOI_BOT_HUMAN_PONDER`, `KOI_BOT_HUMAN_NICE` |
 | `1` bot game (solo) | `4` | `512 MB` | `ponder: true`, normal | `KOI_BOT_SOLO_THREADS`, `KOI_BOT_SOLO_HASH` |
 | `2` bot games | `2` | `256 MB` | `ponder: true`, normal | `KOI_BOT_CONCURRENT_THREADS`, `KOI_BOT_CONCURRENT_HASH` |
@@ -272,15 +275,23 @@ the opening, which matters most in short games.
   account's rolling 24-hour non-tournament bot-vs-bot count via
   `GET /api/games/user/<bot>?since=<24h>&moves=false&ongoing=true` (every
   `KOI_BOT_QUOTA_SYNC_S`, default `300` s, plus live recording as new bot
-  challenge games start) and dynamically escalates bot-vs-bot time controls
-  across four tiers:
-  - `normal` (`< 50/100`, `KOI_BOT_QUOTA_MODERATE_AT`): all configured real-time pools (`bullet`, `blitz`, `rapid`, `classical`).
-  - `moderate` (`50–69/100`): drops `bullet` for outgoing challenges and declines incoming bot `bullet` challenges (`tooFast`), playing long blitz (`5+2`, `5+3`), rapid (`10+5`–`15+10`), and classical (`30+15`, `30+20`).
-  - `conserve` (`70–84/100`, `KOI_BOT_QUOTA_CONSERVE_AT`): drops `bullet` and `blitz` for bots, weighting outgoing matchmaking 2/3 toward classical (`30+15`–`45+20`) and 1/3 toward long rapid (`10+5`–`15+10`).
-  - `critical` (`>= 85/100`, `KOI_BOT_QUOTA_CRITICAL_AT`, or whenever Lichess reports `bot_is_rate_limited`): `classical` only (`30+15`, `30+20`, `45+15`, `45+20`) for bots.
-  Queued bot challenges are stably re-sorted slower-first under quota pressure.
-  **Human challenges are never restricted or penalized at any tier**, and
-  Arena/Swiss tournament games are excluded from the count. Run
-  `koi-bot.sh quota` to inspect the live count, tier, speed breakdown, and next
-  rolling-window expiry.
+  challenge games start) and dynamically escalates bot-vs-bot time controls,
+  concurrency, opponent strength bias, and outgoing cooldowns across five tiers:
+  - `normal` (`< 50/100`, `KOI_BOT_QUOTA_MODERATE_AT`): up to 4 concurrent bot games, 60 s wait, all configured real-time pools (`bullet`, `blitz`, `rapid`, `classical`).
+  - `moderate` (`50–69/100`): up to 3 concurrent bot games, 120 s wait; drops `bullet` for bots (`5+2`/`5+3` blitz, `10+5`–`15+10` rapid, `30+15`/`30+20` classical).
+  - `conserve` (`70–84/100`, `KOI_BOT_QUOTA_CONSERVE_AT`): up to 2 concurrent bot games (giving each game `2T / 256 MB`), 240 s wait, `rating_preference: "high"`; drops `bullet` and `blitz` for bots (2/3 classical, 1/3 long rapid).
+  - `critical` (`85–95/100`, `KOI_BOT_QUOTA_CRITICAL_AT`): 2 concurrent bot games (`1` at `>= 92/100`, giving full `4T / 512 MB` per game), 360 s wait, `rating_preference: "high"`, `classical` only (`30+15`–`45+20`).
+  - `reserve` (`>= 96/100`, `KOI_BOT_QUOTA_RESERVE_SLOTS=4`) or on HTTP 429 rate-limit: pauses outgoing bot matchmaking with exponential anti-429 backoff (`180s → 360s → … → 3600s`) while still allowing incoming classical bot challenges.
+  Queued bot challenges are stably re-sorted slower-first under quota pressure,
+  and unresponsive bots that repeatedly cancel or ignore challenges are cooled
+  down for 30 minutes automatically. **Human challenges are never restricted or
+  penalized at any tier**, and Arena/Swiss tournament games are excluded from
+  the count.
+- **Pre-tournament drain, exclusive compute reservation & dynamic contempt.**
+  The tournament monitor tracks upcoming joined Arena and Swiss start times in
+  `~/koi-bot/.tournament-state.json` and coordinates three phases automatically:
+  - **Prep (`KOI_BOT_TOURNAMENT_PREP_S`, default `2700` s = 45 min before start):** refuses outgoing and incoming non-tournament bot challenges whose estimated duration (`2 × (base + 50 × inc)`) would run past tournament start.
+  - **Drain (`KOI_BOT_TOURNAMENT_DRAIN_S`, default `900` s = 15 min before start) & Active (`KOI_BOT_TOURNAMENT_EXCLUSIVE_BOTS=true`):** pauses non-tournament bot matchmaking and declines incoming non-tournament bot challenges (`later`) so all 4 P-cores and 512 MB Hash are free for Round 1 (humans remain accepted on their isolated E-core budget).
+  - **Priority compute & dynamic contempt (`KOI_BOT_DYNAMIC_CONTEMPT=true`):** live Arena/Swiss games receive full `4T / 512 MB` (any leftover casual bot game automatically yields to `1T / 128 MB`, `nice +5`), and per-game `Contempt` adapts to rating difference (`+200 Elo` stronger engine → `0`, `+50` → `15`, peer → `30`, weaker → `50`) synchronized with `KoiDrawPolicy`.
+  Run `koi-bot.sh brain` (or `koi-bot.sh quota`) to inspect live governor state.
 - The bridge is AGPLv3; it is cloned at setup time and never vendored here.
