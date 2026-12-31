@@ -103,6 +103,17 @@ void test_network_overhead_estimator_tracks_gui_latency() {
                 "derived overhead must be monotonically non-decreasing in observed latency");
         prev_out = out;
     }
+    // A transient WAN spike (e.g. 600 ms) must decay under steady 300 ms RTT
+    // rather than pinning at 600 ms for the rest of the game.
+    require(derive_network_overhead_ms(60'000, 0, 1'000, 58'700, 600) < 600,
+            "steady 300 ms WAN RTT must decay a prior 600 ms spike");
+    std::uint32_t wan_recover = 600;
+    for (int move = 0; move < 16; ++move) {
+        wan_recover = derive_network_overhead_ms(60'000, 0, 1'000, 58'700, wan_recover);
+    }
+    require(wan_recover <= 460,
+            "sustained 300 ms WAN moves must pull a 600 ms spike back toward steady RTT");
+
     // Extreme INT64_MAX clocks must never trigger signed overflow UB.
     constexpr std::int64_t kMaxMs = std::numeric_limits<std::int64_t>::max();
     require(derive_network_overhead_ms(kMaxMs, 1'000, 500, kMaxMs, 0) == 500,
@@ -5457,10 +5468,59 @@ void test_leading_utf8_bom_on_protocol_stream() {
     }
 }
 
+void test_emergency_one_ms_clock_searches_depth_one_and_never_hangs_rook() {
+    // Regression for tournament game G0N3h6oH move 107: with 1 ms emergency
+    // clock or movetime budgets, fallback and depth-1 search must never play
+    // the hanging rook check `d6d3` (`107...Rd3+ 108. Kxd3`), and healthy
+    // remaining clocks (2139 ms) must complete at least depth 1.
+    const std::string fen = "2R5/5p2/3r1k1p/5p1P/5P2/4K1P1/8/8 b - - 43 107";
+    const Position root_pos(fen);
+    struct Case {
+        int move_overhead_ms;
+        std::string_view go_cmd;
+        bool require_depth_line;
+    };
+    const Case cases[] = {
+        {250, "go movetime 1", false},
+        {250, "go wtime 730 btime 1", false},
+        {250, "go wtime 730 btime 500", false},
+        {250, "go wtime 730 btime 2139", false},
+        {30, "go wtime 730 btime 5000", true},
+    };
+    for (const Case& test_case : cases) {
+        const ControllerResult result = run_controller(
+            "uci\n"
+            "setoption name Move Overhead value " + std::to_string(test_case.move_overhead_ms) + "\n"
+            "setoption name Dynamic Overhead value true\n"
+            "position fen " + fen + "\n" +
+            std::string(test_case.go_cmd) + "\n"
+            "wait\n"
+            "quit\n");
+        require(result.exit_code == 0 && result.diagnostics.empty(),
+                "emergency clock search must exit cleanly without stderr");
+        const std::vector<std::string> bestmoves =
+            lines_starting_with(output_lines(result.output), "bestmove ");
+        require(bestmoves.size() == 1,
+                "emergency clock search must emit exactly one bestmove");
+        const std::string played = first_bestmove_move(bestmoves[0]);
+        require(is_legal_move(root_pos, played),
+                "emergency clock search must emit a legal move");
+        require(played != "d6d3",
+                "emergency clock search must never hang the rook with 107...Rd3+ (" +
+                    std::string(test_case.go_cmd) + " played " + played + ")");
+        if (test_case.require_depth_line) {
+            require(result.output.find("info depth ") != std::string::npos,
+                    "5000 ms clock search must complete at least depth 1 instead of depth 0");
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     const std::vector<koi::test::TestCase> tests{
+        {"emergency 1 ms clock avoids hanging rook",
+         test_emergency_one_ms_clock_searches_depth_one_and_never_hangs_rook},
         {"uci handshake and options", test_uci_handshake_has_identity_and_supported_options_in_order},
         {"EvalMode during search and rejected EvalFile", test_eval_mode_switch_during_search_and_rejected_evalfile},
         {"EvalFile restores NNUE after HCE", test_evalfile_load_after_hce_reports_nnue_mode},

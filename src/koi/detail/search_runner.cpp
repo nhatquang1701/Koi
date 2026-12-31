@@ -682,7 +682,8 @@ void apply_serial_abort_fallback(RunnerContext& ctx, SearchContext& context,
         find_legal_move(ctx.legal_moves, partial->move) : nullptr;
     if (partial.has_value() && ctx.root.is_legal(partial->move) &&
         partial_metadata != nullptr &&
-        !root_move_is_broad_quiet_check(ctx.root, *partial_metadata)) {
+        !root_move_is_broad_quiet_check(ctx.root, *partial_metadata) &&
+        !root_move_hangs_piece_in_one_ply(ctx.root, *partial_metadata)) {
         ctx.result.best_move = partial->move;
         ctx.result.pv = {partial->move};
         ctx.result.score_cp = partial->score;
@@ -866,6 +867,16 @@ struct SerialIterationOutcome {
     if (!unbounded && depth > maximum_depth) {
         return false;
     }
+    // Always allow depth 1 to start on a positive budget (including 1 ms clock
+    // emergencies): `should_start_next_iteration(1 ms)` uses strict `<`
+    // (`0 + 1 < 1 == false`), which previously skipped depth 1 with 0 nodes
+    // searched and fell back to unsearched move ordering.
+    if (depth == 1 && ctx.result.completed_depth == 0) {
+        const auto budget = ctx.time_manager.time_budget();
+        if (!budget.has_value() || *budget > std::chrono::milliseconds::zero()) {
+            return true;
+        }
+    }
     // Let the deadline trim the last iteration instead of a 2x cost
     // estimate: a partially searched deeper root can already contain a
     // better move, which is adopted on interruption below.
@@ -978,6 +989,7 @@ void run_serial_driver(RunnerContext& ctx) {
         pv.clear();
         if (!should_begin_driver_iteration(ctx, context, depth, maximum_depth, unbounded) ||
             context.interrupted()) {
+            apply_serial_abort_fallback(ctx, context, used_short_fallback);
             break;
         }
         if (ctx.lazy_pool) {
@@ -1272,7 +1284,8 @@ void apply_parallel_abort_fallback(
             [&lines, &parallel_moves, &ctx](const std::size_t index) {
                 return index < parallel_moves.size() && lines[index].exact &&
                     !root_move_exposes_immediate_check(ctx.root, parallel_moves[index]) &&
-                    !root_move_is_broad_quiet_check(ctx.root, parallel_moves[index]);
+                    !root_move_is_broad_quiet_check(ctx.root, parallel_moves[index]) &&
+                    !root_move_hangs_piece_in_one_ply(ctx.root, parallel_moves[index]);
             });
     if (ctx.result.completed_depth == 0 &&
         safe_partial != partial_ranked_indices.end()) {
@@ -1806,6 +1819,12 @@ void run_parallel_driver(RunnerContext& ctx) {
         if (!should_begin_driver_iteration(ctx, root_context, depth, maximum_depth, unbounded) ||
             ctx.session->stop_requested().load(std::memory_order_relaxed) ||
             ctx.time_manager.should_stop(root_context.visited_nodes())) {
+            if (ctx.result.completed_depth == 0 && !used_short_fallback) {
+                SearchStats empty_iteration_stats;
+                apply_parallel_abort_fallback(
+                    ctx, root_context, parallel_moves, lines,
+                    empty_iteration_stats, total_stats, used_short_fallback);
+            }
             break;
         }
 

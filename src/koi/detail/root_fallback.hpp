@@ -38,6 +38,8 @@ struct ShortFallbackChoice {
 
 [[nodiscard]] bool root_move_is_broad_quiet_check(const GameState& root,
                                                  const MoveMetadata& metadata) noexcept;
+[[nodiscard]] bool root_move_hangs_piece_in_one_ply(const GameState& root,
+                                                    const MoveMetadata& metadata) noexcept;
 [[nodiscard]] std::optional<Move> first_safe_short_search_move(
     const GameState& root, const MoveMetadataList& legal_moves) noexcept;
 [[nodiscard]] bool short_quiet_needs_fallback(const GameState& root,

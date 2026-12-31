@@ -576,7 +576,8 @@ std::uint32_t derive_network_overhead_ms(const std::int64_t previous_remaining_m
         return candidate;
     }
     if (previous_estimate_ms > kNoiseFloorMs &&
-        candidate <= previous_estimate_ms / 2U) {
+        static_cast<std::uint64_t>(candidate) * 3ULL <=
+            static_cast<std::uint64_t>(previous_estimate_ms) * 2ULL) {
         const std::uint32_t step = (previous_estimate_ms - candidate) / 8U;
         return previous_estimate_ms - std::max<std::uint32_t>(1U, step);
     }

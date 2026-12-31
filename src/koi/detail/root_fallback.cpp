@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "koi/detail/search_context_support.hpp"
+#include "koi/detail/static_exchange.hpp"
 #include "koi/evaluator.hpp"
 #include "koi/time_manager.hpp"
 
@@ -872,17 +873,95 @@ bool root_move_is_broad_quiet_check(
     }
 }
 
+namespace {
+
+[[nodiscard]] bool after_move_hangs_piece_in_one_ply(
+    const GameState& after_move, const Square destination) noexcept {
+    MoveMetadataList replies;
+    const bool has_legal =
+        after_move.legal_tactical_search_moves_with_metadata(replies, false, false);
+    // Immediate checkmate or stalemate cannot lose the moved piece.
+    if (!has_legal) {
+        return false;
+    }
+    return std::ranges::any_of(
+        replies, [&after_move, destination](const MoveMetadata& reply) {
+            return reply.is_capture() && reply.move.to() == destination &&
+                static_exchange_gain(after_move, reply) > 0;
+        });
+}
+
+} // namespace
+
+bool root_move_hangs_piece_in_one_ply(
+    const GameState& root, const MoveMetadata& metadata) noexcept {
+    try {
+        if (metadata.is_capture()) {
+            const int see = metadata.see_computed ? metadata.see_score
+                                                  : static_exchange_gain(root, metadata);
+            if (see < 0) {
+                return true;
+            }
+        }
+        GameState after_move = root;
+        if (!after_move.make_search_move(metadata)) {
+            return true;
+        }
+        return after_move_hangs_piece_in_one_ply(after_move, metadata.move.to());
+    } catch (...) {
+        return false;
+    }
+}
+
 std::optional<Move> first_safe_short_search_move(
     const GameState& root, const MoveMetadataList& legal_moves) noexcept {
     try {
+        if (legal_moves.empty()) {
+            return std::nullopt;
+        }
+        if (legal_moves.size() == 1) {
+            return legal_moves.front().move;
+        }
+        std::optional<Move> safe_exposing_check;
+        std::optional<Move> fallback_legacy;
         for (const MoveMetadata& metadata : legal_moves) {
-            if (root_move_is_broad_quiet_check(root, metadata)) {
+            bool hangs_piece = false;
+            if (metadata.is_capture()) {
+                const int see = metadata.see_computed ? metadata.see_score
+                                                      : static_exchange_gain(root, metadata);
+                if (see < 0) {
+                    hangs_piece = true;
+                }
+            }
+            GameState after_move = root;
+            if (!after_move.make_search_move(metadata)) {
                 continue;
             }
-            if (!root_move_exposes_immediate_check(root, metadata)) {
+            const bool after_in_check = after_move.in_check();
+            if (metadata.gives_check && !metadata.is_capture() &&
+                metadata.move.promotion() == Promotion::none && after_in_check &&
+                after_move.count_legal_moves_up_to(kMaximumEmergencyForcingCheckEvasions + 1) >
+                    kMaximumEmergencyForcingCheckEvasions) {
+                continue;
+            }
+            const bool exposes_check = !after_in_check && after_move.has_legal_checking_move();
+            if (!hangs_piece) {
+                hangs_piece = after_move_hangs_piece_in_one_ply(after_move, metadata.move.to());
+            }
+            if (!exposes_check && !hangs_piece) {
                 return metadata.move;
             }
+            if (!hangs_piece && !safe_exposing_check.has_value()) {
+                safe_exposing_check = metadata.move;
+            }
+            if (!exposes_check && !fallback_legacy.has_value()) {
+                fallback_legacy = metadata.move;
+            }
         }
+        if (safe_exposing_check.has_value()) {
+            return safe_exposing_check;
+        }
+        return fallback_legacy;
     } catch (...) {
     }
     return std::nullopt;
