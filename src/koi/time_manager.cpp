@@ -179,9 +179,10 @@ constexpr void scale_permille_by(std::uint64_t& scale_permille,
 
 // Smoothly discounts a per-move clock slice when unavoidable per-move overhead
 // exceeds the increment (`net_overhead = max(0, overhead - inc)`). Every future
-// move consumes `think + net_overhead` ms of real clock; `slice^2 / (slice + lag)`
-// leaves low-latency local clocks almost untouched while tapering think time on
-// high-latency sudden-death links so the clock preserves future RTT runway.
+// move consumes `think + net_overhead` ms of real clock: local links (<= 100 ms)
+// use `slice^2 / (slice + lag)`, while high-latency WAN sudden-death links
+// (> 100 ms) smoothly weight excess lag (`lag + 4 * (lag - 100)`) so long
+// 1+0 games preserve enough RTT runway across 115+ moves instead of flagging.
 [[nodiscard]] constexpr std::chrono::milliseconds discount_slice_for_net_overhead(
     const std::chrono::milliseconds total_slice,
     const std::chrono::milliseconds net_overhead) noexcept {
@@ -190,7 +191,15 @@ constexpr void scale_permille_by(std::uint64_t& scale_permille,
         return total_slice;
     }
     const std::uint64_t slice = static_cast<std::uint64_t>(total_slice.count());
-    const std::uint64_t lag = static_cast<std::uint64_t>(net_overhead.count());
+    const std::uint64_t raw_lag = static_cast<std::uint64_t>(net_overhead.count());
+    constexpr std::uint64_t kWanLagKneeMs = 100ULL;
+    constexpr std::uint64_t kMaxLagForWeight =
+        std::numeric_limits<std::uint64_t>::max() / 5ULL;
+    const std::uint64_t lag = raw_lag <= kWanLagKneeMs
+        ? raw_lag
+        : (raw_lag >= kMaxLagForWeight
+               ? std::numeric_limits<std::uint64_t>::max()
+               : raw_lag + 4ULL * (raw_lag - kWanLagKneeMs));
     std::uint64_t num = slice;
     std::uint64_t den = lag;
     while (num > (1ULL << 31) || den > (1ULL << 31)) {
@@ -206,6 +215,26 @@ constexpr void scale_permille_by(std::uint64_t& scale_permille,
         : slice - ((slice / sum) * den + ((slice % sum) * den) / sum);
     return std::chrono::milliseconds{
         static_cast<std::chrono::milliseconds::rep>(discounted)};
+}
+
+[[nodiscard]] constexpr std::chrono::milliseconds compute_discounted_base_allocation(
+    const std::chrono::milliseconds usable,
+    const std::uint32_t horizon,
+    const std::chrono::milliseconds net_overhead) noexcept {
+    if (usable <= std::chrono::milliseconds::zero()) {
+        return std::chrono::milliseconds::zero();
+    }
+    const auto raw_slice = usable / std::max<std::uint32_t>(1U, horizon);
+    const auto discounted = discount_slice_for_net_overhead(raw_slice, net_overhead);
+    // Keep a tiny monotonic tactical floor (up to 3 ms, <= 0.29% of usable clock)
+    // whenever healthy usable time remains above the `2 * overhead` reserve, so
+    // a transient WAN latency spike does not crush search time to 1 ms while
+    // over a second of usable clock remains.
+    const auto tactical_floor = std::min({
+        raw_slice,
+        usable / 350,
+        std::chrono::milliseconds{3}});
+    return std::max(discounted, tactical_floor);
 }
 
 static_assert([]() constexpr -> bool {
@@ -224,8 +253,9 @@ static_assert([]() constexpr -> bool {
         compute_clock_reserve(ms{10'000}, ms{500}) == ms{1000} &&
         compute_clock_reserve(ms{300}, ms{500}) == ms{300} &&
         discount_slice_for_net_overhead(ms{1000}, ms{0}) == ms{1000} &&
-        discount_slice_for_net_overhead(ms{300}, ms{300}) == ms{150} &&
-        discount_slice_for_net_overhead(ms{50}, ms{300}) == ms{7} &&
+        discount_slice_for_net_overhead(ms{300}, ms{100}) == ms{225} &&
+        discount_slice_for_net_overhead(ms{300}, ms{300}) == ms{64} &&
+        discount_slice_for_net_overhead(ms{50}, ms{300}) == ms{2} &&
         discount_slice_for_net_overhead(ms{kMaxRep}, ms{300}) <= ms{kMaxRep};
 }());
 
@@ -286,7 +316,13 @@ constexpr std::uint32_t continuous_horizon(const bool has_increment, const int g
     if (limits.moves_to_go.has_value()) {
         return std::max<std::uint32_t>(1, *limits.moves_to_go);
     }
-    const bool has_increment = clock.increment > std::chrono::milliseconds::zero();
+    // Only treat the control as incremental when the increment at least covers
+    // per-move overhead; when `overhead > increment` (`net_overhead > 0`), the
+    // clock bleeds on every move even at 0 ms think time, so it is effectively
+    // sudden death and must use the sudden-death horizon and low-clock ramp.
+    const bool has_increment =
+        clock.increment > std::chrono::milliseconds::zero() &&
+        net_overhead <= std::chrono::milliseconds::zero();
     std::uint32_t default_horizon = continuous_horizon(
         has_increment, root_context.game_phase, root_context.fullmove_number);
     const auto ramp_clock = std::min(
@@ -379,8 +415,8 @@ void apply_emergency_budget_cap(
     const std::uint32_t emergency_horizon = limits.moves_to_go.has_value()
         ? std::max<std::uint32_t>(2U, timing.horizon)
         : timing.horizon;
-    const auto emergency_base = discount_slice_for_net_overhead(
-        timing.usable / emergency_horizon, net_overhead);
+    const auto emergency_base = compute_discounted_base_allocation(
+        timing.usable, emergency_horizon, net_overhead);
     const auto emergency_soft = std::min(
         timing.usable, saturating_add(emergency_base, increment_credit));
     const bool critical_rtt_runway =
@@ -404,9 +440,15 @@ void apply_flag_proof_ceiling(
     TimeManagementStats& timing) noexcept {
     // Applied last so no upstream heuristic can spend the whole usable clock:
     // a single move may only ever spend its maximum fraction ceiling and must
-    // leave a safety margin covering overhead and teardown.
+    // leave a teardown safety margin. Because `timing.reserve` already deducts
+    // at least `2 * overhead` from `remaining`, cap the extra overhead margin
+    // deducted from `timing.usable` at 150 ms so high-latency WAN clocks do not
+    // double-subtract `4 * overhead` and collapse to 1 ms with > 2 s remaining.
+    const auto extra_overhead_safety = std::min(
+        std::chrono::milliseconds{150},
+        saturating_add(overhead, saturating_add(overhead, std::chrono::milliseconds{15})));
     const auto hard_safety = std::max(
-        saturating_add(overhead, saturating_add(overhead, std::chrono::milliseconds{15})),
+        extra_overhead_safety,
         std::min(std::chrono::milliseconds{50}, remaining / 20));
     const auto usable_ceiling = nonnegative_difference(timing.usable, hard_safety);
     const std::uint64_t max_fraction_den =
@@ -550,8 +592,8 @@ void TimeManager::configure_clock_budget(const Color side_to_move, const ClockLi
         limits_, side_to_move, clock, root_context_, remaining, timing_.usable,
         net_overhead);
 
-    const auto base_allocation = discount_slice_for_net_overhead(
-        timing_.usable / timing_.horizon, net_overhead);
+    const auto base_allocation = compute_discounted_base_allocation(
+        timing_.usable, timing_.horizon, net_overhead);
     const IncrementCredit inc = compute_increment_credit(
         clock, overhead, remaining, timing_.usable, limits_.moves_to_go.has_value());
     net_increment_clock_ = inc.net_increment;

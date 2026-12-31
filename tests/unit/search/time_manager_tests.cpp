@@ -2015,14 +2015,20 @@ void test_high_latency_pre_emergency_ramp_and_scramble_overrun_guards() {
                 sd_high_lat.diagnostics().horizon > sd_low_lat.diagnostics().horizon,
             "high-latency 16s+0 clock with usable < 14.25s must engage pre-emergency horizon ramp");
 
-    TimeManager inc_high_lat(clock_limits(milliseconds{16'000}, milliseconds{1'000}),
+    TimeManager inc_high_lat(clock_limits(milliseconds{16'000}, milliseconds{3'000}),
                              koi::Color::white, kMoveOverheadMs, 100, mid_ctx,
                              [] { return Clock::now(); }, false, Clock::now(), 2'000);
-    TimeManager inc_low_lat(clock_limits(milliseconds{16'000}, milliseconds{1'000}),
+    TimeManager inc_low_lat(clock_limits(milliseconds{16'000}, milliseconds{3'000}),
                             koi::Color::white, kMoveOverheadMs, 100, mid_ctx,
                             [] { return Clock::now(); }, false, Clock::now(), 30);
     require(inc_high_lat.diagnostics().horizon == inc_low_lat.diagnostics().horizon,
-            "high-latency incremental clock must not engage sudden-death pre-emergency horizon ramp");
+            "high-latency positive-net-increment clock must not engage sudden-death pre-emergency horizon ramp");
+
+    TimeManager bleed_high_lat(clock_limits(milliseconds{16'000}, milliseconds{1'000}),
+                               koi::Color::white, kMoveOverheadMs, 100, mid_ctx,
+                               [] { return Clock::now(); }, false, Clock::now(), 2'000);
+    require(bleed_high_lat.diagnostics().horizon > inc_low_lat.diagnostics().horizon,
+            "high-latency clock whose overhead exceeds increment (net clock bleed) must use sudden-death horizon and ramp");
 
     auto scr_doomed_now = std::make_shared<Clock::time_point>(Clock::now());
     TimeManager scr_doomed(clock_limits(milliseconds{6'000}, milliseconds{0}),
@@ -2669,6 +2675,20 @@ void test_high_latency_wan_sudden_death_survival_and_emergency_monotonicity() {
                 !rtt_crit.should_start_next_iteration(milliseconds{1}),
             "critical 300 ms WAN RTT runway must decline hard extensions once optimum elapses");
 
+    // 3b. High observed WAN overhead (600 ms) at 2.43 s remaining must NOT
+    //     double-subtract `4 * overhead` and collapse hard_budget to 1 ms
+    //     (regression for tournament game G0N3h6oH move 106-107).
+    {
+        TimeManager wan_spike(clock_limits(milliseconds{2'430}, milliseconds{0}),
+                              koi::Color::black, 250, 100, endgame_ctx,
+                              {}, true, {}, 600);
+        const TimeManagementStats stats = wan_spike.diagnostics();
+        require(stats.reserve == milliseconds{1'200} && stats.usable == milliseconds{1'230},
+                "600 ms WAN overhead at 2430 ms must reserve 2 * overhead (1200 ms)");
+        require(stats.hard_budget >= milliseconds{2} && stats.hard_budget <= milliseconds{25},
+                "2430 ms clock with 600 ms WAN overhead must still allocate real search time without risking flag");
+    }
+
     // 4. Full WAN-latency game simulations (300 ms and 500 ms RTT per move):
     //    every sudden-death and small-increment control must complete the full
     //    game length with positive remaining clock (0 time forfeits).
@@ -2681,12 +2701,12 @@ void test_high_latency_wan_sudden_death_survival_and_emergency_monotonicity() {
     };
     const WanScenario scenarios[] = {
         {"300+0 @ 300ms RTT (120m)", 300'000, 0, 300, 120},
-        {"180+0 @ 300ms RTT (120m)", 180'000, 0, 300, 120},
-        {"60+0  @ 300ms RTT (80m)",   60'000, 0, 300,  80},
-        {"30+0  @ 300ms RTT (60m)",   30'000, 0, 300,  60},
-        {"60+0  @ 500ms RTT (70m)",   60'000, 0, 500,  70},
-        {"60+0.1 @ 300ms RTT (80m)",  60'000, 100, 300, 80},
-        {"180+1 @ 300ms RTT (120m)", 180'000, 1'000, 300, 120},
+        {"180+0 @ 300ms RTT (140m)", 180'000, 0, 300, 140},
+        {"60+0  @ 300ms RTT (115m)",  60'000, 0, 300, 115},
+        {"30+0  @ 300ms RTT (70m)",   30'000, 0, 300,  70},
+        {"60+0  @ 500ms RTT (90m)",   60'000, 0, 500,  90},
+        {"60+0.1 @ 300ms RTT (115m)", 60'000, 100, 300, 115},
+        {"180+1 @ 300ms RTT (140m)", 180'000, 1'000, 300, 140},
     };
     for (const WanScenario& s : scenarios) {
         milliseconds remaining{s.initial_ms};
